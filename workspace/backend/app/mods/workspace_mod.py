@@ -1857,6 +1857,14 @@ def _next_task_position(db, workspace, status: str) -> int:
     return (max(rows) + 1) if rows else 0
 
 
+def _head_tail(text: str, limit: int) -> str:
+    """Keep the start and the end of long text: a closing question decides need_input."""
+    if len(text) <= limit:
+        return text
+    half = (limit - 7) // 2
+    return text[:half] + "\n[...]\n" + text[-half:]
+
+
 def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     """Classify a task's column from the assigned agent's latest message.
 
@@ -1867,7 +1875,7 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     from app.config import config
     from app.models import EventRecord
 
-    if not (config.ROUTER_LLM_ENABLED and _get_router_api_key()):
+    if not (config.ROUTER_LLM_ENABLED and _routing_model_configured()):
         return "in_progress"
 
     channel_target = f"channel/{task.channel_name}"
@@ -1903,24 +1911,44 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
         title=task.title,
         description=(task.description or "(none)")[:1000],
         history=history,
-        content=(latest_content or "")[:1000],
+        content=_head_tail(latest_content or "", 1000),
     )
 
+    def parse(raw):
+        result = (raw or "").strip().lower()
+        if result.startswith("status:"):
+            result = result[len("status:"):].strip()
+        return result if result in ("done", "need_input", "in_progress") else None
+
     try:
-        client, provider = _get_llm_client()
-        model = _get_router_model()
-        if provider == "openai":
-            resp = client.chat.completions.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = resp.choices[0].message.content.strip()
-        else:
-            resp = client.messages.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = _anthropic_text(resp).strip()
+        raw = None
+        if config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY:
+            try:
+                from app.services.message_router import dedicated_text
+                raw = dedicated_text([{"role": "user", "content": prompt}], max_tokens=15)
+                if parse(raw) is None:
+                    raise ValueError("invalid task status")
+            except Exception:
+                # Never log the prompt or provider errors: they contain thread content.
+                logger.warning("Dedicated task classifier unavailable or invalid; trying ROUTER_LLM backup")
+                raw = None
+                if not _get_router_api_key():
+                    return "in_progress"
+        if raw is None:
+            client, provider = _get_llm_client()
+            model = _get_router_model()
+            if provider == "openai":
+                resp = client.chat.completions.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = resp.choices[0].message.content.strip()
+            else:
+                resp = client.messages.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = _anthropic_text(resp).strip()
         result = raw.lower()
         logger.info("Task classifier: %s (task=%s)", raw, task.id)
         if "need_input" in result:
