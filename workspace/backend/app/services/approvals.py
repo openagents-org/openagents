@@ -166,12 +166,7 @@ def _match_custom_rules(rules: list, action: str, details: Optional[str]) -> dic
     Missing, malformed, unavailable or uncertain results retain the safeguard.
     The caller validates the full response and computes the verdict itself.
     """
-    from app.mods.workspace_mod import (
-        _anthropic_text,
-        _get_llm_client,
-        _get_router_api_key,
-        _get_router_model,
-    )
+    from app.mods.workspace_mod import _get_router_api_key
     from app.config import config
     dedicated = bool(config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY)
     if not dedicated and not _get_router_api_key():
@@ -194,13 +189,30 @@ def _match_custom_rules(rules: list, action: str, details: Optional[str]) -> dic
                                                  {"role": "user", "content": data}],
                                                 min_no_match=config.MESSAGE_ROUTER_POLICY_MIN_NO_MATCH)
             # Accept only a complete, well-formed answer; otherwise ask the backup model.
-            if isinstance(parsed, dict) and all(parsed.get(r["kind"]) in _MATCH_LABELS for r in rules):
-                return parsed
-            raise ValueError("incomplete classification")
+            if not (isinstance(parsed, dict) and all(parsed.get(r["kind"]) in _MATCH_LABELS for r in rules)):
+                raise ValueError("incomplete classification")
         except Exception:
             logger.warning("Dedicated approval policy classifier unavailable or invalid; trying ROUTER_LLM backup")
             if not _get_router_api_key():
                 return {}
+            return _router_llm_labels(instruction, rules, action, details)
+        # no_match is the only answer that drops a safeguard: it needs a second opinion from
+        # the general router. Without one (unavailable, disagreeing), the safeguard stays.
+        doubtful = [r for r in rules if parsed[r["kind"]] == "no_match"]
+        if doubtful:
+            second = _router_llm_labels(instruction, doubtful, action, details) if _get_router_api_key() else {}
+            for r in doubtful:
+                verdict = second.get(r["kind"])
+                parsed[r["kind"]] = verdict if verdict in _MATCH_LABELS else "uncertain"
+        return {r["kind"]: parsed[r["kind"]] for r in rules}
+    return _router_llm_labels(instruction, rules, action, details)
+
+
+def _router_llm_labels(instruction: str, rules: list, action: str, details: Optional[str]) -> dict:
+    """Condition labels from the general router model; {} when unavailable or malformed."""
+    from app.mods.workspace_mod import _anthropic_text, _get_llm_client, _get_router_model
+    data = json.dumps({"conditions": [{"id": r["kind"], "condition": r["description"]} for r in rules],
+                       "action": action, "details": details}, ensure_ascii=False)
     try:
         client, provider = _get_llm_client()
         client = client.with_options(timeout=15, max_retries=0)

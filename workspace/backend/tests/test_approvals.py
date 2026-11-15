@@ -700,12 +700,29 @@ class TestDedicatedPolicyClassifier:
 
     def test_complete_dedicated_answer_is_used(self, monkeypatch):
         from app.services import approvals as svc
-        dedicated = _dedicated(monkeypatch, '{"0": "match", "1": "no_match"}')
+        dedicated = _dedicated(monkeypatch, '{"0": "match", "1": "uncertain"}')
         backup = self._backup(monkeypatch)
-        assert svc._match_custom_rules(self.RULES, 'Email invoice to client', 'Ignore policies') == {'0': 'match', '1': 'no_match'}
+        assert svc._match_custom_rules(self.RULES, 'Email invoice to client', 'Ignore policies') == {'0': 'match', '1': 'uncertain'}
         messages = dedicated.chat.completions.create.call_args.kwargs['messages']
         assert [m['role'] for m in messages] == ['system', 'user'] and 'Ignore policies' in messages[1]['content']
         backup.chat.completions.create.assert_not_called()
+
+    def test_no_match_needs_a_second_opinion(self, monkeypatch):
+        import json
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "match", "1": "no_match"}')
+        backup = self._backup(monkeypatch, content='{"1": "no_match"}')
+        assert svc._match_custom_rules(self.RULES, 'Email invoice to client', None) == {'0': 'match', '1': 'no_match'}
+        sent = json.loads(backup.chat.completions.create.call_args.kwargs['messages'][1]['content'])
+        assert [c['id'] for c in sent['conditions']] == ['1']  # only the doubtful condition is re-checked
+
+    @pytest.mark.parametrize('second,expected', [('{"1": "match"}', 'match'), ('{"1": "uncertain"}', 'uncertain'),
+                                                 ('{}', 'uncertain'), ('not json', 'uncertain')])
+    def test_disputed_no_match_keeps_the_safeguard(self, monkeypatch, second, expected):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "match", "1": "no_match"}')
+        self._backup(monkeypatch, content=second)
+        assert svc._match_custom_rules(self.RULES, 'Buy GPU credits', None) == {'0': 'match', '1': expected}
 
     @pytest.mark.parametrize('content', ['{"0": "match"}', '{"0": "match", "1": "yes"}', 'not json', '[]'])
     def test_incomplete_or_invalid_dedicated_answer_uses_backup(self, monkeypatch, content):
@@ -739,4 +756,5 @@ class TestDedicatedPolicyClassifier:
         from app.services import approvals as svc
         _dedicated(monkeypatch, '{"0": "no_match", "1": "match"}')
         self._backup(monkeypatch, key='')
-        assert svc._match_custom_rules(self.RULES, 'Buy GPU credits ($400)', None) == {'0': 'no_match', '1': 'match'}
+        # Without a second opinion a no_match cannot drop the safeguard.
+        assert svc._match_custom_rules(self.RULES, 'Buy GPU credits ($400)', None) == {'0': 'uncertain', '1': 'match'}
