@@ -2097,13 +2097,14 @@ def _join_channel_as_human(channel, payload: dict, db, metadata: dict | None = N
     db.flush()
 
 
-def _auto_title_channel(channel, content: str, db) -> None:
+def _auto_title_channel(channel, content: str, db) -> Optional[str]:
     """Set channel title from message content if still using a default title
-    that nobody chose: a title set by hand stays, whatever it reads."""
+    that nobody chose: a title set by hand stays, whatever it reads.
+    Returns the new title, or None when the title was left alone."""
     if channel.title_manually_set or channel.title not in _DEFAULT_TITLES:
-        return
+        return None
     if not content or not content.strip():
-        return
+        return None
     # Use first line, truncated to 60 chars
     first_line = content.strip().split("\n")[0]
     title = first_line[:60].rstrip()
@@ -2111,6 +2112,7 @@ def _auto_title_channel(channel, content: str, db) -> None:
         title += "..."
     channel.title = title
     db.flush()
+    return title
 
 
 def _director_rule(event, channel, mentions: List[str], sender_email: Optional[str]) -> Optional[str]:
@@ -2375,7 +2377,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         # people: they hold a link to this thread, not a membership.
         pass
     elif event.source.startswith("human:") and channel:
-        _auto_title_channel(channel, content, db)
+        if _auto_title_channel(channel, content, db):
+            # A better title from the dedicated model replaces the first line shortly.
+            from app.services import thread_titles
+            thread_titles.schedule(channel.id, channel.title, content)
         # First post from a human → make sure they're in the workspace
         # roster so @-mention pushes can find their device tokens later.
         _upsert_human_collaborator(workspace, event.payload or {}, db, event.metadata)
