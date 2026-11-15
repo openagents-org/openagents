@@ -68,9 +68,11 @@ def test_model_failure_keeps_placeholder(db, workspace, monkeypatch):
     assert db.get(Channel, cid).title == "first line"
 
 
-def test_schedule_is_noop_without_dedicated_model(monkeypatch):
+def test_schedule_is_noop_without_any_title_model(monkeypatch):
     from app.config import config
+    from app.mods import workspace_mod
     monkeypatch.setattr(config, "MESSAGE_ROUTER_MODEL", "")
+    monkeypatch.setattr(workspace_mod, "_get_router_api_key", lambda: "")
 
     async def go():
         return thread_titles.schedule("id", "title", "message")
@@ -87,3 +89,49 @@ def test_prompt_sends_bounded_message(monkeypatch):
     monkeypatch.setattr(message_router, "dedicated_text", fake)
     assert thread_titles._model_title("a" * 5000) == "Long spec review"
     assert seen["content"].endswith("a" * 2000 + "…")
+
+
+def _backup_client(monkeypatch, content="Reconcile Stripe payouts", key="k"):
+    from unittest.mock import MagicMock
+    from app.mods import workspace_mod
+    client = MagicMock()
+    client.with_options.return_value = client
+    client.chat.completions.create.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content=content))])
+    monkeypatch.setattr(workspace_mod, "_get_router_api_key", lambda: key)
+    monkeypatch.setattr(workspace_mod, "_get_llm_client", lambda: (client, "openai"))
+    monkeypatch.setattr(workspace_mod, "_get_router_model", lambda: "deepseek-v4.1-flash")
+    return client
+
+
+@pytest.mark.parametrize("dedicated", [RuntimeError("offline"), "", "line one\nline two"])
+def test_router_llm_backs_up_the_dedicated_model(monkeypatch, dedicated):
+    from app.services import message_router
+
+    def fake(messages, max_tokens, timeout=10):
+        if isinstance(dedicated, Exception):
+            raise dedicated
+        return dedicated
+    monkeypatch.setattr(message_router, "dedicated_text", fake)
+    backup = _backup_client(monkeypatch)
+    assert thread_titles._model_title("reconcile the october stripe payouts with xero pls") == "Reconcile Stripe payouts"
+    kwargs = backup.chat.completions.create.call_args.kwargs
+    assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "reconcile the october stripe payouts" in kwargs["messages"][0]["content"]
+
+
+def test_dedicated_title_skips_the_backup(monkeypatch):
+    from app.services import message_router
+    monkeypatch.setattr(message_router, "dedicated_text", lambda *a, **k: "Stripe payout reconciliation")
+    backup = _backup_client(monkeypatch)
+    assert thread_titles._model_title("msg") == "Stripe payout reconciliation"
+    backup.chat.completions.create.assert_not_called()
+
+
+def test_no_backup_key_keeps_first_line(monkeypatch):
+    from app.services import message_router
+
+    def boom(*a, **k):
+        raise RuntimeError("offline")
+    monkeypatch.setattr(message_router, "dedicated_text", boom)
+    _backup_client(monkeypatch, key="")
+    assert thread_titles._model_title("msg") is None

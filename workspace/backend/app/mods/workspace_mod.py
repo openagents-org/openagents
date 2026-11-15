@@ -1477,6 +1477,12 @@ def _anthropic_text(resp) -> str:
     )
 
 
+def _routing_model_configured() -> bool:
+    """The dedicated classifier or the general router can answer routing questions."""
+    from app.config import config
+    return bool((config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY) or _get_router_api_key())
+
+
 async def _route_with_llm(
     channel, new_event: Event, db, workspace, workflow_instruction: Optional[str] = None,
     allow_human_stop: bool = False, allowed_agents: Optional[List[str]] = None,
@@ -1495,7 +1501,9 @@ async def _route_with_llm(
     from app.models import EventRecord
 
     from app.config import config
-    dedicated_classifier = allow_human_stop and bool(config.MESSAGE_ROUTER_MODEL)
+    # Human and agent messages both go to the dedicated classifier first,
+    # with ROUTER_LLM as the backup when it fails or answers invalidly.
+    dedicated_classifier = bool(config.MESSAGE_ROUTER_MODEL)
 
     if allow_human_stop:
         new_event.metadata["routing_decision"] = "ask"
@@ -1665,7 +1673,8 @@ async def _route_with_llm(
                 # DeepSeek otherwise spends the output budget on reasoning.
                 **({"extra_body": {"thinking": {"type": "disabled"}}}
                    if model.lower().startswith("deepseek") else {}),
-                **({"temperature": 0} if allow_human_stop else {}),
+                # Greedy for human turns and for the dedicated classifier (trained greedy).
+                **({"temperature": 0} if allow_human_stop or model == config.MESSAGE_ROUTER_MODEL else {}),
                 messages=[{"role": "user", "content": prompt}],
             )
             return (response.choices[0].message.content or "").strip()
@@ -1685,7 +1694,9 @@ async def _route_with_llm(
                 provider, model = "openai", config.MESSAGE_ROUTER_MODEL
                 raw_result = router_health.timed("message", lambda: classify(client, provider, model, 500))
                 valid_targets = {f"next:{name.lower()}" for name in candidate_names}
-                if raw_result.lower() not in {"stop", "ask"} | valid_targets:
+                # Agent turns have no recipient chooser, so "ask" is not a valid answer there.
+                valid = ({"stop", "ask"} if allow_human_stop else {"stop"}) | valid_targets
+                if raw_result.lower() not in valid:
                     raise ValueError("Classifier returned an invalid routing decision")
             except Exception as primary_error:
                 # Never send the general router's credentials to the dedicated
@@ -2554,13 +2565,13 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         # router below, which weighs the conversation when picking the next hop.
         if mentions and event.source.startswith("human:"):
             targets = list(mentions)
-        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # LLM router steered by the user's natural-language plan.
             targets = await _route_with_llm(
                 channel, event, db, workspace,
                 workflow_instruction=getattr(channel, "orchestration_instruction", None),
             )
-        elif config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # "dynamic" (default) — generic LLM router, unless the sending
             # agent addressed someone explicitly (see _explicit_agent_targets).
             if explicit is not None:

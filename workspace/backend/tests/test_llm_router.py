@@ -749,7 +749,7 @@ class TestRoutingConversationEvidence:
         assert evidence['follow_up_evidence']['dispatched_to']==['agent-worker']
 
 @pytest.mark.parametrize('human_request', [True, False])
-def test_dedicated_classifier_does_not_change_other_routing(db, multi_agent_workspace, monkeypatch, human_request):
+def test_dedicated_classifier_routes_human_and_agent_messages(db, multi_agent_workspace, monkeypatch, human_request):
     from app.config import config
     from app.mods import workspace_mod
     from app.services import message_router
@@ -768,17 +768,13 @@ def test_dedicated_classifier_does_not_change_other_routing(db, multi_agent_work
                         'channel/session-test', 'Please open the page')
     assert _run(_route_with_llm(multi_agent_workspace['channel'], event, db,
                 multi_agent_workspace['workspace'], allow_human_stop=human_request)) == ['agent-worker']
-    if human_request:
-        factory.assert_called_once_with('https://router.example/v1', 'classifier-test-key')
-        general.chat.completions.create.assert_not_called()
-        args = dedicated.chat.completions.create.call_args.kwargs
-        assert args['model'] == 'openagents-routing-qwen3.5-2b'
-        assert args['max_tokens'] == 500
-        assert args['temperature'] == 0
-        assert 'extra_body' not in args
-    else:
-        factory.assert_not_called()
-        assert general.chat.completions.create.call_args.kwargs['model'] == 'general-model'
+    factory.assert_called_once_with('https://router.example/v1', 'classifier-test-key')
+    general.chat.completions.create.assert_not_called()
+    args = dedicated.chat.completions.create.call_args.kwargs
+    assert args['model'] == 'openagents-routing-qwen3.5-2b'
+    assert args['max_tokens'] == 500
+    assert args['temperature'] == 0
+    assert 'extra_body' not in args
 
 
 @pytest.fixture
@@ -883,4 +879,28 @@ def test_anthropic_backup(db, multi_agent_workspace, classifier_clients, monkeyp
     assert result == ['agent-worker']
     assert backup.messages.create.call_args.kwargs['model'] == 'claude-haiku'
     assert 'extra_body' not in backup.messages.create.call_args.kwargs
+    backup.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', ['offline', 'ask', 'malformed'])
+def test_agent_message_classifier_falls_back_to_general_router(db, multi_agent_workspace, classifier_clients, failure):
+    """Agent turns use the dedicated model first; "ask" (no chooser for agents) or an error uses the backup."""
+    primary, backup, factory, _ = classifier_clients
+    if failure == 'offline':
+        primary.chat.completions.create.side_effect = RuntimeError('offline')
+    else:
+        primary.chat.completions.create.return_value = _mock_openai_response(
+            {'ask': 'ask', 'malformed': 'I suggest agent-worker'}[failure])
+    event = _make_event('openagents:agent-master', 'channel/session-test', 'Done, worker can take it from here')
+    result = _run(_route_with_llm(multi_agent_workspace['channel'], event, db, multi_agent_workspace['workspace']))
+    assert result == ['agent-worker']
+    factory.assert_called_once_with('https://router.example/v1', 'dedicated-key')
+    assert backup.chat.completions.create.call_args.kwargs['model'] == 'DeepSeek-V4.1-flash'
+
+
+def test_agent_message_dedicated_stop_needs_no_backup(db, multi_agent_workspace, classifier_clients):
+    primary, backup, _, _ = classifier_clients
+    primary.chat.completions.create.return_value = _mock_openai_response('stop')
+    event = _make_event('openagents:agent-master', 'channel/session-test', 'All done, thanks!')
+    assert _run(_route_with_llm(multi_agent_workspace['channel'], event, db, multi_agent_workspace['workspace'])) == []
     backup.chat.completions.create.assert_not_called()
