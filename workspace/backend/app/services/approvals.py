@@ -157,6 +157,9 @@ def set_rules(db: Session, workspace_id: str, channel_name: str, rules: list, up
 _POLICY_STRENGTH = {p: i for i, p in enumerate(POLICIES)}
 
 
+_MATCH_LABELS = ("match", "no_match", "uncertain")
+
+
 def _match_custom_rules(rules: list, action: str, details: Optional[str]) -> dict:
     """Classify conditions, never ask the model to grant permission.
 
@@ -169,7 +172,9 @@ def _match_custom_rules(rules: list, action: str, details: Optional[str]) -> dic
         _get_router_api_key,
         _get_router_model,
     )
-    if not _get_router_api_key():
+    from app.config import config
+    dedicated = bool(config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY)
+    if not dedicated and not _get_router_api_key():
         return {}
     instruction = (
         "Classify whether each workspace policy condition applies to the proposed action. "
@@ -182,6 +187,19 @@ def _match_custom_rules(rules: list, action: str, details: Optional[str]) -> dic
     )
     data = json.dumps({"conditions": [{"id": r["kind"], "condition": r["description"]} for r in rules],
                        "action": action, "details": details}, ensure_ascii=False)
+    if dedicated:
+        try:
+            from app.services.message_router import dedicated_text
+            parsed = json.loads(dedicated_text([{"role": "system", "content": instruction},
+                                                {"role": "user", "content": data}], max_tokens=400))
+            # Accept only a complete, well-formed answer; otherwise ask the backup model.
+            if isinstance(parsed, dict) and all(parsed.get(r["kind"]) in _MATCH_LABELS for r in rules):
+                return parsed
+            raise ValueError("incomplete classification")
+        except Exception:
+            logger.warning("Dedicated approval policy classifier unavailable or invalid; trying ROUTER_LLM backup")
+            if not _get_router_api_key():
+                return {}
     try:
         client, provider = _get_llm_client()
         client = client.with_options(timeout=15, max_retries=0)

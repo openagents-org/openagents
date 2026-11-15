@@ -942,9 +942,7 @@ def generate_member_description(
     it for review and persists via PATCH /members/{name} if the user accepts.
     """
     from app.models import EventRecord
-    from app.mods.workspace_mod import (
-        _anthropic_text, _get_llm_client, _get_router_model, _get_router_api_key,
-    )
+    from app.mods.workspace_mod import _get_router_api_key
 
     workspace = db.execute(
         select(Workspace).where(_workspace_filter(workspace_id))
@@ -966,7 +964,9 @@ def generate_member_description(
     if denied is not None:
         return denied
 
-    if not _get_router_api_key():
+    from app.config import config as app_config
+    dedicated = bool(app_config.MESSAGE_ROUTER_MODEL and app_config.MESSAGE_ROUTER_API_KEY)
+    if not dedicated and not _get_router_api_key():
         return json_response(
             ResponseCode.BAD_REQUEST,
             "Description generation is unavailable (no router LLM key configured)",
@@ -1007,6 +1007,35 @@ def generate_member_description(
         history=history,
     )
 
+    text = ""
+    if dedicated:
+        try:
+            from app.services.message_router import dedicated_text
+            text = dedicated_text([{"role": "user", "content": prompt}], max_tokens=120)
+            if "\n" in text or len(text) > 300:
+                raise ValueError("not a one-line description")
+        except Exception:
+            # Never log the prompt or provider errors: they contain the agent's messages.
+            logger.warning("Dedicated description model unavailable or invalid; trying ROUTER_LLM backup")
+            text = ""
+            if not _get_router_api_key():
+                return json_response(ResponseCode.INTERNAL_ERROR, "Failed to generate description")
+    if not text:
+        text = _router_llm_description(prompt, agent_name)
+        if text is None:
+            return json_response(ResponseCode.INTERNAL_ERROR, "Failed to generate description")
+
+    # Strip stray wrapping quotes / trailing period the model sometimes adds.
+    text = text.strip().strip('"').strip("'").rstrip(".").strip()
+    if not text:
+        logger.warning("generate-description returned an empty answer")
+        return json_response(ResponseCode.INTERNAL_ERROR, "Model returned an empty description; please retry")
+    return success_response({"agentName": agent_name, "description": text})
+
+
+def _router_llm_description(prompt: str, agent_name: str) -> Optional[str]:
+    """Draft the description with the general router model; None on failure."""
+    from app.mods.workspace_mod import _anthropic_text, _get_llm_client, _get_router_model
     try:
         client, provider = _get_llm_client()
         model = _get_router_model()
@@ -1026,14 +1055,8 @@ def generate_member_description(
             text = _anthropic_text(resp).strip()
     except Exception as e:
         logger.error("generate-description failed for %s: %s", agent_name, e)
-        return json_response(ResponseCode.INTERNAL_ERROR, "Failed to generate description")
-
-    # Strip stray wrapping quotes / trailing period the model sometimes adds.
-    text = text.strip().strip('"').strip("'").rstrip(".").strip()
-    if not text:
-        logger.warning("generate-description returned an empty answer")
-        return json_response(ResponseCode.INTERNAL_ERROR, "Model returned an empty description; please retry")
-    return success_response({"agentName": agent_name, "description": text})
+        return None
+    return text
 
 
 # ---------------------------------------------------------------------------
