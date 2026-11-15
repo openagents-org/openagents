@@ -1911,7 +1911,7 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
         title=task.title,
         description=(task.description or "(none)")[:1000],
         history=history,
-        content=_head_tail(latest_content or "", 1000),
+        content=_head_tail(latest_content or "", 2000),
     )
 
     def parse(raw):
