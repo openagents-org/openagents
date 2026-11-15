@@ -638,8 +638,28 @@ class TestSpecificMemberPolicy:
         assert a['policy_requirements'] is None
 
 
-def _dedicated(monkeypatch, content=None, error=None):
+def _policy_logprobs(labels, p_no_match=0.999):
+    """Token stream for a labels object: the first token of each value carries top_logprobs."""
+    import math
+    from types import SimpleNamespace
+    tok = lambda t, alts=(): SimpleNamespace(token=t, logprob=0.0, top_logprobs=[
+        SimpleNamespace(token=a, logprob=math.log(p)) for a, p in alts])
+    items = []
+    for i, (key, value) in enumerate(labels.items()):
+        items.append(tok(('{' if i == 0 else ', ') + f'"{key}": "'))
+        first = 'no' if value == 'no_match' else value
+        p = p_no_match if value == 'no_match' else 0.99
+        items.append(tok(first, [(first, p), ('match' if value == 'no_match' else 'no', 1 - p)]))
+        if value == 'no_match':
+            items.append(tok('_match'))
+        items.append(tok('"'))
+    items.append(tok('}'))
+    return SimpleNamespace(content=items)
+
+
+def _dedicated(monkeypatch, content=None, error=None, p_no_match=0.999):
     """Configure the dedicated router model and stub its client; returns the stub."""
+    import json
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from app.config import config
@@ -652,7 +672,13 @@ def _dedicated(monkeypatch, content=None, error=None):
     if error:
         client.chat.completions.create.side_effect = error
     else:
-        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        try:
+            parsed = json.loads(content)
+            logprobs = _policy_logprobs(parsed, p_no_match) if isinstance(parsed, dict) else None
+        except ValueError:
+            logprobs = None
+        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=content), logprobs=logprobs)])
     monkeypatch.setattr(message_router, 'get_client', lambda *a: client)
     return client
 
@@ -694,6 +720,20 @@ class TestDedicatedPolicyClassifier:
         backup = self._backup(monkeypatch, key='')
         assert svc._match_custom_rules(self.RULES, 'Email invoice', None) == {}
         backup.chat.completions.create.assert_not_called()
+
+    def test_low_confidence_no_match_keeps_the_safeguard(self, monkeypatch):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "no_match", "1": "match"}', p_no_match=0.9)
+        backup = self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Email invoice', None) == {'0': 'uncertain', '1': 'match'}
+        backup.chat.completions.create.assert_not_called()
+
+    def test_missing_logprobs_never_drops_a_safeguard(self, monkeypatch):
+        from app.services import approvals as svc
+        dedicated = _dedicated(monkeypatch, '{"0": "no_match", "1": "no_match"}')
+        dedicated.chat.completions.create.return_value.choices[0].logprobs = None
+        self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Read docs', None) == {'0': 'uncertain', '1': 'uncertain'}
 
     def test_dedicated_works_without_router_key(self, monkeypatch):
         from app.services import approvals as svc
