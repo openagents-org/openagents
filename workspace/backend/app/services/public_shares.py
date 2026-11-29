@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 KINDS = ("file", "knowledge")
 REQUEST_KIND = "public_share_request"
 WEB_PROJECT_TYPE = "application/vnd.openagents.web-project+zip"
+LIVE_PREVIEW_TYPE = "application/vnd.openagents.live-preview+json"
 
 # Images a shared markdown document embeds from the workspace are copied with
 # it, since an anonymous viewer cannot load /v1/files/<id>.
@@ -218,6 +219,10 @@ def content_digest(kind: str, obj) -> str:
 def _snapshot(db: Session, workspace: Workspace, creator: Principal, kind: str, obj,
               agent: Optional[Principal] = None):
     """(title, content_type, data, assets, entrypoint) — a copy of the artifact as it is now."""
+    if kind == "file" and obj.content_type == LIVE_PREVIEW_TYPE:
+        # A snapshot would only copy the address of a server on someone's
+        # machine, which stops working when that server stops.
+        raise ShareError(400, "A live preview can't get a public link. Publish the site as a web project instead.")
     data = artifact_bytes(kind, obj)
     entrypoint = None
     if kind == "file":
