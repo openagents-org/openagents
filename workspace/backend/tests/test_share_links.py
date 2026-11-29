@@ -1226,7 +1226,7 @@ def test_setup_requires_review_and_only_publishes_the_selection(client, db, no_p
     pending = client.get(url, headers=headers).json()["data"]
     assert pending["status"] == "draft" and "jam" not in pending
     assert "idempotency_key" not in pending["draft"]
-    selection = {"title": "Team review", "files": [1], "excerpts": [0], "guests_can_post": False,
+    selection = {"title": "Team review", "intro": "Welcome, team!", "files": [1], "excerpts": [0], "guests_can_post": False,
                  "guest_agent_access": "open", "guests_can_bring_agents": True, "access": "link", "expiry": "7"}
     assert client.post(url + "/confirm", json=selection).status_code == 404
     for invalid in ({"files": [-1]}, {"access": "invited"}, {"excerpts": [1, 1]}):
@@ -1239,7 +1239,7 @@ def test_setup_requires_review_and_only_publishes_the_selection(client, db, no_p
     assert result["draft"]["guests_can_bring_agents"] is False
     assert result["jam"]["channel"]["title"] == "Team review"
     assert result["jam"]["link"]["expiresAt"]
-    assert [m["payload"]["content"] for m in _messages(client, _token(result["jam"]))] == ["For guests"]
+    assert [m["payload"]["content"] for m in _messages(client, _token(result["jam"]))] == ["For guests", "Welcome, team!"]
     assert client.get(url, headers=headers).json()["data"] == result
     assert client.post(url + "/confirm", json=selection, headers=headers).json()["data"] == result
     assert db.query(Workspace).count() == 1

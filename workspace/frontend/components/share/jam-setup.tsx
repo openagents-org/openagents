@@ -1,20 +1,34 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, FileText, LoaderCircle, MessagesSquare } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil, PanelBottomOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { AgentIcon } from '@/components/icons/agent-icons';
+import { GUEST_CAPABLE_TYPES } from '@/lib/jam-agents';
+import { agentTypeLabel } from '@/lib/guest-thread';
+import dynamic from 'next/dynamic';
+import { Switch } from '@/components/ui/switch';
+import { JamFilePreview, JamFileSource } from './jam-file-preview';
+import { JamArtifactPicker } from './jam-artifact-picker';
+import { JamConversationPicker } from './jam-conversation-picker';
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
 
-interface Draft {
+const JamGuestReview = dynamic(() => import('./jam-guest-review').then(module => module.JamGuestReview), {
+  loading: () => <p role="status" className="py-8 text-sm text-muted-foreground">Opening guest preview…</p>,
+});
+
+export interface Draft {
   title: string;
   agent_name: string;
   agent_type: string | null;
   owner_name: string | null;
   intro: string | null;
-  excerpts: { author: 'owner' | 'agent'; text: string }[];
+  excerpts: { author: 'owner' | 'agent'; text: string; time?: string }[];
   files: string[];
   guest_agent_access: 'open' | 'approval' | 'off';
   access: 'link' | 'invited';
@@ -32,8 +46,8 @@ interface Published {
 }
 type Review = { status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published };
 
-const section = 'space-y-4 rounded-xl border bg-card p-5 sm:p-6';
-const inputStyle = 'h-9 w-full rounded-md border bg-background px-3 text-sm';
+const section = 'space-y-4 rounded-2xl border bg-card p-5 sm:p-6';
+const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown) => e instanceof Error ? e.message : 'Unable to reach OpenAgents. Please try again.';
 
@@ -71,9 +85,22 @@ function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
   </section>;
 }
 
-function DraftForm({ draft, secret, published }: { draft: Draft; secret: string; published: (value: Review) => void }) {
+export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_emails' | 'guest_agent_access' | 'guests_can_post' | 'guests_can_bring_agents'> & {
+  excerpts: number[]; files: number[]; expiry: string;
+};
+
+export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void> }) {
+  const formId = useId();
+  const editor = useRef<HTMLDivElement>(null);
+  const [preview, setPreview] = useState<JamSelection | null>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const sheetNavigated = useRef(false);
+  const [mobileReview, setMobileReview] = useState(false);
+  const [pane, setPane] = useState<'Messages' | 'Artifacts' | 'Settings'>('Messages');
+  const [context, setContext] = useState<number | null>(null);
   const [title, setTitle] = useState(draft.title);
-  const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => true), files: draft.files.map(() => true) });
+  const [intro, setIntro] = useState(draft.intro || '');
+  const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => false), files: draft.files.map(() => false) });
   const [access, setAccess] = useState(draft.access);
   const [emails, setEmails] = useState(draft.invited_emails.join(', '));
   const [policy, setPolicy] = useState(draft.guest_agent_access);
@@ -83,58 +110,199 @@ function DraftForm({ draft, secret, published }: { draft: Draft; secret: string;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const indices = (items: boolean[]) => items.flatMap((yes, i) => yes ? [i] : []);
+  const messageIds = indices(selected.excerpts);
+  const fileIds = indices(selected.files);
   function toggle(field: 'excerpts' | 'files', index: number) {
     setSelected(s => ({ ...s, [field]: s[field].map((v, i) => i === index ? !v : v) }));
   }
+  function choose(field: 'excerpts' | 'files', indices: number[], include: boolean) {
+    const changed = new Set(indices);
+    setSelected(s => ({ ...s, [field]: s[field].map((v, index) => changed.has(index) ? include : v) }));
+  }
+  const invitees = [...new Set(emails.trim().toLowerCase().split(/[,;\s]+/).filter(Boolean))];
+  function selection(): JamSelection {
+    return { title: title.trim(), intro: intro.trim(), excerpts: messageIds, files: fileIds,
+      access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
+      guests_can_post: post, guests_can_bring_agents: post && bring };
+  }
+  function previewGuest() {
+    sheetNavigated.current = mobileReview;
+    returnTo.current = mobileReview ? document.getElementById(formId + '-review') : document.activeElement as HTMLElement;
+    setMobileReview(false);
+    setPreview(selection());
+  }
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || !save || !title.trim() || inviteProblem) return;
     setBusy(true); setError('');
     try {
-      published(await request<Review>(setupApi() + '/confirm', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret },
-        body: JSON.stringify({ title: title.trim(), excerpts: indices(selected.excerpts), files: indices(selected.files),
-          access, expiry, invited_emails: emails.split(/[,;\s]+/).filter(Boolean), guest_agent_access: policy,
-          guests_can_post: post, guests_can_bring_agents: bring }),
-      }));
+      await save(selection());
+      setMobileReview(false);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
-  return <form onSubmit={confirm} className="space-y-5">
-    <header className="space-y-2"><h1 className="text-3xl font-semibold tracking-tight">Review your jam</h1>
-      <p className="text-muted-foreground">Choose what teammates will see from this conversation with @{draft.agent_name}.</p></header>
-    <section className={section}>
-      <label className="block space-y-2 text-sm font-medium">Jam title<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} /></label>
-      {draft.intro && <div><h2 className="text-sm font-medium">Opening message</h2><p className="mt-2 whitespace-pre-wrap break-words text-sm">{draft.intro}</p></div>}
+  const messageCount = messageIds.length;
+  const fileCount = fileIds.length;
+
+  function showEditor(pane: 'Messages' | 'Artifacts' | 'Settings', messageIndex: number | null = null) {
+    sheetNavigated.current = mobileReview;
+    setPane(pane);
+    setContext(messageIndex);
+    setMobileReview(false);
+    requestAnimationFrame(() => {
+      editor.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
+      editor.current?.scrollIntoView({ block: 'start' });
+    });
+  }
+  const inviteProblem = access !== 'invited' ? '' : !invitees.length ? 'Add an invited email address'
+    : invitees.length > 100 ? 'Use up to 100 invited email addresses'
+    : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? 'Check the invited email addresses' : '';
+
+  const owner = draft.owner_name || 'You';
+  const typeName = agentTypeLabel(draft.agent_type) || draft.agent_name;
+  const totalSelected = messageCount + fileCount;
+  const firstDay = draft.excerpts[0]?.time?.split(' · ')[0];
+  const lastDay = draft.excerpts.at(-1)?.time?.split(' · ')[0];
+
+  const selectedSummary = [
+    messageCount ? `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}` : '',
+    fileCount ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : '',
+  ].filter(Boolean).join(' · ') || '0 items';
+  const expires = expiry === 'keep' && draft.link_expires_at ? new Date(draft.link_expires_at).toLocaleDateString()
+    : expiry === 'never' ? '' : `${expiry} ${expiry === '1' ? 'day' : 'days'}`;
+
+  const proof = <>
+    <header className="relative isolate min-h-32 bg-slate-800 bg-cover bg-[center_60%] p-5 text-white"
+      style={{backgroundImage: 'linear-gradient(100deg,rgba(16,29,37,.55),rgba(22,37,53,.10)),url(/images/onboarding/water-lilies.webp)'}}>
+      <p className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/20 px-2.5 py-1 text-xs font-medium backdrop-blur"><Eye size={13} /> Guest view</p>
+    </header>
+    <div className="relative space-y-4 px-5 pb-5 sm:px-6">
+      <div className="-mt-5 flex items-end justify-between">
+        <span className="grid size-11 place-items-center rounded-xl border bg-card shadow-sm"><AgentIcon name={draft.agent_type || 'default'} size={26} /></span>
+        <button type="button" className="inline-flex items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')}><Pencil size={12} />Edit details</button>
+      </div>
+      <div>
+        <h2 className="break-words text-2xl font-semibold leading-tight tracking-[-.04em]">{title.trim() || 'Untitled jam'}</h2>
+        <p className="mt-1.5 break-all text-xs text-muted-foreground">@{draft.agent_name}</p>
+        {intro.trim() && <p className="mt-3 max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">{intro.trim()}</p>}
+      </div>
+      <section className="space-y-2 border-t pt-4">
+        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Included in this jam</h3><span className="text-xs tabular-nums text-muted-foreground">{selectedSummary}</span></div>
+        {!totalSelected ? <p className="flex items-center gap-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed text-muted-foreground"><MessagesSquare size={16} className="shrink-0" /> Select an exchange, a message, or a file.</p> :
+          <ul className="max-h-44 divide-y overflow-y-auto">
+            {messageIds.map(i => <li key={i} className="flex items-start gap-2 py-1.5 text-xs">
+              <MessagesSquare size={13} className="mt-1 shrink-0 text-muted-foreground" />
+              <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => showEditor('Messages', i)}>
+                <span className="block font-medium">{draft.excerpts[i].author === 'owner' ? owner : draft.agent_name}</span>
+                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{draft.excerpts[i].text}</span></button>
+              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove message ${i + 1}`} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
+            {fileIds.map(i => <li key={draft.files[i]} className="flex items-center gap-2 py-1.5 text-xs"><Paperclip size={13} className="shrink-0" /><div className="min-w-0 flex-1 break-all"><JamFilePreview file={draft.files[i]}>{draft.files[i]}</JamFilePreview></div>
+              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove ${draft.files[i]}`} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
+          </ul>}
+      </section>
+      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} aria-label="Edit guest access">
+        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1">{access === 'link' ? 'Anyone with the link' : 'Invited people only'}<span className="mt-0.5 block">{post ? 'Can post' : 'View only'}{expires ? ` · ${expiry === 'keep' ? 'Expires ' : 'Expires in '}${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
+      {(!title.trim() || !!inviteProblem) && <button className="text-left text-xs text-destructive underline" type="button" onClick={() => showEditor('Settings')}>{!title.trim() ? 'Add a jam title in Settings' : inviteProblem + ' in Settings'}</button>}
+      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+      <div className="grid gap-2">
+        {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !title.trim() || !!inviteProblem} form={formId} type="submit">
+          {busy ? <LoaderCircle className="animate-spin" /> : null}Create jam<ArrowRight /></Button>}
+        <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
+          disabled={busy} onClick={previewGuest}><Eye />Preview as guest</Button>
+      </div>
+    </div>
+  </>;
+
+  return <JamFileSource sampleBase={sampleBase}>{preview && <JamGuestReview draft={draft} selection={preview} back={() => {
+    setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
+  }} />}<div hidden={!!preview}><form id={formId} onSubmit={confirm} onKeyDown={event => {
+    if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
+  }} className="grid items-start gap-x-6 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(300px,33%)] lg:pb-0">
+    <header className="space-y-3 lg:col-span-2">
+      <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">Choose what to share</h1>
+      <p className="text-sm text-muted-foreground sm:text-base">Select the messages and files your teammates can see.</p>
+    </header>
+    <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
+      <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-background shadow-xs">
+          <AgentIcon name={draft.agent_type || 'default'} size={24} /></span>
+        <div className="min-w-0"><h2 className="text-base font-semibold tracking-tight">{typeName} session</h2>
+          <p className="truncate text-xs text-muted-foreground">{owner}{firstDay ? ` · ${firstDay}${lastDay && lastDay !== firstDay ? ' – ' + lastDay : ''}` : ''}</p></div>
+      </div>
+      <nav aria-label="Jam setup sections" className="grid grid-cols-3 border-b px-1 sm:flex sm:items-center sm:gap-3 sm:px-5">
+        {(['Messages', 'Artifacts', 'Settings'] as const).map((name, i) => {
+          const Icon = [MessagesSquare, Paperclip, SlidersHorizontal][i];
+          return <button key={name} type="button" aria-pressed={pane === name} onClick={() => setPane(name)}
+            className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 border-b-2 px-1 text-xs sm:min-h-12 sm:gap-1.5 sm:px-2 sm:text-sm font-medium transition-colors ${pane === name ? 'border-violet-600 text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+            <Icon size={15} className="hidden sm:block" />{name}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{(name === 'Messages' ? draft.excerpts.length : draft.files.length).toLocaleString()}</span>}</button>;
+        })}
+      </nav>
+      <div hidden={pane !== 'Messages'}>
+        <JamConversationPicker messages={draft.excerpts} files={draft.files} owner={owner} agent={draft.agent_name}
+          selected={selected.excerpts} selectedFiles={selected.files} change={(ids, value) => choose('excerpts', ids, value)} toggleFile={i => toggle('files', i)}
+          focusIndex={context} clearFocus={() => setContext(null)} />
+      </div>
+      <div hidden={pane !== 'Artifacts'}>
+        <JamArtifactPicker active={pane === 'Artifacts'} files={draft.files} messages={draft.excerpts} selected={selected.files}
+          change={(ids, value) => choose('files', ids, value)} showSource={i => showEditor('Messages', i)} />
+      </div>
+    {pane === 'Settings' && <div className="divide-y"><section className="space-y-4 p-5">
+      <label className="grid gap-1.5 text-sm font-medium">Jam title<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} className="h-11 text-base" /></label>
+      <label className="grid gap-2 text-sm font-medium">Opening message
+        <Textarea maxLength={8000} value={intro} onChange={e => setIntro(e.target.value)} placeholder="Introduce your agent to guests (optional)" />
+      </label>
     </section>
-    <section className={section}><h2 className="font-semibold">Shared context</h2>
-      {!draft.excerpts.length && !draft.files.length && <p className="text-sm text-muted-foreground">This jam starts with no excerpts or files.</p>}
-      {draft.excerpts.map((item, i) => <label key={i} className="flex items-start gap-3 border-t pt-3 text-sm">
-        <input type="checkbox" className="mt-1" checked={selected.excerpts[i]} onChange={() => toggle('excerpts', i)} />
-        <span className="min-w-0"><strong>{item.author === 'owner' ? draft.owner_name || 'You' : draft.agent_name}</strong>
-          <span className="mt-1 block whitespace-pre-wrap break-words">{item.text}</span></span></label>)}
-      {draft.files.map((file, i) => <label key={i} className="flex items-center gap-3 border-t pt-3 text-sm">
-        <input type="checkbox" checked={selected.files[i]} onChange={() => toggle('files', i)} /><FileText className="size-4 shrink-0" /><span className="break-all">{file}</span></label>)}
-    </section>
-    <section className={section}><h2 className="font-semibold">Guest access</h2>
-      <p className="text-sm text-muted-foreground">{draft.agent_type === 'claude'
+    <section className="space-y-4 p-5"><h2 className="font-semibold">Guest access</h2>
+      <p className="text-sm text-muted-foreground">{GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
         ? 'Your agent can answer guests while your computer is online and its launcher is running.'
         : 'Guests can read the jam. Answering guest requests currently requires a connected Claude Code agent.'}</p>
-      <label className="block space-y-2 text-sm">Who can open the jam?
+      <label className="grid gap-1.5 text-sm font-medium">Who can open the jam?
         <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">Anyone with the link</option><option value="invited">Invited people only</option></select></label>
-      {access === 'invited' && <label className="block space-y-2 text-sm">Invited email addresses<Input required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={post} onChange={e => setPost(e.target.checked)} /> Allow guests to post</label>
-      {post && <><label className="block space-y-2 text-sm">When a guest asks the agent
+      {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">Invited email addresses<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
+      <label className="flex items-center justify-between gap-3 text-sm">Allow guests to post<Switch checked={post} onCheckedChange={setPost} /></label>
+      {post && <><label className="grid gap-1.5 text-sm font-medium">When a guest asks the agent
         <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open">Run the request</option><option value="approval">Ask me for approval first</option><option value="off">Allow comments only</option></select></label>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={bring} onChange={e => setBring(e.target.checked)} /> Allow guests to bring their own agents</label></>}
-      <label className="block space-y-2 text-sm">Guest link expires
+        <label className="flex items-center justify-between gap-3 text-sm">Allow guests to bring their own agents<Switch checked={bring} onCheckedChange={setBring} /></label></>}
+      <label className="grid gap-1.5 text-sm font-medium">Guest link expires
         <select className={inputStyle} value={expiry} onChange={e => setExpiry(e.target.value)}>
           {draft.link_expires_at && <option value="keep">{new Date(draft.link_expires_at).toLocaleString()}</option>}
           <option value="never">Never</option><option value="1">After 1 day</option><option value="7">After 7 days</option><option value="30">After 30 days</option>
         </select></label>
-    </section>
-    {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-    <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted-foreground">Only the selected context will be shared.</p>
-      <Button disabled={busy || !title.trim()} type="submit">{busy ? <LoaderCircle className="animate-spin" /> : null} Create jam <ArrowRight /></Button></div>
-  </form>;
+    </section></div>}
+    </div>
+    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
+      {proof}
+    </aside>
+    <Sheet open={mobileReview} onOpenChange={open => { if (open) sheetNavigated.current = false; setMobileReview(open); }}>
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 pt-2 pb-[max(.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+        <SheetTrigger asChild><Button id={formId + '-review'} type="button" className="h-11 w-full justify-between bg-violet-700 px-4 text-white hover:bg-violet-800">
+          <span className="inline-flex items-center gap-2"><PanelBottomOpen size={16} />Review selection</span><span>{totalSelected} {totalSelected === 1 ? 'item' : 'items'} <span aria-hidden>↑</span></span>
+        </Button></SheetTrigger>
+      </div>
+      <SheetContent onCloseAutoFocus={event => { if (sheetNavigated.current) event.preventDefault(); }} side="bottom" className="max-h-[90dvh] gap-0 overflow-y-auto rounded-t-2xl pb-[env(safe-area-inset-bottom)]" showCloseButton={false}>
+        <div className="flex items-center justify-between border-b px-5 py-3"><SheetTitle>Review selection</SheetTitle>
+          <Button size="icon-sm" variant="ghost" type="button" aria-label="Close selection" onClick={() => setMobileReview(false)}><X size={16} /></Button></div>
+        <SheetDescription className="sr-only">The content and permissions guests will receive.</SheetDescription>
+        {proof}
+      </SheetContent>
+    </Sheet>
+  </form></div></JamFileSource>;
+}
+
+export function JamSetupShell({ children, status, wide = true }: {
+  children: React.ReactNode; status?: string; wide?: boolean;
+}) {
+  return <main className="h-dvh overflow-y-auto bg-muted/35 text-foreground accent-violet-700">
+    <header className="border-b bg-background">
+      <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:px-8">
+        <img src="/logo-icon.png" alt="" width="24" height="24" className="dark:invert" />
+        <span className="font-semibold tracking-tight">OpenAgents</span>
+        <span aria-hidden className="mx-1 h-4 w-px bg-border" />
+        <span className="font-medium text-muted-foreground">Jam</span>
+        {status && <span className="ml-auto text-xs text-muted-foreground">{status}</span>}
+      </div>
+    </header>
+    <div className={`mx-auto px-3 py-6 min-[375px]:px-5 sm:px-8 sm:py-8 ${wide ? 'max-w-6xl' : 'max-w-2xl'}`}>{children}</div>
+  </main>;
 }
 
 export function JamSetup() {
@@ -161,13 +329,14 @@ export function JamSetup() {
       .then(s => { if (active) setState(s); }).catch(e => { if (active) setError(errorText(e)); });
     return () => { active = false; };
   }, [secret, attempt]);
-  return <main className="h-dvh overflow-y-auto bg-muted/30 text-foreground">
-    <div className="mx-auto max-w-2xl space-y-7 px-5 py-8 sm:py-12">
-      <div className="flex items-center gap-2 text-sm font-semibold"><MessagesSquare className="size-5" /> OpenAgents Jam</div>
+  return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? 'Private draft' : undefined}>
       {error ? <div className={section}><p role="alert">{error}</p>{secret && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>Try again</Button>}</div>
         : !state ? <p role="status">Loading your draft…</p>
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
-        : <DraftForm draft={state.draft} secret={secret!} published={value => { if (window.location.hash.slice(1) === secret) setState(value); }} />}
-    </div>
-  </main>;
+        : <DraftForm draft={state.draft} save={async selection => {
+          const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret! }, body: JSON.stringify(selection) });
+          if (window.location.hash.slice(1) === secret) setState(result);
+        }} />}
+  </JamSetupShell>;
 }
