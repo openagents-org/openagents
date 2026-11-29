@@ -204,6 +204,8 @@ export function getFileFilterGroup(contentType: string | undefined, filename: st
 /** Short uppercase badge for a file — 'PDF', 'PNG', 'WEB', … */
 export function getFileExtensionLabel(filename: string): string {
   if (filename.endsWith('.webproject.zip') || /^https?:\/\//i.test(filename)) return 'WEB';
+  // Stored as <title>.livepreview.json; the JSON is a storage detail.
+  if (filename.endsWith('.livepreview.json')) return 'LIVE';
   const ext = extensionOf(filename);
   return ext ? ext.slice(0, 4).toUpperCase() : 'FILE';
 }
