@@ -1,4 +1,5 @@
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import {
   File as FileIcon,
   FileArchive,
@@ -6,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  MonitorPlay,
   Globe,
   Image as ImageIcon,
   Music,
@@ -113,7 +115,7 @@ export function extensionOf(filename: string): string {
 
 /** Resolve a file to its kind — extension first, content type as the fallback. */
 export function getFileKind(contentType: string | undefined, filename: string): FileKind {
-  if (contentType === WEB_PROJECT_TYPE) return 'web';
+  if (contentType === WEB_PROJECT_TYPE || contentType === LIVE_PREVIEW_TYPE) return 'web';
   const name = filename || '';
   if (/^https?:\/\//i.test(name)) return 'web';
 
@@ -139,6 +141,7 @@ export function getFileKind(contentType: string | undefined, filename: string): 
 
 export function getFileTypeMeta(contentType: string | undefined, filename: string): FileTypeMeta {
   if (contentType === WEB_PROJECT_TYPE) return {...FILE_TYPES.web, icon:Folder, labelKey:'webProject.kind'};
+  if (contentType === LIVE_PREVIEW_TYPE) return {...FILE_TYPES.web, icon:MonitorPlay, labelKey:'livePreview.kind'};
   return FILE_TYPES[getFileKind(contentType, filename)];
 }
 

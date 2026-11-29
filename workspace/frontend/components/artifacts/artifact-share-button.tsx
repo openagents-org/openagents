@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SelectGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ArtifactShareDialog, isWebPage } from '@/components/sharing/artifact-share';
 import { PublicLinkSection, prefetchPublicShare } from '@/components/sharing/public-link-section';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { basename } from '@/components/files/file-utils';
 import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
@@ -102,7 +103,7 @@ export function ArtifactShareButton({ choices, selected }: { choices: ShareableA
                 <Link className="size-3.5" />{t('artifactPanel.copyWorkspaceLink')}
               </Button>
             </section>
-            <PublicLinkSection key={key(current.ref)} kind={current.ref.kind} id={current.ref.id} webPage={isWebPage(file?.contentType, name)} />
+            {file?.contentType !== LIVE_PREVIEW_TYPE && <PublicLinkSection key={key(current.ref)} kind={current.ref.kind} id={current.ref.id} webPage={isWebPage(file?.contentType, name)} />}
             {(file || entry) && (
               <Button size="sm" variant="ghost" className="w-full text-muted-foreground" onClick={() => { setOpen(false); setManage(true); }}>
                 <Users className="size-3.5" />{t('artifactPanel.manageAccess')}
