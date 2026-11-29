@@ -19,3 +19,11 @@ describe('live previews', () => {
     expect(projectDisplayName('Signup preview.livepreview.json', 'application/vnd.openagents.live-preview+json')).toBe('Signup preview');
   });
 });
+
+describe('live preview tiles', () => {
+  it('badge the type, not the storage format', async () => {
+    const { getFileExtensionLabel, getFileTypeMeta } = await import('@/components/files/file-types');
+    expect(getFileExtensionLabel('Signup preview.livepreview.json')).toBe('LIVE');
+    expect(getFileTypeMeta('application/vnd.openagents.live-preview+json', 'Signup preview.livepreview.json').labelKey).toBe('livePreview.kind');
+  });
+});
