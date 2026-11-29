@@ -311,6 +311,22 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
     try { return await connecting }
     finally { connections.delete(id) }
   })
+  // A screenshot of part of the asking page, for annotating previews. The
+  // page's own frames are cross-origin, so it cannot read those pixels
+  // itself; only its own view is captured, never another window.
+  ipcMain.handle("workspace-view:capture", async (event, rect: unknown) => {
+    if (!host.isWorkspaceSender(event.sender)) throw new Error("Invalid capture request")
+    const r = rect as Record<string, unknown> | null
+    const n = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 100000
+    if (!r || !n(r.x) || !n(r.y) || !n(r.width) || !n(r.height) || !(r.width as number) || !(r.height as number)) {
+      throw new Error("Invalid capture area")
+    }
+    const image = await event.sender.capturePage({
+      x: Math.round(r.x as number), y: Math.round(r.y as number),
+      width: Math.round(r.width as number), height: Math.round(r.height as number),
+    })
+    return image.isEmpty() ? null : image.toPNG()
+  })
   // Synchronous by necessity — see the preload.
   ipcMain.on("workspace-view:config", (event) => {
     const { theme, language } = deps.appearance()

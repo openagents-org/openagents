@@ -137,6 +137,12 @@ contextBridge.exposeInMainWorld("__oaHost__", {
    * it, so anything added after version 1 must be checked for before use.
    */
   hostApi: WORKSPACE_HOST_API,
+  /**
+   * PNG of an area of this page, in CSS pixels (bridge version 2). Lets the
+   * page screenshot its cross-origin preview frames for annotations.
+   */
+  capture: (rect: { x: number; y: number; width: number; height: number }): Promise<Uint8Array | null> =>
+    ipcRenderer.invoke("workspace-view:capture", rect),
   /** The page started. Proves a freshly downloaded bundle works on this launcher. */
   bundleReady: () => ipcRenderer.send("workspace-view:bundle-ready"),
   /**

@@ -89,7 +89,7 @@ export function AnnotationLayer({ children, fileId, title, url }: { children: Re
     {mode === 'idle' && <Button size="sm" variant="secondary" className="absolute right-3 bottom-3 z-10 shadow-md" onClick={() => void start()}>
       <Pencil />{t('annotate.start')}
     </Button>}
-    {mode === 'capturing' && <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/40 text-sm text-muted-foreground"><Spinner className="me-2" />{t('annotate.capturing')}</div>}
+    {/* Nothing is drawn over the page while capturing: it would be in the screenshot. */}
     {mode === 'annotating' && <div className="absolute inset-0 z-20 flex flex-col">
       <div className="relative min-h-0 flex-1 cursor-crosshair touch-none select-none"
         onPointerDown={event => { if (event.button !== 0 || event.target !== event.currentTarget) return; event.currentTarget.setPointerCapture?.(event.pointerId); const p = point(event); setDrag({ from: p, to: p }); }}
