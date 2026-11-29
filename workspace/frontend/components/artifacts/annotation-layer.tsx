@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { MessageSquarePlus, Pencil, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { attachToComposer, prefillComposer } from '@/components/chat/composer-prefill';
@@ -86,10 +87,12 @@ export function AnnotationLayer({ children, fileId, title, url }: { children: Re
   const live: Box | null = drag ? boxFrom(drag.from, drag.to, 0) : null;
   return <div ref={container} className="relative flex min-h-0 flex-1 flex-col">
     {children}
-    {mode === 'idle' && <Button size="sm" variant="secondary" className="absolute right-3 bottom-3 z-10 shadow-md" onClick={() => void start()}>
-      <Pencil />{t('annotate.start')}
-    </Button>}
-    {mode === 'capturing' && <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/40 text-sm text-muted-foreground"><Spinner className="me-2" />{t('annotate.capturing')}</div>}
+    {/* Icon only, and inset past the page's scrollbar (up to ~17px) so it never covers it. */}
+    {mode === 'idle' && <WithTooltip label={t('annotate.start')} side="left"><Button size="icon-sm" variant="secondary"
+      className="absolute right-6 bottom-3 z-10 rounded-full shadow-md" aria-label={t('annotate.start')} onClick={() => void start()}>
+      <Pencil />
+    </Button></WithTooltip>}
+    {/* Nothing is drawn over the page while capturing: it would be in the screenshot. */}
     {mode === 'annotating' && <div className="absolute inset-0 z-20 flex flex-col">
       <div className="relative min-h-0 flex-1 cursor-crosshair touch-none select-none"
         onPointerDown={event => { if (event.button !== 0 || event.target !== event.currentTarget) return; event.currentTarget.setPointerCapture?.(event.pointerId); const p = point(event); setDrag({ from: p, to: p }); }}

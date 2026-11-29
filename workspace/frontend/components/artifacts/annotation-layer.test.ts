@@ -17,7 +17,7 @@ beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});vi.cle
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.restoreAllMocks();});
 
 const render=()=>act(async()=>root.render(React.createElement(AnnotationLayer,{fileId:'lp',title:'Signup',url:'https://x.trycloudflare.com/',children:React.createElement('iframe',{title:'page'})})));
-const button=(label:string)=>[...host.querySelectorAll('button')].find(b=>b.textContent?.startsWith(label))!;
+const button=(label:string)=>[...host.querySelectorAll('button')].find(b=>b.textContent?.startsWith(label)||b.getAttribute('aria-label')===label)!;
 const pointer=(type:string,x:number,y:number)=>{const e=new MouseEvent(type,{bubbles:true,clientX:x,clientY:y,button:0});Object.defineProperty(e,'pointerId',{value:1});return e;};
 async function mark(x1:number,y1:number,x2:number,y2:number,note:string){
   const surface=host.querySelector('[data-annotation-surface]')!;
