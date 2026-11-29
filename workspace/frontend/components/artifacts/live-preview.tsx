@@ -9,11 +9,12 @@ import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { previewFrameUrl, previewSandbox, type LivePreview as Preview, type LivePreviewStatus } from '@/lib/live-previews';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
+import { AnnotationLayer } from './annotation-layer';
 
 const RECHECK_MS = 15_000;
 
 /** A running web server shown at full size in the viewer's own browser. */
-export function LivePreview({ id, revision = 0 }: { id: string; revision?: number }) {
+export function LivePreview({ id, revision = 0, annotate = false }: { id: string; revision?: number; annotate?: boolean }) {
   const t = useT();
   const { idToken } = useOpenAgentsAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -101,7 +102,7 @@ export function LivePreview({ id, revision = 0 }: { id: string; revision?: numbe
           : <Button size="sm" variant="outline" onClick={() => setShowAnyway(true)}>{t('livePreview.showAnyway')}</Button>}
         <Button size="sm" asChild><a href={current} target="_blank" rel="noopener noreferrer"><ExternalLink />{t('livePreview.openTab')}</a></Button>
       </EmptyContent>
-    </Empty> : <iframe
+    </Empty> : (() => { const frame = <iframe
       key={`${current}:${frameKey}`}
       src={current}
       title={t('livePreview.frame', { url: current })}
@@ -110,6 +111,7 @@ export function LivePreview({ id, revision = 0 }: { id: string; revision?: numbe
       referrerPolicy="no-referrer"
       className="min-h-0 w-full flex-1 border-0 bg-white"
       data-live-preview=""
-    />}
+    />;
+      return annotate ? <AnnotationLayer fileId={id} title={preview.title} url={current}>{frame}</AnnotationLayer> : frame; })()}
   </div>;
 }

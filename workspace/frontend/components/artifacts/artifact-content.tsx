@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
+import { WEB_PROJECT_TYPE, projectDisplayName } from '@/lib/web-projects';
 import { ProjectPreview } from './project-preview';
 import { LivePreview } from './live-preview';
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
@@ -39,8 +39,8 @@ export function ArtifactContent({ artifact, revision }: { artifact: ArtifactRefe
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [key, file?.contentType, file?.filename]);
   if (artifact.kind === 'browser') return <BrowserArtifactPreview tabId={artifact.id} revision={revision} />;
-  if (file?.contentType === LIVE_PREVIEW_TYPE || (loaded?.key === key && loaded.type === 'live')) return <LivePreview id={artifact.id} revision={revision} />;
-  if (file?.contentType === WEB_PROJECT_TYPE || (loaded?.key === key && loaded.type === 'project')) return <ProjectPreview id={artifact.id} revision={revision} showDetails={false} />;
+  if (file?.contentType === LIVE_PREVIEW_TYPE || (loaded?.key === key && loaded.type === 'live')) return <LivePreview id={artifact.id} revision={revision} annotate />;
+  if (file?.contentType === WEB_PROJECT_TYPE || (loaded?.key === key && loaded.type === 'project')) return <ProjectPreview id={artifact.id} revision={revision} showDetails={false} annotateAs={projectDisplayName(file?.filename.split('/').at(-1) || 'Web project', file?.contentType)} />;
   if (!loaded || loaded.key !== key) return <div className="flex h-full items-center justify-center"><Spinner className="size-5 text-muted-foreground" /></div>;
   return <ArtifactBody key={loaded.key} loaded={loaded} filename={file?.filename || ''} />;
 }
