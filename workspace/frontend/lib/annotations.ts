@@ -13,7 +13,29 @@ export type Annotation = { id: string; box: Box; note: string };
 /** A frozen copy of the preview: the pixels plus the size they were laid out at. */
 export type Snapshot = { canvas: HTMLCanvasElement; cssWidth: number; cssHeight: number };
 
+import { desktopHost } from './desktop-host';
+
 type DisplayMediaOptions = DisplayMediaStreamOptions & { preferCurrentTab?: boolean; selfBrowserSurface?: 'include' | 'exclude' };
+
+/** The desktop app screenshots its own page directly: no share prompt. */
+async function captureWithHost(element: HTMLElement): Promise<Snapshot | null> {
+  const capture = desktopHost()?.capture;
+  if (!capture) return null;
+  try {
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const png = await capture({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+    if (!png?.byteLength) return null;
+    const bitmap = await createImageBitmap(new Blob([png as BlobPart], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return { canvas, cssWidth: rect.width, cssHeight: rect.height };
+  } catch {
+    return null;
+  }
+}
 
 export function canCaptureTab() {
   return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;
@@ -26,6 +48,7 @@ const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() =>
  * shares something other than this tab, or the browser can't capture.
  */
 export async function captureElement(element: HTMLElement): Promise<Snapshot | null> {
+  if (desktopHost()?.capture) return captureWithHost(element);
   if (!canCaptureTab()) return null;
   let stream: MediaStream | null = null;
   try {

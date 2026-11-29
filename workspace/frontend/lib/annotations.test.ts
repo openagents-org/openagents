@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { annotationMessage, boxFrom, describeBox } from './annotations';
 
@@ -26,5 +27,25 @@ describe('annotations', () => {
     expect(describeBox({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, 800, 600)).toBe('area at 10% from left, 20% from top, 30% wide, 40% tall of a 800×600 view');
     const text = annotationMessage({ title: 'Demo', annotations: [{ id: 'a', box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, note: 'Bigger' }], withImages: false });
     expect(text).toBe('Please fix this issue in Demo:\n1. Bigger — area at 10% from left, 20% from top, 30% wide, 40% tall');
+  });
+});
+
+describe('desktop capture', () => {
+  it('uses the desktop bridge for the preview area instead of the share prompt', async () => {
+    const { vi } = await import('vitest');
+    const calls: unknown[] = [];
+    (window as unknown as { __oaHost__: unknown }).__oaHost__ = { capture: async (rect: unknown) => { calls.push(rect); return new Uint8Array([1]); } };
+    const share = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia: share } });
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 1200, height: 800, close() {} }));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D);
+    const el = document.createElement('div');
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ left: 300, top: 120, width: 600, height: 400 } as DOMRect);
+    const { captureElement } = await import('./annotations');
+    const shot = await captureElement(el);
+    expect(calls).toEqual([{ x: 300, y: 120, width: 600, height: 400 }]);
+    expect(share).not.toHaveBeenCalled();
+    expect(shot && [shot.canvas.width, shot.canvas.height, shot.cssWidth]).toEqual([1200, 800, 600]);
+    delete (window as unknown as { __oaHost__?: unknown }).__oaHost__;
   });
 });
