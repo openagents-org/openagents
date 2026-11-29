@@ -172,6 +172,7 @@ export const messages: Messages = {
   reviewHandoff: { sent: "已交给审核：{agents}", blocked: "审核需要先获得使用权限：{agents}" },
   messageAgentAccess: {"rolloutPending": "仅限此会话的授权将在服务端协调更新后启用。","owner": "所有者：{name}", "yours": "你的智能体", "shared": "已与你共享", "approval": "需要审批", "notShared": "未与你共享", "request": "申请使用", "requested": "已申请使用", "requestTitle": "申请使用 {agent}", "requestHint": "向 {owner} 申请仅在此会话中使用 {agent}。批准后不会获得私聊或其他会话的使用权限。", "sent": "已向智能体所有者发送申请", "failed": "申请失败，请重试。"},
   webProject: {"kind": "网页项目","upload": "上传网页项目", "update": "更新项目", "choose": "选择项目文件夹", "name": "项目名称", "entry": "入口页面", "files": "个文件", "keepsSharing": "保留原有链接和共享设置。", "threadSharing": "与此会话共享。", "private": "共享前仅你可见。", "help": "选择静态网站文件夹。图片、样式、脚本和数据请使用相对链接。隐藏文件和依赖文件夹不会上传。", "noHtml": "此文件夹需要一个 HTML 入口页面。", "publish": "发布项目", "published": "项目已发布", "preview": "网页项目预览"},
+  livePreview: {"kind": "实时预览", "frame": "{url} 的实时预览", "reload": "重新加载", "openTab": "在新标签页打开", "address": "预览地址", "go": "前往", "back": "回到共享的地址", "checking": "正在检查服务器…", "down": "预览服务器没有响应", "downHint": "智能体电脑上的服务器或隧道已停止。请让智能体重新启动后再重新加载。", "blocked": "此网站无法在工作区内显示", "blockedHint": "它不允许被嵌入其他页面。请在新标签页中打开。", "local": "仅在智能体所在的电脑上可用", "localHint": "这个地址指向智能体自己的电脑，只有在那台电脑上才能打开。如需在别处查看，请让智能体提供隧道链接。", "invalid": "这个实时预览的地址无法在工作区中显示。", "retry": "重新检查", "showAnyway": "仍然显示"},
   artifactPanel: {
     resize: '调整对话与预览宽度',
     resizeHint: '拖动调整宽度 · 双击恢复均分',
@@ -193,6 +194,7 @@ export const messages: Messages = {
 
     liveBrowser: '实时浏览器',
     project: "网页项目",
+    live: "实时预览",
     title: '产物',
     document: '文档',
     html: 'HTML 页面',

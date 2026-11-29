@@ -8,6 +8,7 @@ import { WorkbookView } from '@/components/files/xlsx-stage';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 
 /** A file's bytes, read into what the artifact viewer renders. */
 export interface LoadedArtifact {
@@ -31,6 +32,10 @@ export async function readArtifactResponse(
 ): Promise<LoadedArtifact | null> {
   const type = meta.contentType || response.headers.get('content-type') || '';
   const filename = meta.filename || '';
+  if (type.includes(LIVE_PREVIEW_TYPE)) {
+    await response.body?.cancel();
+    return { type: 'live' };
+  }
   if (type.includes(WEB_PROJECT_TYPE)) {
     await response.body?.cancel();
     return { type: 'project' };

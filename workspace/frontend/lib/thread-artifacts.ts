@@ -1,4 +1,5 @@
 import { WEB_PROJECT_TYPE } from './web-projects';
+import { LIVE_PREVIEW_TYPE } from './live-previews';
 import { shareOrigin } from './share-origin';
 import { browserFabricLiveUrl } from './thread-browser';
 import type { BrowserTab, WorkspaceFile } from './types';
@@ -11,7 +12,7 @@ export function openArtifactPreview(artifact: ArtifactReference) {
   window.dispatchEvent(new CustomEvent(ARTIFACT_OPEN_EVENT, { detail: artifact }));
 }
 export function isDocumentFile(file: Pick<WorkspaceFile,'filename'|'contentType'>) {
-  return file.contentType === WEB_PROJECT_TYPE || file.contentType.startsWith('text/') || /\.(md|mdx|html?|txt|pdf|json|csv)$/i.test(file.filename) || file.contentType === 'application/pdf';
+  return file.contentType === WEB_PROJECT_TYPE || file.contentType === LIVE_PREVIEW_TYPE || file.contentType.startsWith('text/') || /\.(md|mdx|html?|txt|pdf|json|csv)$/i.test(file.filename) || file.contentType === 'application/pdf';
 }
 // New uploads have UUIDs. Known legacy records may use other identifiers.
 // Reject instructional placeholders without waiting for the file list to refresh.
