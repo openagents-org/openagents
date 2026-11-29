@@ -2489,6 +2489,8 @@ export const messages: Messages = {
     acentaManage: '在 Acenta 上管理',
     acentaBalance: '余额',
     acentaOfferBlackFriday: '黑五特惠：',
+    acentaOfferCyberMonday: '网一特惠：',
+    acentaOfferNamed: '{name}：',
     acentaOffer: 'Standard 和 Smart 前 {months} 个月 {discount} 折，结账时自动优惠，{date} 截止。',
     acentaOfferPrices: '查看价格',
     acentaOfferOwnModel: '自带模型',

@@ -93,7 +93,7 @@ export function HostedUsageBar({ usage, lowBalance }: { usage: AcentaUsage; lowB
   );
 }
 
-/** Acenta's running offer (e.g. Black Friday), for people who still qualify. Hidden once it ends. */
+/** Acenta's running offer (e.g. Black Friday, Cyber Monday), for people who still qualify. Hidden once it ends. */
 export function HostedOfferBar({ offer, onViewPrices }: { offer: AcentaOffer; onViewPrices?: () => void }) {
   const t = useT();
   const { locale } = useI18n();
@@ -102,7 +102,10 @@ export function HostedOfferBar({ offer, onViewPrices }: { offer: AcentaOffer; on
   const zh = locale.startsWith('zh');
   // The last day, in California time like acenta.ai.
   const date = new Date(ends.getTime() - 1000).toLocaleDateString(zh ? 'zh-CN' : 'en-US', { month: 'long', day: 'numeric', timeZone: 'America/Los_Angeles' });
-  const name = offer.name === 'Black Friday' ? t('connect.acentaOfferBlackFriday') : offer.name;
+  // Known offers have their own wording; any other name still reads "Name:" in each language.
+  const name = offer.name === 'Black Friday' ? t('connect.acentaOfferBlackFriday')
+    : offer.name === 'Cyber Monday' ? t('connect.acentaOfferCyberMonday')
+    : t('connect.acentaOfferNamed', { name: offer.name });
   const prices = Object.entries(offer.monthlyPrices ?? {});
   return (
     // Acenta's orange, so the offer stands out from the neutral cards around it.
