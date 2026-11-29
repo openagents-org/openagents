@@ -151,13 +151,18 @@ export interface AccountPublicProfile {
   handle: string | null;
   bio: string;
   isPublic: boolean;
+  /** A free handle to pre-fill when none is claimed (GitHub username or display name). */
+  suggestedHandle?: string | null;
+  /** The one allowed handle change is still available (until handleChangeDeadline). */
+  canChangeHandle?: boolean;
+  handleChangeDeadline?: string | null;
 }
 
 export function getAccountPublicProfile(idToken: string, signal?: AbortSignal) {
   return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, { signal });
 }
 
-export function saveAccountPublicProfile(idToken: string, profile: AccountPublicProfile) {
+export function saveAccountPublicProfile(idToken: string, profile: Pick<AccountPublicProfile, 'handle' | 'bio' | 'isPublic'>) {
   return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, {
     method: 'PUT',
     body: JSON.stringify({ handle: profile.handle, bio: profile.bio, is_public: profile.isPublic }),

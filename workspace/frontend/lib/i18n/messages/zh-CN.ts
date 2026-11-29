@@ -471,6 +471,7 @@ export const messages: Messages = {
     unreadCount: '{count} 条未读',
     agentSettings: '{name} 的设置',
     viewAllMembers: '查看所有成员',
+    claimHandle: '领取你的 OpenAgents 用户名',
     editProfile: '编辑姓名和头像',
     moreMembers: '还有 {count} 位成员',
     newHumanDM: '新建私信',

@@ -19,12 +19,15 @@ import { SidebarGroup, SidebarGroupLabel, SidebarGroupContent, SidebarMenu, Side
 import { Separator } from '@/components/ui/separator';
 import { cn, hasTruncatedLabel } from '@/lib/utils';
 import { useT } from '@/lib/i18n';
+import { useHandleNudge } from '@/lib/handle-nudge';
 
 export function SidebarMembers({ showLabels, onNavigate }: { showLabels: boolean; onNavigate?: () => void }) {
   const t = useT();
   const team = useTeamRoster();
   const { workspace, currentUser, onlineUsers, dmConversations, unreadDmCounts, setCurrentSessionId, currentSessionId } = useWorkspace();
   const router = useRouter();
+  // A dot on your own settings button until the public-profile card has been seen.
+  const claimHandle = useHandleNudge();
   const { openView, openMobileDetail, setSelectedAgentName, setThreadFilter } = useLayout();
   const [open, setOpen] = useState(false);
   // Folds like the agents group above it. Labels only: icon-only, the avatars
@@ -77,13 +80,14 @@ export function SidebarMembers({ showLabels, onNavigate }: { showLabels: boolean
           {/* Your own row carries a settings button, as an agent's does: it
               opens the profile page where the name and avatar are edited. */}
           {showLabels && person.email === currentUser.id.toLowerCase() && workspace?.slug && (
-            <WithTooltip label={t('nav.editProfile')} side="right">
+            <WithTooltip label={claimHandle ? t('nav.claimHandle') : t('nav.editProfile')} side="right">
               <SidebarMenuAction
-                aria-label={t('nav.editProfile')}
+                aria-label={claimHandle ? t('nav.claimHandle') : t('nav.editProfile')}
                 className="top-1.5! text-muted-foreground"
                 onClick={() => { router.push(`/${workspace.slug}/settings/profile${currentRouteSearch()}`); onNavigate?.(); }}
               >
                 <Settings />
+                {claimHandle && <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-primary" aria-hidden />}
               </SidebarMenuAction>
             </WithTooltip>
           )}

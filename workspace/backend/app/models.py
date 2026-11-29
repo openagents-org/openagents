@@ -431,11 +431,23 @@ class PublicProfile(Base):
     handle = Column(String(28), nullable=False)
     bio = Column(String(160), nullable=False, default="", server_default="")
     is_public = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    claimed_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+    # Set when the one allowed handle change is used; the change window closes then.
+    handle_changed_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("handle", name="uq_public_profiles_handle"),
         CheckConstraint("handle = lower(handle)", name="ck_public_profiles_handle_lowercase"),
     )
+
+
+class ProfileHandleHold(Base):
+    """A handle given up by a change, kept from other accounts until held_until."""
+    __tablename__ = "profile_handle_holds"
+
+    handle = Column(String(28), primary_key=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    held_until = Column(DateTime(timezone=True), nullable=False)
 
 
 class WorkspaceMembership(Base):
