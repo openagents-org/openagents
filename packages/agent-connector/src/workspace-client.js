@@ -853,6 +853,15 @@ class WorkspaceClient {
     return data.data || data;
   }
 
+  async shareLivePreview(workspaceId, token, preview, previewId) {
+    const body = { ...preview, network: workspaceId };
+    const route = '/v1/live-previews' + (previewId ? '/' + encodeURIComponent(previewId) : '');
+    const data = previewId
+      ? await this._put(route, body, this._wsHeaders(token), 30000)
+      : await this._post(route, body, this._wsHeaders(token), 30000);
+    return data.data || data;
+  }
+
   async uploadFile(workspaceId, token, filename, contentBase64, {
     contentType = 'application/octet-stream', source = 'human:user', channelName, visibility,
   } = {}) {

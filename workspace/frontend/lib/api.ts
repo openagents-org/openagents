@@ -1,6 +1,7 @@
 import { normalizePolicyRequirements } from './approvals';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
+import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
 import type { GuestLink, ThreadGuestRecord } from './guest-links';
 import type { ShareRequest as GuestRequestRecord } from './jam-api';
@@ -3017,6 +3018,13 @@ class WorkspaceApi {
   async previewWebProject(id: string): Promise<ProjectPreview> {
     const result = await this.request<ProjectPreview>(`/v1/web-projects/${encodeURIComponent(id)}/preview?network=${encodeURIComponent(this.requireWorkspace())}`, {method:'POST'});
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
+  }
+
+  async getLivePreview(id: string): Promise<LivePreview> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+  async getLivePreviewStatus(id: string): Promise<LivePreviewStatus> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}/status?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async getThreadArtifact(channel: string): Promise<ThreadArtifactSetting> {
