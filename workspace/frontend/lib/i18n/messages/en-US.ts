@@ -339,6 +339,7 @@ export const messages = {
     ready: 'A new version of Workspace is available',
     readyHint: 'Refresh to start using it.',
     refresh: 'Refresh',
+    later: 'Later',
   },
 
   /** View names. Shared by the sidebar, the nav rail and the app header. */

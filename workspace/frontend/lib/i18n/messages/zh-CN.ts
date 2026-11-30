@@ -332,6 +332,7 @@ export const messages: Messages = {
     ready: '工作区有新版本可用',
     readyHint: '刷新后即可使用。',
     refresh: '刷新',
+    later: '稍后',
   },
 
   messageReply: { confirmTitle: "撤回这条消息？", confirmDescription: "这将从会话中为所有人移除此消息及其附件。其他人可能已经看过。此操作无法撤销。", to: '回复 {name}', cancel: '取消回复', attachment: '附件', recalled: '消息已撤回', recall: '撤回消息', recallFailed: '无法撤回此消息。' },
