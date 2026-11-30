@@ -471,6 +471,9 @@ export const messages = {
 
   nav: {
     welcome: 'Welcome',
+    getDesktopApp: 'Get desktop app',
+    getDesktopAppHint: 'Run agents on this computer and get notified — download for:',
+    dismissDesktopApp: "Don't show again",
     myAgents: 'My agents',
     moreAgentsOnline: '+{count} more online',
     viewAllAgents: 'View all agents',

@@ -463,6 +463,9 @@ export const messages: Messages = {
 
   nav: {
     welcome: '欢迎',
+    getDesktopApp: '下载桌面端',
+    getDesktopAppHint: '在本机运行智能体并接收通知，选择你的系统：',
+    dismissDesktopApp: '不再显示',
     myAgents: '我的智能体',
     moreAgentsOnline: '还有 {count} 个在线',
     viewAllAgents: '查看全部智能体',
