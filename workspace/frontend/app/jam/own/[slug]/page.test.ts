@@ -12,7 +12,8 @@ vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters })
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => state.auth }));
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
-vi.mock('@/hooks/use-copy-to-clipboard', () => ({ useCopyToClipboard: () => ({ isCopied: false, copyToClipboard: vi.fn() }) }));
+const copyToClipboard = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-copy-to-clipboard', () => ({ useCopyToClipboard: () => ({ isCopied: false, copyToClipboard }) }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
   MarkdownContent: ({ content }: { content: string }) => React.createElement('div', { 'data-testid': 'markdown' }, content),
@@ -365,6 +366,24 @@ it('keeps the sharing block at the bottom of the sidebar: owner note, policy at 
   expect(frame.getAttribute('src')).toBe(`${window.location.origin}/jam/gtok?preview=1`);
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
   expect(host.querySelector('[data-guest-preview-open]')?.getAttribute('href')).toBe(`${window.location.origin}/jam/gtok?preview=1`);
+});
+
+it('shows the owner how to start an offline agent, with the command to copy', async () => {
+  copyToClipboard.mockClear();
+  const command = 'npx -y @openagents-org/agent-launcher@latest up --endpoint https://api.test';
+  serve(ownerServer({ ...JAM, agents: [{ ...JAM.agents[0], online: false }], startCommand: command }));
+  await open();
+  await act(async () => { (host.querySelector('[data-start-agent-help]') as HTMLElement).click(); });
+  const panel = document.querySelector('[data-start-agent-command]')!;
+  expect(panel.textContent).toContain(command);
+  await act(async () => { (panel.querySelector('button') as HTMLElement).click(); });
+  expect(copyToClipboard).toHaveBeenCalledWith(command);
+});
+
+it('offers no start command while the agent is online', async () => {
+  serve(ownerServer({ ...JAM, startCommand: 'npx -y launcher up' }));
+  await open();
+  expect(host.querySelector('[data-start-agent-help]')).toBeNull();
 });
 
 it('opens the link settings at the part a policy line names', async () => {

@@ -2183,6 +2183,8 @@ export const messages = {
     ownerNotice: 'Only you can open this page. Guests see the same conversation.',
     runsOn: '{agent} runs on your computer',
     offlineNotice: '{agent} is offline. Start it on your computer so it can answer.',
+    howToStart: 'How to start',
+    howToStartBody: 'On the computer you shared from, run this in a terminal. It starts the OpenAgents launcher, which brings your jam agents back online.',
     noGuestRuns: '{agent} can’t take requests from guests yet. Update the OpenAgents launcher on your computer.',
     guestLinkHeading: 'Guest link',
     guestLinkDescription: 'Share this conversation with teammates. They don’t need an account.',

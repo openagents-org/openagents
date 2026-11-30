@@ -949,6 +949,12 @@ def owner_room(db: Session, network: str, token: Optional[str], authorization: O
     return workspace, channel
 
 
+def _start_command() -> str:
+    from app.services.room_agents import _api, _launcher
+    api = _api()
+    return f"npx -y {_launcher()} up" + (f" --endpoint {api}" if api else "")
+
+
 def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     links = links_for(db, str(workspace.id), channel.name)
     owner_name = next((l.owner_name for l in reversed(links) if l.owner_name), None) or "Owner"
@@ -959,6 +965,8 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         "agents": channel_agents(db, workspace, channel),
         "link": serialize_link(links[0]) if links else None,
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
+        # For the owner's "How to start": brings their offline agents back (this server's endpoint).
+        "startCommand": _start_command(),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
                   "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace"))},
     }

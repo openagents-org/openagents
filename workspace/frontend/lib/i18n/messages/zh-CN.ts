@@ -2147,6 +2147,8 @@ export const messages: Messages = {
     ownerNotice: '只有你能打开这个页面。访客看到的是同一段对话。',
     runsOn: '{agent} 在你的电脑上运行',
     offlineNotice: '{agent} 离线。请在你的电脑上启动它，它才能回复。',
+    howToStart: '如何启动',
+    howToStartBody: '在你分享时使用的电脑上，打开终端运行下面的命令。它会启动 OpenAgents 启动器，让你的 Jam 智能体重新上线。',
     noGuestRuns: '{agent} 还不能处理访客的请求。请在你的电脑上更新 OpenAgents 启动器。',
     guestLinkHeading: '访客链接',
     guestLinkDescription: '与队友分享这段对话，他们无需账号。',

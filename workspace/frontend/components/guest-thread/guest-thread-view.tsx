@@ -2,7 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
-import { AlertTriangle, Bot, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, Users, X } from 'lucide-react';
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
@@ -108,6 +109,8 @@ interface GuestThreadViewProps {
   preview?: boolean;
   /** Add or remove the jam's agents (owner: theirs; guest: their own, when allowed). */
   agentActions?: AgentActions;
+  /** Owner page: the command that starts their agents, offered when one is offline. */
+  startCommand?: string;
 }
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
@@ -136,7 +139,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, startCommand }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -324,7 +327,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </AlertDescription>
             </Alert>
           )}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} className={statusFolds ? 'max-sm:hidden' : undefined} />}
+          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} startCommand={isOwner ? startCommand : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
           {waiting && onDecide && (
             <GuestRequestsBanner
               requests={waiting}
@@ -689,7 +692,7 @@ function ThreadCounters({ agents, people }: { agents: GuestThreadAgent[]; people
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, startCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; startCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   const warning = !agent.online || agent.acceptsGuests === false;
@@ -714,8 +717,31 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
             sidebar sheet repeats the notice. */}
         <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
         {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
+        {startCommand && !agent.online && <StartAgentHelp command={startCommand} />}
       </AlertDescription>
     </Alert>
+  );
+}
+
+/** Owner, agent offline: the command that brings it back, to copy into a terminal. */
+function StartAgentHelp({ command }: { command: string }) {
+  const t = useT();
+  const copy = useCopyToClipboard();
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" data-start-agent-help="">{t('shareJam.howToStart')}</Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(28rem,calc(100vw-2rem))] space-y-2 text-xs" data-start-agent-command="">
+        <p className="text-muted-foreground">{t('shareJam.howToStartBody')}</p>
+        <div className="flex items-start gap-2">
+          <code className="min-w-0 flex-1 break-all rounded-md bg-muted px-2 py-1.5 font-mono text-[11px]">{command}</code>
+          <Button size="xs" variant="outline" className="shrink-0" onClick={() => copy.copyToClipboard(command)}>
+            {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copy.isCopied ? t('common.copied') : t('common.copy')}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
