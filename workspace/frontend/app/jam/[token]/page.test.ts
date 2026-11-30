@@ -347,6 +347,14 @@ it('shows the agent working when it is mentioned anywhere in the newest message,
   serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, recent({ share_request: { id: 'r9', status: 'pending' } })], hasMore: false }) : ok({ ...INFO, approvalMode: 'owner' })));
   await open();
   expect(host.querySelector('.working-bubble')).toBeNull();
+  // A notice that the message didn't reach the agent: nobody is working on it.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const blocked = { id: 'e9', type: 'workspace.message.posted', source: 'system:workspace', target: 'channel/channel-1', payload: { content: 'Your message was posted, but Claude Code can’t take requests from guests yet.', sender_type: 'system', sender_name: 'System' }, metadata: {}, timestamp: Date.now() + 60_000, visibility: 'channel' };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, recent(), blocked], hasMore: false }) : ok(INFO)));
+  await open();
+  expect(host.querySelector('[data-share-notice="e9"]')).not.toBeNull();
+  expect(host.querySelector('.working-bubble')).toBeNull();
 });
 
 it('renders a message’s attachments with link-scoped bytes and opens them in the artifact panel', async () => {
@@ -507,6 +515,25 @@ it('stays at the newest message when the layout shifts after loading (the shelf 
   Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2600 });
   await act(async () => { callbacks.forEach((cb) => cb()); });
   expect(list.scrollTop).toBe(100);
+});
+
+it('opens the file whose path is named before one that only shares its name', async () => {
+  const files = [
+    { id: 'f-nested', name: 'report.md', path: 'docs/report.md', contentType: 'text/markdown', size: 10, createdAt: null, uploadedBy: 'openagents:claude-code' },
+    { id: 'f-top', name: 'report.md', path: 'report.md', contentType: 'text/markdown', size: 10, createdAt: null, uploadedBy: 'openagents:claude-code' },
+  ];
+  const intro = { id: 'e4', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'See `report.md`' }, metadata: { share_seed: true, share_seed_kind: 'intro' }, timestamp: 4, visibility: 'channel' };
+  const opened: string[] = [];
+  serve((url) => {
+    if (url.endsWith('/resources')) return ok({ files, browsers: [], routines: [] });
+    if (url.includes('/files/')) { opened.push(url); return new Response('# Notes', { status: 200, headers: { 'Content-Type': 'text/markdown' } }); }
+    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  await act(async () => { (host.querySelector('[data-file-ref="report.md"]') as HTMLElement).click(); });
+  await settle();
+  expect(opened.some((u) => u.includes('f-top'))).toBe(true);
+  expect(opened.some((u) => u.includes('f-nested'))).toBe(false);
 });
 
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {

@@ -208,13 +208,20 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const openRef = useRef(openArtifact);
   openRef.current = openArtifact;
   // A file named in a message (`report.md`) opens the jam's copy of it, once there is one.
+  // Exact paths win over bare names; the file is looked up when clicked, so a
+  // replaced file (same name, new id) opens its newest copy.
+  const filesRef = useRef(resources.files);
+  filesRef.current = resources.files;
   const fileRefs = useMemo(() => {
     if (!resourceSource || !resources.files.length) return undefined;
     const refs: Record<string, () => void> = {};
-    for (const file of resources.files) {
-      const open = () => openRef.current(fileSelection(file));
-      for (const name of [file.name, file.path]) if (name && !refs[name]) refs[name] = open;
-    }
+    const openNamed = (name: string) => () => {
+      const files = filesRef.current;
+      const file = files.find((f) => f.path === name) ?? files.find((f) => f.name === name);
+      if (file) openRef.current(fileSelection(file));
+    };
+    for (const file of resources.files) if (file.path) refs[file.path] = openNamed(file.path);
+    for (const file of resources.files) if (file.name && !refs[file.name]) refs[file.name] = openNamed(file.name);
     return refs;
   }, [resourceSource, resources.files]);
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
@@ -740,6 +747,8 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
+  /** At the very bottom (not just near it): only then does a growing layout pull the view down. */
+  const atBottomRef = useRef(true);
   const firstScrollRef = useRef(true);
   /** Set just before an earlier page is requested; restores the reading position after it lands. */
   const anchorRef = useRef<{ height: number; top: number } | null>(null);
@@ -796,7 +805,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (nearBottomRef.current && !anchorRef.current) el.scrollTop = el.scrollHeight;
+      if (atBottomRef.current && !anchorRef.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
@@ -820,7 +829,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   const row = (message: WorkspaceMessage, live: boolean) => isJamNotice(message) ? (
     // A system line, as the workspace marks thread events.
     <Marker key={message.messageId} className="justify-center py-1" data-share-notice={message.messageId}>
-      <MarkerContent className="text-xs">{message.content}</MarkerContent>
+      <MarkerContent className="max-w-2xl text-center text-xs text-balance">{message.content}</MarkerContent>
     </Marker>
   ) : (
     <GuestMessageRow
@@ -849,6 +858,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       onScroll={(e) => {
         const el = e.currentTarget;
         nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
         // Reaching the top loads the next earlier page (not after a failure: the button retries).
         if (el.scrollTop < 80 && hasOlder && olderState === 'idle' && !firstScrollRef.current) loadOlder();
       }}
@@ -904,13 +914,15 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
  * activity, so this only covers the gap before the first one.
  */
 function workingAgent(groups: ReturnType<typeof groupMessages>, agents: GuestThreadAgent[], statusOf: (m: WorkspaceMessage) => ShareRequestStatus | undefined, guestAsksOff = false): string | null {
-  // Decision notices don't count as an answer.
+  // Decision notices don't count as an answer. Any other system notice (why a
+  // message didn't reach the agent) means nobody is working on it.
   let index = groups.length - 1;
   while (index >= 0) {
     const g = groups[index];
-    if (g.type === 'chat' && isJamNotice(g.message)) index -= 1;
+    if (g.type === 'chat' && isShareNotice(g.message)) index -= 1;
     else break;
   }
+  if (index >= 0 && groups[index].type === 'chat' && isJamNotice((groups[index] as { message: WorkspaceMessage }).message)) return null;
   const last = groups[index];
   if (!last || last.type !== 'chat') return null;
   const m = last.message;
