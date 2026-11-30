@@ -100,12 +100,16 @@ def origin_of(url: str) -> Optional[str]:
 
 
 def preview_for_url(db, workspace_id: str, url: str):
-    """The workspace's live preview of the site `url` is on, if any: (id, title) or None."""
+    """An agent's live preview of the site `url` is on, if any: (id, title) or None.
+
+    Only agents' previews count: a page a person opened in the panel (any
+    public site) must not stop agents using a browser tab there."""
     origin = origin_of(url)
     if not origin or not origin.startswith(('https://', 'http://')):
         return None
     rows = db.execute(select(FileRecord).where(FileRecord.workspace_id == workspace_id,
-        FileRecord.content_type == LIVE_PREVIEW_TYPE, FileRecord.status == 'active')
+        FileRecord.content_type == LIVE_PREVIEW_TYPE, FileRecord.status == 'active',
+        FileRecord.uploaded_by.like('openagents:%'))
         .order_by(FileRecord.created_at.desc()).limit(200)).scalars().all()
     for row in rows:
         try:
@@ -159,7 +163,7 @@ def publish(body: PublishLivePreview, preview_id, db, token, authorization):
         target=f'channel/{row.channel_name}' if row.channel_name else 'core',
         payload={'file_id': row.id, 'filename': row.filename, 'content_type': LIVE_PREVIEW_TYPE, 'size': row.size}),
         ctx.workspace, db, token=token or ctx.workspace.password_hash)
-    return ctx.workspace, {'id': row.id, 'title': title, 'url': url}
+    return ctx.workspace, ctx.viewer.is_agent, {'id': row.id, 'title': title, 'url': url}
 
 
 async def close_duplicate_tabs(db, workspace, url: str, token) -> list:
@@ -186,8 +190,10 @@ async def publish_and_tidy(body, preview_id, db, token, authorization):
     result = await run_in_threadpool(publish, body, preview_id, db, token, authorization)
     if not isinstance(result, tuple):
         return result
-    workspace, data = result
-    data['closed_browser_tabs'] = await close_duplicate_tabs(db, workspace, data['url'], token)
+    workspace, by_agent, data = result
+    # An agent's preview replaces its tabs on that site; a page a person opens
+    # in the panel leaves agents' tabs alone.
+    data['closed_browser_tabs'] = await close_duplicate_tabs(db, workspace, data['url'], token) if by_agent else []
     return success_response(data)
 
 
