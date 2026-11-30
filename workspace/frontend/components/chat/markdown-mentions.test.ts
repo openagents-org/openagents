@@ -55,3 +55,16 @@ it('highlights @all in prose, including mixed case, without highlighting code or
   expect(render('@All hello')).toContain('data-mention="All"');
   expect(render('`@all` test@all.com @allison')).not.toContain('data-mention');
 });
+
+describe('file references', () => {
+  it('turns inline code naming a known file into a button, and leaves other code alone', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownContent, {
+      content: 'See `report.md` and `other.md`.',
+      agentNames: [],
+      fileRefs: { 'report.md': () => {} },
+    }));
+    expect(html).toContain('<button type="button" data-file-ref="report.md"');
+    expect(html.match(/data-file-ref/g)).toHaveLength(1);
+    expect(html).toContain('<code class="text-sm px-1.5 py-0.5 rounded bg-muted font-mono">other.md</code>');
+  });
+});

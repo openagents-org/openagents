@@ -13,7 +13,7 @@ import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { shareOrigin } from '@/lib/share-origin';
 
-type Part = 'name' | 'monitor' | 'services';
+type Part = 'name' | 'experimental' | 'services';
 
 export default function GeneralSettingsPage() {
   const { workspace, me, refreshWorkspace } = useAdminSettings();
@@ -102,7 +102,7 @@ export default function GeneralSettingsPage() {
       <SettingsCard
         title={t('settings.experimental')}
         footer={editable && (
-          <SaveButton dirty={monitorDirty} saving={saving === 'monitor'} onClick={() => save('monitor')} />
+          <SaveButton dirty={monitorDirty} saving={saving === 'experimental'} onClick={() => save('experimental')} />
         )}
       >
         <SettingsRow label={t('settings.monitorMode')} description={t('settings.monitorModeHint')} htmlFor="general-monitor-mode">

@@ -21,14 +21,26 @@ const { execSync } = require('child_process');
 const { spawn } = require('../wsl');
 
 const BaseAdapter = require('./base');
-const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise } = require('./utils');
+const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise, CREDIT_EXHAUSTED, REGION_BLOCKED } = require('./utils');
 const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName } = require('./workspace-prompt');
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
 const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
 const { claudeConfigDir, claudeProjectDir, snapshotTranscript } = require('../host-agent');
+const { pendingImport } = require('../session-imports');
 
 const IS_WINDOWS = process.platform === 'win32';
+
+
+// A guest of a shared thread (OpenAgents Jam) may make this agent read its
+// own folder and the web, never run commands or change files. The file tools
+// are allowed only inside the agent's folder (the CLI's working directory):
+// a bare 'Read' would let a guest read anything the owner's account can, e.g.
+// ~/.ssh. The CLI runs headless, so anything not allowed is refused, not
+// prompted.
+const GUEST_ALLOWED_TOOLS = ['Read(./**)', 'Glob(./**)', 'Grep(./**)', 'WebFetch', 'WebSearch'];
+const GUEST_ERROR_TEXT = 'I couldn\'t finish this request. The person who shared me can see why on their computer.';
+const GUEST_DISALLOWED_TOOLS = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'KillShell', 'BashOutput', 'Task'];
 
 class ClaudeAdapter extends BaseAdapter {
   /**
@@ -477,6 +489,18 @@ class ClaudeAdapter extends BaseAdapter {
     return null;
   }
 
+  /** Save a channel's CLI session — never one a guest's turn ran in. */
+  _rememberSession(pp, sessionId) {
+    if (!sessionId || pp.spawnMode === 'guest' || this._effectiveMode(pp.msgChannel) === 'guest') return;
+    this._channelSessions[pp.msgChannel] = sessionId;
+    this._saveSessions();
+  }
+
+  /** Guest turns run read-only (see GUEST_ALLOWED_TOOLS). */
+  get supportsGuestRuns() {
+    return true;
+  }
+
   _buildClaudeCmd(prompt, channelName, { skipResume = false, browserEnabled = false, glossary = null } = {}) {
     const claudeBin = this._findClaudeBinary();
     if (!claudeBin) {
@@ -487,11 +511,14 @@ class ClaudeAdapter extends BaseAdapter {
     // The builder emits the correct tool-reference block for toolMode directly
     // (mcp → workspace_* tools, skills → openagents-workspace skill), so there
     // is no post-hoc string replacement to drift out of sync.
+    // A guest's turn reads and proposes like plan mode, under the guest tool
+    // policy below (no shell, no writes), whatever mode the owner set.
+    const runMode = this._effectiveMode(channelName);
     const systemPrompt = '\n' + buildClaudeSystemPrompt({
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       channelName,
-      mode: this._mode,
+      mode: runMode === 'guest' ? 'plan' : runMode,
       model: this.modelLabel(),
       browserEnabled,
       toolMode: this.toolMode,
@@ -506,7 +533,9 @@ class ClaudeAdapter extends BaseAdapter {
       cmd.push('--model', this.workspaceModel);
     }
     const disallowedTools = ['AskUserQuestion', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup'];
-    if (browserEnabled) {
+    if (runMode === 'guest') {
+      disallowedTools.push(...GUEST_DISALLOWED_TOOLS);
+    } else if (browserEnabled) {
       // Hard-ban the native WebFetch: it can't render JS and bypasses the
       // workspace fetch chain. Prompt-level bans proved insufficient.
       // WebSearch stays allowed (pure search, no page fetching).
@@ -514,13 +543,19 @@ class ClaudeAdapter extends BaseAdapter {
     }
     cmd.push('--disallowedTools', ...disallowedTools);
 
-    // Resume existing conversation (skipped on retry after stale session)
+    // Resume existing conversation (skipped on retry after stale session).
+    // A guest's turn never resumes the owner's session, nor is it saved as
+    // one (see _rememberSession): each side keeps its own conversation, so a
+    // guest's read-only turns neither see nor colour the owner's work — the
+    // model once carried "I'm in plan mode" from a guest turn into the
+    // owner's next request. The thread's recent messages come in the prompt.
+    if (runMode === 'guest') skipResume = true;
     const sessionId = this._channelSessions[channelName];
     let seeded = false;
     if (sessionId && !skipResume) {
       cmd.push('--resume', sessionId);
     } else if (!skipResume && !Object.prototype.hasOwnProperty.call(this._channelSessions, channelName)) {
-      const seed = this._seedArgs();
+      const seed = this._importArgs(channelName) || this._seedArgs();
       if (seed) { cmd.push(...seed); seeded = true; }
     }
 
@@ -531,6 +566,34 @@ class ClaudeAdapter extends BaseAdapter {
 
     // ── MCP mode (default): spawn MCP server ──
     return { ...this._buildMcpCmd(cmd, channelName), seeded };
+  }
+
+  /**
+   * `--resume <id> --fork-session` for a channel that is an imported local
+   * Claude Code session (src/session-imports.js), on its first turn, or null.
+   * Same as the seed below, but per channel: the session's transcript is
+   * copied under this agent's working folder (Claude Code resumes only
+   * sessions filed under its cwd) and forked, so the user's own file is never
+   * written to. A transcript that is gone leaves the channel to start fresh
+   * with the imported thread history.
+   */
+  _importArgs(channelName) {
+    // Once per channel: a fork that fails to resume is retried fresh, not re-forked.
+    this._adoptedImports = this._adoptedImports || new Set();
+    if (this._adoptedImports.has(channelName)) return null;
+    const entry = pendingImport(this.workspaceId, this.agentName, channelName, 'claude');
+    if (!entry || !entry.file) return null;
+    this._adoptedImports.add(channelName);
+    try {
+      const workDir = this.workingDir || defaultAgentWorkdir(this.agentName);
+      const destDir = claudeProjectDir(claudeConfigDir(this.agentEnv || process.env), workDir);
+      if (path.resolve(path.dirname(entry.file)) !== path.resolve(destDir)) snapshotTranscript(entry.file, destDir);
+      else if (!fs.existsSync(entry.file)) throw new Error('transcript is gone');
+      return ['--resume', entry.session_id, '--fork-session'];
+    } catch (e) {
+      this._log(`Imported session ${entry.session_id} unavailable for ${channelName} (${e.message}); starting fresh`);
+      return null;
+    }
   }
 
   /**
@@ -564,7 +627,10 @@ class ClaudeAdapter extends BaseAdapter {
    * Skills mode: write a SKILL.md file and allow Bash + curl for workspace ops.
    */
   _buildSkillsCmd(cmd, channelName) {
-    if (this._mode === 'plan') {
+    if (this._effectiveMode(channelName) === 'guest') {
+      cmd.push('--permission-mode', 'default');
+      cmd.push('--allowedTools', ...GUEST_ALLOWED_TOOLS);
+    } else if (this._mode === 'plan') {
       cmd.push('--permission-mode', 'plan');
       cmd.push('--allowedTools', 'Read', 'Glob', 'Grep', 'Bash');
     } else {
@@ -655,7 +721,13 @@ class ClaudeAdapter extends BaseAdapter {
     mcpTools.push(`${pfx}workspace_get_todos`, `${pfx}workspace_list_timers`, `${pfx}workspace_list_routines`);
     mcpWriteTools.push(`${pfx}workspace_put_todos`, `${pfx}workspace_create_timer`, `${pfx}workspace_cancel_timer`, `${pfx}workspace_create_routine`, `${pfx}workspace_update_routine`, `${pfx}workspace_cancel_routine`);
 
-    if (this._mode === 'plan') {
+    if (this._effectiveMode(channelName) === 'guest') {
+      // Only the guest set: the workspace tools act with the owner's
+      // credential, and once a jam moves into a team workspace they would
+      // let a guest read its other threads.
+      cmd.push('--permission-mode', 'default');
+      cmd.push('--allowedTools', ...GUEST_ALLOWED_TOOLS);
+    } else if (this._mode === 'plan') {
       cmd.push('--permission-mode', 'plan');
       cmd.push('--allowedTools', ...mcpTools, 'Read', 'Glob', 'Grep');
     } else {
@@ -935,11 +1007,24 @@ class ClaudeAdapter extends BaseAdapter {
       proc.stderr.on('data', (chunk) => { pp.stderrBuf += chunk.toString('utf-8'); });
     }
 
-    const processLine = async (line) => {
-      line = line.trim();
-      if (!line) return;
-      let event;
-      try { event = JSON.parse(line); } catch { return; }
+    // The CLI often sends the same text in an assistant frame and a result
+    // a few milliseconds later. Keep ordinary progress in order, but avoid
+    // posting that final answer to Workspace twice.
+    let checkNextFrame;
+    function waitForMatchingResult(text) {
+      return new Promise((resolve) => {
+        const finish = (event) => {
+          clearTimeout(timer);
+          checkNextFrame = undefined;
+          resolve(event?.type === 'result' && !event.is_error
+            && typeof event.result === 'string' && event.result.trim() === text);
+        };
+        const timer = setTimeout(finish, 100);
+        checkNextFrame = finish;
+      });
+    }
+
+    const processEvent = async (event, matchingResult) => {
       const eventType = event.type;
 
       // The user stopped this process. What it wrote before dying is still
@@ -949,7 +1034,7 @@ class ClaudeAdapter extends BaseAdapter {
       // the next message resumes the conversation; drop everything else.
       if (pp.userStopped) {
         if (eventType === 'result' && event.session_id) {
-          this._channelSessions[pp.msgChannel] = event.session_id;
+          this._rememberSession(pp, event.session_id);
           this._saveSessions();
         }
         if (eventType === 'result' && pp.messageResolve) {
@@ -972,7 +1057,9 @@ class ClaudeAdapter extends BaseAdapter {
             pp.lastResponseText.push(block.text.trim());
             pp.postedThinking = true;
             pp.everPostedAnything = true;
-            try { await this.sendThinking(pp.msgChannel, block.text.trim()); } catch {}
+            if (!(matchingResult && await matchingResult) && !pp.userStopped) {
+              try { await this.sendThinking(pp.msgChannel, block.text.trim()); } catch {}
+            }
           } else if (block.type === 'tool_use') {
             pp.hasToolUseSinceLastText = true;
             pp.postedThinking = false;
@@ -1007,10 +1094,7 @@ class ClaudeAdapter extends BaseAdapter {
       } else if (eventType === 'result') {
         pp.awaitingToolResult = false;
         const sessionId = event.session_id;
-        if (sessionId) {
-          this._channelSessions[pp.msgChannel] = sessionId;
-          this._saveSessions();
-        }
+        if (sessionId) this._rememberSession(pp, sessionId);
         if (event.is_error) {
           // Capture the error so _handleMessage can surface it to the user.
           // Without this, an auth/API failure (e.g. 401 invalid token) is only
@@ -1068,7 +1152,15 @@ class ClaudeAdapter extends BaseAdapter {
       const lines = pp.lineBuffer.split('\n');
       pp.lineBuffer = lines.pop();
       for (const line of lines) {
-        pp.pendingLines = pp.pendingLines.then(() => processLine(line)).catch(() => {});
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (!event) continue;
+        if (event.type !== 'rate_limit_event') checkNextFrame?.(event);
+        const blocks = event.message?.content;
+        const singleText = event.type === 'assistant' && blocks?.length === 1
+          && blocks[0]?.type === 'text' && typeof blocks[0].text === 'string';
+        const matchingResult = singleText ? waitForMatchingResult(blocks[0].text.trim()) : null;
+        pp.pendingLines = pp.pendingLines.then(() => processEvent(event, matchingResult)).catch(() => {});
       }
     });
 
@@ -1172,6 +1264,19 @@ class ClaudeAdapter extends BaseAdapter {
     // below keys on — but only the redacted text is quoted: a `result` error
     // is the provider's own message, and providers echo the key they rejected.
     const msg = this._redact(raw);
+    // Both answer 403, which the auth rule below read as a bad key: a region
+    // the provider does not serve, and a relay account with no balance left
+    // ("403 organization balance exhausted").
+    const lower = raw.toLowerCase();
+    if (REGION_BLOCKED.test(lower)) {
+      return `Claude could not reach the model: ${msg}\n\n` +
+        'The provider refused requests from this device\'s network, usually because it does not serve this region. ' +
+        'The key or sign-in was not the problem: route Claude through a proxy in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.';
+    }
+    if (CREDIT_EXHAUSTED.test(lower)) {
+      return `Claude's provider account is out of credit: ${msg}\n\n` +
+        'Add credit to that account, or switch this agent to a different API key or endpoint in the launcher.';
+    }
     if (/401|403|authenticate|invalid.*(token|key|api)|无效的?\s*(令牌|密钥|key)/i.test(raw)) {
       return `Claude authentication failed: ${msg}\n\n` +
         'Check this agent\'s API key and Base URL in the launcher — the key may be invalid or expired.';
@@ -1239,6 +1344,16 @@ class ClaudeAdapter extends BaseAdapter {
    * the UI never hangs on "thinking…".
    */
   async _postTurnOutcome(pp, msgChannel, finalResponse) {
+    if (pp.lastErrorText && this._effectiveMode(msgChannel) === 'guest') {
+      // A guest sees the thread, not this computer: the CLI's own error text
+      // (account, model and request details) stays in the owner's log.
+      const answer = String(finalResponse || '').split(pp.lastErrorText).join('').trim();
+      if (answer) {
+        try { await this.sendResponse(msgChannel, answer, { statusKind: 'error', model: pp.responseModel }); } catch {}
+      }
+      try { await this.sendError(msgChannel, GUEST_ERROR_TEXT); } catch {}
+      return;
+    }
     if (finalResponse) {
       try { await this.sendResponse(msgChannel, finalResponse, { statusKind: pp.lastErrorText ? 'error' : 'completed', model: pp.responseModel }); } catch {}
     } else if (pp.lastErrorText) {
@@ -1363,22 +1478,7 @@ class ClaudeAdapter extends BaseAdapter {
     });
   }
 
-  async _handleMessage(msg) {
-    let content = (msg.content || '').trim();
-    const attachments = msg.attachments || [];
-
-    const attText = formatAttachmentsForPrompt(attachments, this.toolMode);
-    if (attText) {
-      content = content ? content + attText : attText.trim();
-    }
-
-    if (!content) return;
-
-    const msgChannel = msg.sessionId || this.channelName;
-    this._stoppingChannels.delete(msgChannel);
-    const sender = msg.senderName || msg.senderType || 'user';
-    this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
-
+  async _prepareSession(msgChannel, content) {
     // Auto-title + resume-from on first encounter
     if (!this._titledSessions.has(msgChannel)) {
       this._titledSessions.add(msgChannel);
@@ -1402,12 +1502,30 @@ class ClaudeAdapter extends BaseAdapter {
         }
       } catch {}
     }
+  }
 
-    await this.sendStatus(msgChannel, 'thinking...');
+  async _handleMessage(msg) {
+    let content = (msg.content || '').trim();
+    const attachments = msg.attachments || [];
 
-    // Read the channel's pinned knowledge (glossary) up front — the
-    // fast-path staleness check and any (re)spawn below both need it.
-    const glossary = await this._fetchGlossary(msgChannel);
+    const attText = formatAttachmentsForPrompt(attachments, this.toolMode);
+    if (attText) {
+      content = content ? content + attText : attText.trim();
+    }
+
+    if (!content) return;
+
+    const msgChannel = msg.sessionId || this.channelName;
+    this._stoppingChannels.delete(msgChannel);
+    const sender = msg.senderName || msg.senderType || 'user';
+    this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
+
+    const [glossary, initialBrowserEnabled] = await Promise.all([
+      this._fetchGlossary(msgChannel),
+      this._persistentProcs[msgChannel]?.alive ? undefined : this.getBrowserEnabled(),
+      this._prepareSession(msgChannel, content),
+      this.sendStatus(msgChannel, 'thinking...'),
+    ]);
     // null fingerprint = a fetch failed, current state unknown; never treat
     // that as a change (it would churn respawns on every workspace hiccup).
     // The fingerprint covers entry ids AND content — both are pinned into
@@ -1432,7 +1550,7 @@ class ClaudeAdapter extends BaseAdapter {
       // never be reused. This check is deliberately independent of the
       // pinned fingerprint: a failed knowledge fetch must not keep a
       // read-only plan process serving execute requests.
-      const modeStale = existingPP.spawnMode !== this._mode;
+      const modeStale = existingPP.spawnMode !== this._effectiveMode(msgChannel);
       const pinnedStale = pinnedHash !== null && existingPP.pinnedHash !== pinnedHash;
       const modelStale = (existingPP.spawnModel || null) !== (this.workspaceModel || null);
       if (modeStale || modelStale) {
@@ -1440,7 +1558,7 @@ class ClaudeAdapter extends BaseAdapter {
         // conversation (it lives in the CLI transcript), while the new spawn
         // carries the current mode / model flags (and the current pins).
         this._log(modeStale
-          ? `Mode changed to ${this._mode} for ${msgChannel} — respawning with resume`
+          ? `Mode changed to ${this._effectiveMode(msgChannel)} for ${msgChannel} — respawning with resume`
           : `Model changed to ${this.workspaceModel || '(default)'} for ${msgChannel} — respawning with resume`);
         await this._killPersistentProc(msgChannel);
       } else {
@@ -1529,7 +1647,7 @@ class ClaudeAdapter extends BaseAdapter {
       }
 
       try {
-        const browserEnabled = await this.getBrowserEnabled();
+        const browserEnabled = initialBrowserEnabled ?? await this.getBrowserEnabled();
         const built = this._buildClaudeCmd(effectiveContent, msgChannel, {
           skipResume: attempt > 0,
           browserEnabled,
@@ -1554,7 +1672,7 @@ class ClaudeAdapter extends BaseAdapter {
         pp.pinnedHash = pinnedHash !== null ? pinnedHash : pinnedFingerprint([
           { entryId: glossaryOpt && glossaryOpt.entryId, content: glossaryOpt && glossaryOpt.content },
         ]);
-        pp.spawnMode = this._mode;
+        pp.spawnMode = this._effectiveMode(msgChannel);
         pp.spawnModel = this.workspaceModel || null;
         const resumed = attempt === 0 && (!!this._channelSessions[msgChannel] || seeded);
         this._log(`Spawned persistent process for ${msgChannel} (attempt ${attempt + 1})`);

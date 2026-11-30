@@ -16,9 +16,12 @@ import { ArtifactSplitView } from './artifact-split-view';
 import { AppHeader } from './app-header';
 import { OnboardingSurfaceContext } from './onboarding-surface';
 import { MobileShell } from './mobile-shell';
+import { ImportSessionsHost } from '@/components/agents/import-sessions-host';
+import { WorkspaceTour } from '@/components/tours/workspace-tour';
 import { useLayout, RAIL_WIDTH_COLLAPSED, RAIL_WIDTH_EXPANDED } from './layout-context';
 import { cn } from '@/lib/utils';
 import { hasAddedWorkspaceAgent, shouldOpenFirstRunOnboarding } from '@/lib/first-run-entry';
+import { RoutineList } from '@/components/routines/routine-list';
 import { ChatView } from '@/components/chat/chat-view';
 import { FilePreview } from '@/components/files/file-preview';
 import { TrashView } from '@/components/files/trash-view';
@@ -55,7 +58,7 @@ export function Wrapper() {
   const {
     isMobile, viewMode, isAgentPanelOpen, isSidebarOpen, setSidebarOpen,
     hasListPanel, mobilePane, splitBrowser, showBrowserPreview, isRailExpanded, conversationWidth, setConversationWidth,
-    filesSection, selectedAgentName, setSelectedAgentName, openView,
+    filesSection, selectedAgentName, setSelectedAgentName, openView, connectSetupRequest,
   } = useLayout();
 
   // v1.1 M2: `#?agent=<name>` (where an agent invite lands) opens the agent
@@ -167,6 +170,7 @@ export function Wrapper() {
   }, [loading, workspaceLoadError, workspace, currentUser.id, hasAgents, userSessions.length, currentSessionId, viewMode, openView]);
   const showOnboarding =
     !onboardingDismissed && viewMode === 'connect' &&
+    (forceWelcome || !connectSetupRequest) &&
     (previewWelcome || !hasAgents);
 
   const dismissOnboarding = () => {
@@ -183,10 +187,13 @@ export function Wrapper() {
   }
 
   if (isMobile) {
-    return <MobileShell showOnboarding={showOnboarding} dismissOnboarding={dismissOnboarding}
-      welcomeActive={welcomeActive} onWelcomeChange={setWelcomeActive} previewWelcome={previewWelcome}
-      welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
-      forceWelcome={forceWelcome} onWelcomeComplete={finishWelcome} />;
+    return <>
+      <MobileShell showOnboarding={showOnboarding} dismissOnboarding={dismissOnboarding}
+        welcomeActive={welcomeActive} onWelcomeChange={setWelcomeActive} previewWelcome={previewWelcome}
+        welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
+        forceWelcome={forceWelcome} onWelcomeComplete={finishWelcome} />
+      <ImportSessionsHost />
+    </>;
   }
 
   // ── Desktop layout (app-shell-4) ──
@@ -195,11 +202,12 @@ export function Wrapper() {
   // rail, list and detail line up on a single row.
   //
   // A few views take over the whole detail area, so the list collapses away:
-  // onboarding (no agents yet), monitor mode, and the split browser preview.
+  // onboarding (no agents yet) and monitor mode. The artifact preview does
+  // not: it splits the detail area, and the thread list stays where it was
+  // (its own collapse button still hides it for more room).
   const listSuppressed =
     showOnboarding ||
-    (viewMode === 'threads' && monitorMode) ||
-    (viewMode === 'threads' && splitBrowser && showBrowserPreview);
+    (viewMode === 'threads' && monitorMode);
   const sidebarOpen = isSidebarOpen && hasListPanel && !listSuppressed;
 
   // The shell sizes itself: rail width plus the list panel when it is showing.
@@ -267,8 +275,8 @@ export function Wrapper() {
             <div className="relative flex-1 min-w-0 overflow-hidden bg-background">
               {/* Kept mounted like the views below: remounting a long thread or
                   a large file grid on every switch back was the visible lag. */}
-              {(visitedViews.current.has('threads') || visitedViews.current.has('routines')) && (
-                <Activity mode={viewMode === 'threads' || viewMode === 'routines' ? 'visible' : 'hidden'}>
+              {visitedViews.current.has('threads') && (
+                <Activity mode={viewMode === 'threads' ? 'visible' : 'hidden'}>
                   {/* In the chat view the profile DOCKS beside the thread instead
                       of sliding over it: clicking an agent opens their DM in the
                       middle with the profile alongside, so neither hides the other. */}
@@ -276,10 +284,11 @@ export function Wrapper() {
                     <div className="relative flex-1 min-w-0 overflow-hidden">
                       <ChatView />
                     </div>
-                    {isAgentPanelOpen && (viewMode === 'threads' || viewMode === 'routines') && <AgentProfilePanel docked />}
+                    {isAgentPanelOpen && viewMode === 'threads' && <AgentProfilePanel docked />}
                   </div>
                 </Activity>
               )}
+              {visitedViews.current.has('routines') && <Activity mode={viewMode === 'routines' ? 'visible' : 'hidden'}><RoutineList /></Activity>}
               {visitedViews.current.has('files') && (
                 <Activity mode={viewMode === 'files' ? 'visible' : 'hidden'}>
                   {filesSection === 'trash' ? <TrashView /> : <FilePreview />}
@@ -295,13 +304,17 @@ export function Wrapper() {
               {visitedViews.current.has('knowledge') && <Activity mode={viewMode === 'knowledge' ? 'visible' : 'hidden'}><KnowledgeView /></Activity>}
 
               {/* Agent profile slide-over (non-chat views keep the overlay) */}
-              {isAgentPanelOpen && viewMode !== 'threads' && viewMode !== 'routines' && <AgentProfilePanel />}
+              {isAgentPanelOpen && viewMode !== 'threads' && <AgentProfilePanel />}
             </div>
           )}
         </div>
       </SidebarInset>
 
       <NewThreadDialogHost />
+      <ImportSessionsHost />
+      {/* Runs once by itself, on a workspace that is set up: an agent added
+          and no first-run setup on screen. The user menu reopens it. */}
+      <WorkspaceTour autoStart={hasAgents && !showOnboarding && viewMode === 'threads'} />
     </SidebarProvider>
     </div>
     </OnboardingSurfaceContext.Provider>

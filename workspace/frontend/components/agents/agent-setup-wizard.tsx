@@ -1,25 +1,38 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, KeyRound, LogIn, RefreshCw, ShieldCheck, Timer } from 'lucide-react';
-import { useT } from '@/lib/i18n';
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, KeyRound, LogIn, RefreshCw, ShieldCheck, TerminalSquare, Timer } from 'lucide-react';
+import { useT, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton } from '@/components/ui/code-block';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { AgentIcon } from '@/components/icons/agent-icons';
 import type { AgentCatalogEntry } from '@/lib/types';
-import type { AgentSetupProps } from './agent-setup-types';
+import { modelProblem, type AgentSetupProps } from './agent-setup-types';
 import type { AgentSetupForm } from './use-agent-setup-form';
 import { agentDisplayName } from './agent-display-name';
 import { AgentNameField, WorkingDirectoryField } from './agent-setup-name-fields';
-import { CodexModeField } from './agent-setup-model-fields';
+import { CodexModeField, DeviceModelField } from './agent-setup-model-fields';
 import { NativeCredentialFields } from './agent-setup-credentials';
-import { BrowserAgentLogin } from './browser-agent-login';
+import { BROWSER_LOGIN_TYPES, BrowserAgentLogin } from './browser-agent-login';
+import { ManualSignInGuide } from './agent-setup-manual-sign-in';
+import { AgentSetupKeyLink } from './agent-setup-key-link';
 import { AgentSetupAuthChoice, type AuthChoice, type AuthOption } from './agent-setup-auth-choice';
+import { Spinner } from '@/components/ui/spinner';
+import { EndpointModelPicker } from './endpoint-model-picker';
+import { Separator } from '@/components/ui/separator';
+
+const LOGIN_METHOD_LABELS: Record<string, MessageKey> = {
+  chatgpt: 'agentSetup.loginMethod.chatgpt',
+  copilot: 'agentSetup.loginMethod.copilot',
+};
+
+/** Agents usually run on a key, whose sign-in is only another product's plan. */
+const KEY_FIRST = new Set(['opencode']);
 
 /** Name first, then authenticate; optional model discovery never gates progress. */
 export function AgentSetupWizard({ form, props, entry, onSubmit }: {
@@ -32,20 +45,41 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
   const [customEndpoint, setCustomEndpoint] = useState(!!form.baseUrl);
   const [keyError, setKeyError] = useState(false);
   const [browserSignedIn, setBrowserSignedIn] = useState(false);
-  useEffect(() => setBrowserSignedIn(false), [entry.name, props.node.nodeId]);
+  // The terminal sign-in, folded under the browser link until the link fails.
+  const [manualOpen, setManualOpen] = useState(false);
+  const [loginMethod, setLoginMethod] = useState<string | null>(null);
+  useEffect(() => { setBrowserSignedIn(false); setManualOpen(false); setLoginMethod(null); }, [entry.name, props.node.nodeId]);
   const agent = agentDisplayName(entry);
+  // Agents with their own credential variables (KIMI_API_KEY, …): the key and
+  // any endpoint the person typed into them, for the key test.
+  const typedKey = {
+    apiKey: Object.entries(form.nativeValues).find(([k, v]) => /(_API_KEY|_TOKEN|_KEY)$/.test(k) && v.trim())?.[1] || '',
+    baseUrl: Object.entries(form.nativeValues).find(([k, v]) => /_BASE_URL$/.test(k) && v.trim())?.[1] || '',
+  };
   const device = props.node.name || props.node.hostname || '';
   const runtime = form.runtimeByType[entry.name];
   // Detection sends booleans only: never request the machine's existing key.
   const signedIn = browserSignedIn || (!!runtime?.installed && (runtime.signedIn === true || runtime.auth?.mode === 'subscription'));
-  const browserLogin = runtime?.browserLogin === true && ['claude', 'codex'].includes(entry.name);
+  // An agent with several accounts to sign in to (OpenCode: ChatGPT or Copilot)
+  // names them; the user picks one before the link is made. One this page
+  // doesn't know is left to the terminal.
+  const loginMethods = (runtime?.browserLoginMethods || []).filter((m) => m in LOGIN_METHOD_LABELS);
+  const browserLogin = runtime?.browserLogin === true && BROWSER_LOGIN_TYPES.includes(entry.name)
+    && (loginMethods.length > 0 || !runtime?.browserLoginMethods);
+  const method = loginMethods.length ? (loginMethod && loginMethods.includes(loginMethod) ? loginMethod : loginMethods[0]) : undefined;
   const canSignIn = !!form.creds.deviceLoginCommand;
-  const choice = form.setupAuth ?? (signedIn && canSignIn ? 'subscription' : null);
+  // OpenCode has no account of its own: most people give it a key, and its
+  // sign-in only reuses another product's plan. So the key comes first.
+  const keyFirst = KEY_FIRST.has(entry.name);
+  const choice = form.setupAuth ?? (signedIn && canSignIn ? 'subscription' : keyFirst ? 'key' : null);
   const loginCommand = form.creds.deviceLoginCommand;
   const installLater = runtime?.installed === false;
+  const subscription: AuthOption[] = canSignIn ? [{ id: 'subscription' as const, icon: LogIn,
+    title: t(keyFirst ? 'agentSetup.subscriptionPlan' : 'agentSetup.subscription'),
+    description: t(keyFirst ? 'agentSetup.subscriptionPlanHint' : 'agentSetup.subscriptionHint') }] : [];
+  const key: AuthOption = { id: 'key', icon: KeyRound, title: t('agentSetup.key'), description: t('agentSetup.keyHint') };
   const options: AuthOption[] = [
-    ...(canSignIn ? [{ id: 'subscription' as const, icon: LogIn, title: t('agentSetup.subscription'), description: t('agentSetup.subscriptionHint') }] : []),
-    { id: 'key', icon: KeyRound, title: t('agentSetup.key'), description: t('agentSetup.keyHint') },
+    ...(keyFirst ? [key, ...subscription] : [...subscription, key]),
     { id: 'later', icon: Timer, title: t('agentSetup.later'), description: t('agentSetup.laterHint') },
   ];
   const choose = (next: AuthChoice) => {
@@ -63,9 +97,14 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
     setKeyError(false);
   };
   const nameInvalid = !form.name.trim() || !!form.nameClash || !!form.nameError;
+  const deviceModels = runtime?.cliModels || [];
+  // The endpoint's own model field on step 2: an endpoint has no list to match a name to.
+  const endpointModelInvalid = choice === 'key' && customEndpoint && !!modelProblem(form.model);
   const continueDisabled = form.busy || nameInvalid || props.extensions?.disabled;
   const continueToAccount = () => {
     if (continueDisabled) return;
+    // Its error sits in the optional settings, which may be folded away.
+    if (modelProblem(form.model, deviceModels)) { setSettingsOpen(true); return; }
     if (!/^[a-zA-Z0-9_-]+$/.test(form.name.trim())) { form.setNameError(t('connect.agentNameInvalid')); return; }
     setStep(2);
   };
@@ -79,12 +118,12 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
     if (choice === 'key' && (form.nativeCreds.length
       ? form.nativeCreds.some((f) => !(form.nativeValues[f.name] || '').trim())
       : !form.apiKey.trim())) { setKeyError(true); return; }
+    if (endpointModelInvalid) return;
     form.setSetupAuth(choice);
     onSubmit();
   };
   const submitDisabled = (choice === 'key' && form.detailState !== 'ready') || form.busy || props.extensions?.disabled || nameInvalid || !choice ||
-    (choice === 'subscription' && !signedIn && (browserLogin || !installLater));
-  const deviceModels = runtime?.cliModels || [];
+    (choice === 'subscription' && !signedIn && ((browserLogin && !manualOpen) || !installLater));
 
   return (
     <form data-testid="agent-setup-wizard" className="flex h-full min-h-0 w-full flex-col bg-background" onSubmit={(event) => { event.preventDefault(); if (step === 1) continueToAccount(); else submit(); }}>
@@ -96,7 +135,7 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
           <ol aria-label={t('agentSetup.progress')} className="flex items-center gap-3 text-sm">
             {[{ number: 1, label: t('agentSetup.nameStep') }, { number: 2, label: t('agentSetup.accountStep') }].map(({ number, label }) => (
               <li key={number} aria-current={step === number ? 'step' : undefined} className={cn('flex items-center gap-2', step === number ? 'font-medium text-foreground' : 'text-muted-foreground')}>
-                {number === 2 && <span aria-hidden="true" className="mr-1 h-px w-8 bg-border" />}
+                {number === 2 && <Separator className="mr-1 data-horizontal:w-8" />}
                 <span aria-hidden="true" className={cn('flex size-6 items-center justify-center rounded-full text-xs', step >= number ? 'bg-foreground text-background' : 'bg-muted')}>{step > number ? <Check className="size-3.5" /> : number}</span>
                 {label}
               </li>
@@ -126,7 +165,7 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
             <div hidden={step !== 2}><section data-testid="agent-setup-auth-step" className="flex flex-col gap-5">
               <p className="text-sm leading-relaxed text-muted-foreground">{t('agentSetup.authHint')}</p>
               <div role="status" className="flex items-start gap-2.5 text-sm">
-                {form.detecting ? <RefreshCw className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" /> : signedIn ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
+                {form.detecting ? <Spinner aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" /> : signedIn ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
                 <div className="flex-1 leading-relaxed">
                   {t(form.detecting ? 'agentSetup.checking' : signedIn ? 'agentSetup.signedIn' : form.detectTimedOut ? 'agentSetup.checkingFailed' : runtime?.signedIn === false ? 'agentSetup.notSignedIn' : 'agentSetup.unknown', { device })}
                 </div>
@@ -140,21 +179,34 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                 ) : (
                   <div className="flex flex-col gap-3 border-t pt-5">
                     <h2 className="text-sm font-medium">{t('agentSetup.signInTitle', { device })}</h2>
-                    {!browserLogin && <p className="text-sm leading-relaxed text-muted-foreground">{t(installLater ? 'agentSetup.installHint' : 'agentSetup.signInHint', { agent, device })}</p>}
-                    {browserLogin ? <BrowserAgentLogin key={`${props.node.nodeId}:${entry.name}`} api={props.api} nodeId={props.node.nodeId} type={entry.name} agent={agent} needsInstall={installLater} onSignedIn={() => { setBrowserSignedIn(true); void form.reDetect(); }} /> : form.signIn ? <Button type="button" variant="outline" onClick={form.signIn} className="w-fit">{t('agentSetup.openSignIn', { agent })}<ArrowRight data-icon="inline-end" /></Button> : (
-                      <CodeBlock>
-                        <CodeBlockActions>
-                          <CodeBlockCopyButton type="button" value={loginCommand} copyLabel={t('common.copy')} copiedLabel={t('common.copied')} />
-                        </CodeBlockActions>
-                        <CodeBlockContent className="pe-12">{loginCommand}</CodeBlockContent>
-                      </CodeBlock>
+                    {browserLogin ? <>
+                      {loginMethods.length > 1 && <div className="flex flex-col gap-2">
+                        <p id="agent-login-method" className="text-sm text-muted-foreground">{t('agentSetup.loginMethodLabel', { agent })}</p>
+                        <ToggleGroup type="single" variant="outline" size="sm" spacing={1} className="flex-wrap" aria-labelledby="agent-login-method" value={method} onValueChange={(next) => { if (next) setLoginMethod(next); }}>
+                          {loginMethods.map((m) => <ToggleGroupItem key={m} value={m} data-testid={`agent-login-method-${m}`}>{t(LOGIN_METHOD_LABELS[m])}</ToggleGroupItem>)}
+                        </ToggleGroup>
+                      </div>}
+                      <BrowserAgentLogin key={`${props.node.nodeId}:${entry.name}:${method || ''}`} api={props.api} nodeId={props.node.nodeId} type={entry.name} method={method} agent={agent} needsInstall={installLater} onSignedIn={() => { setBrowserSignedIn(true); void form.reDetect(); }} onFailed={() => setManualOpen(true)} />
+                      <Collapsible data-testid="agent-setup-manual-toggle" open={manualOpen} onOpenChange={setManualOpen} className="group/manual mt-1">
+                        <CollapsibleTrigger className="flex items-center gap-1.5 rounded-md text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+                          <TerminalSquare className="size-4 shrink-0" />{t('agentSetup.manualToggle')}<ChevronDown className="size-4 shrink-0 transition-transform group-data-[state=open]/manual:rotate-180" />
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="pt-4">
+                          <ManualSignInGuide type={entry.name} agent={agent} device={device} command={loginCommand} installLater={installLater} checking={form.detecting} onCheck={() => void form.reDetect()} onUseKey={() => choose('key')} />
+                        </CollapsibleContent>
+                      </Collapsible>
+                    </> : form.signIn ? <>
+                      <p className="text-sm leading-relaxed text-muted-foreground">{t(installLater ? 'agentSetup.installHint' : 'agentSetup.signInHint', { agent, device })}</p>
+                      <Button type="button" variant="outline" onClick={form.signIn} className="w-fit">{t('agentSetup.openSignIn', { agent })}<ArrowRight data-icon="inline-end" /></Button>
+                      <Button type="button" variant="outline" className="w-fit" onClick={() => void form.reDetect()} disabled={form.detecting}><RefreshCw data-icon="inline-start" className={cn(form.detecting && 'animate-spin')} />{t('agentSetup.checkAgain')}</Button>
+                    </> : (
+                      <ManualSignInGuide type={entry.name} agent={agent} device={device} command={loginCommand} installLater={installLater} checking={form.detecting} onCheck={() => void form.reDetect()} onUseKey={() => choose('key')} />
                     )}
-                    {!browserLogin && <Button type="button" variant="outline" className="w-fit" onClick={() => void form.reDetect()} disabled={form.detecting}><RefreshCw data-icon="inline-start" className={cn(form.detecting && 'animate-spin')} />{t('agentSetup.checkAgain')}</Button>}
                     <p className="text-xs text-muted-foreground">{t('agentSetup.accountModelHint')}</p>
                   </div>
                 ))}
                 {choice === 'key' && form.detailState !== 'ready' && (
-                  form.detailState === 'loading' ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><RefreshCw className="size-4 animate-spin" />{t('agentSetup.loading')}</p> :
+                  form.detailState === 'loading' ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner aria-hidden="true" />{t('agentSetup.loading')}</p> :
                   <div role="alert" className="flex items-center justify-between gap-3 text-sm"><span>{t('agentSetup.loadError')}</span><Button type="button" variant="outline" onClick={form.retryDetail}>{t('agentSetup.retry')}</Button></div>
                 )}
                 {choice === 'key' && form.detailState === 'ready' && (
@@ -166,6 +218,7 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                       </Field>
                     )}
                     {keyError && <p role="alert" className="text-sm text-destructive">{t('agentSetup.keyRequired')}</p>}
+                    <AgentSetupKeyLink type={entry.name} />
                     <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground"><ShieldCheck className="mt-0.5 size-4 shrink-0" /><p>{t('agentSetup.keySecurity', { device })}</p></div>
                     {!form.detail?.provider_locked && (
                       <Field orientation="horizontal">
@@ -174,7 +227,11 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                       </Field>
                     )}
                     {customEndpoint && <Field><FieldLabel htmlFor="setup-endpoint">{t('agentSetup.endpoint')}</FieldLabel><Input id="setup-endpoint" type="url" value={form.baseUrl} onChange={(event) => form.setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" /></Field>}
-                    {customEndpoint && <Field><FieldLabel htmlFor="setup-key-model">{t('agentSetup.model')}</FieldLabel><Input id="setup-key-model" value={form.model} onChange={(event) => form.setModel(event.target.value)} placeholder={t('connect.nodeModelAuto')} /></Field>}
+                    {/* Every key gets a quick test that also lists its models to pick from:
+                        on the custom endpoint when one is set, else the agent's default provider. */}
+                    <EndpointModelPicker api={props.api} nodeId={props.node.nodeId} type={entry.name} requireBaseUrl={customEndpoint}
+                      baseUrl={customEndpoint ? form.baseUrl : typedKey.baseUrl} apiKey={form.nativeCreds.length > 0 ? typedKey.apiKey : form.apiKey}
+                      value={form.model} onChange={form.setModel} invalid={customEndpoint && endpointModelInvalid} invalidMessage={t('agentSetup.modelIdInvalid')} />
                     {form.creds.customCodex && <CodexModeField form={form} />}
                   </div>
                 )}
@@ -189,13 +246,9 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
               {/* forceMount keeps the fields (and their values) mounted; hidden while closed, or the section never folds. */}
               <CollapsibleContent forceMount className="pt-5 data-[state=closed]:hidden">
               <fieldset disabled={form.busy} className="flex min-w-0 flex-col gap-5">
-                  <Field>
-                    <FieldLabel htmlFor="setup-model">{t('connect.nodeAgentModelOptional')}</FieldLabel>
-                    <Input id="setup-model" data-testid="agent-setup-model" value={form.model} onChange={(event) => form.setModel(event.target.value)} placeholder={t('connect.nodeModelAuto')} list={deviceModels.length ? 'setup-device-models' : undefined} autoComplete="off" />
-                    {deviceModels.length > 0 && <datalist id="setup-device-models">{deviceModels.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</datalist>}
-                    <FieldDescription>{t('agentSetup.modelHint')}</FieldDescription>
-                    {deviceModels.length > 0 && <FieldDescription>{t('agentSetup.deviceModelsHint')}</FieldDescription>}
-                  </Field>
+                  <DeviceModelField form={form} deviceModels={deviceModels} />
+                  {/* The custom endpoint lives with the key in the next step; say so here, where people look for it. */}
+                  {!form.detail?.provider_locked && <p className="-mt-2 text-xs text-muted-foreground">{t('agentSetup.customEndpointPointer')}</p>}
                 <div><WorkingDirectoryField form={form} api={props.api} node={props.node} extensions={props.extensions} /></div>
               </fieldset>
               </CollapsibleContent>

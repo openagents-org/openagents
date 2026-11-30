@@ -17,6 +17,18 @@
 
 'use strict';
 
+// Guests of a shared thread post as guest-<id>@guest.invalid (workspace
+// backend, services/thread_links.py); no account can hold that domain.
+const GUEST_DOMAIN = '@guest.invalid';
+const GUEST_DECLINED_TEXT = 'I can\'t take requests from guests on this computer yet. '
+  + 'The person who shared this thread can still answer here.';
+
+function isGuestMessage(msg) {
+  if (!msg || msg.senderType !== 'human') return false;
+  const email = String(msg.senderEmail || '').toLowerCase();
+  return email.endsWith(GUEST_DOMAIN) || !!(msg.metadata && msg.metadata.guest);
+}
+
 const crypto = require('crypto');
 const { WorkspaceClient, SessionRevokedError } = require('../workspace-client');
 const { generateSessionTitle, SESSION_DEFAULT_RE, redactSecrets, secretValues } = require('./utils');
@@ -133,6 +145,15 @@ const HEARTBEAT_ERROR_THRESHOLD = 2;
 // handler is awaited without a bound. A handler that overruns is not
 // cancelled or re-run; the poller only stops waiting for it.
 const CONTROL_POLL_DEADLINE_MS = 20 * 1000;
+// While the agent wake-up stream is connected, polls run when the server says
+// there is something new, plus this safety-net interval in case a wake-up is
+// lost (Redis pub/sub is fire-and-forget).
+const STREAM_SAFETY_POLL_MS = 30 * 1000;
+// A stream the backend does not offer (404) is retried this often, so turning
+// it on for a workspace reaches running agents without a restart.
+const STREAM_DISABLED_RECHECK_MS = 10 * 60 * 1000;
+const STREAM_RETRY_MIN_MS = 5 * 1000;
+const STREAM_RETRY_MAX_MS = 5 * 60 * 1000;
 const CONTROL_ACTION_DEADLINE_MS = 60 * 1000;
 const CONTROL_DEADLINE_HIT = Symbol('control deadline hit');
 
@@ -168,7 +189,7 @@ class BaseAdapter {
    * @param {string} opts.agentName
    * @param {string} [opts.endpoint]
    */
-  constructor({ workspaceId, channelName, token, agentName, endpoint, agentEnv, agentType, workingDir, onStatus, logSink }) {
+  constructor({ workspaceId, channelName, token, agentName, endpoint, agentEnv, agentType, workingDir, onStatus, logSink, onRelocate }) {
     this.workspaceId = workspaceId;
     this.channelName = channelName;
     this.token = token;
@@ -182,6 +203,10 @@ class BaseAdapter {
     // list / TUI can show the REAL failure instead of a swallowed log line. A
     // null reason means "healthy again" (clears any prior error).
     this._onStatus = typeof onStatus === 'function' ? onStatus : null;
+    // Set by the daemon: move this agent to another workspace on the same
+    // server (OpenAgents Share "add to my workspace"). Without it the agent
+    // doesn't advertise "relocate" and is never asked to move.
+    this._onRelocate = typeof onRelocate === 'function' ? onRelocate : null;
     this._lastReportedStatusKey = null;
     // Consecutive heartbeat failures — a transient single blip must not flip the
     // agent to a hard error (see HEARTBEAT_ERROR_THRESHOLD).
@@ -206,6 +231,11 @@ class BaseAdapter {
     this._processedIds = new Set();
     this._titledSessions = new Set();
     this._mode = 'execute';
+    // Channels whose current turn was asked for by a guest of a shared
+    // thread (OpenAgents Share). Each channel runs one turn at a time, so a
+    // per-channel flag is exact. Adapters read it through _effectiveMode().
+    this._guestChannels = new Set();
+    this._scopedOwner = null;   // set on a limited connection (see _isRestrictedTurn)
     // Workspace-selected model id (WorkspaceMember.model). Synced from
     // discover at startup and via the `model.set` control event; null means
     // the agent CLI runs with its own default.
@@ -373,6 +403,19 @@ class BaseAdapter {
    * heartbeat loops keep retrying and a later success clears it. Extracted from
    * run() so the failure-reporting can be unit-tested without the poll loop.
    */
+  /**
+   * Whether this turn runs as a guest's (read-only). Guests always do. On a
+   * limited connection (an agent a guest brought into someone's room) so does
+   * everyone but that guest: the room's owner, other guests, other agents.
+   */
+  _isRestrictedTurn(msg) {
+    if (this._scopedOwner) {
+      const email = String((msg && msg.senderEmail) || '').toLowerCase();
+      return !(msg && msg.senderType === 'human' && email && email === this._scopedOwner);
+    }
+    return isGuestMessage(msg);
+  }
+
   async _joinWorkspace() {
     try {
       const joinResult = await this.client.joinNetwork(this.agentName, this.token, {
@@ -380,8 +423,27 @@ class BaseAdapter {
         agentType: this.agentType || 'agent',
         serverHost: require('os').hostname(),
         workingDir: this.workingDir || defaultAgentWorkdir(this.agentName),
+        // "guest_turns": this client runs a shared-thread guest's turn
+        // read-only. The server routes guests' requests only to such clients.
+        capabilities: [
+          ...(this.supportsGuestRuns ? ['guest_turns'] : []),
+          // "scoped_turns": on a limited connection (an agent a guest brought
+          // into someone's room), only that guest's turns run with full
+          // rights; everyone else's run as guest turns.
+          ...(this.supportsGuestRuns ? ['scoped_turns'] : []),
+          ...(this._onRelocate ? ['relocate'] : []),
+        ],
       });
       this._sessionId = (joinResult && joinResult.session_id) || null;
+      // OpenAgents Share: this agent was brought into someone else's room.
+      // Its own person is owner_address; nobody else gets more than a guest.
+      const scoped = joinResult && joinResult.scoped;
+      this._scopedOwner = scoped ? String(scoped.owner_address || '').toLowerCase() || '\u0000none' : null;
+      // OpenAgents Share: the conversation moved while this agent was offline.
+      if (joinResult && joinResult.relocation && this._onRelocate) {
+        const relocation = joinResult.relocation;
+        setTimeout(() => { this._handleRelocate(relocation).catch(() => {}); }, 0);
+      }
       this._log(`Joined workspace ${this.workspaceId}${this._sessionId ? ` (session ${this._sessionId.slice(0, 8)})` : ''}`);
       this._reportStatus(null); // joined OK → clear any prior error
       return true;
@@ -453,6 +515,7 @@ class BaseAdapter {
     const responseInterval = setInterval(() => this._flushResponses(), 10000);
     void this._flushResponses();
     const controlPoller = this._controlPollerLoop();
+    const eventStream = this._eventStreamLoop();
 
     try {
       // Send initial heartbeat
@@ -466,10 +529,12 @@ class BaseAdapter {
     } finally {
       this._running = false;
       this._wakeControlPoller();
+      this._stopEventStream();
       clearInterval(heartbeatInterval);
       clearInterval(responseInterval);
       if (this._presenceHeartbeatTimer) { clearTimeout(this._presenceHeartbeatTimer); this._presenceHeartbeatTimer = null; }
       try { await controlPoller; } catch {}
+      try { await eventStream; } catch {}
       try {
         await this.client.disconnect(this.workspaceId, this.agentName, this.token);
       } catch {}
@@ -939,11 +1004,44 @@ class BaseAdapter {
       await this._handleSkillInstall(payload);
     } else if (action === 'skill.uninstall') {
       await this._handleSkillUninstall(payload);
+    } else if (action === 'relocate') {
+      await this._handleRelocate(payload || {});
     } else if (action === 'model.set') {
       // Adapters read workspaceModel when (re)spawning their CLI; ones with
       // a staleness check (claude.js) respawn on the next message.
       this.workspaceModel = (payload && payload.model) || null;
       this._log(`Workspace model set to ${this.workspaceModel || '(default)'}`);
+    }
+  }
+
+  /**
+   * The workspace moved this agent's conversation into another workspace on
+   * the same server. Collect the new connection — once, proving it's this
+   * running agent with its session id — and hand it to the daemon, which
+   * rebinds the agent and restarts it there. The payload itself carries no
+   * secret; a stale or replayed action just fails to collect.
+   */
+  async _handleRelocate(payload) {
+    if (!this._onRelocate || !payload.relocation_id) return;
+    try {
+      const res = await this.client._post('/v1/guest-links/relocation/accept', {
+        network: this.workspaceId,
+        agent_name: this.agentName,
+        relocation_id: payload.relocation_id,
+        session_id: this._sessionId || null,
+      }, { 'X-Workspace-Token': this.token });
+      const data = (res && res.data) || res || {};
+      if (!data.token || !data.workspace_id) throw new Error('no connection in the reply');
+      this._log(`Moving to workspace ${data.slug || data.workspace_id}`);
+      await this._onRelocate({
+        workspaceId: data.workspace_id,
+        slug: data.slug || data.workspace_id,
+        name: payload.name || data.slug || data.workspace_id,
+        token: data.token,
+        endpoint: this.endpoint,
+      });
+    } catch (e) {
+      this._log(`relocate: failed: ${e.message}`, 'error');
     }
   }
 
@@ -1207,6 +1305,8 @@ class BaseAdapter {
   }
 
   _controlPollDelayMs() {
+    // A connected wake-up stream tells us about control commands at once.
+    if (this._streamLive) return STREAM_SAFETY_POLL_MS;
     return this._hasActiveWork() ? 250 : 2000;
   }
 
@@ -1214,10 +1314,17 @@ class BaseAdapter {
     if (this._controlWake) {
       this._controlWake();
       this._controlWake = null;
+    } else {
+      // A wake while a poll is in flight must not be lost: poll again at once.
+      this._controlWakePending = true;
     }
   }
 
   async _sleepUntilControlPollDue(delayMs) {
+    if (this._controlWakePending) {
+      this._controlWakePending = false;
+      return;
+    }
     await new Promise((resolve) => {
       const timeout = setTimeout(resolve, delayMs);
       this._controlWake = () => {
@@ -1384,7 +1491,129 @@ class BaseAdapter {
       } else {
         delay = Math.min(WARM_INTERVAL + (idleCount - WARM_POLLS) * 1000, 15000);
       }
-      await this._sleep(delay);
+      // With a live wake-up stream, an idle agent waits for the server's
+      // signal (or the safety-net interval) instead of polling on a timer.
+      // `composing` is workspace-wide ("some agent is working"), so in a busy
+      // workspace it is almost always set; the reply it anticipates arrives
+      // as a wake-up anyway, so it must not keep a streaming agent on 2 s.
+      if (this._streamLive && incoming.length === 0) {
+        delay = STREAM_SAFETY_POLL_MS;
+      }
+      await this._sleepUntilPollDue(delay);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Agent wake-up stream (GET /v1/events/agent-stream)
+  // ------------------------------------------------------------------
+
+  _wakePollLoop() {
+    if (this._pollWake) {
+      this._pollWake();
+      this._pollWake = null;
+    } else {
+      this._pollWakePending = true;
+    }
+  }
+
+  async _sleepUntilPollDue(delayMs) {
+    if (this._pollWakePending) {
+      this._pollWakePending = false;
+      return;
+    }
+    // Race the ordinary sleep (subclasses and tests may override _sleep)
+    // against a wake-up from the stream.
+    let wake;
+    const woken = new Promise((resolve) => { wake = resolve; });
+    this._pollWake = wake;
+    try {
+      await Promise.race([this._sleep(delayMs), woken]);
+    } finally {
+      if (this._pollWake === wake) this._pollWake = null;
+    }
+  }
+
+  _stopEventStream() {
+    if (this._eventStream) this._eventStream.close();
+    if (this._streamSleepWake) this._streamSleepWake();
+  }
+
+  _streamSleep(ms) {
+    return new Promise((resolve) => {
+      const timeout = setTimeout(done, ms);
+      function done() { clearTimeout(timeout); resolve(); }
+      this._streamSleepWake = done;
+    }).finally(() => { this._streamSleepWake = null; });
+  }
+
+  /**
+   * Keep the wake-up stream open while the adapter runs. The server only says
+   * "poll now"; polls stay the single source of events. Any failure falls back
+   * to the normal timed polling, so a backend without the stream (404), a
+   * proxy that breaks streaming, or a Redis outage only costs latency.
+   * Opt out with OPENAGENTS_AGENT_STREAM=0.
+   */
+  async _eventStreamLoop() {
+    if (/^(0|false|off|no)$/i.test(String(process.env.OPENAGENTS_AGENT_STREAM || ''))) return;
+    if (typeof this.client.openAgentStream !== 'function') return;
+    let retryMs = STREAM_RETRY_MIN_MS;
+    let loggedDisabled = false;
+    let loggedLive = false;
+    let loggedError = false;
+    while (this._running) {
+      const openedAt = Date.now();
+      let opened = false;
+      const stream = this.client.openAgentStream(this.workspaceId, this.agentName, this.token, {
+        onOpen: () => {
+          opened = true;
+          this._streamLive = true;
+          if (!loggedLive) {
+            this._log('Event stream connected; polling when the workspace signals new events');
+            loggedLive = true;
+          }
+          loggedError = false;
+          // Catch up on anything sent while the stream was down, then wait.
+          this._wakePollLoop();
+          this._wakeControlPoller();
+        },
+        onWake: (kinds) => {
+          if (kinds.includes('message')) this._wakePollLoop();
+          if (kinds.includes('control')) this._wakeControlPoller();
+        },
+      });
+      this._eventStream = stream;
+      const { reason, error } = await stream.done;
+      this._eventStream = null;
+      if (this._streamLive) {
+        this._streamLive = false;
+        // Back to timed polling until the stream is back.
+        this._wakePollLoop();
+        this._wakeControlPoller();
+      }
+      if (!this._running || reason === 'closed') break;
+      if (reason === 'disabled') {
+        if (!loggedDisabled) {
+          this._log('Event stream not available for this workspace; using polling');
+          loggedDisabled = true;
+        }
+        await this._streamSleep(STREAM_DISABLED_RECHECK_MS);
+        continue;
+      }
+      // A normal end after a healthy run reconnects soon; anything else
+      // (errors, streams that die young) backs off. The jitter spreads the
+      // reconnects when a deploy closes every stream on a server at once.
+      if (reason === 'ended' && opened && Date.now() - openedAt > 10000) {
+        retryMs = STREAM_RETRY_MIN_MS;
+        await this._streamSleep(Math.floor(Math.random() * 5000));
+        continue;
+      }
+      if (error && !loggedError) {
+        // Once per failure streak; polling carries on meanwhile.
+        this._log(`Event stream unavailable (${error.message}); polling until it reconnects`, 'warn');
+        loggedError = true;
+      }
+      await this._streamSleep(retryMs + Math.floor(Math.random() * retryMs * 0.2));
+      retryMs = Math.min(retryMs * 2, STREAM_RETRY_MAX_MS);
     }
   }
 
@@ -1463,19 +1692,25 @@ class BaseAdapter {
         if (!first && current._queueId && generation === this._stopGenerationFor(channel)) {
           try { await this.sendStatus(channel, 'processing queued message', { queue_id: current._queueId, queue_status: 'processed' }); } catch {}
         }
-        // Pinned entries may have changed while this message waited.
-        await this._prefetchPinnedContext(channel);
         this._channelRequestContent[channel] = current.originalContent ?? current.content;
-        if (channel && !channel.startsWith('dm:') && current.messageId
-            && typeof this.client?.getRecentMessages === 'function') {
-          await this._applyThreadHistory(channel, current);
+        const pinned = this._prefetchPinnedContext(channel);
+        const includeHistory = channel && !channel.startsWith('dm:') && current.messageId
+          && typeof this.client?.getRecentMessages === 'function';
+        const requester = this._sharedContextCandidate(current) ? this._sharedContextEmail(current) : null;
+        let sharedContext;
+        if (includeHistory || requester) {
+          // Fetch independent inputs together. Only history mutates the prompt here.
+          const [, , context] = await Promise.all([
+            pinned,
+            includeHistory && this._applyThreadHistory(channel, current),
+            requester && !current._sharedContextApplied ? this._fetchSharedContext(channel, requester) : null,
+          ]);
+          sharedContext = context;
+        } else {
+          await pinned;
         }
-        // A teammate's request runs under the owner-reviewed shared
-        // instructions (v1.1 M4); the block is prepended to the message.
-        // Gated synchronously so messages it cannot apply to (agents,
-        // anonymous humans, system) add no extra tick before the stop check.
         this._applyThreadCollaboration(channel, current);
-        if (this._sharedContextCandidate(current)) await this._applySharedContext(channel, current);
+        if (requester) await this._applySharedContext(channel, current, sharedContext);
         // Checked after the round trips above, which a stop can land inside:
         // a message from before the stop never reaches the CLI.
         if (generation !== this._stopGenerationFor(channel)) {
@@ -1487,7 +1722,23 @@ class BaseAdapter {
           this._stopNoticeSent.delete(channel);
           this._stoppingChannels.delete(channel);
           this._channelTriggerId[channel] = current.messageId || null;
-          await this._handleMessage(current);
+          if (this._isRestrictedTurn(current)) {
+            if (!this.supportsGuestRuns) {
+              await this.sendResponse(channel, GUEST_DECLINED_TEXT);
+            } else {
+              // A guest's turn always runs read-only, whatever mode the
+              // owner set: no shell, no file writes, nothing beyond reading
+              // this agent's own folder and the web.
+              this._guestChannels.add(channel);
+              try {
+                await this._handleMessage(current);
+              } finally {
+                this._guestChannels.delete(channel);
+              }
+            }
+          } else {
+            await this._handleMessage(current);
+          }
         }
       } catch (e) {
         this._log(`Error ${first ? 'in channel worker' : 'processing queued message'} for ${channel}: ${e.message}`, 'error');
@@ -1579,12 +1830,12 @@ class BaseAdapter {
     msg._threadCollaborationApplied = true;
   }
 
-  async _applySharedContext(channel, msg) {
+  async _applySharedContext(channel, msg, prefetchedContext) {
     const email = this._sharedContextEmail(msg);
     if (!email) return false;
     this._requesterEmail[channel] = email;
     if (msg._sharedContextApplied) return true;
-    const ctx = await this._fetchSharedContext(channel, email);
+    const ctx = prefetchedContext === undefined ? await this._fetchSharedContext(channel, email) : prefetchedContext;
     const block = buildSharedContextBlock(ctx);
     if (!block) return false;
     if (msg.originalContent === undefined) msg.originalContent = msg.content;
@@ -1810,9 +2061,30 @@ class BaseAdapter {
     }
   }
 
+  async _autoTitleAndSendStatus(channel, content) {
+    await Promise.all([
+      this._autoTitleChannel(channel, content),
+      this.sendStatus(channel, 'thinking...'),
+    ]);
+  }
+
   // ------------------------------------------------------------------
   // Message helpers
   // ------------------------------------------------------------------
+
+  /**
+   * Whether this adapter can run a guest's turn read-only (OpenAgents Share).
+   * Adapters that cannot enforce it leave this false, and a guest's request
+   * is answered with a notice instead of running with the owner's rights.
+   */
+  get supportsGuestRuns() {
+    return false;
+  }
+
+  /** The mode for the turn now running in `channel`: 'guest' for a guest's turn. */
+  _effectiveMode(channel) {
+    return this._guestChannels && this._guestChannels.has(channel) ? 'guest' : this._mode;
+  }
 
   async sendStatus(channel, content, extraMeta) {
     if (this._isMuted(channel)) return;
@@ -2045,3 +2317,4 @@ module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;
 module.exports.buildPresenceFields = buildPresenceFields;
 module.exports.buildSharedContextBlock = buildSharedContextBlock;
+module.exports.isGuestMessage = isGuestMessage;
