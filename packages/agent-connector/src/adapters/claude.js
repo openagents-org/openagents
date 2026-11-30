@@ -32,10 +32,13 @@ const { pendingImport } = require('../session-imports');
 const IS_WINDOWS = process.platform === 'win32';
 
 
-// A guest of a shared thread (OpenAgents Share) may make this agent read its
-// own folder and the web, never run commands or change files. The CLI runs
-// headless, so a tool outside the allowed list is refused, not prompted.
-const GUEST_ALLOWED_TOOLS = ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'];
+// A guest of a shared thread (OpenAgents Jam) may make this agent read its
+// own folder and the web, never run commands or change files. The file tools
+// are allowed only inside the agent's folder (the CLI's working directory):
+// a bare 'Read' would let a guest read anything the owner's account can, e.g.
+// ~/.ssh. The CLI runs headless, so anything not allowed is refused, not
+// prompted.
+const GUEST_ALLOWED_TOOLS = ['Read(./**)', 'Glob(./**)', 'Grep(./**)', 'WebFetch', 'WebSearch'];
 const GUEST_ERROR_TEXT = 'I couldn\'t finish this request. The person who shared me can see why on their computer.';
 const GUEST_DISALLOWED_TOOLS = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'KillShell', 'BashOutput', 'Task'];
 
@@ -719,9 +722,11 @@ class ClaudeAdapter extends BaseAdapter {
     mcpWriteTools.push(`${pfx}workspace_put_todos`, `${pfx}workspace_create_timer`, `${pfx}workspace_cancel_timer`, `${pfx}workspace_create_routine`, `${pfx}workspace_update_routine`, `${pfx}workspace_cancel_routine`);
 
     if (this._effectiveMode(channelName) === 'guest') {
-      // Read-only workspace tools plus the guest set; never the write tools.
+      // Only the guest set: the workspace tools act with the owner's
+      // credential, and once a jam moves into a team workspace they would
+      // let a guest read its other threads.
       cmd.push('--permission-mode', 'default');
-      cmd.push('--allowedTools', ...mcpTools, ...GUEST_ALLOWED_TOOLS);
+      cmd.push('--allowedTools', ...GUEST_ALLOWED_TOOLS);
     } else if (this._mode === 'plan') {
       cmd.push('--permission-mode', 'plan');
       cmd.push('--allowedTools', ...mcpTools, 'Read', 'Glob', 'Grep');
