@@ -172,9 +172,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (askAgent && !info.agents.some((a) => a.name === askAgent)) setAskAgentState(null);
   }, [askAgent, info.agents]);
 
+  // Owner: guests' requests waiting for approval show in the tab title, "(2) Title · Jam",
+  // so a jam left open in a background tab still says someone is waiting.
+  const waitingCount = onDecide ? requests?.length ?? 0 : 0;
   useEffect(() => {
-    document.title = `${title} · ${info.workspace.name}`;
-  }, [title, info.workspace.name]);
+    document.title = `${waitingCount ? `(${waitingCount}) ` : ''}${title} · ${info.workspace.name}`;
+  }, [title, info.workspace.name, waitingCount]);
 
   const statusAgent = info.agents.find((a) => a.name === askAgent) ?? info.agents[0] ?? null;
   const needsApproval = info.approvalMode === 'owner';

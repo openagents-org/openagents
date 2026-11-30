@@ -212,6 +212,8 @@ it('shows waiting guest requests and approves one from the held message', async 
   serve(server.handler);
   await open();
   expect(host.querySelector('[data-guest-requests="1"]')?.textContent).toContain('share.guestRequestsWaiting:{"count":1}');
+  // A background tab says someone is waiting.
+  expect(document.title.startsWith('(1) ')).toBe(true);
   expect(host.textContent).toContain('shareJam.ownerApprovalNotice');
   const card = host.querySelector('[data-guest-message="e4"] [data-share-request="pending"]')!;
   expect(card.textContent).toContain('shareJam.requestTitle:{"guest":"Maya","agent":"claude-code"}');
@@ -220,6 +222,7 @@ it('shows waiting guest requests and approves one from the held message', async 
   expect(server.decisions).toEqual([{ url: 'https://api.test/v1/guest-links/jam/requests/r1?network=alex-share', body: { decision: 'approve' } }]);
   expect(host.querySelector('[data-guest-message="e4"] [data-share-request]')?.getAttribute('data-share-request')).toBe('approved');
   expect(host.querySelector('[data-guest-requests]')).toBeNull();
+  expect(document.title.startsWith('(')).toBe(false);
   const post = fetchMock.mock.calls.find((c) => String(c[0]).includes('/jam/requests/'))!;
   expect(((post[1] as RequestInit).headers as Record<string, string>)['X-Workspace-Token']).toBe('ws-token');
 });
