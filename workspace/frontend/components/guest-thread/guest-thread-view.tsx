@@ -789,6 +789,20 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     }
   }, [firstKey, lastKey, seed.length, working]);
 
+  // Stay at the newest message while the layout settles: the artifact shelf
+  // arriving above shrinks the list, and images and previews grow it. Only when
+  // the reader was at the bottom; never while restoring an earlier page.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (nearBottomRef.current && !anchorRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+
   const loadOlder = () => {
     const el = containerRef.current;
     if (!onLoadOlder || olderState === 'loading') return;
