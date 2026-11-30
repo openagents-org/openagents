@@ -114,6 +114,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   };
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
+      client={linksClient} setLinks={guestLinks.setLinks}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
   );
   // Phone: a one-time warning that this is the owner's link; then the save nudge (desktop shows both cards in the sidebar).

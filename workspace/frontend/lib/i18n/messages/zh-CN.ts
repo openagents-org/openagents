@@ -2156,6 +2156,7 @@ export const messages: Messages = {
     ownerAgentOffNotice: '访客不能向 {agent} 提问，他们的消息仅作为评论。',
     guestsSeeThis: '访客可见',
     sharingHeading: '分享',
+    allSettings: '全部设置',
     previewShort: '预览',
     ownerNote: '所有者页面——不要分享此链接',
     policyAccess: '访问',

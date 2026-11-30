@@ -523,18 +523,27 @@ it('lets the owner remove an added agent but not the one the jam was shared for'
   expect(deletes).toEqual(['https://api.test/v1/guest-links/jam/agents/maya-bot?network=alex-share']);
 });
 
-it('lets the owner allow guests to bring their own agents from the link settings', async () => {
+it('lets the owner change a setting right in the sharing block, without opening the settings', async () => {
   const patches: unknown[] = [];
   serve(ownerServer(JAM, (url, init) => {
     if (init?.method === 'PATCH') { patches.push(JSON.parse(String(init.body))); return ok({ link: { ...LINK, allowGuestAgents: true } }); }
     return null;
   }));
   await open();
-  await act(async () => { (host.querySelector('[data-owner-policy-row="agents"]') as HTMLElement).click(); });
-  await wait(100);
-  expect(host.querySelector('[data-guest-link-agents]')?.getAttribute('data-guest-link-agents')).toBe('off');
-  await act(async () => { (host.querySelector('[data-allow-agents-switch]') as HTMLElement).click(); });
+  const control = () => host.querySelector('[data-owner-panel-slot] [data-owner-policy-control="agents"]') as HTMLElement;
+  expect(control().getAttribute('aria-checked')).toBe('false');
+  await act(async () => { control().click(); });
   await wait(0);
   expect(patches).toEqual([{ allow_guest_agents: true }]);
-  expect(host.querySelector('[data-guest-link-agents]')?.getAttribute('data-guest-link-agents')).toBe('on');
+  expect(host.querySelector('[data-owner-guest-link]')).toBeNull();
+  expect(control().getAttribute('aria-checked')).toBe('true');
+});
+
+it('still opens every setting from "All settings"', async () => {
+  serve(ownerServer());
+  await open();
+  await act(async () => { (host.querySelector('[data-owner-panel-slot] [data-owner-all-settings]') as HTMLElement).click(); });
+  await wait(100);
+  expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
+  expect(host.querySelector('[data-allow-agents-switch]')).not.toBeNull();
 });
