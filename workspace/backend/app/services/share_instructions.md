@@ -14,9 +14,9 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 
 ## 2. Prepare a private setup page for this conversation
 
-Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions. Prepare a title, a short guest-facing introduction, a descriptive agent handle, and a few verbatim or trimmed excerpts labeled by speaker. Leave out credentials, private paths, personal data, and anything the person hasn't indicated can be staged on OpenAgents. Ask if unsure. Keep the agent's role on this computer.
+Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions. Prepare a title, the person's name as guests should see it (ask them if you don't know it; never send a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and the eligible messages in chronological order, labeled by speaker. Offer each message separately so the person can pick individual turns on the setup page. For long conversations, ask which topic or range to include (up to 40 messages, 8,000 characters each and 60,000 total including the intro). Leave out credentials, private paths, personal data, and anything the person hasn't indicated can be staged on OpenAgents. Ask if unsure. Keep the agent's role on this computer.
 
-Optional files must be outputs the person asked to share. Send only their unique filenames at this stage. Keep the mapping to local files private. A file's contents stay on the computer until it is approved.
+List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. Send only their unique filenames at this stage. Keep the mapping to local files private. A file's contents stay on the computer until it is approved.
 
 Create a private draft on the configured server. Use a private temporary directory for request and response files. The response contains an owner credential.
 

@@ -117,3 +117,32 @@ it('skips owner defaults when this viewer already has saved thread preferences',
     expect(mocks.layout.applyThreadArtifactDefault).not.toHaveBeenCalled();
   } finally { mocks.layout.hasSavedThreadView = false; }
 });
+
+const previewFile=(id:string,contentType:string,extra:Record<string,unknown>={})=>({id,filename:`${id}.x`,contentType,size:1,uploadedBy:'openagents:coder',channelName:'one',status:'active',createdAt:new Date().toISOString(),owner:'openagents:coder',ownerLabel:null,visibility:null,effectiveVisibility:null,canManage:true,...extra});
+const LIVE='application/vnd.openagents.live-preview+json', WEB='application/vnd.openagents.web-project+zip';
+it('opens a live preview or web project an agent shares while the thread is open',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  mocks.workspace.files=[previewFile('old',LIVE)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled(); // already there on arrival
+  mocks.workspace.files=[previewFile('old',LIVE),previewFile('site',WEB)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).toHaveBeenCalledWith({kind:'file',id:'site'});
+  // Posted together with a web project, the live preview is the one shown.
+  mocks.workspace.files=[...mocks.workspace.files,previewFile('backup',WEB),previewFile('live',LIVE)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).toHaveBeenLastCalledWith({kind:'file',id:'live'});
+  expect(mocks.layout.openArtifact).toHaveBeenCalledTimes(2);
+});
+it('does not open previews from people, other threads, other file types or long ago',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  mocks.workspace.files=[
+    previewFile('mine',LIVE,{uploadedBy:'human:mia@acme.test'}),
+    previewFile('elsewhere',LIVE,{channelName:'two'}),
+    previewFile('report',  'text/html'),
+    previewFile('stale',LIVE,{createdAt:new Date(Date.now()-60*60*1000).toISOString()}),
+  ];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
+});

@@ -186,7 +186,7 @@ def _validate_publish(body) -> Tuple[str, str, str, str]:
     if len(intro) > MAX_EXCERPT_CHARS:
         raise LinkError(400, "intro is too long")
     if total + len(intro) > MAX_TOTAL_EXCERPT_CHARS:
-        raise LinkError(400, "the shared conversation is too long; choose fewer excerpts")
+        raise LinkError(400, "Too long to share. Choose fewer messages or shorten the opening message.")
     return key, title, agent, agent_type
 
 
@@ -259,7 +259,8 @@ def publish(db: Session, body, owner, *, setup_draft=None) -> dict:
 
     workspace = Workspace(
         slug=secrets.token_hex(4),
-        name=clean_name(body.workspace_name, 80) or f"{owner_name}'s shared workspace",
+        # What the jam's sidebar shows: "Alex's jam" (or just "Shared jam").
+        name=clean_name(body.workspace_name, 80) or (f"{owner_name}'s jam" if owner_name != "Owner" else "Shared jam"),
         creator_email=owner_email,
         password_hash=secrets.token_urlsafe(32),
         require_login=True,

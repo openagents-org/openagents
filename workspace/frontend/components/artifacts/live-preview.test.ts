@@ -2,10 +2,14 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-const mocks=vi.hoisted(()=>({get:vi.fn(),status:vi.fn()}));
+const mocks=vi.hoisted(()=>({get:vi.fn(),status:vi.fn(),prefill:vi.fn()}));
+vi.mock('@/components/chat/composer-prefill',()=>({prefillComposer:mocks.prefill,attachToComposer:vi.fn()}));
+vi.mock('@/components/chat/chat-message-cache',()=>({draftStore:{}}));
+vi.mock('sonner',()=>({toast:{success:vi.fn(),error:vi.fn()}}));
+vi.mock('@/lib/workspace-context',()=>({useWorkspace:()=>({files:[],currentSessionId:'thread'})}));
 vi.mock('@/lib/api',()=>({workspaceApi:{getLivePreview:mocks.get,getLivePreviewStatus:mocks.status}}));
 vi.mock('@/lib/openagents-auth-context',()=>({useOpenAgentsAuth:()=>({idToken:'member'})}));
-vi.mock('@/lib/i18n',()=>({useT:()=>(key:string)=>key}));
+vi.mock('@/lib/i18n',()=>({useT:()=>(key:string,vars?:Record<string,string>)=>vars?`${key}|${Object.values(vars).join('|')}`:key}));
 import {LivePreview} from './live-preview';
 const URL_='https://demo.trycloudflare.com/app/';
 let host:HTMLDivElement,root:Root;
@@ -54,4 +58,13 @@ it('refuses an address the workspace cannot frame',async()=>{
   await render();
   expect(host.querySelector('iframe')).toBeNull();
   expect(host.textContent).toContain('livePreview.invalid');
+});
+
+it('asks the agent who shared it to restart a stopped server instead of offering a dead new tab',async()=>{
+  mocks.status.mockResolvedValue({url:URL_,state:'down',status_code:530,embeddable:false});
+  await act(async()=>root.render(React.createElement(LivePreview,{id:'lp',annotate:true,agent:'coder',sessionId:'thread'})));await act(async()=>{});
+  expect([...host.querySelectorAll('a')].some(a=>a.textContent==='livePreview.openTab')).toBe(false);
+  const ask=[...host.querySelectorAll('button')].find(b=>b.textContent?.startsWith('livePreview.askRestart|coder'))!;
+  await act(async()=>ask.click());
+  expect(mocks.prefill).toHaveBeenCalledWith('livePreview.askRestartMessage|@coder |Demo|lp');
 });
