@@ -66,7 +66,7 @@ const {
   classifyCodeBuddyRun,
   classifyCodeBuddyVersion,
   interpretCodeBuddyFrame,
-  parseCmdShimTargets,
+  parseCmdShimTarget,
   parseFrame,
   redactArgs,
   redactSecrets,
@@ -368,8 +368,8 @@ class CodeBuddyAdapter extends BaseAdapter {
         const content = fs.readFileSync(binPath, 'utf-8');
         // Only a script Node can run. A shim forwarding to another .cmd is left
         // to cmd.exe, as before, rather than handed to Node as JavaScript.
-        const target = parseCmdShimTargets(content, cmdDir).find((t) => this._isNodeScript(t));
-        if (target) return [nodeBin, target];
+        const target = parseCmdShimTarget(content, cmdDir);
+        if (target && this._isNodeScript(target)) return [nodeBin, target];
       } catch {}
       return null;
     }

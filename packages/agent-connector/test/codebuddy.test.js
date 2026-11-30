@@ -293,6 +293,33 @@ describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== '
     assert.deepEqual(a._spawnableCmd(outer, ['--version']), ['cmd.exe', '/c', outer, '--version']);
   });
 
+  it('leaves a wrapper with a preflight script to cmd.exe instead of running the preflight', () => {
+    const npmDir = path.join(tmpRoot, 'preflight shim');
+    fs.mkdirSync(npmDir, { recursive: true });
+    fs.writeFileSync(path.join(npmDir, 'preflight.cjs'), 'process.exit(0);\n');
+    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'), '@ECHO off\r\nnode "%~dp0cli.js" %*\r\n');
+    const outer = path.join(npmDir, 'codebuddy.cmd');
+    fs.writeFileSync(outer, '@ECHO off\r\nnode "%~dp0preflight.cjs"\r\n"%~dp0codebuddy-code.cmd" %*\r\n');
+    const a = makeAdapter();
+    assert.deepEqual(a._spawnableCmd(outer, ['--version']), ['cmd.exe', '/c', outer, '--version']);
+  });
+
+  it('still reaches the CLI at the end of a preflight wrapper', async () => {
+    const npmDir = path.join(tmpRoot, 'preflight run');
+    fs.mkdirSync(npmDir, { recursive: true });
+    fs.writeFileSync(path.join(npmDir, 'preflight.cjs'), 'process.exit(0);\n');
+    fs.writeFileSync(path.join(npmDir, 'cli.js'), FAKE_SCRIPT);
+    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'),
+      `@ECHO off\r\n"${process.execPath}" "%~dp0cli.js" %*\r\n`);
+    const outer = path.join(npmDir, 'codebuddy.cmd');
+    fs.writeFileSync(outer,
+      `@ECHO off\r\n"${process.execPath}" "%~dp0preflight.cjs"\r\ncall "%~dp0codebuddy-code.cmd" %*\r\n`);
+    const a = makeAdapter();
+    a._findCodeBuddyBinary = () => outer;
+    await send(a, 'through the wrapper');
+    assert.ok(readCapture(a).stdin.includes('through the wrapper'), 'the CLI behind the wrapper must run');
+  });
+
   it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {
     const { cmd } = makeShim();
     const a = makeAdapter();

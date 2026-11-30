@@ -149,36 +149,42 @@ function redactArgs(args) {
 const CMD_SHIM_TARGET_RE = /"%~?dp0%?[\\/]?([^"*?\r\n]+)"|%~?dp0%?[\\/]?([^\s"*?]+)/gi;
 
 /**
- * Script targets named in an npm `.cmd` shim, best first.
+ * The script an npm `.cmd` shim forwards its arguments to, or null.
  *
  * The CLI's package bin is an extensionless Node script, and the modern shim
  * probes `IF EXIST "%dp0%\node.exe"` lines before the line that runs it. Taking
  * the first `%dp0%` path therefore lands on node.exe, the caller finds no
  * script, and the turn falls back to `cmd.exe /c` — where the multi-line
  * `--append-system-prompt` is cut at its first newline and every argument
- * after it (`--model`, `--resume`) is lost. So every path is collected,
- * `.exe` ones are skipped, and those on the line that forwards `%*` come first.
+ * after it (`--model`, `--resume`) is lost.
+ *
+ * So only the line that forwards `%*` is read, and of it only the path right
+ * before `%*` — the file the arguments actually go to. Both npm dialects put
+ * the entry there (`"%_prog%" "%dp0%\…\bin\x" %*` and
+ * `"%~dp0\node.exe" "%~dp0\…\cli.js" %*`). Paths on other lines are never
+ * taken: in a wrapper that runs a preflight script first, that script is not
+ * the CLI. A forwarded `.exe`, or no forwarding line, yields null and the
+ * caller runs the whole shim as before.
  *
  * Pure (string + path math only) with win32 path semantics, so it is
- * unit-testable on any OS. Existence is the caller's check.
+ * unit-testable on any OS. Existence and file type are the caller's check.
  *
  * @param {string} content  the .cmd file's text
  * @param {string} cmdDir   the directory the .cmd lives in
- * @returns {string[]} absolute candidate script paths
+ * @returns {string|null} absolute path of the forwarded target
  */
-function parseCmdShimTargets(content, cmdDir) {
-  const forwarding = [];
-  const other = [];
+function parseCmdShimTarget(content, cmdDir) {
   for (const line of String(content || '').split(/\r?\n/)) {
+    const forwardAt = line.indexOf('%*');
+    if (forwardAt < 0) continue;
+    let rel = null;
     for (const m of line.matchAll(CMD_SHIM_TARGET_RE)) {
-      const rel = (m[1] || m[2] || '').trim();
-      if (!rel || /\.exe$/i.test(rel)) continue;
-      const target = path.win32.resolve(cmdDir, rel);
-      const list = line.includes('%*') ? forwarding : other;
-      if (!list.includes(target)) list.push(target);
+      if (m.index < forwardAt) rel = (m[1] || m[2] || '').trim();
     }
+    if (!rel || /\.exe$/i.test(rel)) return null;
+    return path.win32.resolve(cmdDir, rel);
   }
-  return [...forwarding, ...other.filter((t) => !forwarding.includes(t))];
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -586,7 +592,7 @@ module.exports = {
   classifyCodeBuddyVersion,
   redactSecrets,
   redactArgs,
-  parseCmdShimTargets,
+  parseCmdShimTarget,
   truncate,
   resolveCodeBuddyEnv,
   buildCodeBuddyArgs,
