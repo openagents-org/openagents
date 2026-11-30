@@ -204,6 +204,13 @@ const ELIGIBILITY_RE =
 const QUOTA_RE = /individual quota reached|\bquota reached\b/i;
 const PROVIDER_RE = /modelProvider|model provider/i;
 const MODEL_RE = /unknown model|invalid model/i;
+// agy exits 3 before the run starts when it has no model to plan with:
+// "failed to construct executor: plan model not specified; you must specify a
+// valid model". It fell through to the unclassified message, which sent the
+// user to check a sign-in that works (daily errors dashboard, 2026-11-27).
+// Checked first: it is why the run ended, and startup lines beside it that
+// mention a sign-in or modelProvider must not win over it.
+const MISSING_MODEL_RE = /plan model not specified/i;
 const TIMEOUT_RE = /print-timeout|timed? ?out/i;
 
 /**
@@ -220,6 +227,16 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
     typeof error === 'string' ? error : [err.type, err.message].filter(Boolean).join(' ');
   const text = [errText, stderr].filter(Boolean).join('\n');
 
+  if (MISSING_MODEL_RE.test(text)) {
+    return {
+      kind: 'model',
+      message:
+        'Antigravity CLI has no model to run on. On the device running this ' +
+        'agent, run `agy models` with the same sign-in or API key, then enter ' +
+        'one of the listed ids as this agent\'s model in the Launcher ' +
+        '(ANTIGRAVITY_MODEL).',
+    };
+  }
   if (ELIGIBILITY_RE.test(text)) {
     return {
       kind: 'eligibility',

@@ -203,6 +203,30 @@ describe('classifyAgyFailure', () => {
     assert.equal(kind, 'model');
   });
 
+  it('classifies a missing plan model as model, not a sign-in problem', () => {
+    // agy, verbatim (daily errors dashboard, 2026-11-27).
+    const { kind, message } = classifyAgyFailure({
+      code: 3,
+      stderr: 'failed to construct executor: plan model not specified; you must specify a valid model',
+    });
+    assert.equal(kind, 'model');
+    assert.match(message, /ANTIGRAVITY_MODEL/);
+    assert.match(message, /agy models/);
+    assert.match(message, /Antigravity CLI has no model/);
+  });
+
+  it('keeps a missing plan model ahead of startup lines about sign-in or provider', () => {
+    const { kind } = classifyAgyFailure({
+      code: 3,
+      stderr: [
+        'Using Google sign-in from keyring',
+        'settings: modelProvider not set',
+        'failed to construct executor: plan model not specified; you must specify a valid model',
+      ].join('\n'),
+    });
+    assert.equal(kind, 'model');
+  });
+
   it('classifies the real agy 1.1.17 string-error payload with empty stderr', () => {
     // Captured verbatim from agy 1.1.17: result.error is a STRING, not the
     // {type, message} object the docs describe.
