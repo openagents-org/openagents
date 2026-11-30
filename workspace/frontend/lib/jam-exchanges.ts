@@ -30,8 +30,21 @@ export function matchExchanges(groups: Exchange[], messages: JamMessage[], selec
     messages[i].text.toLowerCase().includes(needle)));
 }
 
-/** Show the words around a match when it falls beyond the start of a long reply. */
-export function excerptAround(text: string, query: string, limit = 150) {
+/** One line of readable text from Markdown, for previews: no fences, backticks, list or heading marks, emphasis or link targets. */
+export function plainPreview(text: string) {
+  return text
+    .replace(/^\s*(```|~~~).*$/gm, ' ')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/gm, '')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Show the words around a match when it falls beyond the start of a long reply (as plain text). */
+export function excerptAround(raw: string, query: string, limit = 150) {
+  const text = plainPreview(raw);
   const needle = query.trim().toLowerCase();
   const hit = needle ? text.toLowerCase().indexOf(needle) : -1;
   const start = Math.max(0, hit - 38);

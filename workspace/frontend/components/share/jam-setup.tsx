@@ -11,6 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { JamFilePreview, JamFileSource } from './jam-file-preview';
 import { JamArtifactPicker } from './jam-artifact-picker';
 import { JamConversationPicker } from './jam-conversation-picker';
+import { plainPreview } from '@/lib/jam-exchanges';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -191,7 +192,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
     : expiry === 'never' ? '' : `${expiry} ${expiry === '1' ? 'day' : 'days'}`;
 
   const proof = <>
-    <header className="relative isolate min-h-32 bg-slate-800 bg-cover bg-[center_60%] p-5 text-white"
+    <header className="relative isolate min-h-32 bg-slate-800 [@media(max-height:820px)]:min-h-20 bg-cover bg-[center_60%] p-5 text-white"
       style={{backgroundImage: 'linear-gradient(100deg,rgba(16,29,37,.55),rgba(22,37,53,.10)),url(/images/onboarding/water-lilies.webp)'}}>
       <p className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/20 px-2.5 py-1 text-xs font-medium backdrop-blur"><Eye size={13} /> Guest view</p>
     </header>
@@ -213,7 +214,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
               <MessagesSquare size={13} className="mt-1 shrink-0 text-muted-foreground" />
               <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => showEditor('Messages', i)}>
                 <span className="block font-medium">{draft.excerpts[i].author === 'owner' ? owner : draft.agent_name}</span>
-                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{draft.excerpts[i].text}</span></button>
+                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{plainPreview(draft.excerpts[i].text)}</span></button>
               <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove message ${i + 1}`} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
             {fileIds.map(i => <li key={draft.files[i]} className="flex items-center gap-2 py-1.5 text-xs"><Paperclip size={13} className="shrink-0" /><div className="min-w-0 flex-1 break-all"><JamFilePreview file={draft.files[i]}>{draft.files[i]}</JamFilePreview></div>
               <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove ${draft.files[i]}`} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
@@ -222,14 +223,18 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} aria-label="Edit guest access">
         {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1">{access === 'link' ? 'Anyone with the link' : 'Invited people only'}<span className="mt-0.5 block">{post ? 'Can post' : 'View only'}{expires ? ` · ${expiry === 'keep' ? 'Expires ' : 'Expires in '}${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
       {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{usedChars.toLocaleString()} of {MAX_SHARED_CHARS.toLocaleString()} characters</p>}
-      {blocker && <button className="text-left text-xs text-destructive underline" type="button"
-        onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
-      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      <div className="grid gap-2">
-        {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
-          {busy ? <LoaderCircle className="animate-spin" /> : null}Create jam<ArrowRight /></Button>}
-        <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
-          disabled={busy} onClick={previewGuest}><Eye />Preview as guest</Button>
+      {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
+          on screen however long the selection list gets. */}
+      <div className="sticky -bottom-px z-10 -mx-5 -mb-5 space-y-2 border-t bg-card px-5 pt-3 pb-[calc(1.25rem+1px)] sm:-mx-6 sm:px-6" data-jam-proof-actions="">
+        {blocker && <button className="text-left text-xs text-destructive underline" type="button"
+          onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
+        {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+        <div className="grid gap-2">
+          {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
+            {busy ? <LoaderCircle className="animate-spin" /> : null}Create jam<ArrowRight /></Button>}
+          <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
+            disabled={busy} onClick={previewGuest}><Eye />Preview as guest</Button>
+        </div>
       </div>
     </div>
   </>;
@@ -291,7 +296,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
         </select></label>
     </section></div>}
     </div>
-    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
+    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-14.5rem)] min-h-96 min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
       {proof}
     </aside>
     <Sheet open={mobileReview} onOpenChange={open => { if (open) sheetNavigated.current = false; setMobileReview(open); }}>
