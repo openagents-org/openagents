@@ -241,6 +241,51 @@ describe('CodeBuddyAdapter — headless invocation', () => {
   });
 });
 
+describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== 'win32' }, () => {
+  // npm's global layout: the .cmd shim forwards to the package's extensionless
+  // bin, after a node.exe probe. Spawned through cmd.exe the multi-line system
+  // prompt is cut at its first newline and --model / --resume behind it are
+  // lost, so the adapter has to run that script under Node itself.
+  const makeShim = () => {
+    const npmDir = path.join(tmpRoot, 'npm global');
+    const entry = path.join(npmDir, 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, FAKE_SCRIPT);
+    const cmd = path.join(npmDir, 'codebuddy.cmd');
+    fs.writeFileSync(cmd, [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+      'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+        + '"%dp0%\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy" %*',
+    ].join('\r\n'));
+    return { cmd, entry };
+  };
+
+  it('runs the script behind the shim under Node', () => {
+    const { cmd, entry } = makeShim();
+    const a = makeAdapter();
+    assert.deepEqual(a._spawnableCmd(cmd, ['-p']), [process.execPath, entry, '-p']);
+  });
+
+  it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {
+    const { cmd } = makeShim();
+    const a = makeAdapter();
+    a._findCodeBuddyBinary = () => cmd;
+    a.workspaceModel = 'model-a';
+    await send(a);
+    assert.equal(readCapture(a).args[readCapture(a).args.indexOf('--model') + 1], 'model-a');
+
+    a.workspaceModel = 'model-b';
+    await send(a, 'again');
+    const cap = readCapture(a);
+    assert.equal(cap.args[cap.args.indexOf('--model') + 1], 'model-b');
+    assert.equal(cap.args[cap.args.indexOf('--resume') + 1], 'sess-abc');
+    const brief = cap.args[cap.args.indexOf('--append-system-prompt') + 1];
+    assert.ok(brief.includes('\n') && brief.includes('cb-bot'), 'the multi-line briefing must arrive whole');
+  });
+});
+
 describe('CodeBuddyAdapter — replies', () => {
   it('answers from the result frame and streams progress along the way', async () => {
     const a = makeAdapter();

@@ -58,12 +58,15 @@ const { spawn } = require('../wsl');
 const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt } = require('./workspace-prompt');
-const { defaultAgentWorkdir, whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
+const {
+  defaultAgentWorkdir, whichBinary, whereBinary, getEnhancedEnv, resolveManagedNpmPackageBin,
+} = require('../paths');
 const {
   buildCodeBuddyArgs,
   classifyCodeBuddyRun,
   classifyCodeBuddyVersion,
   interpretCodeBuddyFrame,
+  parseCmdShimTargets,
   parseFrame,
   redactArgs,
   redactSecrets,
@@ -96,7 +99,8 @@ const VERSION_PROBE_TTL_MS = 60000;
 // something else a user put on PATH.
 const BIN_NAMES = ['codebuddy', 'codebuddy-code', 'cbc'];
 
-const INSTALL_HINT = 'npm install -g @tencent-ai/codebuddy-code';
+const PACKAGE_NAME = '@tencent-ai/codebuddy-code';
+const INSTALL_HINT = `npm install -g ${PACKAGE_NAME}`;
 
 class CodeBuddyAdapter extends BaseAdapter {
   /**
@@ -288,6 +292,14 @@ class CodeBuddyAdapter extends BaseAdapter {
       path.join(home, '.openagents', 'nodejs', 'node_modules'),
     ];
 
+    // The package's own entry point, as its package.json declares it. Running
+    // it under Node skips the shim entirely. On Windows that is the only safe
+    // route: through cmd.exe the multi-line system prompt is cut at its first
+    // newline and the arguments after it (--model, --resume) never arrive. So
+    // there it wins over the .cmd shim, as long as there is a Node to run it.
+    const managedEntry = resolveManagedNpmPackageBin('codebuddy', PACKAGE_NAME, BIN_NAMES[0]);
+    if (IS_WINDOWS && managedEntry && this._findNodeBin()) return managedEntry;
+
     // Tier 0: npm shim inside an OpenAgents-managed prefix.
     for (const root of prefixes) {
       for (const name of BIN_NAMES) {
@@ -296,13 +308,8 @@ class CodeBuddyAdapter extends BaseAdapter {
       }
     }
 
-    // Tier 0b: the package's own entry point. Running it under Node skips the
-    // shim entirely, which on Windows avoids cmd.exe's 8191-char command line —
-    // and the system prompt this adapter passes in argv is kilobytes long.
-    for (const root of prefixes) {
-      const entry = path.join(root, '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
-      if (fs.existsSync(entry)) return entry;
-    }
+    // Tier 0b: the managed package installed without a .bin shim.
+    if (managedEntry) return managedEntry;
 
     // Tier 1: PATH, via the codepage-safe lookup (a non-ASCII username would
     // otherwise be mangled into an ENOENT) using the enriched PATH.
@@ -359,11 +366,8 @@ class CodeBuddyAdapter extends BaseAdapter {
       try {
         const cmdDir = path.dirname(path.resolve(binPath));
         const content = fs.readFileSync(binPath, 'utf-8');
-        const jsMatch = content.match(/%dp0%\\([^\s"*?]+(?:\.m?js)?)/i);
-        if (jsMatch) {
-          const target = path.resolve(cmdDir, jsMatch[1]);
-          if (fs.existsSync(target) && !target.toLowerCase().endsWith('.exe')) return [nodeBin, target];
-        }
+        const target = parseCmdShimTargets(content, cmdDir).find((t) => fs.existsSync(t));
+        if (target) return [nodeBin, target];
       } catch {}
       return null;
     }
@@ -400,7 +404,14 @@ class CodeBuddyAdapter extends BaseAdapter {
   _spawnableCmd(binPath, args) {
     const resolved = this._resolveToNodeCmd(binPath);
     if (resolved) return [...resolved, ...args];
-    if (IS_WINDOWS && binPath.toLowerCase().endsWith('.cmd')) return ['cmd.exe', '/c', binPath, ...args];
+    if (IS_WINDOWS && binPath.toLowerCase().endsWith('.cmd')) {
+      if (!this._warnedCmdFallback) {
+        this._warnedCmdFallback = true;
+        this._log(`Running ${path.basename(binPath)} through cmd.exe: no Node ${MIN_NODE_MAJOR}+ or no script found in the shim. `
+          + 'cmd.exe cuts the multi-line system prompt, so --model and --resume may not reach the CLI.', 'warn');
+      }
+      return ['cmd.exe', '/c', binPath, ...args];
+    }
     return [binPath, ...args];
   }
 

@@ -11,6 +11,7 @@ const {
   classifyCodeBuddyVersion,
   codebuddySessionState,
   interpretCodeBuddyFrame,
+  parseCmdShimTargets,
   parseFrame,
   redactArgs,
   redactSecrets,
@@ -80,6 +81,64 @@ describe('buildCodeBuddyArgs', () => {
     for (const flag of ['--model', '--effort', '--max-turns', '--resume', '--mcp-config', '--append-system-prompt']) {
       assert.ok(!args.includes(flag), `${flag} should be absent`);
     }
+  });
+});
+
+describe('parseCmdShimTargets', () => {
+  // What npm's cmd-shim writes for the package's extensionless bin.
+  const modernShim = (rel) => [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*`,
+  ].join('\r\n');
+
+  it('takes the script the shim runs, not the node.exe probe before it', () => {
+    const dir = 'C:\\Users\\u\\AppData\\Roaming\\npm';
+    const targets = parseCmdShimTargets(
+      modernShim('node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy'), dir);
+    assert.deepEqual(targets, [`${dir}\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy`]);
+  });
+
+  it('resolves a node_modules/.bin shim relative to its own directory', () => {
+    const dir = 'C:\\Users\\u\\.openagents\\runtimes\\codebuddy\\node_modules\\.bin';
+    const targets = parseCmdShimTargets(modernShim('..\\@tencent-ai\\codebuddy-code\\bin\\codebuddy'), dir);
+    assert.deepEqual(targets,
+      ['C:\\Users\\u\\.openagents\\runtimes\\codebuddy\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy']);
+  });
+
+  it('keeps a quoted path with spaces whole', () => {
+    const targets = parseCmdShimTargets(modernShim('my tools\\codebuddy\\bin\\codebuddy'), 'D:\\npm');
+    assert.deepEqual(targets, ['D:\\npm\\my tools\\codebuddy\\bin\\codebuddy']);
+  });
+
+  it('reads the older %~dp0 dialect and skips its node.exe', () => {
+    const shim = '@"%~dp0\\node.exe"  "%~dp0\\..\\pkg\\cli.js" %*';
+    assert.deepEqual(parseCmdShimTargets(shim, 'C:\\npm'), ['C:\\pkg\\cli.js']);
+  });
+
+  it('ranks the %*-forwarding line first', () => {
+    const shim = 'REM "%dp0%\\notes.txt"\r\n"%dp0%\\cli.js" %*';
+    assert.deepEqual(parseCmdShimTargets(shim, 'C:\\npm'), ['C:\\npm\\cli.js', 'C:\\npm\\notes.txt']);
+  });
+
+  it('returns nothing for a shim that only names an exe, or for no text', () => {
+    assert.deepEqual(parseCmdShimTargets('"%dp0%\\codebuddy.exe" %*', 'C:\\npm'), []);
+    assert.deepEqual(parseCmdShimTargets('', 'C:\\npm'), []);
+    assert.deepEqual(parseCmdShimTargets(null, 'C:\\npm'), []);
   });
 });
 
