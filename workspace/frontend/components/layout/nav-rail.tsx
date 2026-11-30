@@ -33,6 +33,7 @@ useLayout,type ViewMode
 } from './layout-context';
 import { DesktopNotificationPrompt } from '@/components/threads/desktop-notification-prompt';
 import { SearchMenu } from './search-menu';
+import { DesktopAppOffer } from './desktop-app-offer';
 import { UserMenu } from './user-menu';
 import { SidebarMembers } from './sidebar-members';
 import { RailEdge } from './rail-edge';
@@ -278,10 +279,11 @@ export function NavRail() {
       {/* Notification permission stays inside the rail, above the global tools. */}
       <SidebarFooter className={cn('gap-1 px-1.5 pb-3', !showLabels && 'items-center')}>
         <DesktopNotificationPrompt hidden={!showLabels} />
-        {/* dashboard-01's footer: secondary nav (Search) above the NavUser row
-            — avatar, name and email, opening the account menu. Collapsed,
-            both shrink to their icons. */}
+        {/* dashboard-01's footer: secondary nav (the desktop app offer, then
+            Search) above the NavUser row — avatar, name and email, opening the
+            account menu. Collapsed, all shrink to their icons. */}
         <SidebarMenu>
+          <DesktopAppOffer iconOnly={!showLabels} />
           <SearchMenu iconOnly={!showLabels} />
         </SidebarMenu>
         <UserMenu variant={showLabels ? 'row' : 'icon'} side="right" align="end" />
