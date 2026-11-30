@@ -1549,7 +1549,8 @@ class WorkspaceApi {
     const headers: Record<string, string> = {};
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
-    const response = await fetch(this.getBrowserScreenshotUrl(tabId), { headers, signal, cache: 'no-store' });
+    // passive: thumbnails must not keep the tab awake or wake a sleeping tab.
+    const response = await fetch(`${this.getBrowserScreenshotUrl(tabId)}&passive=1`, { headers, signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`Browser screenshot failed (${response.status})`);
     return response;
   }

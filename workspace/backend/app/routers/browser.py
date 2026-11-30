@@ -1717,6 +1717,7 @@ async def upload_to_tab(
 async def get_screenshot(
     tab_id: str,
     quality: Literal["sd", "original"] = Query("original"),
+    passive: bool = Query(False, description="Glance only: never keeps the tab awake or wakes a sleeping tab"),
     source: Optional[str] = Query(None),
     channel: Optional[str] = Query(None),
     x_workspace_token: Optional[str] = Header(None),
@@ -1742,7 +1743,7 @@ async def get_screenshot(
         return json_response(ResponseCode.BAD_REQUEST, str(e), data={"error_code": e.code})
     manager = BrowserManager.get()
     try:
-        data = await manager.screenshot(tab_id)
+        data = await manager.screenshot(tab_id, passive=passive)
         if quality == "sd":
             data = await run_in_threadpool(standard_browser_frame, data)
     except KeyError:
