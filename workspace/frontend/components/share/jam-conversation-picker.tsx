@@ -5,7 +5,7 @@ import { Plus, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Corn
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
-import { excerptAround, fileReference, groupExchanges, matchExchanges, type JamMessage } from '@/lib/jam-exchanges';
+import { excerptAround, fileReference, groupExchanges, matchExchanges, plainPreview, type JamMessage } from '@/lib/jam-exchanges';
 
 const PAGE_SIZE = 6;
 
@@ -87,7 +87,7 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
           <div className="flex justify-between text-xs text-muted-foreground">
             <button type="button" className="hover:underline" onClick={() => turnPage(pageCount - 1)}>Earliest</button>
             <button type="button" className="hover:underline" onClick={() => turnPage(0)}>Latest</button></div>
-          <p className="line-clamp-2 border-t pt-2 text-xs leading-relaxed">{visible[0].day && <strong>{visible[0].day} · </strong>}{messages[visible[0].start].text}</p>
+          <p className="line-clamp-2 border-t pt-2 text-xs leading-relaxed">{visible[0].day && <strong>{visible[0].day} · </strong>}{plainPreview(messages[visible[0].start].text)}</p>
         </PopoverContent></Popover>}
       {focused ? <Button type="button" size="xs" variant="ghost" onClick={clearFocus}>Back to results</Button> : <div className="flex gap-1">
         <Button type="button" size="xs" variant="ghost" disabled={current + 1 >= pageCount} onClick={() => turnPage(current + 1)}><ChevronLeft /> Older</Button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { excerptAround, fileReference, groupExchanges, matchExchanges, type JamMessage } from './jam-exchanges';
+import { excerptAround, fileReference, plainPreview, groupExchanges, matchExchanges, type JamMessage } from './jam-exchanges';
 
 const messages: JamMessage[] = [
   { author: 'agent', text: 'An existing session' },
@@ -35,5 +35,14 @@ describe('jam session exchanges', () => {
     expect(excerptAround(text, 'duplicate')).toContain('duplicate replies');
     expect(excerptAround(text, 'duplicate')).toMatch(/^…/);
     expect(excerptAround('Short answer.', '')).toBe('Short answer.');
+  });
+});
+
+describe('plainPreview', () => {
+  it('reads Markdown as one plain line', () => {
+    expect(plainPreview('Done: see `support-handoff.md` and **the screenshots**.\n\n- Cursor saved\n- Replays skipped\n1. First\n## Notes\n> quoted [link](https://x.test)'))
+      .toBe('Done: see support-handoff.md and the screenshots. Cursor saved Replays skipped First Notes quoted link');
+    expect(plainPreview('```ts\nconst a = 1;\n```')).toBe('const a = 1;');
+    expect(plainPreview('2 * 3 * 4 and snake_case_name')).toBe('2 * 3 * 4 and snake_case_name');
   });
 });
