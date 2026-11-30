@@ -23,6 +23,7 @@ import { ManualSignInGuide } from './agent-setup-manual-sign-in';
 import { AgentSetupKeyLink } from './agent-setup-key-link';
 import { AgentSetupAuthChoice, type AuthChoice, type AuthOption } from './agent-setup-auth-choice';
 import { Spinner } from '@/components/ui/spinner';
+import { EndpointModelPicker } from './endpoint-model-picker';
 import { Separator } from '@/components/ui/separator';
 
 const LOGIN_METHOD_LABELS: Record<string, MessageKey> = {
@@ -220,7 +221,8 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                       </Field>
                     )}
                     {customEndpoint && <Field><FieldLabel htmlFor="setup-endpoint">{t('agentSetup.endpoint')}</FieldLabel><Input id="setup-endpoint" type="url" value={form.baseUrl} onChange={(event) => form.setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" /></Field>}
-                    {customEndpoint && <Field data-invalid={endpointModelInvalid || undefined}><FieldLabel htmlFor="setup-key-model">{t('agentSetup.model')}</FieldLabel><Input id="setup-key-model" value={form.model} onChange={(event) => form.setModel(event.target.value)} placeholder={t('connect.nodeModelAuto')} aria-invalid={endpointModelInvalid || undefined} />{endpointModelInvalid && <FieldError>{t('agentSetup.modelIdInvalid')}</FieldError>}</Field>}
+                    {customEndpoint && <EndpointModelPicker api={props.api} nodeId={props.node.nodeId} type={entry.name} baseUrl={form.baseUrl} apiKey={form.apiKey}
+                      value={form.model} onChange={form.setModel} invalid={endpointModelInvalid} invalidMessage={t('agentSetup.modelIdInvalid')} />}
                     {form.creds.customCodex && <CodexModeField form={form} />}
                   </div>
                 )}
@@ -236,6 +238,8 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
               <CollapsibleContent forceMount className="pt-5 data-[state=closed]:hidden">
               <fieldset disabled={form.busy} className="flex min-w-0 flex-col gap-5">
                   <DeviceModelField form={form} deviceModels={deviceModels} />
+                  {/* The custom endpoint lives with the key in the next step; say so here, where people look for it. */}
+                  {!form.detail?.provider_locked && <p className="-mt-2 text-xs text-muted-foreground">{t('agentSetup.customEndpointPointer')}</p>}
                 <div><WorkingDirectoryField form={form} api={props.api} node={props.node} extensions={props.extensions} /></div>
               </fieldset>
               </CollapsibleContent>

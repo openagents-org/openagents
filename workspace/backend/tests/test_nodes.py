@@ -326,6 +326,12 @@ class TestNodeCommands:
         assert client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {}}, headers=hdr).status_code == 400
         r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {"name": "coder"}}, headers=hdr)
         assert r.status_code == 200 and r.json()["data"]["action"] == "list_models"
+        # Before the agent exists: a typed endpoint, with the key sealed for the device.
+        sealed = {"algorithm": "RSA-OAEP-256+A256GCM", "keyId": "k", "expiresAt": 1, "iv": "a", "wrappedKey": "b", "ciphertext": "c"}
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {
+            "type": "codex", "baseUrl": "https://relay.example.com/v1", "encryptedCredentials": sealed}}, headers=hdr)
+        assert r.status_code == 200
+        assert client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {"type": "codex"}}, headers=hdr).status_code == 400
 
 
 class TestNodeRuntimes:

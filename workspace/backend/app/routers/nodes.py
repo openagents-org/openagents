@@ -486,7 +486,7 @@ def enqueue_command(
 
     args = dict(body.args or {})
     if "encryptedCredentials" in args:
-        if action not in {"create_agent", "configure_agent", "login_input"} or any(k in args for k in ("apiKey", "config", "modelAccessId")):
+        if action not in {"create_agent", "configure_agent", "login_input", "list_models"} or any(k in args for k in ("apiKey", "config", "modelAccessId")):
             return json_response(ResponseCode.BAD_REQUEST, "Encrypted credentials cannot be mixed with server-managed credentials")
         envelope = args["encryptedCredentials"]
         if not isinstance(envelope, dict) or envelope.get("algorithm") != "RSA-OAEP-256+A256GCM":
@@ -511,7 +511,9 @@ def enqueue_command(
         return json_response(ResponseCode.BAD_REQUEST, "Missing sign-in session")
     if action == "login_input" and "encryptedCredentials" not in args:
         return json_response(ResponseCode.BAD_REQUEST, "Authorization codes must be encrypted for the device")
-    if action in AGENT_SCOPED_ACTIONS:
+    # The add-agent form lists a typed endpoint's models before the agent exists.
+    typed_endpoint = action == "list_models" and bool((args.get("type") or "").strip()) and bool((args.get("baseUrl") or "").strip())
+    if action in AGENT_SCOPED_ACTIONS and not typed_endpoint:
         if not (args.get("name") or "").strip():
             return json_response(ResponseCode.BAD_REQUEST, "Missing agent name")
         if action == "create_agent" and not (args.get("type") or "").strip():

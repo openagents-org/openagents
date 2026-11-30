@@ -963,6 +963,17 @@ class Daemon {
    * protocol's own variables for an Anthropic-protocol agent, else LLM_API_KEY
    * or the variable resolve_env maps it to, inherited from the daemon or not.
    */
+  /** An endpoint typed into the add-agent form, read the way the agent would use it. */
+  _typedEndpoint(type, baseUrl, apiKey) {
+    let entry = null;
+    try { entry = this.registry.getEntry(type); } catch {}
+    if (type === 'deepseek') {
+      const { dshModelsEndpoint } = require('./adapters/deepseek-runtime');
+      return { ...dshModelsEndpoint(baseUrl), apiKey };
+    }
+    return { baseUrl, apiKey, protocol: (entry && entry.protocol) || 'openai' };
+  }
+
   _agentEndpoint(a) {
     let typeEnv = {};
     try { typeEnv = this.envManager.load(a.type) || {}; } catch {}
@@ -1403,14 +1414,21 @@ async _runNodeCommand(n, cmd) {
         message = `Detected ${this._runtimes.length} runtime(s)`;
       } else if (action === 'list_models') {
         // The model picker asks what the agent's own endpoint serves. The
-        // request needs the key, which is why it runs here.
-        if (!name) throw new Error('Missing agent name');
-        const agent = this.config.getAgent(name);
-        if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
-          throw new Error(`Agent '${name}' is not managed by this workspace`);
+        // request needs the key, which is why it runs here. Before the agent
+        // exists (the add-agent form), the endpoint comes with the command and
+        // the key sealed for this device.
+        let endpoint;
+        if (name) {
+          const agent = this.config.getAgent(name);
+          if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
+            throw new Error(`Agent '${name}' is not managed by this workspace`);
+          }
+          endpoint = this._agentEndpoint(agent);
+          if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
+        } else {
+          if (!args.type || !String(args.baseUrl || '').trim()) throw new Error('Missing agent name');
+          endpoint = this._typedEndpoint(args.type, String(args.baseUrl).trim(), String(args.apiKey || '').trim());
         }
-        const endpoint = this._agentEndpoint(agent);
-        if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
         const listed = await listEndpointModels(endpoint);
         ok = listed.models.length > 0;
         message = ok ? `Listed ${listed.models.length} model(s)` : listed.error;
