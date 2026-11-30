@@ -490,6 +490,25 @@ it('shows the workspace’s notice about a message as a small system line, not a
   expect(line?.textContent).toContain('hasn’t connected yet');
 });
 
+it('stays at the newest message when the layout shifts after loading (the shelf arriving above)', async () => {
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { callbacks.push(cb); } observe() {} disconnect() {} });
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const list = host.querySelector('[aria-live="polite"][aria-relevant="additions"]') as HTMLElement;
+  Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2400 });
+  list.scrollTop = 0;
+  await act(async () => { callbacks.forEach((cb) => cb()); });
+  expect(list.scrollTop).toBe(2400);
+  // Once the reader scrolls up, a layout shift leaves them where they are.
+  Object.defineProperty(list, 'clientHeight', { configurable: true, value: 500 });
+  list.scrollTop = 100;
+  await act(async () => { list.dispatchEvent(new Event('scroll')); });
+  Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2600 });
+  await act(async () => { callbacks.forEach((cb) => cb()); });
+  expect(list.scrollTop).toBe(100);
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
