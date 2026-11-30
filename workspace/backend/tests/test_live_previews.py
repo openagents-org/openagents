@@ -120,6 +120,11 @@ def test_status_does_not_probe_this_machine(client, workspace, people, monkeypat
     assert r.json()['data']['state'] == 'local'
 
 
+def create_as_agent(client, workspace, **body):
+    return client.post('/v1/live-previews', headers={'X-Workspace-Token': workspace['token']},
+                       json={'network': workspace['id'], 'url': URL, 'source': 'openagents:agent-alpha', 'visibility': 'private', **body})
+
+
 def _fake_browser(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
     from app.routers import browser
@@ -133,7 +138,8 @@ def _fake_browser(monkeypatch):
 
 def test_agents_cannot_open_a_tab_for_a_previewed_site(client, workspace, people, monkeypatch):
     manager = _fake_browser(monkeypatch)
-    pid = create(client, workspace, visibility='private', title='Signup').json()['data']['id']
+    r = create_as_agent(client, workspace, title='Signup'); assert r.status_code == 200, r.text
+    pid = r.json()['data']['id']
     headers = {'X-Workspace-Token': workspace['token']}
     other_page = 'https://ray-retired-actual-advocate.trycloudflare.com/share/flow.html'
     r = client.post('/v1/browser/tabs', headers=headers,
@@ -154,7 +160,7 @@ def test_agents_cannot_open_a_tab_for_a_previewed_site(client, workspace, people
 def test_agents_cannot_navigate_a_tab_to_a_previewed_site(client, workspace, people, db, monkeypatch):
     from app.models import BrowserTab
     _fake_browser(monkeypatch)
-    create(client, workspace, visibility='private')
+    create_as_agent(client, workspace)
     tab = BrowserTab(workspace_id=workspace['id'], url='https://example.com/', created_by='openagents:agent-alpha')
     db.add(tab); db.commit()
     r = client.post(f'/v1/browser/tabs/{tab.id}/navigate', headers={'X-Workspace-Token': workspace['token']},
@@ -170,8 +176,21 @@ def test_posting_a_preview_closes_agent_tabs_on_that_site(client, workspace, peo
     human = BrowserTab(workspace_id=workspace['id'], url='https://ray-retired-actual-advocate.trycloudflare.com/', created_by='human:mia@acme.test')
     other = BrowserTab(workspace_id=workspace['id'], url='https://example.com/', created_by='openagents:agent-alpha')
     db.add_all([same, human, other]); db.commit()
-    data = create(client, workspace, visibility='private').json()['data']
+    data = create_as_agent(client, workspace).json()['data']
     assert data['closed_browser_tabs'] == [same.id]
     db.expire_all()
     assert (same.status, human.status, other.status) == ('closed', 'active', 'active')
     manager.close_tab.assert_awaited_once()
+
+
+def test_a_page_a_person_opens_leaves_agents_tabs_alone(client, workspace, people, db, monkeypatch):
+    from app.models import BrowserTab
+    manager = _fake_browser(monkeypatch)
+    tab = BrowserTab(workspace_id=workspace['id'], url='https://ray-retired-actual-advocate.trycloudflare.com/', created_by='openagents:agent-alpha')
+    db.add(tab); db.commit()
+    data = create(client, workspace, visibility='private').json()['data']
+    assert data['closed_browser_tabs'] == []
+    r = client.post('/v1/browser/tabs', headers={'X-Workspace-Token': workspace['token']},
+                    json={'network': workspace['id'], 'url': URL, 'source': 'openagents:agent-alpha'})
+    assert r.status_code == 200, r.text
+    manager.close_tab.assert_not_called()

@@ -7,6 +7,18 @@ export function isLivePreview(contentType?: string, filename = '') {
 export type LivePreview = { id: string; url: string; title: string; can_update: boolean };
 export type LivePreviewStatus = { url: string; state: 'up' | 'down' | 'local' | 'unknown'; status_code: number | null; embeddable: boolean | null };
 
+/** What someone typed into "Open a web page", as an address: https added when there is no scheme. */
+export function typedPageUrl(typed: string): string | null {
+  const text = typed.trim();
+  if (!text || /\s/.test(text)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${/^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(text) ? 'http' : 'https'}://${text}`;
+  const url = previewFrameUrl(withScheme);
+  if (!url) return null;
+  // A bare word ("hello") is not a site; a dotted host or this machine is.
+  const host = new URL(url).hostname;
+  return host.includes('.') || LOOPBACK.has(host) ? url : null;
+}
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 /**
  * The address the frame may load, or null. Mirrors the server's check because a
