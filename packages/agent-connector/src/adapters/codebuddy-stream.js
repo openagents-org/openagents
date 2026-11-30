@@ -144,47 +144,60 @@ function redactArgs(args) {
 // Windows .cmd shim
 // ---------------------------------------------------------------------------
 
-// `%dp0%` | `%~dp0` | `%~dp0%`, an optional separator, then the path — quoted
-// (may hold spaces) or bare.
-const CMD_SHIM_TARGET_RE = /"%~?dp0%?[\\/]?([^"*?\r\n]+)"|%~?dp0%?[\\/]?([^\s"*?]+)/gi;
+// Every line npm's cmd-shim writes around the line that runs the target, across
+// its versions, compared trimmed and lower-cased.
+const NPM_SHIM_TEMPLATE_LINES = new Set([
+  '@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b', ':start', 'setlocal',
+  'call :find_dp0', 'if exist "%dp0%\\node.exe" (', 'set "_prog=%dp0%\\node.exe"', ') else (',
+  'set "_prog=node"', 'set pathext=%pathext:;.js;=;%', ')', 'endlocal', 'exit /b %errorlevel%',
+  // cmd-shim 2 and older
+  '@if exist "%~dp0\\node.exe" (', '@setlocal', '@set pathext=%pathext:;.js;=;%',
+]);
+
+// The line that runs the target and forwards %*, in each cmd-shim dialect.
+const NPM_SHIM_RUN_LINES = [
+  // cmd-shim 3+, a script with a node shebang
+  /^(?:endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & (?:set pathext=%pathext:;\.js;=;% & )?)?"%_prog%"\s+"%dp0%\\([^"]+)"\s+%\*$/i,
+  // cmd-shim 3+, a .js with no shebang, run through its file association
+  /^"%dp0%\\([^"]+\.[cm]?js)"\s+%\*$/i,
+  // cmd-shim 2 and older
+  /^(?:"%~dp0\\node\.exe"|node)\s+"%~dp0\\([^"]+)"\s+%\*$/i,
+];
 
 /**
- * The script an npm `.cmd` shim forwards its arguments to, or null.
+ * The script a standard npm `.cmd` shim runs, or null for anything else.
  *
  * The CLI's package bin is an extensionless Node script, and the modern shim
- * probes `IF EXIST "%dp0%\node.exe"` lines before the line that runs it. Taking
- * the first `%dp0%` path therefore lands on node.exe, the caller finds no
- * script, and the turn falls back to `cmd.exe /c` — where the multi-line
- * `--append-system-prompt` is cut at its first newline and every argument
- * after it (`--model`, `--resume`) is lost.
+ * probes `IF EXIST "%dp0%\node.exe"` before the line that runs it. The old
+ * parser took that probe, found no script, and the turn fell back to
+ * `cmd.exe /c` — where the multi-line `--append-system-prompt` is cut at its
+ * first newline and every argument after it (`--model`, `--resume`) is lost.
  *
- * So only the line that forwards `%*` is read, and of it only the path right
- * before `%*` — the file the arguments actually go to. Both npm dialects put
- * the entry there (`"%_prog%" "%dp0%\…\bin\x" %*` and
- * `"%~dp0\node.exe" "%~dp0\…\cli.js" %*`). Paths on other lines are never
- * taken: in a wrapper that runs a preflight script first, that script is not
- * the CLI. A forwarded `.exe`, or no forwarding line, yields null and the
- * caller runs the whole shim as before.
+ * Only a shim made of npm's own template lines is unwrapped, so running its
+ * target under Node does exactly what the shim would have. A wrapper with any
+ * line of its own (a preflight script, an entry chosen through a variable,
+ * extra node flags, another .cmd) returns null and keeps running through
+ * cmd.exe in its own order, as before.
  *
  * Pure (string + path math only) with win32 path semantics, so it is
  * unit-testable on any OS. Existence and file type are the caller's check.
  *
  * @param {string} content  the .cmd file's text
  * @param {string} cmdDir   the directory the .cmd lives in
- * @returns {string|null} absolute path of the forwarded target
+ * @returns {string|null} absolute path of the script the shim runs
  */
 function parseCmdShimTarget(content, cmdDir) {
-  for (const line of String(content || '').split(/\r?\n/)) {
-    const forwardAt = line.indexOf('%*');
-    if (forwardAt < 0) continue;
-    let rel = null;
-    for (const m of line.matchAll(CMD_SHIM_TARGET_RE)) {
-      if (m.index < forwardAt) rel = (m[1] || m[2] || '').trim();
-    }
-    if (!rel || /\.exe$/i.test(rel)) return null;
-    return path.win32.resolve(cmdDir, rel);
+  let rel = null;
+  for (const raw of String(content || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || NPM_SHIM_TEMPLATE_LINES.has(line.toLowerCase())) continue;
+    const m = NPM_SHIM_RUN_LINES.map((re) => re.exec(line)).find(Boolean);
+    if (!m) return null;
+    if (rel !== null && rel !== m[1]) return null;
+    rel = m[1];
   }
-  return null;
+  if (!rel || /\.exe$/i.test(rel)) return null;
+  return path.win32.resolve(cmdDir, rel);
 }
 
 // ---------------------------------------------------------------------------

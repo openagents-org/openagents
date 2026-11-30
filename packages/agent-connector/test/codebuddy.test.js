@@ -283,41 +283,48 @@ describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== '
     assert.deepEqual(a._spawnableCmd(cmd, ['-p']), [process.execPath, entry, '-p']);
   });
 
-  it('leaves a shim that forwards to another .cmd to cmd.exe', () => {
-    const npmDir = path.join(tmpRoot, 'nested shim');
-    fs.mkdirSync(npmDir, { recursive: true });
-    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'), '@ECHO off\r\nnode "%~dp0cli.js" %*\r\n');
-    const outer = path.join(npmDir, 'codebuddy.cmd');
-    fs.writeFileSync(outer, '@ECHO off\r\n"%~dp0codebuddy-code.cmd" %*\r\n');
+  // Wrappers of the user's own are run whole through cmd.exe, in their own
+  // order. That path needs the system Path to find cmd.exe, and cmd.exe /c
+  // cannot take a quoted script path with spaces — a limit develop shares — so
+  // these fixtures live in a directory without one.
+  const makeWrapper = (name, lines, files = {}) => {
+    const dir = path.join(tmpRoot, name);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+    const cmd = path.join(dir, 'codebuddy.cmd');
+    fs.writeFileSync(cmd, ['@ECHO off', ...lines, ''].join('\r\n'));
+    return cmd;
+  };
+  const node = `"${process.execPath}"`;
+
+  it('leaves wrappers of its own to cmd.exe', () => {
     const a = makeAdapter();
-    assert.deepEqual(a._spawnableCmd(outer, ['--version']), ['cmd.exe', '/c', outer, '--version']);
+    const wrappers = [
+      makeWrapper('nested-cmd', ['"%~dp0codebuddy-code.cmd" %*'], { 'codebuddy-code.cmd': '' }),
+      makeWrapper('preflight-cmd', [`${node} "%~dp0preflight.cjs"`, 'call "%~dp0codebuddy-code.cmd" %*'],
+        { 'preflight.cjs': '', 'codebuddy-code.cmd': '' }),
+      makeWrapper('preflight-js', [`${node} "%~dp0preflight.cjs"`, `${node} "%~dp0cli.cjs" %*`],
+        { 'preflight.cjs': '', 'cli.cjs': '' }),
+    ];
+    for (const cmd of wrappers) {
+      assert.deepEqual(a._spawnableCmd(cmd, ['--version']), ['cmd.exe', '/c', cmd, '--version']);
+    }
   });
 
-  it('leaves a wrapper with a preflight script to cmd.exe instead of running the preflight', () => {
-    const npmDir = path.join(tmpRoot, 'preflight shim');
-    fs.mkdirSync(npmDir, { recursive: true });
-    fs.writeFileSync(path.join(npmDir, 'preflight.cjs'), 'process.exit(0);\n');
-    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'), '@ECHO off\r\nnode "%~dp0cli.js" %*\r\n');
-    const outer = path.join(npmDir, 'codebuddy.cmd');
-    fs.writeFileSync(outer, '@ECHO off\r\nnode "%~dp0preflight.cjs"\r\n"%~dp0codebuddy-code.cmd" %*\r\n');
-    const a = makeAdapter();
-    assert.deepEqual(a._spawnableCmd(outer, ['--version']), ['cmd.exe', '/c', outer, '--version']);
-  });
-
-  it('still reaches the CLI at the end of a preflight wrapper', async () => {
-    const npmDir = path.join(tmpRoot, 'preflight run');
-    fs.mkdirSync(npmDir, { recursive: true });
-    fs.writeFileSync(path.join(npmDir, 'preflight.cjs'), 'process.exit(0);\n');
-    fs.writeFileSync(path.join(npmDir, 'cli.js'), FAKE_SCRIPT);
-    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'),
-      `@ECHO off\r\n"${process.execPath}" "%~dp0cli.js" %*\r\n`);
-    const outer = path.join(npmDir, 'codebuddy.cmd');
-    fs.writeFileSync(outer,
-      `@ECHO off\r\n"${process.execPath}" "%~dp0preflight.cjs"\r\ncall "%~dp0codebuddy-code.cmd" %*\r\n`);
-    const a = makeAdapter();
-    a._findCodeBuddyBinary = () => outer;
+  it('runs a preflight wrapper whole, so its CLI starts after the preflight', async () => {
+    const cmd = makeWrapper('preflight-run', [
+      `${node} "%~dp0preflight.cjs"`,
+      `${node} "%~dp0cli.js" %*`,
+    ], {
+      // The CLI refuses to run unless the preflight ran first.
+      'preflight.cjs': "require('fs').writeFileSync(require('path').join(__dirname, 'ready'), '1');\n",
+      'cli.js': FAKE_SCRIPT.replace("'use strict';",
+        "'use strict';\nif (!require('fs').existsSync(require('path').join(__dirname, 'ready'))) process.exit(3);"),
+    });
+    const a = makeAdapter({ agentEnv: { ...process.env } });
+    a._findCodeBuddyBinary = () => cmd;
     await send(a, 'through the wrapper');
-    assert.ok(readCapture(a).stdin.includes('through the wrapper'), 'the CLI behind the wrapper must run');
+    assert.ok(readCapture(a).stdin.includes('through the wrapper'), 'the CLI behind the preflight must run');
   });
 
   it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {

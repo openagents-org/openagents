@@ -85,65 +85,54 @@ describe('buildCodeBuddyArgs', () => {
 });
 
 describe('parseCmdShimTarget', () => {
-  // What npm's cmd-shim writes for the package's extensionless bin.
-  const modernShim = (rel) => [
-    '@ECHO off',
-    'GOTO start',
-    ':find_dp0',
-    'SET dp0=%~dp0',
-    'EXIT /b',
-    ':start',
-    'SETLOCAL',
-    'CALL :find_dp0',
-    '',
-    'IF EXIST "%dp0%\\node.exe" (',
-    '  SET "_prog=%dp0%\\node.exe"',
-    ') ELSE (',
-    '  SET "_prog=node"',
-    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
-    ')',
-    '',
-    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*`,
-  ].join('\r\n');
+  const head = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0'];
+  const probe = ['', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"'];
+  // Byte for byte what cmd-shim 9 (current npm) writes for a node-shebang bin.
+  const cmdShim9 = (rel) => [...head, ...probe, ')', '',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & '
+      + `"%_prog%"  "%dp0%\\${rel}" %*`, ''].join('\r\n');
+  // Older cmd-shim 3+ sets PATHEXT inside the ELSE branch instead.
+  const cmdShim4 = (rel) => [...head, ...probe, '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${rel}" %*`].join('\r\n');
+  const wrapper = (...lines) => ['@ECHO off', ...lines, ''].join('\r\n');
+  const ENTRY = 'node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy';
 
-  it('takes the script the shim runs, not the node.exe probe before it', () => {
+  it('takes the script a current npm shim runs, not the node.exe probe before it', () => {
     const dir = 'C:\\Users\\u\\AppData\\Roaming\\npm';
-    const target = parseCmdShimTarget(
-      modernShim('node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy'), dir);
-    assert.equal(target, `${dir}\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy`);
+    assert.equal(parseCmdShimTarget(cmdShim9(ENTRY), dir), `${dir}\\${ENTRY}`);
   });
 
-  it('resolves a node_modules/.bin shim relative to its own directory', () => {
-    const dir = 'C:\\Users\\u\\.openagents\\runtimes\\codebuddy\\node_modules\\.bin';
-    const target = parseCmdShimTarget(modernShim('..\\@tencent-ai\\codebuddy-code\\bin\\codebuddy'), dir);
-    assert.equal(target,
-      'C:\\Users\\u\\.openagents\\runtimes\\codebuddy\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy');
+  it('reads the older cmd-shim layouts too', () => {
+    assert.equal(parseCmdShimTarget(cmdShim4(ENTRY), 'C:\\npm'), `C:\\npm\\${ENTRY}`);
+    assert.equal(parseCmdShimTarget([...head, '"%dp0%\\..\\pkg\\cli.js"   %*'].join('\r\n'), 'C:\\npm'),
+      'C:\\pkg\\cli.js');
+    const cmdShim2 = ['@IF EXIST "%~dp0\\node.exe" (', '  "%~dp0\\node.exe"  "%~dp0\\..\\pkg\\cli.js" %*',
+      ') ELSE (', '  @SETLOCAL', '  @SET PATHEXT=%PATHEXT:;.JS;=;%', '  node  "%~dp0\\..\\pkg\\cli.js" %*', ')'];
+    assert.equal(parseCmdShimTarget(cmdShim2.join('\r\n'), 'C:\\npm'), 'C:\\pkg\\cli.js');
   });
 
-  it('keeps a quoted path with spaces whole', () => {
-    const target = parseCmdShimTarget(modernShim('my tools\\codebuddy\\bin\\codebuddy'), 'D:\\npm');
-    assert.equal(target, 'D:\\npm\\my tools\\codebuddy\\bin\\codebuddy');
+  it('resolves a node_modules/.bin shim relative to its own directory, spaces included', () => {
+    const dir = 'C:\\Users\\A User\\.openagents\\runtimes\\codebuddy\\node_modules\\.bin';
+    assert.equal(parseCmdShimTarget(cmdShim9('..\\@tencent-ai\\codebuddy-code\\bin\\codebuddy'), dir),
+      'C:\\Users\\A User\\.openagents\\runtimes\\codebuddy\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy');
   });
 
-  it('reads the older %~dp0 dialect and skips its node.exe', () => {
-    const shim = '@"%~dp0\\node.exe"  "%~dp0\\..\\pkg\\cli.js" %*';
-    assert.equal(parseCmdShimTarget(shim, 'C:\\npm'), 'C:\\pkg\\cli.js');
-  });
-
-  it('takes the path right before %* when the forwarding line names several', () => {
-    const shim = 'node "%~dp0pre.cjs" && "%~dp0cli.js" %*';
-    assert.equal(parseCmdShimTarget(shim, 'C:\\npm'), 'C:\\npm\\cli.js');
-  });
-
-  it('never takes a path from a line that does not forward %*', () => {
-    // A wrapper that runs a preflight script, then forwards to another shim.
-    const shim = '@ECHO off\r\nnode "%~dp0preflight.cjs"\r\n"%~dp0codebuddy-code.cmd" %*\r\n';
-    assert.equal(parseCmdShimTarget(shim, 'C:\\npm'), 'C:\\npm\\codebuddy-code.cmd');
-    assert.equal(parseCmdShimTarget('node "%~dp0preflight.cjs"\r\n', 'C:\\npm'), null);
+  it('leaves any wrapper with lines of its own to cmd.exe', () => {
+    const cases = {
+      'preflight, then another .cmd': wrapper('node "%~dp0preflight.cjs"', '"%~dp0codebuddy-code.cmd" %*'),
+      'preflight, then the CLI': wrapper('node "%~dp0preflight.cjs"', 'node "%~dp0cli.cjs" %*'),
+      'entry chosen through a variable': wrapper('SET "ENTRY=%~dp0cli.js"', 'node "%ENTRY%" %*'),
+      'extra node flags': wrapper('node --require "%~dp0setup.cjs" "%~dp0cli.js" %*'),
+      'forwarding to another .cmd': wrapper('"%~dp0codebuddy-code.cmd" %*'),
+      'npm shim with an added line': cmdShim9(ENTRY).replace('CALL :find_dp0', 'CALL :find_dp0\r\nCALL "%~dp0setup.cmd"'),
+    };
+    for (const [name, shim] of Object.entries(cases)) {
+      assert.equal(parseCmdShimTarget(shim, 'C:\\npm'), null, name);
+    }
   });
 
   it('returns null for a forwarded exe, or for no text', () => {
-    assert.equal(parseCmdShimTarget('"%dp0%\\codebuddy.exe" %*', 'C:\\npm'), null);
+    assert.equal(parseCmdShimTarget(cmdShim9('codebuddy.exe'), 'C:\\npm'), null);
     assert.equal(parseCmdShimTarget('', 'C:\\npm'), null);
     assert.equal(parseCmdShimTarget(null, 'C:\\npm'), null);
   });
