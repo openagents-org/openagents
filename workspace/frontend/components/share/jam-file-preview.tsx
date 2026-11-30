@@ -1,10 +1,11 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Eye, File, FolderOpen } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, FolderOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { MarkdownContent } from '@/components/chat/markdown-content';
+import { FileTypeTile } from '@/components/files/file-tiles';
 import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
 import { useT } from '@/lib/i18n';
 
@@ -144,7 +145,9 @@ export function JamFileThumbnail({ file }: { file: string }) {
     }
     return <span className="block h-full w-full overflow-hidden whitespace-pre rounded-md border bg-background p-2.5 font-mono text-[10px] leading-relaxed">{excerpt}</span>;
   }
-  return <span className="grid justify-items-center gap-1 text-muted-foreground"><File size={26} /><span className="text-[10px] font-medium uppercase">{ext}</span></span>;
+  // No bytes to show yet (they're uploaded after the jam is created): the same
+  // type tile the jam's artifact shelf uses.
+  return <FileTypeTile contentType={undefined} filename={file} className="h-full max-h-24 w-full max-w-36 rounded-md shadow-none" />;
 }
 
 export function JamFilePreview({ file, children, gallery }: { file: string; children?: ReactNode; gallery?: string[] }) {
