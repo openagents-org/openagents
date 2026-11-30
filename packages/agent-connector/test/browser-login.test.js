@@ -161,7 +161,7 @@ it('runs the sign-in bridge through a real pseudo-terminal', { skip: !['linux', 
 
 it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', () => {
   assert.deepEqual(BROWSER_LOGIN_TYPES, ['claude', 'codex', 'cursor', 'opencode']);
-  assert.deepEqual(loginMethods('opencode'), ['chatgpt', 'copilot']);
+  assert.deepEqual(loginMethods('opencode', 'linux'), ['chatgpt', 'copilot']);
   assert.deepEqual(loginMethods('deepseek'), []);
   // Captured from cursor-agent 2026.11.22: a link only, the CLI polls by itself.
   const cursorOut = 'Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=abc&uuid=1&mode=login&redirectTarget=cli\r\n';
