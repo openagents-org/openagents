@@ -544,7 +544,8 @@ class Daemon {
    */
   /** Install a missing CLI before its native browser sign-in, without creating an agent. */
   async _prepareBrowserLogin(type) {
-    if (!BROWSER_LOGIN_TYPES.includes(type) || !['linux', 'darwin'].includes(process.platform)) {
+    if (!BROWSER_LOGIN_TYPES.includes(type) || !loginMethods(type, process.platform).length
+      || !['linux', 'darwin', 'win32'].includes(process.platform)) {
       throw new Error('Browser sign-in is not supported for this agent or device.');
     }
     const { Installer } = require('./installer');
@@ -572,12 +573,14 @@ class Daemon {
       // Whatever `agn login` can sign in, which is wider than _hasCliSignIn:
       // OpenCode signs in without the registry marking it a sign-in agent.
       const out = this._agnLoginFor(rt.type) ? { ...rt, loginCommand: agnLoginCommand(rt.type) } : rt;
-      if (BROWSER_LOGIN_TYPES.includes(rt.type) && ['linux', 'darwin'].includes(process.platform)) {
-        this._browserLoginSupported ??= !!whichBinary('script');
-        if (this._browserLoginSupported) {
+      // Linux and macOS run the login in a pseudo-terminal (`script`); Windows
+      // runs the logins that work over plain pipes (see browser-login.js).
+      const methods = BROWSER_LOGIN_TYPES.includes(rt.type) ? loginMethods(rt.type, process.platform) : [];
+      if (methods.length && ['linux', 'darwin', 'win32'].includes(process.platform)) {
+        if (process.platform !== 'win32') this._browserLoginSupported ??= !!whichBinary('script');
+        if (process.platform === 'win32' || this._browserLoginSupported) {
           out.browserLogin = true;
           // A type with a choice of accounts (OpenCode: ChatGPT or Copilot) names them.
-          const methods = loginMethods(rt.type);
           if (methods.length > 1) out.browserLoginMethods = methods;
         }
       }
