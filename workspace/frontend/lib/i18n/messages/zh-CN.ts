@@ -2576,6 +2576,7 @@ export const messages: Messages = {
     agentJoinTitle: '从你的智能体',
     agentJoinTarget: '已在使用 Claude Code、Codex 或 OpenCode',
     agentJoinStepTitle: '将这段话粘贴到 Claude Code、Codex 或 OpenCode',
+    agentJoinCodexAccess: '使用 Codex？请先把它切换到「完全访问」（Full access）：在 Codex 里运行 /approvals 并选择 Full Access，或在应用里把权限改为完全访问。否则它会在沙箱里运行这条命令，无法联网，连接会失败。',
     agentJoinHint: '智能体会运行一条命令：安装 OpenAgents、连接这台电脑，并以自己的身份加入此工作区，沿用相同的登录方式。Claude Code 和 OpenCode 还会带上你们当前的对话。电脑重启后也会自动恢复。',
     connectAnotherDevice: '连接设备',
     agentJoinFallback: '已经在用 Claude Code、Codex 或 OpenCode？改为把这段话粘贴给它',

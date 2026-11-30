@@ -144,3 +144,11 @@ it('gives instructions to paste into Claude Code or Codex, with the code in the 
   await act(async () => vi.advanceTimersByTimeAsync(1800000));
   expect(button('Copy instructions').disabled).toBe(true);
 });
+
+it('tells Codex users to grant full access before pasting the join instructions', async () => {
+  await render(pairing, { methodRequest: { method: 'agent' } as never });
+  if (!container.textContent?.includes('Paste this into Claude Code')) await act(async () => button('From your agent').click());
+  const note = container.querySelector('[role="note"]');
+  expect(note?.textContent).toContain('Using Codex? Give it full access first');
+  expect(note?.textContent).toContain('/approvals');
+});

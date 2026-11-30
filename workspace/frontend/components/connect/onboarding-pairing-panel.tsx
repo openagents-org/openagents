@@ -2,7 +2,7 @@
 
 import type { DeviceSetupMethod } from '@/components/layout/layout-context';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Copy, RefreshCw } from 'lucide-react';
+import { Check, ChevronRight, Copy, Info, RefreshCw } from 'lucide-react';
 import { AgentJoinInstruction } from '@/components/connect/agent-join-instruction';
 import { OnboardingSetupMethod } from '@/components/connect/onboarding-setup-method';
 import { TerminalCopyButton } from '@/components/connect/terminal-copy-button';
@@ -87,6 +87,12 @@ export function OnboardingPairingPanel({ pairing, onDismiss, onRegenerate, regen
             {expiryBadge}
           </div>
           <AgentJoinInstruction code={pairing.code} disabled={expired} />
+          {/* Codex's default sandbox has no network, so the join command fails
+              there unless the person grants it full access first. */}
+          <p role="note" className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <Info className="mt-1 size-4 shrink-0" aria-hidden="true" />
+            <span>{t('connect.agentJoinCodexAccess')}</span>
+          </p>
           <p className="text-sm leading-6 text-muted-foreground">{t('connect.agentJoinHint')}</p>
         </div>
       </div>
