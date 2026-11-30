@@ -638,8 +638,9 @@ function ShareSidebar({ workspaceName, subtitle, title, agents, people, identity
 /** The workspace thread header's people / agents counters, each opening its list. */
 function ThreadCounters({ agents, people }: { agents: GuestThreadAgent[]; people: ThreadPerson[] }) {
   const t = useT();
+  // Phones: the menu lists people and agents; the title gets the room.
   return (
-    <span className="inline-flex shrink-0 items-center gap-0.5" data-thread-counters="">
+    <span className="inline-flex shrink-0 items-center gap-0.5 max-sm:hidden" data-thread-counters="">
       <Popover>
         <WithTooltip label={t('header.viewPeople', { count: people.length })}>
           <PopoverTrigger asChild>
