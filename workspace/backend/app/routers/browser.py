@@ -465,19 +465,28 @@ async def _record_browser_work(db, workspace, tab, actor, channel, action):
     Browser operations already happened externally. Preserve their metadata even
     if posting the informational card fails. Never guess a conversation from an
     agent's membership: it may be working in several private threads at once.
+
+    Only a channel the caller named is trusted. A call without one records
+    unattributed activity and nothing else: the same agent may be driving this
+    shared tab from another thread right now, so it neither announces, claims
+    the activity for, nor reorders any thread.
     """
     db.commit()
     if not actor or not actor.startswith("openagents:"):
         return
-    _record_activity(tab.id, action, actor)
-    from app.services.browser_preview import channel_for_tab, remember_tab_channel
-    channel = channel or channel_for_tab(tab.id) or next(iter(tab.artifact_channels or []), None)
-    if not channel:
+    conversation = None
+    if channel:
+        try:
+            conversation = _browser_conversation(db, workspace.id, actor, channel)
+        except Exception:
+            logger.warning("Could not resolve browser conversation for tab %s", tab.id, exc_info=True)
+    # One write, after resolution: the UI opens a live preview only for
+    # activity attributed to its own thread.
+    _record_activity(tab.id, action, actor, conversation[0] if conversation else None)
+    if not conversation:
         return
+    from app.services.browser_preview import remember_tab_channel
     try:
-        conversation = _browser_conversation(db, workspace.id, actor, channel)
-        if not conversation:
-            return
         channel, target = conversation
         remember_tab_channel(tab.id, channel)
         # Serialize first-use announcements; a browser operation can overlap a
@@ -502,8 +511,11 @@ async def _record_browser_work(db, workspace, tab, actor, channel, action):
         logger.warning("Could not attach browser preview for tab %s", tab.id, exc_info=True)
 
 
-def _record_activity(tab_id: str, action: str, actor: str) -> None:
+def _record_activity(tab_id: str, action: str, actor: str, channel: Optional[str] = None) -> None:
+    """Latest action on a tab. `channel` is set only once the caller's thread is verified."""
     payload = {"action": action, "actor": actor, "at": datetime.now(timezone.utc).isoformat()}
+    if channel:
+        payload["channel"] = channel
     _local_activity[tab_id] = (time.monotonic() + BROWSER_ACTIVITY_TTL_SECONDS, payload)
     try:
         cache.set_bytes(
@@ -669,6 +681,30 @@ def _replace_session_mapping(db, tab, expected_session_id, expected_status, sess
     db.refresh(tab, attribute_names=["session_id", "live_url"])
 
 
+def _live_preview_conflict(db: Session, workspace, url: Optional[str], source: Optional[str]):
+    """Refuse an agent's tab for a site already shown as a live preview.
+
+    The preview panel loads that site directly in the viewer's browser; a
+    cloud tab for it only uses up one of the workspace's few awake tabs.
+    People can still open one themselves.
+    """
+    if (source or "").startswith("human:") or not url:
+        return None
+    from app.routers.live_previews import preview_for_url
+    found = preview_for_url(db, str(workspace.id), url)
+    if not found:
+        return None
+    preview_id, title = found
+    return json_response(
+        ResponseCode.CONFLICT,
+        f"This site is already shared as the live preview \"{title}\" ([{title}](/v1/files/{preview_id})), "
+        "which people open in the workspace's preview panel. Don't open a browser tab for it: tabs are limited "
+        "and this one would only duplicate the preview. Link the live preview in your reply instead; to read "
+        "the page's content yourself, use POST /v1/fetch.",
+        data={"error_code": "live_preview_exists", "live_preview_id": preview_id},
+    )
+
+
 # ---------------------------------------------------------------------------
 # POST /v1/browser/tabs — open new tab
 # ---------------------------------------------------------------------------
@@ -686,6 +722,9 @@ async def open_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    conflict = _live_preview_conflict(db, workspace, body.url, body.source)
+    if conflict:
+        return conflict
 
     # Resolve persistent context if requested
     bb_context_id = None
@@ -1114,6 +1153,9 @@ async def navigate_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    conflict = _live_preview_conflict(db, workspace, body.url, body.source)
+    if conflict:
+        return conflict
 
     try:
         await _ensure_connected(tab, db, workspace)
@@ -1135,7 +1177,11 @@ async def navigate_tab(
     tab.url = result.get("url", body.url)
     tab.title = result.get("title")
     _touch(tab)
-    _record_activity(tab_id, "navigate", _actor_for(tab, body.source))
+    actor = _actor_for(tab, body.source)
+    # Agent activity is published after resolving its thread below. An
+    # unattributed intermediate record would close a followed preview.
+    if not actor.startswith("openagents:"):
+        _record_activity(tab_id, "navigate", actor)
 
     event = Event(
         type="workspace.browser.tab.navigated",
@@ -1145,14 +1191,14 @@ async def navigate_tab(
     )
     await _emit_event(event, workspace, db, token=x_workspace_token or workspace.password_hash)
 
-    await _record_browser_work(db, workspace, tab, _actor_for(tab, body.source), body.channel, "navigate")
+    await _record_browser_work(db, workspace, tab, actor, body.channel, "navigate")
 
     # Slack browser preview (best-effort, after the response) — see open_tab.
     try:
         from app.services.browser_preview import schedule_browser_preview
         schedule_browser_preview(
             background_tasks, workspace, body.channel, tab,
-            _actor_for(tab, body.source), "navigated",
+            actor, "navigated",
         )
     except Exception as e:
         logger.debug("browser preview hook failed for %s: %s", tab_id, e)
@@ -2046,9 +2092,18 @@ async def close_tab(
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
 
+    result = await close_tab_now(db, workspace, tab_id, x_workspace_token)
+    if result is None:
+        return json_response(ResponseCode.NOT_FOUND, "Tab not found")
+    return success_response({"id": tab_id, "status": "closed", "context_preserved": result})
+
+
+async def close_tab_now(db: Session, workspace, tab_id: str, token: Optional[str]) -> Optional[bool]:
+    """Close an active tab and release its session. None if it was not open;
+    otherwise whether its saved context survives."""
     tab = _lock_browser_lifecycle(db, tab_id)
     if tab.status != "active":
-        return json_response(ResponseCode.NOT_FOUND, "Tab not found")
+        return None
     tab.status = "closed"
 
     # Finalize usage record
@@ -2101,11 +2156,11 @@ async def close_tab(
             target="core",
             payload=payload,
         )
-        await _emit_event(event, workspace, db, token=x_workspace_token or workspace.password_hash)
+        await _emit_event(event, workspace, db, token=token or workspace.password_hash)
     except Exception as e:
         logger.warning("tab.closed event failed for %s: %s", tab_id, e)
 
-    return success_response({"id": tab_id, "status": "closed", "context_preserved": is_persistent})
+    return is_persistent
 
 
 # ---------------------------------------------------------------------------
