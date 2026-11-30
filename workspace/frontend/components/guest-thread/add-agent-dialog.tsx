@@ -102,7 +102,9 @@ export function AddAgentDialog({ open, onOpenChange, viewer, firstAgent, onAdd, 
                     long token or URL never splits mid-word and wrapped lines read as one command. */}
                 <pre className="space-y-1.5 p-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-add-agent-commands="">
                   {result.commands.map((command, i) => <span key={i} className="block pl-4 -indent-4">
-                    {command.split(' ').map((word, j) => <Fragment key={j}>{j > 0 && ' '}<span className="whitespace-nowrap">{word}</span></Fragment>)}
+                    {/* Short words stay whole (no "demo-/helper"); a long token or URL may still
+                        break, so a phone shows all of it instead of clipping. */}
+                    {command.split(' ').map((word, j) => <Fragment key={j}>{j > 0 && ' '}{word.length <= 24 ? <span className="whitespace-nowrap">{word}</span> : word}</Fragment>)}
                     {i < result.commands.length - 1 ? '\n' : ''}</span>)}
                 </pre>
               </div>

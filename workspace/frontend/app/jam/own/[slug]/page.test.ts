@@ -373,8 +373,9 @@ it('keeps the sharing block at the bottom of the sidebar: owner note, policy at 
 
 it('shows the owner how to start an offline agent, with the command to copy', async () => {
   copyToClipboard.mockClear();
-  const command = 'npx -y @openagents-org/agent-launcher@latest up --endpoint https://api.test';
-  serve(ownerServer({ ...JAM, agents: [{ ...JAM.agents[0], online: false }], startCommand: command }));
+  const launcher = 'npx -y @openagents-org/agent-launcher@latest';
+  const command = `${launcher} up && ${launcher} start claude-code`;
+  serve(ownerServer({ ...JAM, agents: [{ ...JAM.agents[0], online: false }], launcherCommand: launcher }));
   await open();
   await act(async () => { (host.querySelector('[data-start-agent-help]') as HTMLElement).click(); });
   const panel = document.querySelector('[data-start-agent-command]')!;
@@ -384,7 +385,7 @@ it('shows the owner how to start an offline agent, with the command to copy', as
 });
 
 it('offers no start command while the agent is online', async () => {
-  serve(ownerServer({ ...JAM, startCommand: 'npx -y launcher up' }));
+  serve(ownerServer({ ...JAM, launcherCommand: 'npx -y launcher' }));
   await open();
   expect(host.querySelector('[data-start-agent-help]')).toBeNull();
 });

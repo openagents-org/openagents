@@ -109,8 +109,8 @@ interface GuestThreadViewProps {
   preview?: boolean;
   /** Add or remove the jam's agents (owner: theirs; guest: their own, when allowed). */
   agentActions?: AgentActions;
-  /** Owner page: the command that starts their agents, offered when one is offline. */
-  startCommand?: string;
+  /** Owner page: `npx -y <launcher>`, to offer the command that starts an offline agent. */
+  launcherCommand?: string;
 }
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
@@ -139,7 +139,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, startCommand }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -152,7 +152,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const agentLabels = useMemo(() => Object.fromEntries(info.agents.map((a) => [a.name, agentDisplayName(a)])), [info.agents]);
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
   // "@Maya" in a message is a mention of someone in the jam; the reader's own name stands out.
-  const humanNames = useMemo(() => Object.fromEntries(people.map((p) => [p.name, p.name])), [people]);
+  // Keyed on the sorted names, so rows don't re-render on every message. Empty names and
+  // names that are also an agent's stay out (the agent mention wins).
+  const peopleKey = [...new Set(people.map((p) => p.name.trim()).filter((n) => n && !agentNames.includes(n)))].sort().join('\n');
+  const humanNames = useMemo(() => Object.fromEntries(peopleKey ? peopleKey.split('\n').map((n) => [n, n]) : []), [peopleKey]);
   const selfName = people.find((p) => p.isSelf)?.name;
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -333,7 +336,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </AlertDescription>
             </Alert>
           )}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} startCommand={isOwner ? startCommand : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
+          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
           {waiting && onDecide && (
             <GuestRequestsBanner
               requests={waiting}
@@ -701,7 +704,7 @@ function ThreadCounters({ agents, people }: { agents: GuestThreadAgent[]; people
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, startCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; startCommand?: string; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   const warning = !agent.online || agent.acceptsGuests === false;
@@ -726,10 +729,16 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
             sidebar sheet repeats the notice. */}
         <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
         {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
-        {startCommand && !agent.online && <StartAgentHelp command={startCommand} />}
+        {launcherCommand && !agent.online && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
       </AlertDescription>
     </Alert>
   );
+}
+
+/** Starts the launcher if it isn't running (`up` is a no-op otherwise), then this agent
+ * (`start` is idempotent and reaches a launcher that was already running). */
+export function startAgentCommand(launcher: string, agent: string): string {
+  return `${launcher} up && ${launcher} start ${agent}`;
 }
 
 /** Owner, agent offline: the command that brings it back, to copy into a terminal. */

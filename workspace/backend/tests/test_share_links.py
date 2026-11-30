@@ -338,8 +338,7 @@ def test_the_owner_room_offers_the_command_that_starts_its_agents(client, db, no
     monkeypatch.setattr(config.config, "PUBLIC_API_BASE", "https://api.example.test/")
     data = _published(client)
     room = client.get(f"/v1/guest-links/jam?network={data['slug']}", headers={"X-Workspace-Token": data["token"]}).json()["data"]
-    assert room["startCommand"].endswith(" up --endpoint https://api.example.test")
-    assert room["startCommand"].startswith("npx -y ")
+    assert room["launcherCommand"] == "npx -y @openagents-org/agent-launcher@latest"
 
 
 def test_an_older_launcher_never_gets_a_guests_request(client, db, no_push):
