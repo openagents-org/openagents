@@ -151,6 +151,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const agentNames = useMemo(() => agents.map((a) => a.agentName), [agents]);
   const agentLabels = useMemo(() => Object.fromEntries(info.agents.map((a) => [a.name, agentDisplayName(a)])), [info.agents]);
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
+  // "@Maya" in a message is a mention of someone in the jam; the reader's own name stands out.
+  const humanNames = useMemo(() => Object.fromEntries(people.map((p) => [p.name, p.name])), [people]);
+  const selfName = people.find((p) => p.isSelf)?.name;
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState('');
   // The owner can stop guests asking the agent: their messages are comments then.
@@ -347,6 +350,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           <GuestMessageList
             attachmentSource={attachmentSource}
             fileRefs={fileRefs}
+            humanNames={humanNames}
+            selfName={selfName}
             info={info}
             messages={messages}
             hasOlder={hasOlder}
@@ -757,7 +762,7 @@ function isJamNotice(message: WorkspaceMessage): boolean {
   return isShareNotice(message) || message.senderType === 'system' || !!message.senderAddress?.startsWith('system:');
 }
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs }: {
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName }: {
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -773,6 +778,8 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   onDecide?: DecideRequest;
   attachmentSource?: AttachmentSource;
   fileRefs?: Record<string, () => void>;
+  humanNames?: Record<string, string>;
+  selfName?: string;
 }) {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -878,6 +885,8 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       ownerName={info.owner.name}
       attachmentSource={attachmentSource}
       fileRefs={fileRefs}
+      humanNames={humanNames}
+      selfName={selfName}
     />
   );
 

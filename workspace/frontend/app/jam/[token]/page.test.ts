@@ -13,7 +13,7 @@ vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
   // Inline code naming a jam file renders as its link, as the real renderer does.
-  MarkdownContent: ({ content, fileRefs }: { content: string; fileRefs?: Record<string, () => void> }) => React.createElement('div', { 'data-testid': 'markdown' }, content,
+  MarkdownContent: ({ content, fileRefs, humanNames, selfMention }: { content: string; fileRefs?: Record<string, () => void>; humanNames?: Record<string, string>; selfMention?: string }) => React.createElement('div', { 'data-testid': 'markdown', 'data-human-names': Object.keys(humanNames ?? {}).join(','), 'data-self': selfMention ?? '' }, content,
     ...Object.entries(fileRefs ?? {}).filter(([name]) => content.includes('`' + name + '`')).map(([name, open]) => React.createElement('button', { key: name, type: 'button', 'data-file-ref': name, onClick: open }, name))),
 }));
 
@@ -534,6 +534,15 @@ it('opens the file whose path is named before one that only shares its name', as
   await settle();
   expect(opened.some((u) => u.includes('f-top'))).toBe(true);
   expect(opened.some((u) => u.includes('f-nested'))).toBe(false);
+});
+
+it('treats the names of people in the jam as mentions, and the reader’s own name as theirs', async () => {
+  localStorage.setItem('oa-guest-session:tok', 'secret');
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, guest: { id: 'g-1', name: 'Maya' } })));
+  await open();
+  const md = host.querySelector('[data-testid="markdown"]')!;
+  expect(md.getAttribute('data-human-names')?.split(',').sort()).toEqual(['Alex', 'Maya']);
+  expect(md.getAttribute('data-self')).toBe('Maya');
 });
 
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
