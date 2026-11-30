@@ -23,6 +23,18 @@ export function agentNameProblem(name: string): 'empty' | 'spaces' | 'chars' | '
   return null;
 }
 
+/** A valid name close to what was typed ("Code Reviewer!" → "code-reviewer"), or null if there's nothing to offer. */
+export function suggestAgentName(name: string): string | null {
+  const fixed = name.trim().toLowerCase()
+    .replace(/[\s.]+/g, '-')
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/[-_]{2,}/g, (run) => run[0])
+    .replace(/^[^a-z0-9]+/, '')
+    .slice(0, AGENT_NAME_MAX)
+    .replace(/[-_]+$/, '');
+  return fixed && fixed !== name && !agentNameProblem(fixed) ? fixed : null;
+}
+
 /** One paragraph to paste into a coding agent so it connects the new agent itself. */
 export function connectParagraph(commands: string[], intro: string): string {
   return `${intro}\n\n${commands.join('\n')}`;

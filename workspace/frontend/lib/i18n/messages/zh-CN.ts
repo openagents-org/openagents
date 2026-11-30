@@ -2061,6 +2061,7 @@ export const messages: Messages = {
     name_chars: '只能包含字母、数字、- 和 _。',
     name_start: '请以字母或数字开头。',
     name_long: '最多 {max} 个字符。',
+    useSuggestion: '改用 {name}',
     type: '运行方式',
     onlyClaudeTakesRequests: '只有 Claude Code 智能体可以处理其他人的请求。{type} 智能体只回答你。',
     nameTaken: '“{name}”在这个 Jam 里已被使用，请换一个名称。',

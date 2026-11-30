@@ -488,8 +488,12 @@ it('lets the owner add an agent: name checked as typed, then the commands to con
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await setValue('my helper');
-  expect(dialog.querySelector('[data-add-agent-name-error]')?.textContent).toBe('jamAgents.name_spaces:{"max":48}');
+  expect(dialog.querySelector('[data-add-agent-name-error]')?.textContent).toContain('jamAgents.name_spaces:{"max":48}');
   expect((dialog.querySelector('[data-add-agent-submit]') as HTMLButtonElement).disabled).toBe(true);
+  // One click turns it into a valid name.
+  await act(async () => { (dialog.querySelector('[data-add-agent-suggestion="my-helper"]') as HTMLElement).click(); });
+  expect(input.value).toBe('my-helper');
+  expect(dialog.querySelector('[data-add-agent-name-error]')).toBeNull();
   await setValue('helper');
   expect(dialog.querySelector('[data-add-agent-name-error]')).toBeNull();
   await act(async () => { (dialog.querySelector('[data-add-agent-submit]') as HTMLElement).click(); });
