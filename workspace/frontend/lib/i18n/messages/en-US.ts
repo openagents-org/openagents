@@ -2517,7 +2517,7 @@ export const messages = {
     forbidden: 'Guests can only ask the agents in this thread.',
     sessionExpired: 'Your guest session ended. Enter your name again to keep posting.',
     runsOn: '{agent} runs on {owner}’s computer',
-    offlineNotice: '{agent} is offline. It answers when {owner}’s computer is back online.',
+    offlineNotice: '{agent} is offline. When {owner}’s computer is back online, it answers requests from the last hour.',
     noGuestRuns: '{agent} can’t take requests from guests yet. {owner} needs to update the OpenAgents launcher.',
     guestNotice: 'You’re a guest in this thread. You can read and post here only.',
     readOnlyNotice: 'You’re a guest in this thread. Posting is turned off for this link.',
