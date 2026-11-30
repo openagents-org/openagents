@@ -207,6 +207,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   };
   const openRef = useRef(openArtifact);
   openRef.current = openArtifact;
+  // A file named in a message (`report.md`) opens the jam's copy of it, once there is one.
+  const fileRefs = useMemo(() => {
+    if (!resourceSource || !resources.files.length) return undefined;
+    const refs: Record<string, () => void> = {};
+    for (const file of resources.files) {
+      const open = () => openRef.current(fileSelection(file));
+      for (const name of [file.name, file.path]) if (name && !refs[name]) refs[name] = open;
+    }
+    return refs;
+  }, [resourceSource, resources.files]);
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
   // The owner's open artifact opens here too (desktop only; on a phone a banner offers it).
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
@@ -323,6 +333,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           <GuestMessageList
             attachmentSource={attachmentSource}
+            fileRefs={fileRefs}
             info={info}
             messages={messages}
             hasOlder={hasOlder}
@@ -703,7 +714,7 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
 
 // ── Message list ──
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource }: {
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs }: {
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -718,6 +729,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   decisions?: Record<string, ShareRequestStatus>;
   onDecide?: DecideRequest;
   attachmentSource?: AttachmentSource;
+  fileRefs?: Record<string, () => void>;
 }) {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -806,6 +818,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       onDecide={onDecide}
       ownerName={info.owner.name}
       attachmentSource={attachmentSource}
+      fileRefs={fileRefs}
     />
   );
 
