@@ -2614,6 +2614,7 @@ export const messages = {
     agentJoinTitle: 'From your agent',
     agentJoinTarget: 'Already in Claude Code, Codex or OpenCode',
     agentJoinStepTitle: 'Paste this into Claude Code, Codex or OpenCode',
+    agentJoinCodexAccess: 'Using Codex? Give it full access first: run /approvals in Codex and choose Full Access, or set its permissions to full access in the app. Otherwise it runs the command in its sandbox, which has no network, and connecting fails.',
     agentJoinHint: 'Your agent runs one command. It installs OpenAgents, connects this computer, and joins this workspace as itself, signed in the same way. Claude Code and OpenCode also bring your current conversation along. It starts again after a restart.',
     connectAnotherDevice: 'Connect a device',
     agentJoinFallback: 'Already using Claude Code, Codex or OpenCode? Paste this into it instead',
