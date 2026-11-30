@@ -2481,7 +2481,7 @@ export const messages: Messages = {
     forbidden: '访客只能询问此话题中的智能体。',
     sessionExpired: '你的访客会话已结束。请重新输入名字以继续发言。',
     runsOn: '{agent} 运行在 {owner} 的电脑上',
-    offlineNotice: '{agent} 当前离线。{owner} 的电脑恢复在线后它会回复。',
+    offlineNotice: '{agent} 当前离线。{owner} 的电脑恢复在线后，它会回复最近一小时内的请求。',
     noGuestRuns: '{agent} 暂时无法接受访客的请求。{owner} 需要更新 OpenAgents 启动器。',
     guestNotice: '你是此话题的访客，只能在这里阅读和发言。',
     readOnlyNotice: '你是此话题的访客。此链接已关闭发言。',
