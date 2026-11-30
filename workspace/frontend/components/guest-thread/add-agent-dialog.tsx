@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Terminal } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -98,7 +98,13 @@ export function AddAgentDialog({ open, onOpenChange, viewer, firstAgent, onAdd, 
                     {copied === 'commands' ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied === 'commands' ? t('common.copied') : t('common.copy')}
                   </Button>
                 </div>
-                <pre className="whitespace-pre-wrap break-all p-3 font-mono text-xs leading-5" data-add-agent-commands="">{result.commands.join('\n')}</pre>
+                {/* One command per line, wrapped only at spaces with a hanging indent, so a
+                    long token or URL never splits mid-word and wrapped lines read as one command. */}
+                <pre className="space-y-1.5 p-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-add-agent-commands="">
+                  {result.commands.map((command, i) => <span key={i} className="block pl-4 -indent-4">
+                    {command.split(' ').map((word, j) => <Fragment key={j}>{j > 0 && ' '}<span className="whitespace-nowrap">{word}</span></Fragment>)}
+                    {i < result.commands.length - 1 ? '\n' : ''}</span>)}
+                </pre>
               </div>
               {result.token && (
                 <Alert className="border-warning/30 bg-warning/10 text-warning" data-add-agent-token-once="">
