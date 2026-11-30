@@ -647,26 +647,32 @@ function failureMessage(res, code, timeoutMs) {
 }
 
 // The section headers of `codex exec`'s stderr transcript, each on a line of
-// its own, and the log records it interleaves with them.
-const CODEX_TRANSCRIPT_SECTION = /^(user|codex|thinking|exec|tokens used|mcp startup:.*|hook:.*|apply_patch.*|file update.*)$|^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s|^(TRACE|DEBUG|INFO|WARN|ERROR)\s/i;
-// What may follow the final answer of a turn that is over: its token count
-// and log records. Any other section (a command, a patch, reasoning) means
-// the `codex` text was a progress note and the turn went on.
-const CODEX_AFTER_ANSWER = /^$|^tokens used$|^[\d,]+$|^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s|^(TRACE|DEBUG|INFO|WARN|ERROR)\s/i;
+// its own: reasoning, a command and its result, an MCP tool call, a web
+// search, a patch, a plan. One after the `codex` text means that text was a
+// progress note and the turn went on.
+const CODEX_TRANSCRIPT_SECTION = /^(user|codex|thinking|exec|tokens used|plan update|turn diff|mcp startup:.*|hook:.*|apply_patch.*|file update.*|tool .*|web search.*|(succeeded|exited -?\d+) in .*)$/i;
+// Codex's log records, interleaved with the transcript.
+const CODEX_LOG_LINE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s|^(TRACE|DEBUG|INFO|WARN|ERROR)\s/;
+// What may follow the final answer of a turn that is over or merely held
+// open: its token count and log records below ERROR. An ERROR record after
+// the answer (a stream retrying, say) is a session still failing.
+const CODEX_AFTER_ANSWER = /^$|^tokens used$|^[\d,]+$|^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^(TRACE|DEBUG|INFO|WARN)\s/;
 
 /**
  * The final message under a `codex` header in `codex exec`'s stderr
  * transcript; '' when there is none, or when the turn went on after it.
  */
 function codexTranscriptReply(stderr) {
-  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim());
+  const raw = String(stderr || '').split(/\r?\n/);
+  const lines = raw.map((l) => l.trim());
   const at = lines.lastIndexOf('codex');
   if (at < 0) return '';
   const rest = lines.slice(at + 1);
-  let end = rest.findIndex((l) => CODEX_TRANSCRIPT_SECTION.test(l));
+  let end = rest.findIndex((l) => l === 'tokens used' || CODEX_LOG_LINE.test(l));
   if (end < 0) end = rest.length;
+  if (rest.slice(0, end).some((l) => CODEX_TRANSCRIPT_SECTION.test(l))) return '';
   if (!rest.slice(end).every((l) => CODEX_AFTER_ANSWER.test(l))) return '';
-  return withoutProbeNoise(rest.slice(0, end).join('\n')).trim();
+  return withoutProbeNoise(raw.slice(at + 1, at + 1 + end).join('\n')).trim();
 }
 
 /** A model id safe to pass on a command line, through a Windows shell too. */

@@ -122,7 +122,7 @@ class AntigravityAdapter extends BaseAdapter {
       return `Antigravity CLI could not start: this agent's working directory does not exist (${dir}). Create it, or pick another folder in the agent's settings, then try again.`;
     }
     if (bin && fs.existsSync(bin)) {
-      return `Antigravity CLI could not start: ${bin} is there but this system could not run it (a broken install, or a build for another system). Reinstall it from OpenAgents Launcher (Agents → Antigravity), then try again.`;
+      return `Antigravity CLI could not start: ${bin} is there but this system could not run it: a broken install, a build for another system, or a script whose interpreter is not on PATH. Reinstalling it from OpenAgents Launcher (Agents → Antigravity) fixes the first two.`;
     }
     return 'Antigravity CLI could not start: the agy CLI is no longer installed on this device. Reinstall it from OpenAgents Launcher (Agents → Antigravity), then try again.';
   }

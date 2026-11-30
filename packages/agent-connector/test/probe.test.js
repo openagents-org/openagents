@@ -749,7 +749,8 @@ describe('probeAgentType', () => {
     const stderr = ['OpenAI Codex v0.165.0', '--------', 'model: gpt-6.1-sol', '--------', 'user', 'hi', 'codex', 'Hi! What can I help you with?'].join('\n');
     const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
     const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
-    const r = await probeAgentType(c, 'codex', { timeoutMs: 500 });
+    // Long enough for node to start and flush stderr on a slow runner.
+    const r = await probeAgentType(c, 'codex', { timeoutMs: 3000 });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.match(r.message, /did not exit within/);
     assert.equal(r.reply, 'Hi! What can I help you with?');
@@ -770,8 +771,11 @@ describe('probeAgentType', () => {
 
   it('reads the last codex message of a transcript, up to the next section', () => {
     assert.equal(codexTranscriptReply('user\nhi\ncodex\nfirst\nexec\nls\ncodex\nHello there.\nSecond line.\ntokens used\n1,024'), 'Hello there.\nSecond line.');
-    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-29T23:55:33Z ERROR rmcp::transport::worker: worker quit'), 'Hi!');
     assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me check the workspace.\nexec\nls'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me look.\ntool workspace.workspace_status({})'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nSearching.\nweb search: openagents'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z ERROR codex_core::codex: stream disconnected - retrying turn (5/5)'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z  WARN codex_core: slow'), 'Hi!');
     assert.equal(codexTranscriptReply('codex is starting'), '');
     assert.equal(codexTranscriptReply(''), '');
   });

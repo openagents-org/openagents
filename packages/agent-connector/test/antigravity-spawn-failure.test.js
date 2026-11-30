@@ -47,7 +47,7 @@ describe('Antigravity spawn failures', () => {
   it('says a binary that is there could not be run', () => {
     const msg = makeAdapter(tmp)._spawnFailureMessage(spawnEnoent(process.execPath), process.execPath);
     assert.match(msg, /is there but this system could not run it/);
-    assert.match(msg, /Reinstall it from OpenAgents Launcher/);
+    assert.match(msg, /Reinstalling it from OpenAgents Launcher/);
   });
 
   it('says a binary that went away is no longer installed', () => {
