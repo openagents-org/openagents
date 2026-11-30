@@ -2097,6 +2097,7 @@ export const messages = {
     name_chars: 'Only letters, digits, - and _.',
     name_start: 'Start with a letter or a digit.',
     name_long: 'Up to {max} characters.',
+    useSuggestion: 'Use {name}',
     type: 'Runs with',
     onlyClaudeTakesRequests: 'Only Claude Code agents can take other people’s requests. A {type} agent answers only you.',
     nameTaken: '“{name}” is already taken in this jam. Try another name.',

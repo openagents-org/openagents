@@ -12,7 +12,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { agentTypeLabel } from '@/lib/guest-thread';
 import { GuestThreadError, type AddedAgent } from '@/lib/guest-thread-api';
 import { useT } from '@/lib/i18n';
-import { AGENT_NAME_MAX, GUEST_CAPABLE_TYPES, JAM_AGENT_TYPES, agentNameProblem, connectParagraph } from '@/lib/jam-agents';
+import { AGENT_NAME_MAX, GUEST_CAPABLE_TYPES, JAM_AGENT_TYPES, agentNameProblem, suggestAgentName, connectParagraph } from '@/lib/jam-agents';
 
 /** What adding failed on, for the caller (a guest without a name is asked for one). */
 export class NeedsNameError extends Error {}
@@ -48,6 +48,7 @@ export function AddAgentDialog({ open, onOpenChange, viewer, firstAgent, onAdd, 
 
   const problem = agentNameProblem(name.trim() === name ? name : name);
   const problemText = problem && problem !== 'empty' ? t(`jamAgents.name_${problem}`, { max: AGENT_NAME_MAX }) : null;
+  const suggestion = problemText ? suggestAgentName(name) : null;
   const typeLabel = (value: string) => agentTypeLabel(value) || value;
 
   const submit = async (e?: React.FormEvent) => {
@@ -133,7 +134,11 @@ export function AddAgentDialog({ open, onOpenChange, viewer, firstAgent, onAdd, 
                   aria-invalid={(!!problemText && (touched || name.length > 0)) || undefined}
                   className="font-mono" data-add-agent-name="" />
                 {problemText && (touched || name.length > 0)
-                  ? <p className="text-xs text-destructive" role="alert" data-add-agent-name-error="">{problemText}</p>
+                  ? <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive" role="alert" data-add-agent-name-error="">
+                      {problemText}
+                      {suggestion && <Button type="button" variant="outline" size="xs" className="font-mono text-foreground" data-add-agent-suggestion={suggestion}
+                        onClick={() => { setName(suggestion); setError(null); }}>{t('jamAgents.useSuggestion', { name: suggestion })}</Button>}
+                    </p>
                   : <p className="text-xs text-muted-foreground">{t('jamAgents.nameHint', { max: AGENT_NAME_MAX })}</p>}
               </div>
               <div className="flex flex-col gap-1.5">
