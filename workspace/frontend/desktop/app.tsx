@@ -259,7 +259,10 @@ export default function App(): React.JSX.Element {
             <DesktopRouter routes={ROUTES} notFound={<NotFound />} />
           </DialogsProvider>
         </OpenAgentsAuthProvider>
-        <Toaster />
+        {/* Top-placed toasts (the bundle update offer) start below the app
+            header — 8px card margin + 48px header + 8px gap — so they never
+            cover its toolbar. Bottom toasts keep sonner's default offset. */}
+        <Toaster offset={{ top: 64 }} />
         <HostNotices />
         <BundleUpdates />
       </I18nProvider>
