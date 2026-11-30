@@ -83,6 +83,12 @@ describe('setup link states', () => {
     expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'jamSetup.tryAgain')).toBe(false);
   });
 
+  it('shows why a moved or turned-off jam can’t open, without a retry', async () => {
+    await openSetup('#moved', () => new Response(JSON.stringify({ code: 410, message: 'The jam has moved or its link was turned off.', data: null }), { status: 410 }));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('The jam has moved or its link was turned off.');
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'jamSetup.tryAgain')).toBe(false);
+  });
+
   it('offers a retry when OpenAgents can’t be reached', async () => {
     window.location.hash = '#tok';
     await new Promise((r) => setTimeout(r, 0));

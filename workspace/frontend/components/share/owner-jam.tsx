@@ -191,7 +191,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onDecide={jam.decide}
         ownerPanel={ownerPanel}
         topBanner={topBanner}
-        startCommand={data.startCommand}
+        launcherCommand={data.launcherCommand}
         onPinChange={changePin}
         agentActions={{
           canAdd: true,

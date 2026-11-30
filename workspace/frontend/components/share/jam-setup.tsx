@@ -345,7 +345,7 @@ export function JamSetupShell({ children, status, wide = true }: {
   </main>;
 }
 
-type SetupError = { key: MessageKey; expired?: boolean } | { text: string };
+type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final?: boolean };
 
 export function JamSetup() {
   const t = useT();
@@ -375,6 +375,8 @@ export function JamSetup() {
         if (!active) return;
         // Setup links last an hour; retrying an expired one can't help.
         if (e instanceof GuestThreadError && e.status === 404) setError({ key: 'jamSetup.linkExpired', expired: true });
+        // 410: the jam moved or its link was turned off. The server says which; retrying can't change it.
+        else if (e instanceof GuestThreadError && e.status === 410) setError({ text: e.message, final: true });
         else if (e instanceof GuestThreadError && e.kind === 'network') setError({ key: 'jamSetup.networkError' });
         else setError(e instanceof Error ? { text: e.message } : { key: 'jamSetup.networkError' });
       });
@@ -384,7 +386,7 @@ export function JamSetup() {
       {error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
           {'key' in error && error.expired
             ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
-            : secret && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
+            : secret && !('final' in error && error.final) && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
         : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
         : <DraftForm draft={state.draft} save={async selection => {
