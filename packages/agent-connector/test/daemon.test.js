@@ -1538,6 +1538,26 @@ describe('Daemon', () => {
     assert.equal(requests.length, 0);
   });
 
+  it('_runNodeCommand list_models lists a typed endpoint before the agent exists', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'qwen-max' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'codex', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-typed-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://relay.example.com/v1/models');
+    assert.equal(requests[0].headers.Authorization, 'Bearer sk-typed-123456');
+    assert.deepEqual(reported.data.models.map((m) => m.id), ['qwen-max']);
+    assert.ok(!JSON.stringify(reported).includes('sk-typed-123456'));
+  });
+
   it('_runNodeCommand reports error when a step fails', async () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'coder', type: 'claude' });
