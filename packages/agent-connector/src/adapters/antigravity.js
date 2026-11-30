@@ -21,7 +21,7 @@ const { execSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, resolveWslBinary } = require('../wsl');
+const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
@@ -102,6 +102,29 @@ class AntigravityAdapter extends BaseAdapter {
         });
       }
     } catch {}
+  }
+
+  /**
+   * What a failure to start agy means. A spawn ENOENT names the binary even
+   * when the binary is there and the cwd is what is missing, and the bare
+   * errno was posted as "Error processing message: spawn …/agy ENOENT" on
+   * every message (daily errors dashboard, 2026-11-30). The folder is not
+   * made here: a missing one can be an unmounted drive, and a fresh empty
+   * folder in its place would hide that.
+   */
+  _spawnFailureMessage(e, bin) {
+    const spawnEnoent = e && e.code === 'ENOENT'
+      && (String(e.syscall || '').startsWith('spawn') || /^spawn\s/.test(String(e.message || '')));
+    // A WSL-side binary is checked by the bridge, not by a host path.
+    if (!spawnEnoent || isWslBinary(bin)) return `Error processing message: ${this._redact(e && e.message)}`;
+    const dir = this.workingDir;
+    if (dir && !(() => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } })()) {
+      return `Antigravity CLI could not start: this agent's working directory does not exist (${dir}). Create it, or pick another folder in the agent's settings, then try again.`;
+    }
+    if (bin && fs.existsSync(bin)) {
+      return `Antigravity CLI could not start: ${bin} is there but this system could not run it (a broken install, or a build for another system). Reinstall it from OpenAgents Launcher (Agents → Antigravity), then try again.`;
+    }
+    return 'Antigravity CLI could not start: the agy CLI is no longer installed on this device. Reinstall it from OpenAgents Launcher (Agents → Antigravity), then try again.';
   }
 
   _findAgyBinary() {
@@ -394,7 +417,7 @@ class AntigravityAdapter extends BaseAdapter {
         });
       } catch (e) {
         this._log(`Error handling message: ${e.message}`);
-        await this.sendError(msgChannel, `Error processing message: ${this._redact(e.message)}`);
+        await this.sendError(msgChannel, this._spawnFailureMessage(e, cmd && cmd[0]));
         break;
       }
       if (!_shouldRetry) break;

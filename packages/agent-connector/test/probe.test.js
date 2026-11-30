@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { probeAgentType, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
+const { probeAgentType, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
 
 // A minimal fake connector: registry entry + health + env are all injectable
 // so no real CLI or network is touched.
@@ -740,6 +740,56 @@ describe('probeAgentType', () => {
     assert.equal(r.ok, false);
     assert.doesNotMatch(r.message, /Reading additional input|WARN/);
     assert.match(r.message, /failed to install system skills/);
+  });
+
+  // `codex exec` prints its answer to stdout only when the turn completes;
+  // held open after answering, the answer was only in the stderr transcript
+  // and the test failed as a timeout (daily errors dashboard, 2026-11-30).
+  it('counts a Codex answer still only in the stderr transcript as a pass', async () => {
+    const stderr = ['OpenAI Codex v0.165.0', '--------', 'model: gpt-6.1-sol', '--------', 'user', 'hi', 'codex', 'Hi! What can I help you with?'].join('\n');
+    const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    const r = await probeAgentType(c, 'codex', { timeoutMs: 500 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.message, /did not exit within/);
+    assert.equal(r.reply, 'Hi! What can I help you with?');
+  });
+
+  it('still reports a Codex timeout when the transcript holds no answer, or an error', async () => {
+    for (const stderr of [
+      ['user', 'hi', 'codex'].join('\n'),
+      ['user', 'hi', 'codex', 'Hi!', 'ERROR: Reconnecting... 5/5'].join('\n'),
+      ['user', 'hi', 'ERROR codex_models_manager::manager: failed to refresh available models: request timed out'].join('\n'),
+    ]) {
+      const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+      const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+      const r = await probeAgentType(c, 'codex', { timeoutMs: 500 });
+      assert.equal(r.ok, false, stderr);
+    }
+  });
+
+  it('reads the last codex message of a transcript, up to the next section', () => {
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nfirst\nexec\nls\ncodex\nHello there.\nSecond line.\ntokens used\n1,024'), 'Hello there.\nSecond line.');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-29T23:55:33Z ERROR rmcp::transport::worker: worker quit'), 'Hi!');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me check the workspace.\nexec\nls'), '');
+    assert.equal(codexTranscriptReply('codex is starting'), '');
+    assert.equal(codexTranscriptReply(''), '');
+  });
+
+  // NODE_EXTRA_CA_CERTS pointing at a file another app left behind: Node warns
+  // and carries on, and the warning was quoted as why CodeBuddy failed
+  // (daily errors dashboard, 2026-11-30).
+  it('drops Node\'s extra-certs warning that comes ahead of the real error', async () => {
+    const stderr = [
+      'Warning: Ignoring extra certs from `C:\\Users\\u\\AppData\\Local\\x\\server-cert.pem`, load failed: error:80000002:system library::No such file or directory',
+      'Request failed: socket hang up',
+    ].join('\n');
+    const entry = { name: 'codebuddy', label: 'CodeBuddy', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); process.exit(1)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    const r = await probeAgentType(c, 'codebuddy', { timeoutMs: 5000 });
+    assert.equal(r.ok, false);
+    assert.doesNotMatch(r.message, /extra certs/);
+    assert.match(r.message, /socket hang up/);
   });
 
   it('drops Node process warnings that come ahead of the real error', async () => {
