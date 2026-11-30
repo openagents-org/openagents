@@ -587,7 +587,9 @@ export const messages: Messages = {
   onboarding: {
     otherDevice: '其他设备',
     otherDeviceTypes: '笔记本、台式机或服务器',
-    otherDeviceBody: '在另一台电脑或服务器上安装 OpenAgents，并输入配对码完成连接。',
+    cloudAgent: '云端智能体',
+    cloudAgentHint: '在云端运行，无需安装',
+    useCloudAgent: '使用云端智能体',
     "thisComputerTitle": "连接设备到「{workspace}」后，添加智能体",
     "thisComputer": "此电脑",
     "appReady": "已安装 OpenAgents",
