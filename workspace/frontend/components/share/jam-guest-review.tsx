@@ -5,7 +5,7 @@ import { ArrowLeft, Eye, MessageSquare, Paperclip } from 'lucide-react';
 import { HumanAvatarFace } from '@/components/chat/human-avatar-face';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { AgentIcon } from '@/components/icons/agent-icons';
-import { JamFilePreview } from './jam-file-preview';
+import { JamFilePreview, JamFileThumbnail } from './jam-file-preview';
 import { Button } from '@/components/ui/button';
 import type { Draft, JamSelection } from './jam-setup';
 
@@ -13,6 +13,7 @@ export function JamGuestReview({ draft, selection, back }: { draft: Draft; selec
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); heading.current?.closest('main')?.scrollTo({ top: 0 }); }, []);
   const { excerpts, files, title, intro, guests_can_post } = selection;
+  const gallery = files.map(i => draft.files[i]);
   return <section className="mx-auto max-w-3xl space-y-4 pb-8">
     <div className="flex items-center justify-between">
       <Button type="button" variant="outline" size="sm" onClick={back}><ArrowLeft />Back to selection</Button>
@@ -25,8 +26,14 @@ export function JamGuestReview({ draft, selection, back }: { draft: Draft; selec
         <p className="text-sm">{excerpts.length} {excerpts.length === 1 ? 'message' : 'messages'} · {files.length} {files.length === 1 ? 'artifact' : 'artifacts'} · {guests_can_post ? 'Guests can post' : 'View only'}</p>
       </header>
       <div className="divide-y px-5 sm:px-8">
-        {files.length > 0 && <section className="space-y-2 py-4"><h2 className="text-xs font-medium text-muted-foreground">Selected artifacts · available after upload</h2>
-          <ul className="flex flex-wrap gap-2">{files.map(i => <li key={i} className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm"><JamFilePreview file={draft.files[i]}><Paperclip size={14} className="shrink-0" /><span className="break-all">{draft.files[i]}</span></JamFilePreview></li>)}</ul></section>}
+        {files.length > 0 && <section aria-label="Artifacts" className="space-y-2 py-4"><h2 className="text-xs font-medium text-muted-foreground">Artifacts · available after upload</h2>
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(min(100%,11rem),1fr))] sm:gap-3">
+            {files.map(i => <li key={i} className="min-w-0 overflow-hidden rounded-xl border bg-card">
+              <JamFilePreview file={draft.files[i]} gallery={gallery}>
+                <span className="flex aspect-[1.6] w-full items-center justify-center overflow-hidden bg-muted/60"><JamFileThumbnail file={draft.files[i]} /></span>
+                <span className="flex items-center gap-1.5 border-t px-2.5 py-2 text-xs font-medium"><Paperclip size={12} className="shrink-0 text-muted-foreground" /><span className="truncate" title={draft.files[i]}>{draft.files[i]}</span></span>
+              </JamFilePreview></li>)}
+          </ul></section>}
         {excerpts.map(i => {
           const message = draft.excerpts[i];
           return <article key={i} className="flex items-start gap-3 py-4">

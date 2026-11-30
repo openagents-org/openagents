@@ -7,8 +7,11 @@ import { STRIP } from '@/components/chat/chat-view-banners';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
-import type { GuestLink } from '@/lib/guest-links';
-import { useFormatters, useT } from '@/lib/i18n';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
+import { EXPIRY_CHOICES, expiryForChoice, upsertLink, type ApprovalMode, type ExpiryChoice, type GuestLink, type GuestLinksClient, type LinkAccess } from '@/lib/guest-links';
+import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { GuestLinkSection } from './guest-link-dialog';
 
@@ -22,15 +25,20 @@ export function guestPreviewUrl(linkUrl: string, origin = typeof window !== 'und
   return `${origin}${path}?preview=1`;
 }
 
+const EXPIRY_KEY: Record<Exclude<ExpiryChoice, 'never'>, MessageKey> = { '1d': 'share.expiry1d', '7d': 'share.expiry7d', '30d': 'share.expiry30d' };
+
 /**
  * The owner's "Sharing" block at the bottom of the owner page's sidebar,
  * like a condensed Google Docs share dialog: who can open it, how guests may
- * use the agent, the link's lifetime and guests — each line opens that
- * setting — plus Copy guest link and Preview, and a small "owner page" note.
+ * use the agent, the link's lifetime and guests — each line changes its
+ * setting in place (the guest list opens the full settings) — plus Copy guest link and Preview, and a small "owner page" note.
  */
-export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCard }: {
+export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCard, client, setLinks }: {
   /** The live guest link, or null when it's off. */
   link: GuestLink | null;
+  /** Where setting changes go; without it the lines only show the settings. */
+  client?: GuestLinksClient;
+  setLinks?: (update: (links: GuestLink[]) => GuestLink[]) => void;
   guestCount: number | null;
   onOpenSettings: (section: GuestLinkSection | null) => void;
   onPreview: () => void;
@@ -56,33 +64,131 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
 
   const mode = link?.approvalMode ?? 'none';
   const invited = link?.access === 'invited';
-  const rows: { section: GuestLinkSection; icon: React.ReactNode; label: string; value: string; tone?: 'warning' }[] = [
-    { section: 'access', icon: invited ? <Lock /> : <Globe />, label: t('shareJam.policyAccess'), value: invited ? t('shareJam.policyAccessInvited') : t('shareJam.policyAccessLink') },
-    { section: 'requests', icon: <Bot />, label: t('shareJam.policyRequests'), value: mode === 'owner' ? t('shareJam.policyRequestsOwner') : mode === 'off' ? t('shareJam.policyRequestsOff') : t('shareJam.policyRequestsNone') },
-    { section: 'post', icon: <MessageSquare />, label: t('shareJam.policyPost'), value: !link || link.canPost ? t('shareJam.policyPostYes') : t('shareJam.policyPostNo') },
-    { section: 'agents', icon: <Plus />, label: t('jamAgents.policyGuestAgents'), value: link?.allowGuestAgents && link.canPost ? t('jamAgents.policyGuestAgentsOn') : t('jamAgents.policyGuestAgentsOff') },
-    { section: 'expiry', icon: <Clock />, label: t('shareJam.policyLink'), value: !link ? t('shareJam.policyLinkOff') : link.expiresAt ? t('shareJam.policyLinkExpires', { date: formatDateTime(link.expiresAt) }) : t('shareJam.policyLinkNever'), tone: !link ? 'warning' : undefined },
-    { section: 'guests', icon: <Users />, label: t('shareJam.policyGuests'), value: guestCount === null ? '…' : String(guestCount) },
+  const canPost = !link || link.canPost;
+  const [busy, setBusy] = useState<GuestLinkSection | null>(null);
+  const [failed, setFailed] = useState(false);
+  /** The expiry picked here, so the menu keeps naming it (the server keeps a date). */
+  const [picked, setPicked] = useState<{ linkId: string; choice: ExpiryChoice } | null>(null);
+
+  // Each line changes its setting in place; the full settings stay one click away.
+  const change = async (section: GuestLinkSection, action: (() => Promise<GuestLink>) | undefined) => {
+    if (!link || !action || !setLinks) return null;
+    setBusy(section); setFailed(false);
+    try {
+      const updated = await action();
+      setLinks((previous) => upsertLink(previous, updated));
+      return updated;
+    } catch {
+      setFailed(true);
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  };
+  const id = link?.id ?? '';
+  const setAccess = async (value: LinkAccess) => {
+    if (value === (link?.access ?? 'link')) return;
+    const updated = await change('access', client?.updateAccess && (() => client.updateAccess!(id, value)));
+    // Invite-only lets nobody in until someone is invited: open the invite box.
+    if (updated && value === 'invited' && !updated.invitedEmails?.length) onOpenSettings('access');
+  };
+  const setExpiry = async (choice: ExpiryChoice) => {
+    const updated = await change('expiry', client && (() => client.updateExpiry(id, expiryForChoice(choice))));
+    if (updated) setPicked({ linkId: updated.id, choice });
+  };
+  const expiryChoice = picked && link && picked.linkId === link.id ? picked.choice : link?.expiresAt ? 'custom' : 'never';
+  const expiryLabel = !link ? t('shareJam.policyLinkOff')
+    : expiryChoice === 'custom' ? t('shareJam.policyLinkExpires', { date: formatDateTime(link.expiresAt!) })
+      : expiryChoice === 'never' ? t('shareJam.policyLinkNever') : t(EXPIRY_KEY[expiryChoice]);
+  const editable = !!link && !!client && !!setLinks;
+
+  const requestsLabel = mode === 'owner' ? t('shareJam.policyRequestsOwner') : mode === 'off' ? t('shareJam.policyRequestsOff') : t('shareJam.policyRequestsNone');
+  const accessLabel = invited ? t('shareJam.policyAccessInvited') : t('shareJam.policyAccessLink');
+  const agentsOn = !!link?.allowGuestAgents && canPost;
+
+  const rowClass = 'flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs [&_svg]:size-3.5 [&_svg]:shrink-0';
+  const label = (icon: React.ReactNode, text: string) => <>
+    <span className="text-muted-foreground">{icon}</span>
+    <span className="shrink-0 text-muted-foreground">{text}</span>
+  </>;
+  const spinner = (section: GuestLinkSection) => busy === section && <Spinner className="text-muted-foreground" />;
+  const menu = (section: GuestLinkSection, icon: React.ReactNode, text: string, value: string, shown: string,
+    options: { value: string; label: string }[], onChange: (value: string) => void, disabled = false, tone?: 'warning') => (
+    <li key={section} data-owner-policy-row={section}>
+      <div className={rowClass}>
+        {label(icon, text)}
+        <span className="flex min-w-0 flex-1 items-center justify-end gap-1">
+          {spinner(section)}
+          {editable ? (
+            <Select value={value} onValueChange={onChange} disabled={disabled || !!busy}>
+              <SelectTrigger size="sm" aria-label={t('shareJam.policyChange', { setting: text })} data-owner-policy-control={section}
+                className="h-6 min-w-0 max-w-full gap-1 border-transparent bg-transparent px-1.5 text-xs font-medium shadow-none hover:bg-sidebar-accent dark:bg-transparent [&_svg]:size-3.5">
+                <SelectValue><span className="truncate" title={shown} data-owner-policy-value="">{shown}</span></SelectValue>
+              </SelectTrigger>
+              <SelectContent align="end">
+                {options.map((option) => <SelectItem key={option.value} value={option.value} className="text-xs">{option.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          ) : (
+            <span className={cn('truncate px-1.5 font-medium', tone === 'warning' && 'text-warning')} title={shown} data-owner-policy-value="">{shown}</span>
+          )}
+        </span>
+      </div>
+    </li>
+  );
+  const toggle = (section: GuestLinkSection, icon: React.ReactNode, text: string, on: boolean, shown: string,
+    onChange: (on: boolean) => void, disabled = false) => (
+    <li key={section} data-owner-policy-row={section}>
+      <label className={cn(rowClass, editable && !disabled && 'cursor-pointer hover:bg-sidebar-accent')}>
+        {label(icon, text)}
+        <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 pr-1">
+          {spinner(section)}
+          <span className={cn('truncate text-muted-foreground', editable && 'sr-only')} data-owner-policy-value="">{shown}</span>
+          {editable && <Switch size="sm" checked={on} disabled={disabled || !!busy} onCheckedChange={onChange}
+            aria-label={text} data-owner-policy-control={section} />}
+        </span>
+      </label>
+    </li>
+  );
+
+  const rows = [
+    menu('access', invited ? <Lock /> : <Globe />, t('shareJam.policyAccess'), invited ? 'invited' : 'link', accessLabel,
+      client?.updateAccess ? [{ value: 'link', label: t('shareJam.policyAccessLink') }, { value: 'invited', label: t('shareJam.policyAccessInvited') }] : [],
+      (value) => void setAccess(value as LinkAccess), !client?.updateAccess),
+    menu('requests', <Bot />, t('shareJam.policyRequests'), mode, requestsLabel,
+      [{ value: 'none', label: t('shareJam.policyRequestsNone') }, { value: 'owner', label: t('shareJam.policyRequestsOwner') }, { value: 'off', label: t('shareJam.policyRequestsOff') }],
+      (value) => { if (value !== mode) void change('requests', client?.updateApprovalMode && (() => client.updateApprovalMode!(id, value as ApprovalMode))); },
+      !client?.updateApprovalMode || !canPost),
+    toggle('post', <MessageSquare />, t('shareJam.policyPost'), canPost, canPost ? t('shareJam.policyPostYes') : t('shareJam.policyPostNo'),
+      (on) => void change('post', client?.updateCanPost && (() => client.updateCanPost!(id, on))), !client?.updateCanPost),
+    toggle('agents', <Plus />, t('jamAgents.policyGuestAgents'), agentsOn, agentsOn ? t('jamAgents.policyGuestAgentsOn') : t('jamAgents.policyGuestAgentsOff'),
+      (on) => void change('agents', client?.updateAllowGuestAgents && (() => client.updateAllowGuestAgents!(id, on))), !client?.updateAllowGuestAgents || !canPost),
+    menu('expiry', <Clock />, t('shareJam.policyLink'), expiryChoice, expiryLabel,
+      [...(expiryChoice === 'custom' ? [{ value: 'custom', label: expiryLabel }] : []),
+        ...EXPIRY_CHOICES.map((choice) => ({ value: choice, label: choice === 'never' ? t('shareJam.policyLinkNever') : t(EXPIRY_KEY[choice]) }))],
+      (value) => { if (value !== 'custom' && value !== expiryChoice) void setExpiry(value as ExpiryChoice); }, false, !link ? 'warning' : undefined),
+    // The guest list needs room (names, Remove): it opens in the settings.
+    <li key="guests">
+      <button type="button" data-owner-policy-row="guests" onClick={() => onOpenSettings('guests')} aria-label={t('shareJam.policyChange', { setting: t('shareJam.policyGuests') })}
+        className={cn(rowClass, 'hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none')}>
+        {label(<Users />, t('shareJam.policyGuests'))}
+        <span className="min-w-0 flex-1 truncate text-right font-medium" data-owner-policy-value="">{guestCount === null ? '…' : String(guestCount)}</span>
+        <ChevronRight className="text-muted-foreground/60" />
+      </button>
+    </li>,
   ];
 
   return (
     <div className="flex flex-col gap-2" data-owner-panel="">
       <div className="flex flex-col gap-2 rounded-xl border bg-background/70 p-2 shadow-xs">
-        <span className="px-1 pt-0.5 text-xs font-medium text-sidebar-foreground/70">{t('shareJam.sharingHeading')}</span>
-        <ul className="flex flex-col" data-owner-policy="">
-          {rows.map((row) => (
-            <li key={row.section}>
-              <button type="button" onClick={() => onOpenSettings(row.section)} aria-label={t('shareJam.policyChange', { setting: row.label })}
-                className="flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none [&_svg]:size-3.5 [&_svg]:shrink-0"
-                data-owner-policy-row={row.section}>
-                <span className="text-muted-foreground">{row.icon}</span>
-                <span className="shrink-0 text-muted-foreground">{row.label}</span>
-                <span className={cn('min-w-0 flex-1 truncate text-right font-medium', row.tone === 'warning' && 'text-warning')} title={row.value} data-owner-policy-value="">{row.value}</span>
-                <ChevronRight className="text-muted-foreground/60" />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+          <span className="text-xs font-medium text-sidebar-foreground/70">{t('shareJam.sharingHeading')}</span>
+          {link && <Button type="button" variant="link" size="xs" className="h-auto px-0 text-xs text-muted-foreground" onClick={() => onOpenSettings(null)} data-owner-all-settings="">
+            {t('shareJam.allSettings')}
+          </Button>}
+        </div>
+        <ul className="flex flex-col" data-owner-policy="">{rows}</ul>
+        {failed && <p role="alert" className="px-1 text-xs text-destructive" data-owner-policy-error="">{t('share.guestLinkUpdateFailed')}</p>}
         {link ? (
           <div className="flex flex-col gap-1">
             <div className="flex gap-1.5">

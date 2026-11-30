@@ -2194,6 +2194,7 @@ export const messages = {
     ownerAgentOffNotice: 'Guests can’t ask {agent}. Their messages are comments.',
     guestsSeeThis: 'Guests see this open',
     sharingHeading: 'Sharing',
+    allSettings: 'All settings',
     previewShort: 'Preview',
     ownerNote: 'Owner page — don’t share this link',
     policyAccess: 'Access',
