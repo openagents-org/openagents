@@ -714,6 +714,12 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
 
 // ── Message list ──
 
+/** A small system line: jam events ("Raphael approved Maya's request.") and the
+ * workspace's notices (why a message didn't reach the agent), not a "System" message row. */
+function isJamNotice(message: WorkspaceMessage): boolean {
+  return isShareNotice(message) || message.senderType === 'system' || !!message.senderAddress?.startsWith('system:');
+}
+
 function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs }: {
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
@@ -797,7 +803,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     if (el && sendTick > 0) el.scrollTop = el.scrollHeight;
   }, [sendTick]);
 
-  const row = (message: WorkspaceMessage, live: boolean) => isShareNotice(message) ? (
+  const row = (message: WorkspaceMessage, live: boolean) => isJamNotice(message) ? (
     // A system line, as the workspace marks thread events.
     <Marker key={message.messageId} className="justify-center py-1" data-share-notice={message.messageId}>
       <MarkerContent className="text-xs">{message.content}</MarkerContent>
@@ -888,7 +894,7 @@ function workingAgent(groups: ReturnType<typeof groupMessages>, agents: GuestThr
   let index = groups.length - 1;
   while (index >= 0) {
     const g = groups[index];
-    if (g.type === 'chat' && isShareNotice(g.message)) index -= 1;
+    if (g.type === 'chat' && isJamNotice(g.message)) index -= 1;
     else break;
   }
   const last = groups[index];
