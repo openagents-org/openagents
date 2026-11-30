@@ -2253,6 +2253,7 @@ export const messages: Messages = {
     noExpiry: '此链接不会过期',
     seedDivider: '分享自 {owner} 的 {agent} 会话',
     seedDividerNoAgent: '分享自 {owner} 的会话',
+    jamStarts: 'Jam 从这里开始',
     agentBadge: '智能体',
     guestBadge: '访客',
     ownerBadge: '所有者',

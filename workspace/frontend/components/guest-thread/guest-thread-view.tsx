@@ -733,6 +733,9 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     return { seed: split.seed, groups: groupMessages(filterThreadSteps(split.rest)) };
   }, [messages]);
 
+  // The opening message is seeded too, but it opens the jam rather than belonging to the history.
+  const history = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind !== 'intro'), [seed]);
+  const opening = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind === 'intro'), [seed]);
   const seedAgent = useMemo(() => {
     const names = new Set(seed.filter((m) => m.senderType === 'agent').map((m) => m.senderName));
     return info.agents.find((a) => names.has(a.name)) ?? info.agents[0] ?? null;
@@ -830,7 +833,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             {olderState === 'error' && <p className="text-xs text-destructive" role="alert">{t('guestThread.loadEarlierFailed')}</p>}
           </div>
         )}
-        {seed.length > 0 && (
+        {history.length > 0 && (
           <section aria-label={t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}>
             {/* A system divider, as the workspace marks thread events. */}
             <Marker variant="separator" className="py-2">
@@ -840,10 +843,16 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                   : t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}
               </MarkerContent>
             </Marker>
-            {seed.map((m) => row(m, false))}
+            {history.map((m) => row(m, false))}
           </section>
         )}
-        {seed.length > 0 && groups.length > 0 && <div className="my-2 h-px bg-border/60" aria-hidden="true" />}
+        {/* Where the shared history ends and the jam itself (the opening message, guests) begins. */}
+        {history.length > 0 && (opening.length > 0 || groups.length > 0) && (
+          <Marker variant="separator" className="py-2" data-jam-start="">
+            <MarkerContent className="text-xs">{t('guestThread.jamStarts')}</MarkerContent>
+          </Marker>
+        )}
+        {opening.map((m) => row(m, false))}
         {groups.length === 0 && seed.length === 0 && (
           <p className="py-10 text-center text-sm text-muted-foreground">{t('guestThread.emptyThread')}</p>
         )}
