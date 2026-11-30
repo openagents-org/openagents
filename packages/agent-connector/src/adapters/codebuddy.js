@@ -366,7 +366,9 @@ class CodeBuddyAdapter extends BaseAdapter {
       try {
         const cmdDir = path.dirname(path.resolve(binPath));
         const content = fs.readFileSync(binPath, 'utf-8');
-        const target = parseCmdShimTargets(content, cmdDir).find((t) => fs.existsSync(t));
+        // Only a script Node can run. A shim forwarding to another .cmd is left
+        // to cmd.exe, as before, rather than handed to Node as JavaScript.
+        const target = parseCmdShimTargets(content, cmdDir).find((t) => this._isNodeScript(t));
         if (target) return [nodeBin, target];
       } catch {}
       return null;
@@ -381,6 +383,16 @@ class CodeBuddyAdapter extends BaseAdapter {
       if (this._isNodeShebangScript(target)) return [nodeBin, target];
     } catch {}
     return null;
+  }
+
+  /** True for a file Node can run directly — a .js/.mjs/.cjs, or a node-shebang script. */
+  _isNodeScript(filePath) {
+    try {
+      if (!fs.statSync(filePath).isFile()) return false;
+    } catch {
+      return false;
+    }
+    return /\.[cm]?js$/i.test(filePath) || this._isNodeShebangScript(filePath);
   }
 
   /** True when a file begins with a `#!...node` shebang. */

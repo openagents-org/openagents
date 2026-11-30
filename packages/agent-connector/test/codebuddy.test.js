@@ -241,6 +241,21 @@ describe('CodeBuddyAdapter — headless invocation', () => {
   });
 });
 
+describe('CodeBuddyAdapter — shim targets handed to Node', () => {
+  it('accepts JavaScript files and node-shebang scripts only', () => {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'targets-'));
+    const write = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+    const a = makeAdapter();
+    assert.equal(a._isNodeScript(write('cli.js', '')), true);
+    assert.equal(a._isNodeScript(write('cli.cjs', '')), true);
+    assert.equal(a._isNodeScript(write('codebuddy', '#!/usr/bin/env node\n')), true);
+    assert.equal(a._isNodeScript(write('codebuddy-code.cmd', '@ECHO off\r\n"%~dp0cli.js" %*\r\n')), false);
+    assert.equal(a._isNodeScript(write('tool', '#!/bin/sh\n')), false);
+    assert.equal(a._isNodeScript(dir), false);
+    assert.equal(a._isNodeScript(path.join(dir, 'missing.js')), false);
+  });
+});
+
 describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== 'win32' }, () => {
   // npm's global layout: the .cmd shim forwards to the package's extensionless
   // bin, after a node.exe probe. Spawned through cmd.exe the multi-line system
@@ -266,6 +281,16 @@ describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== '
     const { cmd, entry } = makeShim();
     const a = makeAdapter();
     assert.deepEqual(a._spawnableCmd(cmd, ['-p']), [process.execPath, entry, '-p']);
+  });
+
+  it('leaves a shim that forwards to another .cmd to cmd.exe', () => {
+    const npmDir = path.join(tmpRoot, 'nested shim');
+    fs.mkdirSync(npmDir, { recursive: true });
+    fs.writeFileSync(path.join(npmDir, 'codebuddy-code.cmd'), '@ECHO off\r\nnode "%~dp0cli.js" %*\r\n');
+    const outer = path.join(npmDir, 'codebuddy.cmd');
+    fs.writeFileSync(outer, '@ECHO off\r\n"%~dp0codebuddy-code.cmd" %*\r\n');
+    const a = makeAdapter();
+    assert.deepEqual(a._spawnableCmd(outer, ['--version']), ['cmd.exe', '/c', outer, '--version']);
   });
 
   it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {
