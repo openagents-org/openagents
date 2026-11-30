@@ -103,7 +103,8 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   const accessLabel = invited ? t('shareJam.policyAccessInvited') : t('shareJam.policyAccessLink');
   const agentsOn = !!link?.allowGuestAgents && canPost;
 
-  const rowClass = 'flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs [&_svg]:size-3.5 [&_svg]:shrink-0';
+  // Taller rows on touch screens (the phone Owner sheet): ~40px targets instead of 32.
+  const rowClass = 'flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs max-lg:min-h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0';
   const label = (icon: React.ReactNode, text: string) => <>
     <span className="text-muted-foreground">{icon}</span>
     <span className="shrink-0 text-muted-foreground">{text}</span>
@@ -119,7 +120,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
           {editable ? (
             <Select value={value} onValueChange={onChange} disabled={disabled || !!busy}>
               <SelectTrigger size="sm" aria-label={t('shareJam.policyChange', { setting: text })} data-owner-policy-control={section}
-                className="h-6 min-w-0 max-w-full gap-1 border-transparent bg-transparent px-1.5 text-xs font-medium shadow-none hover:bg-sidebar-accent dark:bg-transparent [&_svg]:size-3.5">
+                className="h-6 min-w-0 max-w-full gap-1 border-transparent bg-transparent px-1.5 text-xs font-medium shadow-none hover:bg-sidebar-accent max-lg:h-9 max-lg:text-sm dark:bg-transparent [&_svg]:size-3.5">
                 <SelectValue><span className="truncate" title={shown} data-owner-policy-value="">{shown}</span></SelectValue>
               </SelectTrigger>
               <SelectContent align="end">
@@ -141,7 +142,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
         <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 pr-1">
           {spinner(section)}
           <span className={cn('truncate text-muted-foreground', editable && 'sr-only')} data-owner-policy-value="">{shown}</span>
-          {editable && <Switch size="sm" checked={on} disabled={disabled || !!busy} onCheckedChange={onChange}
+          {editable && <Switch size="sm" className="max-lg:scale-125" checked={on} disabled={disabled || !!busy} onCheckedChange={onChange}
             aria-label={text} data-owner-policy-control={section} />}
         </span>
       </label>
