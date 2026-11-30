@@ -321,10 +321,13 @@ describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== '
       'cli.js': FAKE_SCRIPT.replace("'use strict';",
         "'use strict';\nif (!require('fs').existsSync(require('path').join(__dirname, 'ready'))) process.exit(3);"),
     });
-    const a = makeAdapter({ agentEnv: { ...process.env } });
+    const { Path, SystemRoot, ComSpec } = process.env;
+    const a = makeAdapter({ agentEnv: { Path, SystemRoot, ComSpec } });
     a._findCodeBuddyBinary = () => cmd;
     await send(a, 'through the wrapper');
-    assert.ok(readCapture(a).stdin.includes('through the wrapper'), 'the CLI behind the preflight must run');
+    const capture = readCapture(a);
+    assert.ok(capture.stdin.includes('through the wrapper'), 'the CLI behind the preflight must run');
+    assert.ok(capture.env.CODEBUDDY_AUTH_TOKEN === null, 'the mock CLI must not inherit the parent credential');
   });
 
   it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {

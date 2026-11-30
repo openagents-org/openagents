@@ -144,24 +144,39 @@ function redactArgs(args) {
 // Windows .cmd shim
 // ---------------------------------------------------------------------------
 
-// Every line npm's cmd-shim writes around the line that runs the target, across
-// its versions, compared trimmed and lower-cased.
-const NPM_SHIM_TEMPLATE_LINES = new Set([
-  '@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b', ':start', 'setlocal',
-  'call :find_dp0', 'if exist "%dp0%\\node.exe" (', 'set "_prog=%dp0%\\node.exe"', ') else (',
-  'set "_prog=node"', 'set pathext=%pathext:;.js;=;%', ')', 'endlocal', 'exit /b %errorlevel%',
-  // cmd-shim 2 and older
-  '@if exist "%~dp0\\node.exe" (', '@setlocal', '@set pathext=%pathext:;.js;=;%',
-]);
+const NPM_SHIM_FIND_DIR = [':find_dp0', 'set dp0=%~dp0', 'exit /b'];
+const NPM_SHIM_HEADER = ['@echo off', 'goto start', ...NPM_SHIM_FIND_DIR, ':start', 'setlocal', 'call :find_dp0'];
+const NPM_SHIM_V3_HEADER = ['@echo off', 'setlocal', 'call :find_dp0'];
+const NPM_SHIM_V3_FOOTER = ['endlocal', 'exit /b %errorlevel%', ...NPM_SHIM_FIND_DIR];
+const NPM_SHIM_NODE_PROBE = [
+  'if exist "%dp0%\\node.exe" (', 'set "_prog=%dp0%\\node.exe"', ') else (', 'set "_prog=node"',
+];
+const NPM_SHIM_PATHEXT = 'set pathext=%pathext:;.js;=;%';
+const NPM_SHIM_RUN_PREFIX = String.raw`endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & `;
+const NPM_SHIM_NODE_COMMAND = String.raw`"%_prog%"\s+"%dp0%\\([^"]+)"\s+%\*`;
+const NPM_SHIM_DIRECT_JS = /^"%dp0%\\([^"]+\.[cm]?js)"\s+%\*$/i;
 
-// The line that runs the target and forwards %*, in each cmd-shim dialect.
-const NPM_SHIM_RUN_LINES = [
-  // cmd-shim 3+, a script with a node shebang
-  /^(?:endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & (?:set pathext=%pathext:;\.js;=;% & )?)?"%_prog%"\s+"%dp0%\\([^"]+)"\s+%\*$/i,
-  // cmd-shim 3+, a .js with no shebang, run through its file association
-  /^"%dp0%\\([^"]+\.[cm]?js)"\s+%\*$/i,
-  // cmd-shim 2 and older
-  /^(?:"%~dp0\\node\.exe"|node)\s+"%~dp0\\([^"]+)"\s+%\*$/i,
+// Match the whole file in order. Each regex captures the entry path from a
+// command that forwards %*. The oldest template has a command in each branch,
+// so both commands must name the same entry.
+const NPM_SHIM_TEMPLATES = [
+  // Current npm adjusts PATHEXT on the final line.
+  [...NPM_SHIM_HEADER, ...NPM_SHIM_NODE_PROBE, ')',
+    new RegExp('^' + NPM_SHIM_RUN_PREFIX + 'set pathext=%pathext:;\\.js;=;% & ' + NPM_SHIM_NODE_COMMAND + '$', 'i')],
+  // Older npm adjusts PATHEXT inside ELSE.
+  [...NPM_SHIM_HEADER, ...NPM_SHIM_NODE_PROBE, NPM_SHIM_PATHEXT, ')',
+    new RegExp('^' + NPM_SHIM_RUN_PREFIX + NPM_SHIM_NODE_COMMAND + '$', 'i')],
+  [...NPM_SHIM_HEADER, NPM_SHIM_DIRECT_JS],
+  [...NPM_SHIM_V3_HEADER, ...NPM_SHIM_NODE_PROBE, NPM_SHIM_PATHEXT, ')',
+    new RegExp('^' + NPM_SHIM_NODE_COMMAND + '$', 'i'), ...NPM_SHIM_V3_FOOTER],
+  [...NPM_SHIM_V3_HEADER, NPM_SHIM_DIRECT_JS, ...NPM_SHIM_V3_FOOTER],
+  // cmd-shim 2.1 selects _prog before invoking the script.
+  ['@setlocal', '@if exist "%~dp0\\node.exe" (', '@set "_prog=%~dp0\\node.exe"',
+    ') else (', '@set "_prog=node"', '@' + NPM_SHIM_PATHEXT, ')',
+    /^"%_prog%"\s+"%~dp0\\([^"]+)"\s+%\*$/i, '@endlocal'],
+  // cmd-shim 1 invokes the script within either branch.
+  ['@if exist "%~dp0\\node.exe" (', /^"%~dp0\\node\.exe"\s+"%~dp0\\([^"]+)"\s+%\*$/i,
+    ') else (', '@setlocal', '@' + NPM_SHIM_PATHEXT, /^node\s+"%~dp0\\([^"]+)"\s+%\*$/i, ')'],
 ];
 
 /**
@@ -173,11 +188,9 @@ const NPM_SHIM_RUN_LINES = [
  * `cmd.exe /c` — where the multi-line `--append-system-prompt` is cut at its
  * first newline and every argument after it (`--model`, `--resume`) is lost.
  *
- * Only a shim made of npm's own template lines is unwrapped, so running its
- * target under Node does exactly what the shim would have. A wrapper with any
- * line of its own (a preflight script, an entry chosen through a variable,
- * extra node flags, another .cmd) returns null and keeps running through
- * cmd.exe in its own order, as before.
+ * Match the complete npm template, including both branches of a Node probe.
+ * Custom wrappers keep running through cmd.exe so their own conditions and
+ * preflight steps still apply.
  *
  * Pure (string + path math only) with win32 path semantics, so it is
  * unit-testable on any OS. Existence and file type are the caller's check.
@@ -187,17 +200,21 @@ const NPM_SHIM_RUN_LINES = [
  * @returns {string|null} absolute path of the script the shim runs
  */
 function parseCmdShimTarget(content, cmdDir) {
-  let rel = null;
-  for (const raw of String(content || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || NPM_SHIM_TEMPLATE_LINES.has(line.toLowerCase())) continue;
-    const m = NPM_SHIM_RUN_LINES.map((re) => re.exec(line)).find(Boolean);
-    if (!m) return null;
-    if (rel !== null && rel !== m[1]) return null;
-    rel = m[1];
+  const lines = String(content || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const template of NPM_SHIM_TEMPLATES) {
+    if (lines.length !== template.length) continue;
+    let target = null;
+    const matches = template.every((pattern, index) => {
+      const line = lines[index];
+      if (typeof pattern === 'string') return line.toLowerCase() === pattern;
+      const match = pattern.exec(line);
+      if (!match || (target !== null && target !== match[1])) return false;
+      target = match[1];
+      return true;
+    });
+    if (matches && target && !/\.exe$/i.test(target)) return path.win32.resolve(cmdDir, target);
   }
-  if (!rel || /\.exe$/i.test(rel)) return null;
-  return path.win32.resolve(cmdDir, rel);
+  return null;
 }
 
 // ---------------------------------------------------------------------------
