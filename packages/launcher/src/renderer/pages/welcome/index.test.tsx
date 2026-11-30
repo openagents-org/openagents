@@ -10,7 +10,7 @@ vi.mock("../../lib/analytics", () => ({ capture: vi.fn() }))
 beforeEach(async () => {
   await i18n.changeLanguage("en")
   useAccountStore.setState({ account: null, mode: "workspace", authMode: "welcome", error: null, signingIn: false })
-  window.api = { signIn: vi.fn() } as unknown as typeof window.api
+  window.api = { signIn: vi.fn(), cancelSignIn: vi.fn() } as unknown as typeof window.api
 })
 
 it("leads with the browser sign-in and offers email sign-in and sign-up below it", () => {
@@ -39,6 +39,18 @@ it("signs in through the browser and shows why it failed", async () => {
   await waitFor(() => expect(window.api.signIn).toHaveBeenCalledOnce())
   expect(await screen.findByRole("alert")).toBeVisible()
   expect(useAccountStore.getState().error).toBeNull()
+})
+
+it("lets a browser sign-in that was left in the browser be cancelled", async () => {
+  // The browser tab was closed: the sign-in never comes back on its own.
+  vi.mocked(window.api.signIn).mockReturnValueOnce(new Promise(() => {}))
+  render(<WelcomePage />)
+  fireEvent.click(screen.getByRole("button", { name: "Continue with Google, GitHub, or Apple" }))
+  expect(screen.getByRole("button", { name: "Sign in with email" })).toBeDisabled()
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel sign-in" }))
+  expect(window.api.cancelSignIn).toHaveBeenCalledOnce()
+  expect(screen.getByRole("button", { name: "Continue with Google, GitHub, or Apple" })).toBeEnabled()
+  expect(screen.getByRole("button", { name: "Sign in with email" })).toBeEnabled()
 })
 
 it("keeps joining with a pairing code available", () => {

@@ -42,11 +42,14 @@ export function OnboardingPairingPanel({ pairing, onDismiss, onRegenerate, regen
   const t = useT();
   const isMobile = useIsMobileDevice();
   const [method, setMethod] = useState<DeviceSetupMethod>(methodRequest?.method ?? 'terminal');
+  // Whether the picked method's steps are unfolded; any new pick or request reopens them.
+  const [detailsOpen, setDetailsOpen] = useState(true);
   const appliedMethodRequest = useRef(methodRequest);
   useEffect(() => {
     if (methodRequest && methodRequest !== appliedMethodRequest.current) {
       appliedMethodRequest.current = methodRequest;
       setMethod(methodRequest.method);
+      setDetailsOpen(true);
     }
   }, [methodRequest]);
   const [os, setOs] = useState<'unix' | 'windows'>(() =>
@@ -164,7 +167,8 @@ export function OnboardingPairingPanel({ pairing, onDismiss, onRegenerate, regen
         <p className="mb-2 text-xs font-medium text-muted-foreground">{stepLabel ?? t('onboarding.deviceStepLabel')}</p>
         <h2 className="text-lg font-semibold tracking-tight">{t('onboarding.setupComputer')}</h2>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">{t('onboarding.setupComputerHint')}</p>
-        <OnboardingSetupMethod value={method} details={details} onChange={(next) => { setMethod(next); onMethodChange?.(next); }} />
+        <OnboardingSetupMethod value={method} details={details} detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen((open) => !open)}
+          onChange={(next) => { setMethod(next); setDetailsOpen(true); onMethodChange?.(next); }} />
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/25 px-5 py-3 sm:px-6">

@@ -196,6 +196,12 @@ export function WorkspaceSignIn(): React.JSX.Element {
           </Button>
           <p className="mt-2 text-center text-xs text-muted-foreground">
             {signingIn ? t("account.signingInHint") : t("account.signInPage.browserHint")}
+            {/* A closed browser tab never calls back, so the wait can be ended here. */}
+            {signingIn && (
+              <Button type="button" variant="link" className="ml-1 h-auto p-0 text-xs" onClick={() => useAccountStore.getState().cancelSignIn()}>
+                {t("account.cancel")}
+              </Button>
+            )}
           </p>
           {creatingAccount && <p className="mt-4 text-center text-xs text-muted-foreground">{t("account.signUpPage.terms")}</p>}
 

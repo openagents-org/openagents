@@ -59,6 +59,12 @@ export default function WelcomePage(): React.JSX.Element {
             </Button>
             <p className="text-center text-xs text-muted-foreground">
               {t(signingIn ? "account.signingInHint" : "account.welcome.browserHint")}
+              {/* A closed browser tab never calls back, so the wait can be ended here. */}
+              {signingIn && (
+                <Button variant="link" className="ml-1 h-auto p-0 text-xs" onClick={() => useAccountStore.getState().cancelSignIn()}>
+                  {t("account.cancel")}
+                </Button>
+              )}
             </p>
             {error && <FieldError>{error}</FieldError>}
           </div>

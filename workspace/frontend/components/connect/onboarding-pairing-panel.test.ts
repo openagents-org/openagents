@@ -184,3 +184,17 @@ it('folds and unfolds the picked method when it is clicked again', async () => {
   await act(async () => card('Command line').click());
   expect(details('terminal')).not.toBeNull();
 });
+
+it('reopens a folded method when it is requested again, and folds from the keyboard', async () => {
+  const details = (id: string) => container.querySelector(`[data-testid="setup-details-${id}"]`);
+  await render(pairing, { methodRequest: { method: 'agent' } });
+  await act(async () => button('From your agent').closest('label')!.click());
+  expect(details('agent')).toBeNull();
+  await render(pairing, { methodRequest: { method: 'agent' } });
+  expect(details('agent')).not.toBeNull();
+  const radio = container.querySelector<HTMLButtonElement>('[data-testid="setup-method-agent"]')!;
+  await act(async () => { radio.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })); });
+  expect(details('agent')).toBeNull();
+  await act(async () => { radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  expect(details('agent')).not.toBeNull();
+});
