@@ -8,6 +8,7 @@ proxied. The status probe is the only server-side request, and it goes through
 the SSRF-safe fetcher.
 """
 import json
+import logging
 import uuid
 from typing import Literal, Optional
 from urllib.parse import urlsplit
@@ -17,9 +18,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
-from app.models import FileRecord
+from app.models import BrowserTab, FileRecord
 from app.net_security import UnsafeURLError, safe_fetch
 from app.response import success_response
 from app.routers.files import _owner_for, _viewer_for
@@ -30,6 +32,7 @@ from app.services.access_model import allowed, can_read_file, resource_for_file
 from app.storage import get_file_store
 from openagents.core.onm_events import Event
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/v1', tags=['live-previews'])
 LIVE_PREVIEW_TYPE = 'application/vnd.openagents.live-preview+json'
 SUFFIX = '.livepreview.json'
@@ -88,6 +91,32 @@ def read_preview(row) -> dict:
         raise HTTPException(404, 'Live preview not available.')
 
 
+def origin_of(url: str) -> Optional[str]:
+    try:
+        parts = urlsplit((url or '').strip())
+        return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}:{parts.port or (443 if parts.scheme == 'https' else 80)}" if parts.hostname else None
+    except ValueError:
+        return None
+
+
+def preview_for_url(db, workspace_id: str, url: str):
+    """The workspace's live preview of the site `url` is on, if any: (id, title) or None."""
+    origin = origin_of(url)
+    if not origin or not origin.startswith(('https://', 'http://')):
+        return None
+    rows = db.execute(select(FileRecord).where(FileRecord.workspace_id == workspace_id,
+        FileRecord.content_type == LIVE_PREVIEW_TYPE, FileRecord.status == 'active')
+        .order_by(FileRecord.created_at.desc()).limit(200)).scalars().all()
+    for row in rows:
+        try:
+            data = read_preview(row)
+        except HTTPException:
+            continue
+        if origin_of(data['url']) == origin:
+            return row.id, data['title']
+    return None
+
+
 def default_title(url: str) -> str:
     return urlsplit(url).hostname or 'Live preview'
 
@@ -130,17 +159,46 @@ def publish(body: PublishLivePreview, preview_id, db, token, authorization):
         target=f'channel/{row.channel_name}' if row.channel_name else 'core',
         payload={'file_id': row.id, 'filename': row.filename, 'content_type': LIVE_PREVIEW_TYPE, 'size': row.size}),
         ctx.workspace, db, token=token or ctx.workspace.password_hash)
-    return success_response({'id': row.id, 'title': title, 'url': url})
+    return ctx.workspace, {'id': row.id, 'title': title, 'url': url}
+
+
+async def close_duplicate_tabs(db, workspace, url: str, token) -> list:
+    """Close agents' browser tabs on the previewed site: the preview replaces
+    them, and each one holds one of the workspace's few awake tabs."""
+    from app.routers.browser import close_tab_now
+    origin = origin_of(url)
+    tabs = db.execute(select(BrowserTab).where(BrowserTab.workspace_id == str(workspace.id),
+        BrowserTab.status == 'active', BrowserTab.created_by.like('openagents:%'))).scalars().all()
+    closed = []
+    for tab in tabs:
+        if origin_of(tab.url) != origin:
+            continue
+        try:
+            if await close_tab_now(db, workspace, tab.id, token) is not None:
+                closed.append(tab.id)
+        except Exception as exc:  # the preview is already saved; a stuck tab is swept later
+            logger.warning('Could not close browser tab %s duplicating a live preview: %s', tab.id, exc)
+    return closed
+
+
+async def publish_and_tidy(body, preview_id, db, token, authorization):
+    # publish emits its event with asyncio.run, which needs a thread without a loop.
+    result = await run_in_threadpool(publish, body, preview_id, db, token, authorization)
+    if not isinstance(result, tuple):
+        return result
+    workspace, data = result
+    data['closed_browser_tabs'] = await close_duplicate_tabs(db, workspace, data['url'], token)
+    return success_response(data)
 
 
 @router.post('/live-previews')
-def create_live_preview(body: PublishLivePreview, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
-    return publish(body, None, db, x_workspace_token, authorization)
+async def create_live_preview(body: PublishLivePreview, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    return await publish_and_tidy(body, None, db, x_workspace_token, authorization)
 
 
 @router.put('/live-previews/{preview_id}')
-def update_live_preview(preview_id: str, body: PublishLivePreview, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
-    return publish(body, preview_id, db, x_workspace_token, authorization)
+async def update_live_preview(preview_id: str, body: PublishLivePreview, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    return await publish_and_tidy(body, preview_id, db, x_workspace_token, authorization)
 
 
 @router.get('/live-previews/{preview_id}')

@@ -98,7 +98,11 @@ describe('guest messages', () => {
       const allowed = [];
       for (let i = allowedAt + 1; i < cmd.length && !cmd[i].startsWith('--'); i++) allowed.push(cmd[i]);
       for (const tool of ['Bash', 'Write', 'Edit']) assert.ok(!allowed.includes(tool), `${toolMode}: ${tool} allowed`);
-      assert.ok(allowed.includes('Read') && allowed.includes('WebFetch'), toolMode);
+      assert.ok(allowed.includes('Read(./**)') && allowed.includes('WebFetch'), toolMode);
+      for (const tool of ['Read', 'Glob', 'Grep']) {
+        assert.ok(!allowed.includes(tool), `${toolMode}: ${tool} allowed outside the agent's folder`);
+      }
+      assert.ok(!allowed.some(t => t.includes('workspace_')), `${toolMode}: workspace tools act with the owner's credential`);
       const disAt = cmd.indexOf('--disallowedTools');
       const disallowed = [];
       for (let i = disAt + 1; i < cmd.length && !cmd[i].startsWith('--'); i++) disallowed.push(cmd[i]);
