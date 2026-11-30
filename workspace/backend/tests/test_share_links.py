@@ -333,6 +333,15 @@ def test_an_online_agent_with_no_heartbeat_is_not_told_to_connect(client, db, no
     assert not any("hasn't connected yet" in c for c in contents), contents[-2:]
 
 
+def test_the_owner_room_offers_the_command_that_starts_its_agents(client, db, no_push, monkeypatch):
+    import app.config as config
+    monkeypatch.setattr(config.config, "PUBLIC_API_BASE", "https://api.example.test/")
+    data = _published(client)
+    room = client.get(f"/v1/guest-links/jam?network={data['slug']}", headers={"X-Workspace-Token": data["token"]}).json()["data"]
+    assert room["startCommand"].endswith(" up --endpoint https://api.example.test")
+    assert room["startCommand"].startswith("npx -y ")
+
+
 def test_an_older_launcher_never_gets_a_guests_request(client, db, no_push):
     """A client that doesn't say it runs guest turns read-only would run them
     with the owner's full rights: the guest gets a notice instead."""
