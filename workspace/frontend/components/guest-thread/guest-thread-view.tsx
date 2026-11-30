@@ -327,7 +327,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           )}
 
           {resourceSource && (
-            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection}
+            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection} defaultCollapsed={!wide}
               onOpen={(next) => (selectionKey(openSelection) === selectionKey(next) ? closeArtifact() : openArtifact(next))} />
           )}
 

@@ -491,6 +491,18 @@ it('on a phone offers the owner’s artifact in a banner instead of opening it',
   expect(host.querySelector('[data-pin-banner]')?.textContent).toContain('guestThread.ownerShowing:{"owner":"Alex","name":"notes.md"}');
 });
 
+it('on a phone starts the artifact shelf collapsed, so the conversation keeps the screen', async () => {
+  sessionStorage.clear();
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  serve(pinServer(null));
+  await open();
+  const toggle = host.querySelector('[data-share-resources] [aria-expanded]') as HTMLElement;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(host.querySelector('[data-share-resources] li')).toBeNull();
+  await act(async () => { toggle.click(); });
+  expect(host.querySelector('[data-share-resources] li')?.textContent).toContain('notes.md');
+});
+
 it('shows the owner’s preview read-only: no session, no name prompt, nothing posts', async () => {
   localStorage.setItem('oa-guest-session:tok', 'secret');
   serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
