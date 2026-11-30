@@ -38,4 +38,26 @@ describe('Workspace analytics collection boundary', () => {
     }));
     expect(init.mock.calls[0][1].disable_session_recording).toBeUndefined();
   });
+
+  it('sends nothing from Jam pages and strips credentials from other URLs', () => {
+    const init = vi.fn();
+    const posthog = { __SV: 1, init };
+    const location = { hostname: 'workspace.openagents.org', pathname: '/jam/own/abc', origin: 'https://workspace.openagents.org' };
+    runInNewContext(workspaceAnalyticsScript('key', 'https://ingest.example', 'production')!, {
+      window: { location, posthog }, navigator: { webdriver: false }, document: {}, posthog, URL,
+    });
+    const beforeSend = init.mock.calls[0][1].before_send as (e: unknown) => unknown;
+    const ownerView = { event: '$pageview', properties: { $current_url: 'https://workspace.openagents.org/jam/own/abc?token=SECRET' } };
+    expect(beforeSend(ownerView)).toBeNull();
+    location.pathname = '/jam/setup';
+    expect(beforeSend({ event: '$snapshot', properties: {} })).toBeNull();
+    location.pathname = '/acme';
+    const elsewhere = beforeSend({ event: '$pageview', properties: {
+      $current_url: 'https://workspace.openagents.org/acme?token=SECRET&tab=1#frag',
+      $referrer: 'https://workspace.openagents.org/jam/setup#SETUPSECRET',
+    } }) as { properties: Record<string, string> };
+    expect(elsewhere.properties.$current_url).toBe('https://workspace.openagents.org/acme?tab=1');
+    expect(elsewhere.properties.$referrer).toBe('https://workspace.openagents.org/jam/…');
+    expect(JSON.stringify(elsewhere)).not.toContain('SECRET');
+  });
 });
