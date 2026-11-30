@@ -233,8 +233,8 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
               <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeFile', { name: draft.files[i] })} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
           </ul>}
       </section>
-      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} aria-label={t('jamSetup.editAccess')}>
-        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1">{access === 'link' ? t('jamSetup.accessLink') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
+      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} title={t('jamSetup.editAccess')}>
+        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
       {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
       {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
           on screen however long the selection list gets. */}

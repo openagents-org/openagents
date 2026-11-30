@@ -167,7 +167,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
       (value) => { if (value !== 'custom' && value !== expiryChoice) void setExpiry(value as ExpiryChoice); }, false, !link ? 'warning' : undefined),
     // The guest list needs room (names, Remove): it opens in the settings.
     <li key="guests">
-      <button type="button" data-owner-policy-row="guests" onClick={() => onOpenSettings('guests')} aria-label={t('shareJam.policyChange', { setting: t('shareJam.policyGuests') })}
+      <button type="button" data-owner-policy-row="guests" onClick={() => onOpenSettings('guests')} title={t('shareJam.policyChange', { setting: t('shareJam.policyGuests') })}
         className={cn(rowClass, 'hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none')}>
         {label(<Users />, t('shareJam.policyGuests'))}
         <span className="min-w-0 flex-1 truncate text-right font-medium" data-owner-policy-value="">{guestCount === null ? '…' : String(guestCount)}</span>
