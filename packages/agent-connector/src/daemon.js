@@ -974,7 +974,16 @@ class Daemon {
       const { dshModelsEndpoint } = require('./adapters/deepseek-runtime');
       return { ...dshModelsEndpoint(baseUrl), apiKey };
     }
-    return { baseUrl, apiKey, protocol: (entry && entry.protocol) || 'openai' };
+    const protocol = (entry && entry.protocol) || 'openai';
+    // No endpoint typed: the provider the agent uses by default, so a plain
+    // API key can be tested and its models listed too.
+    if (!baseUrl) {
+      const declared = ((entry && entry.env_config) || []).find((f) => f && /_BASE_URL$/.test(f.name || '') && f.default);
+      baseUrl = declared ? declared.default
+        : type === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai'
+        : protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
+    }
+    return { baseUrl, apiKey, protocol };
   }
 
   _agentEndpoint(a) {
@@ -1429,8 +1438,8 @@ async _runNodeCommand(n, cmd) {
           endpoint = this._agentEndpoint(agent);
           if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
         } else {
-          if (!args.type || !String(args.baseUrl || '').trim()) throw new Error('Missing agent name');
-          endpoint = this._typedEndpoint(args.type, String(args.baseUrl).trim(), String(args.apiKey || '').trim());
+          if (!args.type) throw new Error('Missing agent name');
+          endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
         }
         const listed = await listEndpointModels(endpoint);
         ok = listed.models.length > 0;

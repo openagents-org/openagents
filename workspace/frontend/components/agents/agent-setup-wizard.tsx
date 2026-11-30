@@ -50,6 +50,12 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
   const [loginMethod, setLoginMethod] = useState<string | null>(null);
   useEffect(() => { setBrowserSignedIn(false); setManualOpen(false); setLoginMethod(null); }, [entry.name, props.node.nodeId]);
   const agent = agentDisplayName(entry);
+  // Agents with their own credential variables (KIMI_API_KEY, …): the key and
+  // any endpoint the person typed into them, for the key test.
+  const typedKey = {
+    apiKey: Object.entries(form.nativeValues).find(([k, v]) => /(_API_KEY|_TOKEN|_KEY)$/.test(k) && v.trim())?.[1] || '',
+    baseUrl: Object.entries(form.nativeValues).find(([k, v]) => /_BASE_URL$/.test(k) && v.trim())?.[1] || '',
+  };
   const device = props.node.name || props.node.hostname || '';
   const runtime = form.runtimeByType[entry.name];
   // Detection sends booleans only: never request the machine's existing key.
@@ -221,8 +227,11 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                       </Field>
                     )}
                     {customEndpoint && <Field><FieldLabel htmlFor="setup-endpoint">{t('agentSetup.endpoint')}</FieldLabel><Input id="setup-endpoint" type="url" value={form.baseUrl} onChange={(event) => form.setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" /></Field>}
-                    {customEndpoint && <EndpointModelPicker api={props.api} nodeId={props.node.nodeId} type={entry.name} baseUrl={form.baseUrl} apiKey={form.apiKey}
-                      value={form.model} onChange={form.setModel} invalid={endpointModelInvalid} invalidMessage={t('agentSetup.modelIdInvalid')} />}
+                    {/* Every key gets a quick test that also lists its models to pick from:
+                        on the custom endpoint when one is set, else the agent's default provider. */}
+                    <EndpointModelPicker api={props.api} nodeId={props.node.nodeId} type={entry.name} requireBaseUrl={customEndpoint}
+                      baseUrl={customEndpoint ? form.baseUrl : typedKey.baseUrl} apiKey={form.nativeCreds.length > 0 ? typedKey.apiKey : form.apiKey}
+                      value={form.model} onChange={form.setModel} invalid={customEndpoint && endpointModelInvalid} invalidMessage={t('agentSetup.modelIdInvalid')} />
                     {form.creds.customCodex && <CodexModeField form={form} />}
                   </div>
                 )}

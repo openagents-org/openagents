@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ListFilter } from 'lucide-react';
+import { CheckCircle2, PlugZap } from 'lucide-react';
 import { useT } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { Field, FieldError, FieldLabel } from '@/components/ui/field';
@@ -35,13 +35,19 @@ export async function listTypedEndpointModels(api: AgentSetupApi, nodeId: string
   throw new Error(unavailable);
 }
 
-/** The model field for a custom endpoint: typed, or picked from what the endpoint lists. */
-export function EndpointModelPicker({ api, nodeId, type, baseUrl, apiKey, value, onChange, invalid, invalidMessage }: {
+/**
+ * Test a key (on a custom endpoint, or the agent's default provider) and pick
+ * the model from what it lists. Listing the models is the test: it needs the
+ * endpoint to answer and the key to be accepted.
+ */
+export function EndpointModelPicker({ api, nodeId, type, baseUrl, apiKey, requireBaseUrl = true, value, onChange, invalid, invalidMessage }: {
   api: AgentSetupApi;
   nodeId: string;
   type: string;
   baseUrl: string;
   apiKey: string;
+  /** A custom endpoint needs its address; a plain key tests the default provider. */
+  requireBaseUrl?: boolean;
   value: string;
   onChange: (model: string) => void;
   invalid?: boolean;
@@ -51,7 +57,7 @@ export function EndpointModelPicker({ api, nodeId, type, baseUrl, apiKey, value,
   const [models, setModels] = useState<Model[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const ready = !!baseUrl.trim() && !!apiKey.trim();
+  const ready = !!apiKey.trim() && (!requireBaseUrl || !!baseUrl.trim());
   const fetchModels = async () => {
     setLoading(true);
     setError('');
@@ -79,11 +85,16 @@ export function EndpointModelPicker({ api, nodeId, type, baseUrl, apiKey, value,
           <Input id="setup-key-model" value={value} onChange={(event) => onChange(event.target.value)} placeholder={t('connect.nodeModelAuto')} aria-invalid={invalid || undefined} className="min-w-0 flex-1" />
         )}
         <Button type="button" variant="outline" className="shrink-0" onClick={() => void fetchModels()} disabled={!ready || loading} data-testid="endpoint-models-fetch">
-          {loading ? <Spinner aria-hidden="true" /> : <ListFilter data-icon="inline-start" />}{t('agentSetup.endpointModelsFetch')}
+          {loading ? <Spinner aria-hidden="true" /> : <PlugZap data-icon="inline-start" />}{t('agentSetup.endpointModelsFetch')}
         </Button>
       </div>
-      {models && models.length > 0 && <Button type="button" variant="link" size="xs" className="h-auto w-fit px-0" onClick={() => setModels(null)}>{t('agentSetup.endpointModelsType')}</Button>}
-      {!ready && <p className="text-xs text-muted-foreground">{t('agentSetup.endpointModelsNeedKey')}</p>}
+      {models && models.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p role="status" className="flex items-center gap-1.5 text-xs text-success"><CheckCircle2 className="size-3.5" />{t('agentSetup.endpointModelsOk', { count: String(models.length) })}</p>
+          <Button type="button" variant="link" size="xs" className="h-auto w-fit px-0" onClick={() => setModels(null)}>{t('agentSetup.endpointModelsType')}</Button>
+        </div>
+      )}
+      {!ready && <p className="text-xs text-muted-foreground">{t(requireBaseUrl ? 'agentSetup.endpointModelsNeedKey' : 'agentSetup.keyTestNeedKey')}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {invalid && invalidMessage && <FieldError>{invalidMessage}</FieldError>}
     </Field>
