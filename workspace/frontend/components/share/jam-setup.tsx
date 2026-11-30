@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil, PanelBottomOpen } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil, PanelBottomOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AgentIcon } from '@/components/icons/agent-icons';
 import { GUEST_CAPABLE_TYPES } from '@/lib/jam-agents';
@@ -47,12 +47,18 @@ interface Published {
 type Review = { status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published };
 
 const section = 'space-y-4 rounded-2xl border bg-card p-5 sm:p-6';
+// Same limit the backend applies to the shared messages plus the opening message.
+const MAX_SHARED_CHARS = 60000;
 const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown) => e instanceof Error ? e.message : 'Unable to reach OpenAgents. Please try again.';
 
 function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
   const [connection, setConnection] = useState('Checking connection…');
+  const [copied, setCopied] = useState(false);
+  async function copyLink() {
+    try { await navigator.clipboard.writeText(jam.guestUrl); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
+  }
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -78,9 +84,15 @@ function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
       <strong>@{jam.agentName}</strong> · {connection}
     </div>
     <p className="text-sm">Return to your agent conversation to finish connecting the launcher and uploading any selected files.</p>
-    <label className="block space-y-2 text-sm font-medium">Guest link
-      <Input readOnly value={jam.guestUrl} onFocus={e => e.currentTarget.select()} />
-    </label>
+    <div className="space-y-2 text-sm font-medium">
+      <label htmlFor="jam-guest-link">Guest link</label>
+      <div className="flex gap-2">
+        <Input id="jam-guest-link" readOnly value={jam.guestUrl} onFocus={e => e.currentTarget.select()} />
+        <Button type="button" variant="outline" onClick={copyLink} aria-live="polite">
+          {copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</Button>
+      </div>
+      <p className="text-xs font-normal text-muted-foreground">Send this link to your teammates. Keep the owner view to yourself.</p>
+    </div>
     <Button asChild><a href={jam.ownerUrl}>Open owner view <ArrowRight /></a></Button>
   </section>;
 }
@@ -100,7 +112,9 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
   const [context, setContext] = useState<number | null>(null);
   const [title, setTitle] = useState(draft.title);
   const [intro, setIntro] = useState(draft.intro || '');
-  const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => false), files: draft.files.map(() => false) });
+  // A real draft holds what the agent already picked for the owner, so it
+  // starts selected; the demo session (no save) starts empty to show picking.
+  const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => !!save), files: draft.files.map(() => !!save) });
   const [access, setAccess] = useState(draft.access);
   const [emails, setEmails] = useState(draft.invited_emails.join(', '));
   const [policy, setPolicy] = useState(draft.guest_agent_access);
@@ -133,7 +147,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
   }
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || !save || !title.trim() || inviteProblem) return;
+    if (busy || !save || blocker) return;
     setBusy(true); setError('');
     try {
       await save(selection());
@@ -157,6 +171,12 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
     : invitees.length > 100 ? 'Use up to 100 invited email addresses'
     : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? 'Check the invited email addresses' : '';
 
+  const usedChars = messageIds.reduce((n, i) => n + draft.excerpts[i].text.length, 0) + intro.trim().length;
+  const overBudget = usedChars > MAX_SHARED_CHARS;
+  const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
+  const blocker = !title.trim() ? 'Add a jam title in Settings' : inviteProblem ? inviteProblem + ' in Settings'
+    : nothingShared ? 'Select at least one message or file, or write an opening message'
+    : overBudget ? `Too long to share: ${usedChars.toLocaleString()} of ${MAX_SHARED_CHARS.toLocaleString()} characters. Choose fewer messages or shorten the opening message.` : '';
   const owner = draft.owner_name || 'You';
   const typeName = agentTypeLabel(draft.agent_type) || draft.agent_name;
   const totalSelected = messageCount + fileCount;
@@ -201,10 +221,12 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       </section>
       <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} aria-label="Edit guest access">
         {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1">{access === 'link' ? 'Anyone with the link' : 'Invited people only'}<span className="mt-0.5 block">{post ? 'Can post' : 'View only'}{expires ? ` · ${expiry === 'keep' ? 'Expires ' : 'Expires in '}${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
-      {(!title.trim() || !!inviteProblem) && <button className="text-left text-xs text-destructive underline" type="button" onClick={() => showEditor('Settings')}>{!title.trim() ? 'Add a jam title in Settings' : inviteProblem + ' in Settings'}</button>}
+      {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{usedChars.toLocaleString()} of {MAX_SHARED_CHARS.toLocaleString()} characters</p>}
+      {blocker && <button className="text-left text-xs text-destructive underline" type="button"
+        onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       <div className="grid gap-2">
-        {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !title.trim() || !!inviteProblem} form={formId} type="submit">
+        {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
           {busy ? <LoaderCircle className="animate-spin" /> : null}Create jam<ArrowRight /></Button>}
         <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
           disabled={busy} onClick={previewGuest}><Eye />Preview as guest</Button>
@@ -219,7 +241,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
   }} className="grid items-start gap-x-6 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(300px,33%)] lg:pb-0">
     <header className="space-y-3 lg:col-span-2">
       <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">Choose what to share</h1>
-      <p className="text-sm text-muted-foreground sm:text-base">Select the messages and files your teammates can see.</p>
+      <p className="text-sm text-muted-foreground sm:text-base">Select the messages and files guests will see.</p>
     </header>
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">

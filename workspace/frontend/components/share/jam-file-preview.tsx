@@ -43,6 +43,13 @@ function Contents({ file }: { file: string }) {
       if (images.test(ext) || ext === 'pdf') {
         if (ext === 'pdf' && !(await blob.slice(0, 5).text()).startsWith('%PDF-')) throw new Error('This file is not a readable PDF.');
         if (controller.signal.aborted) return;
+        if (ext === 'svg') {
+          // An SVG can carry script. As a same-origin blob: URL it would run
+          // on this site if opened in a new tab; a data: URL can't be opened
+          // as a page, and inside <img> it never runs.
+          setPreview({ kind: 'image', url: await svgDataUrl(blob) });
+          return;
+        }
         objectUrl = URL.createObjectURL(blob.slice(0, blob.size, ext === 'pdf' ? 'application/pdf' : blob.type));
         setPreview({ kind: ext === 'pdf' ? 'pdf' : 'image', url: objectUrl });
       } else if (texts.test(ext) || blob.type.startsWith('text/')) {
@@ -74,6 +81,14 @@ function Contents({ file }: { file: string }) {
       : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</>;
 }
 
+/** An SVG as a data: URL: shown by <img> (no script), never openable as a page on this origin. */
+export async function svgDataUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return 'data:image/svg+xml;base64,' + btoa(binary);
+}
+
 export function JamFileThumbnail({ file }: { file: string }) {
   const source = useContext(Source)!;
   const local = source.local.get(file);
@@ -85,6 +100,11 @@ export function JamFileThumbnail({ file }: { file: string }) {
   useEffect(() => {
     setFailed(false);
     if (images.test(ext) && local) {
+      if (ext === 'svg') {
+        let active = true;
+        void svgDataUrl(local).then(url => { if (active) setImage(url); }).catch(() => setFailed(true));
+        return () => { active = false; };
+      }
       const url = URL.createObjectURL(local);
       setImage(url);
       return () => URL.revokeObjectURL(url);
@@ -134,6 +154,8 @@ export function JamFilePreview({ file, children, gallery }: { file: string; chil
       : <Button type="button" size="sm" variant="outline" aria-label={`Preview ${file}`}><Eye /><span>Preview</span></Button>}
   </DialogTrigger><DialogContent className="sm:max-w-3xl" onKeyDown={event => {
     if (!gallery || event.target instanceof HTMLInputElement) return;
+    // Arrow keys scroll wide code and tables; only page when focus isn't in one.
+    if (event.target instanceof Element && event.target.closest('pre, table, .overflow-x-auto')) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault(); step(event.key === 'ArrowLeft' ? -1 : 1);
     }
