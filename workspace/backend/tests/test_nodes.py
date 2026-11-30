@@ -332,6 +332,10 @@ class TestNodeCommands:
             "type": "codex", "baseUrl": "https://relay.example.com/v1", "encryptedCredentials": sealed}}, headers=hdr)
         assert r.status_code == 200
         assert client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {"type": "codex"}}, headers=hdr).status_code == 400
+        # A plain key (no endpoint) is tested against the type's default provider.
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {
+            "type": "claude", "encryptedCredentials": sealed}}, headers=hdr)
+        assert r.status_code == 200
 
 
 class TestNodeRuntimes:

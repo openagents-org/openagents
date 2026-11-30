@@ -1558,6 +1558,24 @@ describe('Daemon', () => {
     assert.ok(!JSON.stringify(reported).includes('sk-typed-123456'));
   });
 
+  it('_runNodeCommand list_models tests a plain key against the agent default provider', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'claude-sonnet-5' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'claude', apiKey: 'sk-ant-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://api.anthropic.com/v1/models?limit=100');
+    assert.equal(reported.ok, true);
+  });
+
   it('_runNodeCommand reports error when a step fails', async () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'coder', type: 'claude' });

@@ -512,7 +512,9 @@ def enqueue_command(
     if action == "login_input" and "encryptedCredentials" not in args:
         return json_response(ResponseCode.BAD_REQUEST, "Authorization codes must be encrypted for the device")
     # The add-agent form lists a typed endpoint's models before the agent exists.
-    typed_endpoint = action == "list_models" and bool((args.get("type") or "").strip()) and bool((args.get("baseUrl") or "").strip())
+    # A typed endpoint, or a plain key for the type's default provider.
+    typed_endpoint = action == "list_models" and bool((args.get("type") or "").strip()) and (
+        bool((args.get("baseUrl") or "").strip()) or "encryptedCredentials" in args)
     if action in AGENT_SCOPED_ACTIONS and not typed_endpoint:
         if not (args.get("name") or "").strip():
             return json_response(ResponseCode.BAD_REQUEST, "Missing agent name")

@@ -60,3 +60,15 @@ it('needs the endpoint and key before fetching, then offers the listed models', 
   await act(async () => { fetchButton().click(); await vi.advanceTimersByTimeAsync(1600); });
   expect(host.querySelector('[data-testid="endpoint-model-select"]')).not.toBeNull();
 });
+
+it('tests a plain key against the default provider without an endpoint', async () => {
+  const api = deviceApi({ status: 'done', result: { ok: true, data: { models: [{ id: 'claude-sonnet-5' }] } } });
+  await act(async () => root.render(React.createElement(EndpointModelPicker, {
+    api: api as never, nodeId: 'n1', type: 'claude', baseUrl: '', apiKey: 'sk-ant-1', requireBaseUrl: false, value: '', onChange: vi.fn(),
+  })));
+  const fetchButton = host.querySelector<HTMLButtonElement>('[data-testid="endpoint-models-fetch"]')!;
+  expect(fetchButton.disabled).toBe(false);
+  await act(async () => { fetchButton.click(); await vi.advanceTimersByTimeAsync(1600); });
+  expect(seal.mock.calls[0][3]).toEqual({ type: 'claude', baseUrl: '', apiKey: 'sk-ant-1' });
+  expect(host.textContent).toContain('agentSetup.endpointModelsOk');
+});
