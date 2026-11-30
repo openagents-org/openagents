@@ -595,7 +595,9 @@ export const messages = {
   onboarding: {
     otherDevice: 'Another device',
     otherDeviceTypes: 'Laptop, desktop, or server',
-    otherDeviceBody: 'Install OpenAgents on another computer or server, then enter a pairing code to connect it.',
+    cloudAgent: 'Cloud agent',
+    cloudAgentHint: 'Runs in the cloud, nothing to install',
+    useCloudAgent: 'Use a cloud agent',
     "thisComputerTitle": "Connect a device to {workspace}, then add agents",
     "thisComputer": "This computer",
     "appReady": "OpenAgents installed",
