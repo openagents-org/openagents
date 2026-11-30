@@ -3020,6 +3020,9 @@ class WorkspaceApi {
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
   }
 
+  async createLivePreview(body: { url: string; title?: string; channel_name?: string; visibility: 'private' | 'inherit' }): Promise<{ id: string; title: string; url: string }> {
+    return this.request('/v1/live-previews', { method: 'POST', body: JSON.stringify({ ...body, network: this.requireWorkspace() }) });
+  }
   async getLivePreview(id: string): Promise<LivePreview> {
     return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
   }

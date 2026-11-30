@@ -27,3 +27,13 @@ describe('live preview tiles', () => {
     expect(getFileTypeMeta('application/vnd.openagents.live-preview+json', 'Signup preview.livepreview.json').labelKey).toBe('livePreview.kind');
   });
 });
+
+describe('open a web page', () => {
+  it('turns what someone typed into an address the panel can show', async () => {
+    const { typedPageUrl } = await import('./live-previews');
+    expect(typedPageUrl('example.com')).toBe('https://example.com/');
+    expect(typedPageUrl('  https://x.trycloudflare.com/blog ')).toBe('https://x.trycloudflare.com/blog');
+    expect(typedPageUrl('localhost:3000')).toBe('http://localhost:3000/');
+    for (const bad of ['', 'hello', 'not a url', 'http://example.com', 'javascript:alert(1)', 'ftp://x.test/']) expect(typedPageUrl(bad)).toBeNull();
+  });
+});
