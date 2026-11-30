@@ -320,6 +320,19 @@ def test_an_agent_that_never_connected_is_not_blamed_on_an_old_launcher(client, 
     assert not any("launcher" in c for c in contents)
 
 
+def test_an_online_agent_with_no_heartbeat_is_not_told_to_connect(client, db, no_push):
+    """Cloud agents and Yumi are stored online without a heartbeat or capabilities."""
+    data = _published(client)
+    member = db.query(WorkspaceMember).filter_by(workspace_id=data["workspaceId"], agent_name="pr-reviewer").one()
+    member.status = "online"
+    db.commit()
+    token = _token(data)
+    g = _guest(client, token)
+    _post(client, token, g["session"], "@pr-reviewer review https://github.com/example/repo/pull/1")
+    contents = [m["payload"].get("content", "") for m in _messages(client, token)]
+    assert not any("hasn't connected yet" in c for c in contents), contents[-2:]
+
+
 def test_an_older_launcher_never_gets_a_guests_request(client, db, no_push):
     """A client that doesn't say it runs guest turns read-only would run them
     with the owner's full rights: the guest gets a notice instead."""

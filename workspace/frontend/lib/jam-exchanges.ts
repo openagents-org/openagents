@@ -32,20 +32,27 @@ export function matchExchanges(groups: Exchange[], messages: JamMessage[], selec
 
 /** One line of readable text from Markdown, for previews: no fences, backticks, list or heading marks, emphasis or link targets. */
 export function plainPreview(text: string) {
-  return text
-    .replace(/^\s*(```|~~~).*$/gm, ' ')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/gm, '')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let fenced = false;
+  const lines = text.split('\n').map((line) => {
+    if (/^[ \t]*(```|~~~)/.test(line)) { fenced = !fenced; return ''; }
+    if (fenced) return line;   // code keeps its # and * as written
+    return line
+      .replace(/^[ \t]{0,3}(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)/, '')
+      .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+      .replace(/`([^`\n]*)`/g, '$1')
+      .replace(/(?<![\w*])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])/g, '$1')
+      // __bold__ only across words: a single __word__ is usually Python (__init__).
+      .replace(/(?<![\w_])__(?=\S)([^_\n]*?\s[^_\n]*?)(?<=\S)__(?![\w_])/g, '$1');
+  });
+  return lines.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-/** Show the words around a match when it falls beyond the start of a long reply (as plain text). */
+/** Show the words around a match when it falls beyond the start of a long reply (as plain text,
+ * or as written when the match is only in the Markdown, such as a link target). */
 export function excerptAround(raw: string, query: string, limit = 150) {
-  const text = plainPreview(raw);
   const needle = query.trim().toLowerCase();
+  const plain = plainPreview(raw);
+  const text = needle && !plain.toLowerCase().includes(needle) && raw.toLowerCase().includes(needle) ? raw.replace(/\s+/g, ' ').trim() : plain;
   const hit = needle ? text.toLowerCase().indexOf(needle) : -1;
   const start = Math.max(0, hit - 38);
   const end = start + Math.max(limit, needle.length + 50);

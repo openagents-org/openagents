@@ -67,8 +67,6 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   const canPost = !link || link.canPost;
   const [busy, setBusy] = useState<GuestLinkSection | null>(null);
   const [failed, setFailed] = useState(false);
-  /** The expiry picked here, so the menu keeps naming it (the server keeps a date). */
-  const [picked, setPicked] = useState<{ linkId: string; choice: ExpiryChoice } | null>(null);
 
   // Each line changes its setting in place; the full settings stay one click away.
   const change = async (section: GuestLinkSection, action: (() => Promise<GuestLink>) | undefined) => {
@@ -92,11 +90,10 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
     // Invite-only lets nobody in until someone is invited: open the invite box.
     if (updated && value === 'invited' && !updated.invitedEmails?.length) onOpenSettings('access');
   };
-  const setExpiry = async (choice: ExpiryChoice) => {
-    const updated = await change('expiry', client && (() => client.updateExpiry(id, expiryForChoice(choice))));
-    if (updated) setPicked({ linkId: updated.id, choice });
-  };
-  const expiryChoice = picked && link && picked.linkId === link.id ? picked.choice : link?.expiresAt ? 'custom' : 'never';
+  // A picked lifetime ("1 day") becomes a date on the server; the line shows that date,
+  // which stays true as time passes and when the full settings change it.
+  const setExpiry = (choice: ExpiryChoice) => change('expiry', client && (() => client.updateExpiry(id, expiryForChoice(choice))));
+  const expiryChoice: ExpiryChoice | 'custom' = link?.expiresAt ? 'custom' : 'never';
   const expiryLabel = !link ? t('shareJam.policyLinkOff')
     : expiryChoice === 'custom' ? t('shareJam.policyLinkExpires', { date: formatDateTime(link.expiresAt!) })
       : expiryChoice === 'never' ? t('shareJam.policyLinkNever') : t(EXPIRY_KEY[expiryChoice]);
