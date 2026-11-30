@@ -309,6 +309,17 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
 
 
+def test_an_agent_that_never_connected_is_not_blamed_on_an_old_launcher(client, db, no_push):
+    data = _published(client)
+    token = _token(data)
+    g = _guest(client, token)
+    r = _post(client, token, g["session"], "@pr-reviewer review https://github.com/example/repo/pull/1")
+    assert r.status_code == 200, r.text
+    contents = [m["payload"].get("content", "") for m in _messages(client, token)]
+    assert any("hasn't connected yet" in c and "Alex" in c for c in contents), contents[-2:]
+    assert not any("launcher" in c for c in contents)
+
+
 def test_an_older_launcher_never_gets_a_guests_request(client, db, no_push):
     """A client that doesn't say it runs guest turns read-only would run them
     with the owner's full rights: the guest gets a notice instead."""

@@ -482,6 +482,14 @@ it('turns a file named in a message into a link that opens the jam’s copy', as
   expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
 });
 
+it('shows the workspace’s notice about a message as a small system line, not a message from “System”', async () => {
+  const notice = { id: 'e9', type: 'workspace.message.posted', source: 'system:workspace', target: 'channel/channel-1', payload: { content: 'Your message was posted, but Claude hasn’t connected yet.', sender_type: 'system', sender_name: 'System', message_type: 'chat' }, metadata: {}, timestamp: 9, visibility: 'channel' };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, notice], hasMore: false }) : ok(INFO)));
+  await open();
+  const line = host.querySelector('[data-share-notice="e9"]');
+  expect(line?.textContent).toContain('hasn’t connected yet');
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));

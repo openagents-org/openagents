@@ -492,6 +492,10 @@ def guest_blocked_text(db: Session, workspace: Workspace, channel: Channel, memb
     owner = link.owner_name or "The person who shared it"
     if (link.approval_mode or "none") == "off":
         return f"{owner} doesn't let guests ask {name}. Your message was posted as a comment."
+    if getattr(member, "capabilities", None) is None and getattr(member, "last_heartbeat", None) is None:
+        # Never connected (shared, but not started yet): an old launcher isn't the problem.
+        return (f"Your message was posted, but {name} hasn't connected yet. "
+                f"{owner} needs to start it on their computer.")
     if GUEST_CAPABILITY not in (getattr(member, "capabilities", None) or []):
         return (f"Your message was posted, but {name} can't take requests from guests yet. "
                 f"{owner} needs to update the OpenAgents launcher on their computer.")
