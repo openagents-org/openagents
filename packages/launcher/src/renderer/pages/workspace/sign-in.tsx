@@ -14,15 +14,15 @@ import { accountError } from "@renderer/lib/account-errors"
 import { capture } from "@renderer/lib/analytics"
 import { CaptchaCancelled, useTencentCaptcha } from "@renderer/lib/tencent-captcha"
 import { registrationPasswordError } from "../../../shared/account-registration"
+import { useBrowserSignIn } from "./use-browser-sign-in"
 
 /** Email accounts use the account service in-app; OAuth uses the browser. */
 export function WorkspaceSignIn(): React.JSX.Element {
   const { t } = useTranslation()
-  const { signInWithPassword, signUpWithPassword, signIn, signingIn, authMode, openSignIn, openSignUp, accountSignInError } = useAccountStore(
+  const { signInWithPassword, signUpWithPassword, signingIn, authMode, openSignIn, openSignUp, accountSignInError } = useAccountStore(
     useShallow((s) => ({
       signInWithPassword: s.signInWithPassword,
       signUpWithPassword: s.signUpWithPassword,
-      signIn: s.signIn,
       signingIn: s.signingIn,
       authMode: s.authMode,
       openSignIn: s.openSignIn,
@@ -38,6 +38,7 @@ export function WorkspaceSignIn(): React.JSX.Element {
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const creatingAccount = authMode === "sign-up"
+  const startBrowserSignIn = useBrowserSignIn()
   // Human verification when the account service asks for it; a no-op otherwise.
   const captcha = useTencentCaptcha(creatingAccount ? "register" : "login")
 
@@ -103,13 +104,7 @@ export function WorkspaceSignIn(): React.JSX.Element {
 
   const browserSignIn = async (): Promise<void> => {
     setError(null)
-    const ok = await signIn()
-    if (ok) {
-      capture("sign_in", { method: "browser" })
-      return
-    }
-    setError(accountError(useAccountStore.getState().error, t))
-    useAccountStore.getState().clearError()
+    setError(await startBrowserSignIn())
   }
 
   const pending = busy || signingIn

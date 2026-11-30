@@ -649,7 +649,7 @@ export const messages = {
     nodeStepBody: "Agents like Claude Code and Codex run on your computer or server. Connect it to this workspace, then choose an agent to set up.",
     deviceStepLabel: "Step 1 of 2 · Connect your computer",
     setupComputer: "Choose how to connect",
-    setupComputerHint: "Choose a setup method, then follow the two steps below.",
+    setupComputerHint: "Choose a setup method, then follow the steps that open under it.",
     setupMethod: "Setup method",
     desktopApp: "Desktop app",
     terminalServer: "Command line",

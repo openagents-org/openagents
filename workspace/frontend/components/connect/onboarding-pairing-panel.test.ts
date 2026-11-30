@@ -154,3 +154,33 @@ it('tells users of each agent how to let it run the command before pasting the j
   expect(note?.textContent).toContain('Claude Code');
   expect(note?.textContent).toContain('OpenCode');
 });
+
+it('opens the steps right under the picked setup method', async () => {
+  await render();
+  const after = (testId: string) => container.querySelector(`[data-testid="${testId}"]`)?.closest('label')?.nextElementSibling;
+  expect(after('setup-method-terminal')?.getAttribute('data-testid')).toBe('setup-details-terminal');
+  expect(after('setup-method-desktop')?.tagName).toBe('LABEL');
+  await act(async () => button('Desktop app').click());
+  expect(container.querySelector('[data-testid="setup-details-terminal"]')).toBeNull();
+  expect(after('setup-method-desktop')?.getAttribute('data-testid')).toBe('setup-details-desktop');
+  expect(after('setup-method-desktop')?.querySelectorAll('a')).toHaveLength(3);
+  await act(async () => button('From your agent').click());
+  expect(after('setup-method-agent')?.querySelector('pre')?.textContent).toContain('TEST-CODE');
+});
+
+it('folds and unfolds the picked method when it is clicked again', async () => {
+  await render();
+  const details = (id: string) => container.querySelector(`[data-testid="setup-details-${id}"]`);
+  const card = (text: string) => button(text).closest('label')!;
+  await act(async () => card('Command line').click());
+  expect(details('terminal')).toBeNull();
+  expect(isOn(button('Command line'))).toBe(true);
+  await act(async () => card('Command line').click());
+  expect(details('terminal')).not.toBeNull();
+  await act(async () => card('Command line').click());
+  await act(async () => card('Desktop app').click());
+  expect(isOn(button('Desktop app'))).toBe(true);
+  expect(details('desktop')).not.toBeNull();
+  await act(async () => card('Command line').click());
+  expect(details('terminal')).not.toBeNull();
+});

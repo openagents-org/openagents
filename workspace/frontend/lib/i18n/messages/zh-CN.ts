@@ -641,7 +641,7 @@ export const messages: Messages = {
     nodeStepBody: "Claude Code、Codex 等智能体运行在你的电脑或服务器上。先将它连接到此工作区，再选择要配置的智能体。",
     deviceStepLabel: "第 1 步，共 2 步 · 连接电脑",
     setupComputer: "选择连接方式",
-    setupComputerHint: "选择一种设置方式，然后完成下面两步。",
+    setupComputerHint: "选择一种设置方式，然后按它下方展开的步骤操作。",
     setupMethod: "设置方式",
     desktopApp: "桌面应用",
     terminalServer: "命令行",
