@@ -608,6 +608,19 @@ async def _open_restored_tab(manager, tab, *, bb_context_id, api_key):
     return result
 
 
+def _release_db(db: Session) -> None:
+    """End the request's transaction before slow browser-provider I/O.
+
+    Provider calls can take up to 60 s. A transaction left open across them
+    pins one of the worker's few pooled connections (idle in transaction), and
+    a handful of slow screenshots exhausted a worker's pool, failing every
+    other request on it with "Database unavailable". Loaded rows stay usable:
+    nothing is expired, and later DB work opens a new short transaction.
+    """
+    db.expire_on_commit = False
+    db.commit()
+
+
 async def _ensure_connected(tab: BrowserTab, db: Session = None, workspace: Workspace = None) -> None:
     """Adopt the authoritative session, without ever replacing an editor.
 
@@ -1013,6 +1026,7 @@ async def get_tab(
         # Polling must neither wake nor replace a saved browser. An inconclusive
         # provider response is not evidence that the user's session expired.
         manager = BrowserManager.get()
+        _release_db(db)
         try:
             key = resolve_tab_key(tab, workspace)
             if tab.session_id:
@@ -1719,8 +1733,9 @@ async def get_screenshot(
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
 
+    _release_db(db)
     try:
-        await _ensure_connected(tab, db, workspace)
+        await _ensure_connected(tab, None, workspace)
     except BrowserCredentialError as e:
         return json_response(ResponseCode.BAD_REQUEST, str(e))
     except UnsafeURLError as e:
@@ -1783,8 +1798,9 @@ async def get_snapshot(
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
 
+    _release_db(db)
     try:
-        await _ensure_connected(tab, db, workspace)
+        await _ensure_connected(tab, None, workspace)
     except BrowserCredentialError as e:
         return json_response(ResponseCode.BAD_REQUEST, str(e))
     except UnsafeURLError as e:
