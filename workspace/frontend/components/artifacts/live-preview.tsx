@@ -1,6 +1,9 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ExternalLink, Laptop, RotateCcw, Unplug } from 'lucide-react';
+import { ExternalLink, Laptop, MessageSquarePlus, RotateCcw, Unplug } from 'lucide-react';
+import { toast } from 'sonner';
+import { prefillComposer } from '@/components/chat/composer-prefill';
+import { draftStore } from '@/components/chat/chat-message-cache';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
@@ -14,7 +17,8 @@ import { AnnotationLayer } from './annotation-layer';
 const RECHECK_MS = 15_000;
 
 /** A running web server shown at full size in the viewer's own browser. */
-export function LivePreview({ id, revision = 0, annotate = false }: { id: string; revision?: number; annotate?: boolean }) {
+/** `annotate` marks the thread's panel: it can annotate, and ask `agent` (who shared it) to bring a stopped server back. */
+export function LivePreview({ id, revision = 0, annotate = false, agent, sessionId }: { id: string; revision?: number; annotate?: boolean; agent?: string | null; sessionId?: string | null }) {
   const t = useT();
   const { idToken } = useOpenAgentsAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -78,6 +82,15 @@ export function LivePreview({ id, revision = 0, annotate = false }: { id: string
   };
 
   const down = status?.state === 'down';
+  // A stopped server can't be opened in a new tab either: ask whoever runs it.
+  const askAgain = annotate && !!sessionId;
+  const askToRestart = () => {
+    if (!sessionId) return;
+    const ask = t('livePreview.askRestartMessage', { agent: agent ? `@${agent} ` : '', title: preview.title, id });
+    const draft = draftStore[sessionId]?.trim();
+    prefillComposer(draft ? `${draft}\n\n${ask}` : ask);
+    toast.success(t('livePreview.askRestartAdded'));
+  };
   const blocked = status?.embeddable === false && !showAnyway;
   return <div className="flex h-full min-h-0 flex-col">
     <form onSubmit={go} className="flex shrink-0 items-center gap-1.5 border-b p-2">
@@ -100,7 +113,9 @@ export function LivePreview({ id, revision = 0, annotate = false }: { id: string
         {down
           ? <Button size="sm" variant="outline" onClick={() => void check()} disabled={checking}>{checking ? <Spinner /> : <RotateCcw />}{t('livePreview.retry')}</Button>
           : <Button size="sm" variant="outline" onClick={() => setShowAnyway(true)}>{t('livePreview.showAnyway')}</Button>}
-        <Button size="sm" asChild><a href={current} target="_blank" rel="noopener noreferrer"><ExternalLink />{t('livePreview.openTab')}</a></Button>
+        {down && askAgain
+          ? <Button size="sm" onClick={askToRestart}><MessageSquarePlus />{agent ? t('livePreview.askRestart', { agent }) : t('livePreview.askRestartAnyone')}</Button>
+          : <Button size="sm" asChild><a href={current} target="_blank" rel="noopener noreferrer"><ExternalLink />{t('livePreview.openTab')}</a></Button>}
       </EmptyContent>
     </Empty> : (() => { const frame = <iframe
       key={`${current}:${frameKey}`}
