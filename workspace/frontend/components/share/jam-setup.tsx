@@ -16,7 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
-import { request } from '@/lib/guest-thread-api';
+import { GuestThreadError, request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 
@@ -345,7 +345,7 @@ export function JamSetupShell({ children, status, wide = true }: {
   </main>;
 }
 
-type SetupError = { key: MessageKey } | { text: string };
+type SetupError = { key: MessageKey; expired?: boolean } | { text: string };
 
 export function JamSetup() {
   const t = useT();
@@ -371,11 +371,20 @@ export function JamSetup() {
     setError(null);
     request<Review>(setupApi(), { headers: { 'X-Jam-Setup': secret }, cache: 'no-store' })
       .then(s => { if (active) setState(s); })
-      .catch(e => { if (active) setError(e instanceof Error ? { text: e.message } : { key: 'jamSetup.networkError' }); });
+      .catch(e => {
+        if (!active) return;
+        // Setup links last an hour; retrying an expired one can't help.
+        if (e instanceof GuestThreadError && e.status === 404) setError({ key: 'jamSetup.linkExpired', expired: true });
+        else if (e instanceof GuestThreadError && e.kind === 'network') setError({ key: 'jamSetup.networkError' });
+        else setError(e instanceof Error ? { text: e.message } : { key: 'jamSetup.networkError' });
+      });
     return () => { active = false; };
   }, [secret, attempt]);
   return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
-      {error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>{secret && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
+      {error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
+          {'key' in error && error.expired
+            ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
+            : secret && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
         : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
         : <DraftForm draft={state.draft} save={async selection => {
