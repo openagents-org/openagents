@@ -3,6 +3,9 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
+const formatters = { formatDate: () => 'D', formatDateTime: () => 'DT', formatNumber: (n: number) => String(n) };
+vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 
 import { DraftForm, type Draft, type JamSelection } from './jam-setup';
@@ -27,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-const createButton = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Create jam')) as HTMLButtonElement;
+const createButton = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSetup.createJam')) as HTMLButtonElement;
 
 describe('Jam setup form', () => {
   it("starts with the agent's staged messages and files selected, and sends them in order", async () => {
@@ -43,14 +46,14 @@ describe('Jam setup form', () => {
     const save = vi.fn(async () => {});
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ excerpts: [], files: [], intro: '' }), save })); });
     expect(createButton().disabled).toBe(true);
-    expect(host.textContent).toContain('Select at least one message or file');
+    expect(host.textContent).toContain('jamSetup.blockerEmpty');
   });
 
   it('explains when the selection is over the shared-text limit', async () => {
     const long = Array.from({ length: 8 }, () => ({ author: 'agent' as const, text: 'x'.repeat(8000) }));
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ excerpts: long, files: [] }), save: vi.fn() })); });
     expect(createButton().disabled).toBe(true);
-    expect(host.textContent).toContain('Too long to share');
+    expect(host.textContent).toContain('jamSetup.blockerTooLong:{"used":"64009","max":"60000"}');
   });
 });
 
