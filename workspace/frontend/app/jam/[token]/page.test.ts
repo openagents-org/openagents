@@ -12,7 +12,9 @@ vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
-  MarkdownContent: ({ content }: { content: string }) => React.createElement('div', { 'data-testid': 'markdown' }, content),
+  // Inline code naming a jam file renders as its link, as the real renderer does.
+  MarkdownContent: ({ content, fileRefs }: { content: string; fileRefs?: Record<string, () => void> }) => React.createElement('div', { 'data-testid': 'markdown' }, content,
+    ...Object.entries(fileRefs ?? {}).filter(([name]) => content.includes('`' + name + '`')).map(([name, open]) => React.createElement('button', { key: name, type: 'button', 'data-file-ref': name, onClick: open }, name))),
 }));
 
 import SharedThreadPage from './page';
@@ -459,6 +461,25 @@ it('opens the artifact the owner is showing, and remembers when the guest closes
   await open();
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
   sessionStorage.clear();
+});
+
+it('turns a file named in a message into a link that opens the jam’s copy', async () => {
+  sessionStorage.clear();
+  const intro = { id: 'e4', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'See `notes.md` and `missing.md`' }, metadata: { share_seed: true, share_seed_kind: 'intro' }, timestamp: 4, visibility: 'channel' };
+  serve((url) => {
+    if (url.endsWith('/resources')) return ok(PIN_RESOURCES);
+    if (url.includes('/files/')) return new Response('# Notes', { status: 200, headers: { 'Content-Type': 'text/markdown' } });
+    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  // The opening message sits below the "jam starts here" divider, after the shared history.
+  const marker = host.querySelector('[data-jam-start]')!;
+  expect(marker.compareDocumentPosition(host.querySelector('[data-file-ref="notes.md"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Only files the jam has become links.
+  expect(host.querySelector('[data-file-ref="missing.md"]')).toBeNull();
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+  await act(async () => { (host.querySelector('[data-file-ref="notes.md"]') as HTMLElement).click(); });
+  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
 });
 
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
