@@ -478,7 +478,7 @@ class GeminiAdapter extends BaseAdapter {
               } else if (!postedThinking) {
                 const why = quietRunMessage({ stderr: stderrBuf, secrets: this._knownSecrets() });
                 if (why) {
-                  this._log('Run ended without a reply; stderr gave a reason', 'error');
+                  this._log(`Run ended without a reply: ${this._redact(why)}`, 'error');
                   try { await this.sendError(msgChannel, why); } catch {}
                 } else {
                   try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}

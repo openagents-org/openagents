@@ -251,6 +251,22 @@ describe('quietRunMessage (exit 0, no reply)', () => {
     assert.doesNotMatch(msg, /Loaded cached credentials/);
   });
 
+  it('does not take a Node warning or a recovered retry for the reason', () => {
+    assert.equal(quietRunMessage({
+      stderr: '(node:1234) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.\n',
+    }), null);
+    assert.equal(quietRunMessage({
+      stderr: 'Attempt 1 failed with status 429. Retrying with backoff...\n',
+    }), null);
+  });
+
+  it('classifies only the failure lines, not the chatter around them', () => {
+    const msg = quietRunMessage({
+      stderr: 'Both GOOGLE_API_KEY and GEMINI_API_KEY are set.\nError when talking to Gemini API: stream ended\n',
+    });
+    assert.match(msg, /^Gemini CLI finished without a reply\./);
+  });
+
   it('quotes an unrecognised failure line', () => {
     const msg = quietRunMessage({ stderr: 'Loaded cached credentials.\nError when talking to Gemini API: stream ended\n' });
     assert.match(msg, /^Gemini CLI finished without a reply\./);
