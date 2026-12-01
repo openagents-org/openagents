@@ -1,0 +1,46 @@
+{
+  "name": "morse",
+  "label": "Morse",
+  "description": "Private API with uncensored open models",
+  "description_zh": "提供无审查开源模型的私密 API",
+  "key_url": "https://trymorse.ai/inference?src=gh-openagents",
+  "base_url": "https://inference.trymorse.ai/v1",
+  "order": 127,
+  "models": [
+    {
+      "id": "z-ai/glm-5.3-flash-uncensored",
+      "category": "chat",
+      "label": "GLM 5.3 Flash Uncensored"
+    },
+    {
+      "id": "z-ai/glm-5.3-uncensored",
+      "category": "chat",
+      "label": "GLM 5.3 Uncensored"
+    },
+    {
+      "id": "deepseek-ai/deepseek-v4.1-flash-uncensored",
+      "category": "chat",
+      "label": "DeepSeek V4.1 Flash Uncensored"
+    },
+    {
+      "id": "google/gemma-4-26b-a4b-uncensored",
+      "category": "chat",
+      "label": "Gemma 4 26B A4B Uncensored"
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro-uncensored",
+      "category": "chat",
+      "label": "Kimi K3.1 Pro Uncensored"
+    },
+    {
+      "id": "z-ai/glm-5.3-flash",
+      "category": "chat",
+      "label": "GLM 5.3 Flash"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "category": "chat",
+      "label": "DeepSeek V4.1 Flash"
+    }
+  ]
+}

@@ -30,6 +30,7 @@ class LLMProviderType(str, Enum):
     ORCAROUTER = "orcarouter"
     REQUESTY = "requesty"
     RUNCRATE = "runcrate"
+    MORSE = "morse"
     MINIMAX = "minimax"
     LITELLM = "litellm"
     CUSTOM = "custom"  # Custom OpenAI-compatible endpoint
@@ -214,6 +215,18 @@ MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
             "openai/gpt-oss-120b",
         ],
         "API_KEY_ENV_VAR": "RUNCRATE_API_KEY",
+    },
+    # Morse (private OpenAI-compatible inference API, uncensored open-weight models)
+    "morse": {
+        "provider": "generic",
+        "api_base": "https://inference.trymorse.ai/v1",
+        "models": [
+            "z-ai/glm-5.3-flash-uncensored",
+            "deepseek-ai/deepseek-v4.1-flash-uncensored",
+            "google/gemma-4-26b-a4b-uncensored",
+            "moonshotai/kimi-k3.1-pro-uncensored",
+        ],
+        "API_KEY_ENV_VAR": "MORSE_API_KEY",
     },
     # MiniMax
     "minimax": {
@@ -436,6 +449,8 @@ def determine_provider(
             return "groq"
         elif "runcrate.ai" in api_base:
             return "runcrate"
+        elif "trymorse.ai" in api_base:
+            return "morse"
 
     # Return already detected provider if found from model name
     if detected_provider:
@@ -534,6 +549,7 @@ def create_model_provider(
         "orcarouter",
         "requesty",
         "runcrate",
+        "morse",
     ]:
         # Use predefined API base if not provided
         if not api_base and provider in MODEL_CONFIGS:

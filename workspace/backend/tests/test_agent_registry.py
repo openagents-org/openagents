@@ -159,3 +159,13 @@ def test_runcrate_provider_in_catalog():
     assert runcrate.key_url and runcrate.key_url.startswith("https://www.runcrate.ai/")
     assert runcrate.models and all(m.category == "chat" for m in runcrate.models)
     assert any(m.id == "deepseek-ai/DeepSeek-V3.2" for m in runcrate.models)
+
+
+def test_morse_provider_in_catalog():
+    """Morse is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    morse = PROVIDERS["morse"]
+    assert morse.base_url == "https://inference.trymorse.ai/v1"
+    assert morse.key_url and morse.key_url.startswith("https://trymorse.ai/")
+    assert morse.models and all(m.category == "chat" for m in morse.models)
+    assert any(m.id == "z-ai/glm-5.3-flash-uncensored" for m in morse.models)
