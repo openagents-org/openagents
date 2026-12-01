@@ -14,6 +14,7 @@ const {
   isFailedRun,
   failureDetail,
   classifyGeminiFailure,
+  quietRunMessage,
   retriesWithoutResume,
 } = require('../src/adapters/gemini-stream');
 const { redactSecrets } = require('../src/adapters/utils');
@@ -232,5 +233,33 @@ describe('redactSecrets — Google credential shapes', () => {
     const token = 'ya29.a0AfB_byC1d2E3f4G5h6I7j8K9';
     const out = redactSecrets(`Authorization failed for ${token}`);
     assert.ok(!out.includes(token), out);
+  });
+});
+
+describe('quietRunMessage (exit 0, no reply)', () => {
+  it('keeps the plain message when stderr is only startup chatter', () => {
+    assert.equal(quietRunMessage({ stderr: 'Loaded cached credentials.\nYOLO mode is enabled.\n' }), null);
+    assert.equal(quietRunMessage({ stderr: '' }), null);
+  });
+
+  it('leads with the guidance for a cause it recognises', () => {
+    const msg = quietRunMessage({
+      stderr: 'Loaded cached credentials.\nIneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.\n',
+    });
+    assert.match(msg, /GEMINI_API_KEY/);
+    assert.match(msg, /Details: .*no longer supported/);
+    assert.doesNotMatch(msg, /Loaded cached credentials/);
+  });
+
+  it('quotes an unrecognised failure line', () => {
+    const msg = quietRunMessage({ stderr: 'Loaded cached credentials.\nError when talking to Gemini API: stream ended\n' });
+    assert.match(msg, /^Gemini CLI finished without a reply\./);
+    assert.match(msg, /Details: Error when talking to Gemini API: stream ended/);
+  });
+
+  it('masks the agent\'s own key', () => {
+    const key = 'AIzaSyD-not-a-real-key-1234567890abc';
+    const msg = quietRunMessage({ stderr: `Error: request with ${key} failed`, secrets: [key] });
+    assert.ok(!msg.includes(key), msg);
   });
 });

@@ -26,6 +26,7 @@ const {
   isFailedRun,
   failureDetail,
   classifyGeminiFailure,
+  quietRunMessage,
   retriesWithoutResume,
 } = require('./gemini-stream');
 
@@ -475,7 +476,13 @@ class GeminiAdapter extends BaseAdapter {
               if (fullResponse) {
                 try { await this.sendResponse(msgChannel, fullResponse); } catch {}
               } else if (!postedThinking) {
-                try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                const why = quietRunMessage({ stderr: stderrBuf, secrets: this._knownSecrets() });
+                if (why) {
+                  this._log('Run ended without a reply; stderr gave a reason', 'error');
+                  try { await this.sendError(msgChannel, why); } catch {}
+                } else {
+                  try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                }
               }
               resolve(false);
               return;

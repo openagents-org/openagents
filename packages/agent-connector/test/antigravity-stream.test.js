@@ -203,6 +203,17 @@ describe('classifyAgyFailure', () => {
     assert.equal(kind, 'model');
   });
 
+  it('says to choose a model when agy has none to run on', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 3,
+      stderr: 'failed to construct executor: plan model not specified; you must specify a valid model',
+    });
+    assert.equal(kind, 'model');
+    assert.match(message, /ANTIGRAVITY_MODEL/);
+    assert.match(message, /plan model not specified/);
+    assert.doesNotMatch(message, /check the sign-in/);
+  });
+
   it('classifies the real agy 1.1.17 string-error payload with empty stderr', () => {
     // Captured verbatim from agy 1.1.17: result.error is a STRING, not the
     // {type, message} object the docs describe.

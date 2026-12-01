@@ -204,6 +204,11 @@ const ELIGIBILITY_RE =
 const QUOTA_RE = /individual quota reached|\bquota reached\b/i;
 const PROVIDER_RE = /modelProvider|model provider/i;
 const MODEL_RE = /unknown model|invalid model/i;
+// agy with no model it can run on: "failed to construct executor: plan model
+// not specified; you must specify a valid model" (exit 3). It fell through to
+// the unclassified message, which sent the user to check a sign-in that works
+// (daily errors dashboard, 2026-12-01, Windows, agy on its default model).
+const MODEL_UNSET_RE = /model not specified|must specify a valid model/i;
 const TIMEOUT_RE = /print-timeout|timed? ?out/i;
 
 /**
@@ -265,6 +270,18 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
         'Antigravity CLI is configured for API-key auth but no key is set. ' +
         'Set GEMINI_API_KEY for this agent, or remove "modelProvider" from ' +
         '~/.gemini/antigravity-cli/settings.json to use Google sign-in.',
+    };
+  }
+  if (MODEL_UNSET_RE.test(text)) {
+    const said = redactSecrets(errText || stderrTail(stderr), secrets);
+    return {
+      kind: 'model',
+      message:
+        'Antigravity CLI could not pick a model for this run. Choose a model ' +
+        'for this agent (ANTIGRAVITY_MODEL; `agy models` lists the ones this ' +
+        'account can use), or run `agy` once in a terminal and select a ' +
+        'default model there.' +
+        (said ? `\n\n${said}` : ''),
     };
   }
   if (MODEL_RE.test(text)) {

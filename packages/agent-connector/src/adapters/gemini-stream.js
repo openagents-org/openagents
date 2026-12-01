@@ -18,7 +18,9 @@
  *     (exit 42, "Error resuming session: ...").
  */
 
-const { isFailedRun, failureDetail, classifyRunFailure } = require('./run-failure');
+const {
+  isFailedRun, failureDetail, classifyRunFailure, classifyFailureText, defaultGuidance, TELLING_RE,
+} = require('./run-failure');
 
 const CLI = 'Gemini CLI';
 
@@ -52,6 +54,26 @@ function classifyGeminiFailure({ code, stderr, error, errorMessages = [], secret
 }
 
 /**
+ * What to post for a run the CLI called a success that wrote no reply, or null
+ * for the plain "No response generated". Seen on the daily errors dashboard
+ * (2026-12-01): two users' Gemini agents answered every message that way, with
+ * the reason, if the CLI gave one, only in the daemon log. stderr is read only
+ * when a line in it says something went wrong; startup chatter ("Loaded cached
+ * credentials.") is not a reason.
+ */
+function quietRunMessage({ stderr, secrets = [] } = {}) {
+  const lines = String(stderr || '').split('\n').filter((l) => TELLING_RE.test(l));
+  if (!lines.length) return null;
+  const detail = failureDetail({ stderr: lines.join('\n'), secrets });
+  if (!detail) return null;
+  const kind = classifyFailureText(stderr);
+  const lead = kind
+    ? (GUIDANCE[kind] || defaultGuidance(kind, CLI))
+    : `${CLI} finished without a reply.`;
+  return `${lead}\n\nDetails: ${detail}`;
+}
+
+/**
  * Whether a failed resumed run earns one retry from a fresh session: only when
  * the resume itself failed, or when nothing says why. Retrying an auth, quota,
  * network or model failure repeats the same wait for the same error, and
@@ -65,5 +87,6 @@ module.exports = {
   isFailedRun,
   failureDetail,
   classifyGeminiFailure,
+  quietRunMessage,
   retriesWithoutResume,
 };

@@ -218,6 +218,7 @@ module.exports = {
   isFailedRun,
   errorMessage,
   failureDetail,
+  TELLING_RE,
   classifyFailureText,
   classifyRunFailure,
   defaultGuidance,
