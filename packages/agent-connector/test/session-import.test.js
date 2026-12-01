@@ -13,7 +13,7 @@ const { recordImport, pendingImport, importsFile } = require('../src/session-imp
 const ClaudeAdapter = require('../src/adapters/claude');
 const CodexAdapter = require('../src/adapters/codex');
 const OpenCodeAdapter = require('../src/adapters/opencode');
-const { claudeProjectDir, snapshotTranscript } = require('../src/host-agent');
+const { claudeProjectDir, snapshotTranscript, stageTranscript } = require('../src/host-agent');
 const { listLocalSessions, readLocalSession } = require('../src/local-sessions');
 
 const SID = '11111111-2222-3333-4444-555555555555';
@@ -194,7 +194,13 @@ describe('adapters continue an imported session', () => {
     agent._seedArgs = () => assert.fail('an unavailable import must use channel history');
     agent._buildMcpCmd = cmd => ({ cmd });
     agent._findClaudeBinary = () => process.execPath;
-    assert.ok(!agent._buildClaudeCmd('hi', 'collision').cmd.includes('--resume'));
+    // The shorter file could also be a copy an earlier release staged. The fork
+    // gets a copy under its own id and neither personal file is touched.
+    const built = agent._buildClaudeCmd('hi', 'collision');
+    assert.ok(built.forkSourceId && built.forkSourceId !== SID);
+    assert.equal(built.cmd[built.cmd.indexOf('--resume') + 1], built.forkSourceId);
+    assert.deepEqual(fs.readFileSync(path.join(path.dirname(original), `${built.forkSourceId}.jsonl`)), longer);
+    assert.deepEqual(listLocalSessions('claude').map(s => [s.id, s.messageCount]), [[SID, 4]]);
     for (const [file, bytes] of [[original, shorter], [continued, longer]]) {
       assert.deepEqual(fs.readFileSync(file), bytes);
       assert.equal(fs.existsSync(file + '.openagents-snapshot'), false);
@@ -207,6 +213,74 @@ describe('adapters continue an imported session', () => {
     fs.writeFileSync(continued, prefix + longer.toString().replace('question 0', 'different question'));
     assert.throws(() => readLocalSession('claude', SID), /different histories/);
     assert.throws(() => agent._forkArgs(SID, original), /different histories/);
+  });
+
+  describe('a copy staged by a release without ownership markers', () => {
+    let src, agent, legacy, dir;
+    beforeEach(() => {
+      src = claudeSession(1);
+      const workingDir = path.join(tmp, 'joined');
+      dir = claudeProjectDir(process.env.CLAUDE_CONFIG_DIR, workingDir);
+      fs.mkdirSync(dir, { recursive: true });
+      legacy = path.join(dir, path.basename(src));
+      fs.copyFileSync(src, legacy);
+      const seedSession = { session_id: SID, transcript: src };
+      agent = new ClaudeAdapter({ workspaceId: 'w1', channelName: 'general', agentName: 'cc', workingDir, seedSession });
+      agent._findClaudeBinary = () => process.execPath;
+      agent._buildMcpCmd = (cmd) => ({ cmd });
+      agent.toolMode = 'mcp';
+      agent._channelSessions = {};
+    });
+
+    for (const marker of [false, true]) {
+      it(`keeps seeding new channels after the joined chat grew${marker ? ', with an empty marker' : ''}`, () => {
+        if (marker) fs.writeFileSync(legacy + '.openagents-snapshot', '');
+        const before = fs.readFileSync(legacy);
+        claudeSession(2);
+        const first = agent._buildClaudeCmd('hi', 'ch-1').forkSourceId;
+        assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+        assert.notEqual(first, SID);
+        const staged = path.join(dir, `${first}.jsonl`);
+        assert.deepEqual(fs.readFileSync(staged), fs.readFileSync(src));
+        // Later channels, also after a restart, refresh that one copy.
+        claudeSession(3);
+        assert.equal(agent._buildClaudeCmd('hi', 'ch-2').forkSourceId, first);
+        assert.deepEqual(fs.readFileSync(staged), fs.readFileSync(src));
+        assert.equal(fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).length, 2);
+        assert.deepEqual(fs.readFileSync(legacy), before);
+        assert.deepEqual(listLocalSessions('claude').map((s) => [s.id, s.messageCount]), [[SID, 6]]);
+        assert.equal(readLocalSession('claude', first), null);
+        fs.unlinkSync(staged + '.openagents-snapshot');
+        assert.ok(!listLocalSessions('claude').some((s) => s.id === first), 'hidden by ID without its marker');
+      });
+    }
+
+    it('also continues an imported session', () => {
+      claudeSession(2);
+      recordImport('w1', 'cc', 'ch-imp', { type: 'claude', session_id: SID, file: src });
+      const args = agent._importArgs('ch-imp');
+      assert.notEqual(args[1], SID);
+      assert.deepEqual(fs.readFileSync(path.join(dir, `${args[1]}.jsonl`)), fs.readFileSync(src));
+    });
+
+    it('does not stage over or beside an unrelated or empty file', () => {
+      claudeSession(2);
+      for (const text of ['{"personal":true}\n', '']) {
+        fs.writeFileSync(legacy, text);
+        assert.throws(() => stageTranscript(src, dir), /personal Claude transcript/);
+        assert.equal(fs.readFileSync(legacy, 'utf8'), text);
+        assert.deepEqual(fs.readdirSync(dir), [path.basename(src)]);
+      }
+    });
+
+    it('leaves a personal edit of its own copy alone', () => {
+      claudeSession(2);
+      const staged = path.join(dir, `${stageTranscript(src, dir)}.jsonl`);
+      fs.writeFileSync(staged, 'edited\n');
+      claudeSession(3);
+      assert.throws(() => stageTranscript(src, dir), /personal Claude transcript/);
+      assert.equal(fs.readFileSync(staged, 'utf8'), 'edited\n');
+    });
   });
 
   it('does not replace or mark a personal transcript that appears during staging', (t) => {

@@ -27,7 +27,7 @@ const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, worksp
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
 const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
-const { claudeConfigDir, claudeProjectDir, findClaudeTranscript, snapshotTranscript } = require('../host-agent');
+const { claudeConfigDir, claudeProjectDir, findClaudeTranscript, stageTranscript } = require('../host-agent');
 const { pendingImport } = require('../session-imports');
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -571,8 +571,8 @@ class ClaudeAdapter extends BaseAdapter {
     const source = findClaudeTranscript(id, configDir, transcript);
     if (!source) throw new Error('transcript is gone');
     const destDir = claudeProjectDir(configDir, this.workingDir || defaultAgentWorkdir(this.agentName));
-    if (path.relative(path.dirname(source), destDir)) snapshotTranscript(source, destDir);
-    return ['--resume', id, '--fork-session'];
+    const staged = path.relative(path.dirname(source), destDir) ? stageTranscript(source, destDir) : id;
+    return ['--resume', staged, '--fork-session'];
   }
 
   /**

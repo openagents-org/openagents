@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
+const { rememberWorkspaceSessions } = require('./session-origins');
 
 // Checked in order; the first match wins. `session` is the env var holding
 // the host's own session id, when the host exports one.
@@ -221,13 +222,17 @@ function findClaudeTranscript(sessionId, configDir, source) {
   return claudeTranscripts(configDir, sessionId, source)[0] || null;
 }
 
+const PERSONAL_TRANSCRIPT = 'PERSONAL_TRANSCRIPT';
+const personalTranscriptError = () => Object.assign(
+  new Error('A personal Claude transcript already exists in the agent working directory'), { code: PERSONAL_TRANSCRIPT });
+
 /**
- * Copy a transcript into `destDir` under the same session id, keeping only
+ * Copy a transcript into `destDir`, by default under its own session id, keeping only
  * complete lines: the source may be a chat that is still writing to it.
  */
-function snapshotTranscript(src, destDir) {
+function snapshotTranscript(src, destDir, id = path.basename(src, '.jsonl')) {
   fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  const dest = path.join(destDir, path.basename(src));
+  const dest = path.join(destDir, `${id}.jsonl`);
   if (fs.existsSync(dest) && !path.relative(fs.realpathSync(src), fs.realpathSync(dest))) return src;
   const data = completeTranscript(src);
   const marker = snapshotMarker(dest);
@@ -245,7 +250,7 @@ function snapshotTranscript(src, destDir) {
         if (data.equals(previous)) return dest;
         const expected = snapshotRecord(stat, previous);
         if (!expected || fs.readFileSync(marker, 'utf8') !== expected) {
-          throw new Error('A personal Claude transcript already exists in the agent working directory');
+          throw personalTranscriptError();
         }
         if (!data.subarray(0, previous.length).equals(previous)) throw new Error('The staged Claude transcript has different history');
         // Only one writer can claim this revision. If interrupted, an
@@ -275,7 +280,7 @@ function snapshotTranscript(src, destDir) {
       } catch (e) {
         if (e.code !== 'EEXIST') throw e;
         if (fs.readFileSync(dest).equals(data)) return dest;
-        throw new Error('A personal Claude transcript already exists in the agent working directory');
+        throw personalTranscriptError();
       }
     }
     if (record) {
@@ -290,6 +295,34 @@ function snapshotTranscript(src, destDir) {
     fs.rmSync(temp, { force: true });
   }
   return dest;
+}
+
+/**
+ * Stage a transcript for `--resume` in `destDir` and return the id it has there.
+ *
+ * Releases before ownership markers staged a bare copy under the session's own
+ * id, and refreshed it for every new channel. Nothing tells that copy from a
+ * personal file, so it is never written to. When all it holds is the start of
+ * this conversation, stage beside it under an id of our own. The id is stable
+ * per folder, so later channels refresh one copy. Claude Code resumes by file
+ * name, whatever session id the records carry.
+ */
+function stageTranscript(src, destDir) {
+  const id = path.basename(src, '.jsonl');
+  try {
+    snapshotTranscript(src, destDir);
+    return id;
+  } catch (e) {
+    if (e.code !== PERSONAL_TRANSCRIPT) throw e;
+    const existing = fs.readFileSync(path.join(destDir, `${id}.jsonl`));
+    const data = completeTranscript(src);
+    if (!existing.length || !data.subarray(0, existing.length).equals(existing)) throw e;
+  }
+  const h = createHash('sha256').update(`${id}\0${path.resolve(destDir)}`).digest('hex');
+  const staged = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  rememberWorkspaceSessions('claude', [staged]); // before the picker can see the file
+  snapshotTranscript(src, destDir, staged);
+  return staged;
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +385,7 @@ function opencodeTranscript(exported, maxChars = 30000) {
 
 module.exports = {
   detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
-  claudeConfigDir, claudeProjectDir, claudeTranscripts, findClaudeTranscript, snapshotTranscript,
+  claudeConfigDir, claudeProjectDir, claudeTranscripts, findClaudeTranscript, snapshotTranscript, stageTranscript,
   pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
   HOST_SESSION_KEYS,
 };
