@@ -2,7 +2,7 @@
 
 import type { DeviceSetupMethod } from '@/components/layout/layout-context';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Copy, RefreshCw } from 'lucide-react';
+import { Check, ChevronRight, Copy, Info, RefreshCw } from 'lucide-react';
 import { AgentJoinInstruction } from '@/components/connect/agent-join-instruction';
 import { OnboardingSetupMethod } from '@/components/connect/onboarding-setup-method';
 import { TerminalCopyButton } from '@/components/connect/terminal-copy-button';
@@ -87,6 +87,19 @@ export function OnboardingPairingPanel({ pairing, onDismiss, onRegenerate, regen
             {expiryBadge}
           </div>
           <AgentJoinInstruction code={pairing.code} disabled={expired} />
+          {/* The join command needs a shell with network. Each agent's sandbox or
+              permission prompts can block it, so say how to allow it in each. */}
+          <div role="note" className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <Info className="mt-1 size-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <p>{t('connect.agentJoinAccess')}</p>
+              <ul className="mt-0.5 list-disc pl-4">
+                <li>{t('connect.agentJoinAccessCodex')}</li>
+                <li>{t('connect.agentJoinAccessClaude')}</li>
+                <li>{t('connect.agentJoinAccessOpenCode')}</li>
+              </ul>
+            </div>
+          </div>
           <p className="text-sm leading-6 text-muted-foreground">{t('connect.agentJoinHint')}</p>
         </div>
       </div>

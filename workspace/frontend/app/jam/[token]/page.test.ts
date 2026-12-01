@@ -12,7 +12,9 @@ vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
-  MarkdownContent: ({ content }: { content: string }) => React.createElement('div', { 'data-testid': 'markdown' }, content),
+  // Inline code naming a jam file renders as its link, as the real renderer does.
+  MarkdownContent: ({ content, fileRefs, humanNames, selfMention }: { content: string; fileRefs?: Record<string, () => void>; humanNames?: Record<string, string>; selfMention?: string }) => React.createElement('div', { 'data-testid': 'markdown', 'data-human-names': Object.keys(humanNames ?? {}).join(','), 'data-self': selfMention ?? '' }, content,
+    ...Object.entries(fileRefs ?? {}).filter(([name]) => content.includes('`' + name + '`')).map(([name, open]) => React.createElement('button', { key: name, type: 'button', 'data-file-ref': name, onClick: open }, name))),
 }));
 
 import SharedThreadPage from './page';
@@ -345,6 +347,14 @@ it('shows the agent working when it is mentioned anywhere in the newest message,
   serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, recent({ share_request: { id: 'r9', status: 'pending' } })], hasMore: false }) : ok({ ...INFO, approvalMode: 'owner' })));
   await open();
   expect(host.querySelector('.working-bubble')).toBeNull();
+  // A notice that the message didn't reach the agent: nobody is working on it.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const blocked = { id: 'e9', type: 'workspace.message.posted', source: 'system:workspace', target: 'channel/channel-1', payload: { content: 'Your message was posted, but Claude Code can’t take requests from guests yet.', sender_type: 'system', sender_name: 'System' }, metadata: {}, timestamp: Date.now() + 60_000, visibility: 'channel' };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, recent(), blocked], hasMore: false }) : ok(INFO)));
+  await open();
+  expect(host.querySelector('[data-share-notice="e9"]')).not.toBeNull();
+  expect(host.querySelector('.working-bubble')).toBeNull();
 });
 
 it('renders a message’s attachments with link-scoped bytes and opens them in the artifact panel', async () => {
@@ -461,6 +471,80 @@ it('opens the artifact the owner is showing, and remembers when the guest closes
   sessionStorage.clear();
 });
 
+it('turns a file named in a message into a link that opens the jam’s copy', async () => {
+  sessionStorage.clear();
+  const intro = { id: 'e4', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'See `notes.md` and `missing.md`' }, metadata: { share_seed: true, share_seed_kind: 'intro' }, timestamp: 4, visibility: 'channel' };
+  serve((url) => {
+    if (url.endsWith('/resources')) return ok(PIN_RESOURCES);
+    if (url.includes('/files/')) return new Response('# Notes', { status: 200, headers: { 'Content-Type': 'text/markdown' } });
+    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  // The opening message sits below the "jam starts here" divider, after the shared history.
+  const marker = host.querySelector('[data-jam-start]')!;
+  expect(marker.compareDocumentPosition(host.querySelector('[data-file-ref="notes.md"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Only files the jam has become links.
+  expect(host.querySelector('[data-file-ref="missing.md"]')).toBeNull();
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+  await act(async () => { (host.querySelector('[data-file-ref="notes.md"]') as HTMLElement).click(); });
+  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
+});
+
+it('shows the workspace’s notice about a message as a small system line, not a message from “System”', async () => {
+  const notice = { id: 'e9', type: 'workspace.message.posted', source: 'system:workspace', target: 'channel/channel-1', payload: { content: 'Your message was posted, but Claude hasn’t connected yet.', sender_type: 'system', sender_name: 'System', message_type: 'chat' }, metadata: {}, timestamp: 9, visibility: 'channel' };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, notice], hasMore: false }) : ok(INFO)));
+  await open();
+  const line = host.querySelector('[data-share-notice="e9"]');
+  expect(line?.textContent).toContain('hasn’t connected yet');
+});
+
+it('stays at the newest message when the layout shifts after loading (the shelf arriving above)', async () => {
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { callbacks.push(cb); } observe() {} disconnect() {} });
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const list = host.querySelector('[aria-live="polite"][aria-relevant="additions"]') as HTMLElement;
+  Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2400 });
+  list.scrollTop = 0;
+  await act(async () => { callbacks.forEach((cb) => cb()); });
+  expect(list.scrollTop).toBe(2400);
+  // Once the reader scrolls up, a layout shift leaves them where they are.
+  Object.defineProperty(list, 'clientHeight', { configurable: true, value: 500 });
+  list.scrollTop = 100;
+  await act(async () => { list.dispatchEvent(new Event('scroll')); });
+  Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2600 });
+  await act(async () => { callbacks.forEach((cb) => cb()); });
+  expect(list.scrollTop).toBe(100);
+});
+
+it('opens the file whose path is named before one that only shares its name', async () => {
+  const files = [
+    { id: 'f-nested', name: 'report.md', path: 'docs/report.md', contentType: 'text/markdown', size: 10, createdAt: null, uploadedBy: 'openagents:claude-code' },
+    { id: 'f-top', name: 'report.md', path: 'report.md', contentType: 'text/markdown', size: 10, createdAt: null, uploadedBy: 'openagents:claude-code' },
+  ];
+  const intro = { id: 'e4', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'See `report.md`' }, metadata: { share_seed: true, share_seed_kind: 'intro' }, timestamp: 4, visibility: 'channel' };
+  const opened: string[] = [];
+  serve((url) => {
+    if (url.endsWith('/resources')) return ok({ files, browsers: [], routines: [] });
+    if (url.includes('/files/')) { opened.push(url); return new Response('# Notes', { status: 200, headers: { 'Content-Type': 'text/markdown' } }); }
+    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  await act(async () => { (host.querySelector('[data-file-ref="report.md"]') as HTMLElement).click(); });
+  await settle();
+  expect(opened.some((u) => u.includes('f-top'))).toBe(true);
+  expect(opened.some((u) => u.includes('f-nested'))).toBe(false);
+});
+
+it('treats the names of people in the jam as mentions, and the reader’s own name as theirs', async () => {
+  localStorage.setItem('oa-guest-session:tok', 'secret');
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, guest: { id: 'g-1', name: 'Maya' } })));
+  await open();
+  const md = host.querySelector('[data-testid="markdown"]')!;
+  expect(md.getAttribute('data-human-names')?.split(',').sort()).toEqual(['Alex', 'Maya']);
+  expect(md.getAttribute('data-self')).toBe('Maya');
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
@@ -468,6 +552,18 @@ it('on a phone offers the owner’s artifact in a banner instead of opening it',
   await open();
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
   expect(host.querySelector('[data-pin-banner]')?.textContent).toContain('guestThread.ownerShowing:{"owner":"Alex","name":"notes.md"}');
+});
+
+it('on a phone starts the artifact shelf collapsed, so the conversation keeps the screen', async () => {
+  sessionStorage.clear();
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  serve(pinServer(null));
+  await open();
+  const toggle = host.querySelector('[data-share-resources] [aria-expanded]') as HTMLElement;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(host.querySelector('[data-share-resources] li')).toBeNull();
+  await act(async () => { toggle.click(); });
+  expect(host.querySelector('[data-share-resources] li')?.textContent).toContain('notes.md');
 });
 
 it('shows the owner’s preview read-only: no session, no name prompt, nothing posts', async () => {
