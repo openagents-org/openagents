@@ -603,7 +603,7 @@ export const messages: Messages = {
     "thisComputer": "此电脑",
     "appReady": "已安装 OpenAgents",
     "computerPermission": "将此电脑授权给当前工作区，工作区管理员可管理其智能体。可在「此电脑」中断开连接。",
-    "computerAdminRequired": "需要工作区所有者或管理员连接此电脑。",
+    "computerMemberRequired": "只有工作区成员可以连接电脑，请联系管理员调整你的角色。",
     "checkingComputer": "正在检查此电脑…",
     "checkAgain": "重新检查",
     "openComputer": "打开此电脑",

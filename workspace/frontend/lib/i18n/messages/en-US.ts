@@ -611,7 +611,7 @@ export const messages = {
     "thisComputer": "This computer",
     "appReady": "OpenAgents installed",
     "computerPermission": "Authorize this computer for this workspace. Workspace admins can manage its agents. You can disconnect it under This Computer.",
-    "computerAdminRequired": "An owner or admin of this workspace needs to connect this computer.",
+    "computerMemberRequired": "Only workspace members can connect a computer. Ask an admin to change your role.",
     "checkingComputer": "Checking this computer…",
     "checkAgain": "Check again",
     "openComputer": "Open This Computer",

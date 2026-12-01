@@ -38,3 +38,16 @@ it('leaves the cloud option out when no handler is given', async () => {
   })));
   expect(button('onboarding.useCloudAgent')).toBeUndefined();
 });
+
+it.each([
+  ['member', false],
+  ['viewer', true],
+])('the connect button for a %s is disabled: %s', async (role, disabled) => {
+  const { workspaceApi } = await import('@/lib/api');
+  vi.mocked(workspaceApi.getMe).mockResolvedValueOnce({ effectiveRole: role } as never);
+  await act(async () => root.render(React.createElement(DesktopComputerStep, {
+    host: desktop, workspaceId: 'w1', workspaceName: 'Team', onConnected: vi.fn(), onOtherDevice: vi.fn(),
+  })));
+  expect(button('onboarding.connectComputerToWorkspace')!.disabled).toBe(disabled);
+  expect(host.textContent?.includes('onboarding.computerMemberRequired')).toBe(disabled);
+});
