@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentNameProblem, connectParagraph, GUEST_CAPABLE_TYPES, JAM_AGENT_TYPES } from './jam-agents';
+import { agentNameProblem, suggestAgentName, connectParagraph, GUEST_CAPABLE_TYPES, JAM_AGENT_TYPES } from './jam-agents';
 
 describe('jam agents', () => {
   it('checks names: letters, digits, - and _, no spaces, up to 48, starting with a letter or digit', () => {
@@ -21,5 +21,19 @@ describe('jam agents', () => {
   it('builds one paragraph to paste into a coding agent', () => {
     expect(connectParagraph(['npx a', 'npx b', 'npx c'], 'Connect an OpenAgents agent: run these commands in a terminal:'))
       .toBe('Connect an OpenAgents agent: run these commands in a terminal:\n\nnpx a\nnpx b\nnpx c');
+  });
+});
+
+describe('suggestAgentName', () => {
+  it('offers a valid name close to what was typed', () => {
+    expect(suggestAgentName('Code Reviewer!')).toBe('code-reviewer');
+    expect(suggestAgentName('  _my  bot.v2 ')).toBe('my-bot-v2');
+    expect(suggestAgentName('評論 bot')).toBe('bot');
+    expect(agentNameProblem(suggestAgentName('x'.repeat(80) + ' y')!)).toBeNull();
+  });
+  it('offers nothing when there is nothing valid to offer, or nothing to change', () => {
+    expect(suggestAgentName('!!!')).toBeNull();
+    expect(suggestAgentName('評論')).toBeNull();
+    expect(suggestAgentName('code-reviewer')).toBeNull();
   });
 });

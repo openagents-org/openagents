@@ -2,7 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
-import { AlertTriangle, Bot, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, Users, X } from 'lucide-react';
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
@@ -108,6 +109,8 @@ interface GuestThreadViewProps {
   preview?: boolean;
   /** Add or remove the jam's agents (owner: theirs; guest: their own, when allowed). */
   agentActions?: AgentActions;
+  /** Owner page: `npx -y <launcher>`, to offer the command that starts an offline agent. */
+  launcherCommand?: string;
 }
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
@@ -136,7 +139,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -148,6 +151,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const agentNames = useMemo(() => agents.map((a) => a.agentName), [agents]);
   const agentLabels = useMemo(() => Object.fromEntries(info.agents.map((a) => [a.name, agentDisplayName(a)])), [info.agents]);
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
+  // "@Maya" in a message is a mention of someone in the jam; the reader's own name stands out.
+  // Keyed on the sorted names, so rows don't re-render on every message. Empty names and
+  // names that are also an agent's stay out (the agent mention wins).
+  const peopleKey = [...new Set(people.map((p) => p.name.trim()).filter((n) => n && !agentNames.includes(n)))].sort().join('\n');
+  const humanNames = useMemo(() => Object.fromEntries(peopleKey ? peopleKey.split('\n').map((n) => [n, n]) : []), [peopleKey]);
+  const selfName = people.find((p) => p.isSelf)?.name;
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState('');
   // The owner can stop guests asking the agent: their messages are comments then.
@@ -169,9 +178,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (askAgent && !info.agents.some((a) => a.name === askAgent)) setAskAgentState(null);
   }, [askAgent, info.agents]);
 
+  // Owner: guests' requests waiting for approval show in the tab title, "(2) Title · Jam",
+  // so a jam left open in a background tab still says someone is waiting.
+  const waitingCount = onDecide ? requests?.length ?? 0 : 0;
   useEffect(() => {
-    document.title = `${title} · ${info.workspace.name}`;
-  }, [title, info.workspace.name]);
+    document.title = `${waitingCount ? `(${waitingCount}) ` : ''}${title} · ${info.workspace.name}`;
+  }, [title, info.workspace.name, waitingCount]);
 
   const statusAgent = info.agents.find((a) => a.name === askAgent) ?? info.agents[0] ?? null;
   const needsApproval = info.approvalMode === 'owner';
@@ -207,6 +219,23 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   };
   const openRef = useRef(openArtifact);
   openRef.current = openArtifact;
+  // A file named in a message (`report.md`) opens the jam's copy of it, once there is one.
+  // Exact paths win over bare names; the file is looked up when clicked, so a
+  // replaced file (same name, new id) opens its newest copy.
+  const filesRef = useRef(resources.files);
+  filesRef.current = resources.files;
+  const fileRefs = useMemo(() => {
+    if (!resourceSource || !resources.files.length) return undefined;
+    const refs: Record<string, () => void> = {};
+    const openNamed = (name: string) => () => {
+      const files = filesRef.current;
+      const file = files.find((f) => f.path === name) ?? files.find((f) => f.name === name);
+      if (file) openRef.current(fileSelection(file));
+    };
+    for (const file of resources.files) if (file.path) refs[file.path] = openNamed(file.path);
+    for (const file of resources.files) if (file.name && !refs[file.name]) refs[file.name] = openNamed(file.name);
+    return refs;
+  }, [resourceSource, resources.files]);
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
   // The owner's open artifact opens here too (desktop only; on a phone a banner offers it).
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
@@ -307,7 +336,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </AlertDescription>
             </Alert>
           )}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} className={statusFolds ? 'max-sm:hidden' : undefined} />}
+          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
           {waiting && onDecide && (
             <GuestRequestsBanner
               requests={waiting}
@@ -317,12 +346,15 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           )}
 
           {resourceSource && (
-            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection}
+            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection} defaultCollapsed={!wide}
               onOpen={(next) => (selectionKey(openSelection) === selectionKey(next) ? closeArtifact() : openArtifact(next))} />
           )}
 
           <GuestMessageList
             attachmentSource={attachmentSource}
+            fileRefs={fileRefs}
+            humanNames={humanNames}
+            selfName={selfName}
             info={info}
             messages={messages}
             hasOlder={hasOlder}
@@ -614,8 +646,9 @@ function ShareSidebar({ workspaceName, subtitle, title, agents, people, identity
 /** The workspace thread header's people / agents counters, each opening its list. */
 function ThreadCounters({ agents, people }: { agents: GuestThreadAgent[]; people: ThreadPerson[] }) {
   const t = useT();
+  // Phones: the menu lists people and agents; the title gets the room.
   return (
-    <span className="inline-flex shrink-0 items-center gap-0.5" data-thread-counters="">
+    <span className="inline-flex shrink-0 items-center gap-0.5 max-sm:hidden" data-thread-counters="">
       <Popover>
         <WithTooltip label={t('header.viewPeople', { count: people.length })}>
           <PopoverTrigger asChild>
@@ -671,7 +704,7 @@ function ThreadCounters({ agents, people }: { agents: GuestThreadAgent[]; people
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   const warning = !agent.online || agent.acceptsGuests === false;
@@ -696,14 +729,49 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
             sidebar sheet repeats the notice. */}
         <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
         {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
+        {launcherCommand && !agent.online && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
       </AlertDescription>
     </Alert>
   );
 }
 
+/** Starts the launcher if it isn't running (`up` is a no-op otherwise), then this agent
+ * (`start` is idempotent and reaches a launcher that was already running). */
+export function startAgentCommand(launcher: string, agent: string): string {
+  return `${launcher} up && ${launcher} start ${agent}`;
+}
+
+/** Owner, agent offline: the command that brings it back, to copy into a terminal. */
+function StartAgentHelp({ command }: { command: string }) {
+  const t = useT();
+  const copy = useCopyToClipboard();
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" data-start-agent-help="">{t('shareJam.howToStart')}</Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(28rem,calc(100vw-2rem))] space-y-2 text-xs" data-start-agent-command="">
+        <p className="text-muted-foreground">{t('shareJam.howToStartBody')}</p>
+        <div className="flex items-start gap-2">
+          <code className="min-w-0 flex-1 break-all rounded-md bg-muted px-2 py-1.5 font-mono text-[11px]">{command}</code>
+          <Button size="xs" variant="outline" className="shrink-0" onClick={() => copy.copyToClipboard(command)}>
+            {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copy.isCopied ? t('common.copied') : t('common.copy')}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // ── Message list ──
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource }: {
+/** A small system line: jam events ("Raphael approved Maya's request.") and the
+ * workspace's notices (why a message didn't reach the agent), not a "System" message row. */
+function isJamNotice(message: WorkspaceMessage): boolean {
+  return isShareNotice(message) || message.senderType === 'system' || !!message.senderAddress?.startsWith('system:');
+}
+
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName }: {
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -718,10 +786,15 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   decisions?: Record<string, ShareRequestStatus>;
   onDecide?: DecideRequest;
   attachmentSource?: AttachmentSource;
+  fileRefs?: Record<string, () => void>;
+  humanNames?: Record<string, string>;
+  selfName?: string;
 }) {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
+  /** At the very bottom (not just near it): only then does a growing layout pull the view down. */
+  const atBottomRef = useRef(true);
   const firstScrollRef = useRef(true);
   /** Set just before an earlier page is requested; restores the reading position after it lands. */
   const anchorRef = useRef<{ height: number; top: number } | null>(null);
@@ -733,6 +806,9 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     return { seed: split.seed, groups: groupMessages(filterThreadSteps(split.rest)) };
   }, [messages]);
 
+  // The opening message is seeded too, but it opens the jam rather than belonging to the history.
+  const history = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind !== 'intro'), [seed]);
+  const opening = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind === 'intro'), [seed]);
   const seedAgent = useMemo(() => {
     const names = new Set(seed.filter((m) => m.senderType === 'agent').map((m) => m.senderName));
     return info.agents.find((a) => names.has(a.name)) ?? info.agents[0] ?? null;
@@ -768,6 +844,20 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     }
   }, [firstKey, lastKey, seed.length, working]);
 
+  // Stay at the newest message while the layout settles: the artifact shelf
+  // arriving above shrinks the list, and images and previews grow it. Only when
+  // the reader was at the bottom; never while restoring an earlier page.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current && !anchorRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+
   const loadOlder = () => {
     const el = containerRef.current;
     if (!onLoadOlder || olderState === 'loading') return;
@@ -782,10 +872,10 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     if (el && sendTick > 0) el.scrollTop = el.scrollHeight;
   }, [sendTick]);
 
-  const row = (message: WorkspaceMessage, live: boolean) => isShareNotice(message) ? (
+  const row = (message: WorkspaceMessage, live: boolean) => isJamNotice(message) ? (
     // A system line, as the workspace marks thread events.
     <Marker key={message.messageId} className="justify-center py-1" data-share-notice={message.messageId}>
-      <MarkerContent className="text-xs">{message.content}</MarkerContent>
+      <MarkerContent className="max-w-2xl text-center text-xs text-balance">{message.content}</MarkerContent>
     </Marker>
   ) : (
     <GuestMessageRow
@@ -803,6 +893,9 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       onDecide={onDecide}
       ownerName={info.owner.name}
       attachmentSource={attachmentSource}
+      fileRefs={fileRefs}
+      humanNames={humanNames}
+      selfName={selfName}
     />
   );
 
@@ -813,6 +906,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       onScroll={(e) => {
         const el = e.currentTarget;
         nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
         // Reaching the top loads the next earlier page (not after a failure: the button retries).
         if (el.scrollTop < 80 && hasOlder && olderState === 'idle' && !firstScrollRef.current) loadOlder();
       }}
@@ -830,7 +924,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             {olderState === 'error' && <p className="text-xs text-destructive" role="alert">{t('guestThread.loadEarlierFailed')}</p>}
           </div>
         )}
-        {seed.length > 0 && (
+        {history.length > 0 && (
           <section aria-label={t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}>
             {/* A system divider, as the workspace marks thread events. */}
             <Marker variant="separator" className="py-2">
@@ -840,10 +934,16 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                   : t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}
               </MarkerContent>
             </Marker>
-            {seed.map((m) => row(m, false))}
+            {history.map((m) => row(m, false))}
           </section>
         )}
-        {seed.length > 0 && groups.length > 0 && <div className="my-2 h-px bg-border/60" aria-hidden="true" />}
+        {/* Where the shared history ends and the jam itself (the opening message, guests) begins. */}
+        {history.length > 0 && (opening.length > 0 || groups.length > 0) && (
+          <Marker variant="separator" className="py-2" data-jam-start="">
+            <MarkerContent className="text-xs">{t('guestThread.jamStarts')}</MarkerContent>
+          </Marker>
+        )}
+        {opening.map((m) => row(m, false))}
         {groups.length === 0 && seed.length === 0 && (
           <p className="py-10 text-center text-sm text-muted-foreground">{t('guestThread.emptyThread')}</p>
         )}
@@ -862,13 +962,15 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
  * activity, so this only covers the gap before the first one.
  */
 function workingAgent(groups: ReturnType<typeof groupMessages>, agents: GuestThreadAgent[], statusOf: (m: WorkspaceMessage) => ShareRequestStatus | undefined, guestAsksOff = false): string | null {
-  // Decision notices don't count as an answer.
+  // Decision notices don't count as an answer. Any other system notice (why a
+  // message didn't reach the agent) means nobody is working on it.
   let index = groups.length - 1;
   while (index >= 0) {
     const g = groups[index];
     if (g.type === 'chat' && isShareNotice(g.message)) index -= 1;
     else break;
   }
+  if (index >= 0 && groups[index].type === 'chat' && isJamNotice((groups[index] as { message: WorkspaceMessage }).message)) return null;
   const last = groups[index];
   if (!last || last.type !== 'chat') return null;
   const m = last.message;

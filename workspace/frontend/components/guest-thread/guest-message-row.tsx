@@ -45,6 +45,11 @@ interface GuestMessageRowProps {
   ownerName?: string;
   /** Link-scoped bytes for the message's attachments; without it attachments aren't shown. */
   attachmentSource?: AttachmentSource;
+  /** File name → open it: inline code naming a jam file becomes a link to it. */
+  fileRefs?: Record<string, () => void>;
+  /** People in the jam (name → name): "@Maya" renders as a mention; `selfName` stronger. */
+  humanNames?: Record<string, string>;
+  selfName?: string;
 }
 
 /**
@@ -52,7 +57,7 @@ interface GuestMessageRowProps {
  * workspace's HumanMessageRow / AgentMessageRow (which need the workspace
  * context, reactions and roster a guest doesn't have).
  */
-export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, agentNames, agentLabels, currentGuestId, viewer, showTime = true, showAudience = false, onRetry, requestStatus, onDecide, ownerName = '', attachmentSource }: GuestMessageRowProps) {
+export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, agentNames, agentLabels, currentGuestId, viewer, showTime = true, showAudience = false, onRetry, requestStatus, onDecide, ownerName = '', attachmentSource, fileRefs, humanNames, selfName }: GuestMessageRowProps) {
   const t = useT();
   const { formatTime } = useFormatters();
   const who = senderIdentity(message, agents, viewer ?? currentGuestId);
@@ -84,7 +89,7 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
           <BubbleContent className="w-full overflow-visible [&_.markdown-content>*:last-child]:mb-0">
             {/* textOnlyImages: inline workspace-file images would need the
                 owner's workspace credentials; a guest gets the alt text. */}
-            <MarkdownContent content={message.content} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages />
+            <MarkdownContent content={message.content} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} humanNames={humanNames} selfMention={selfName} />
             {attachmentSource && attachments.length > 0 && <MessageAttachments items={attachments} senderAgentName={isAgent ? message.senderName : null} source={attachmentSource} />}
             {/* Action bar — revealed on hover, as on the workspace's agent turns. */}
             {isAgent && !pending && message.content.trim() && (

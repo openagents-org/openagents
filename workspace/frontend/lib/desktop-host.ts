@@ -43,6 +43,11 @@ export interface DesktopHost {
    * to confirm it, so both sign-outs share one dialog. Optional, as onSession.
    */
   onSignOutRequest?(callback: () => void): () => void;
+  /**
+   * PNG of an area of this page in CSS pixels, frames included. Optional:
+   * bridge version 2 and later; used to screenshot previews for annotations.
+   */
+  capture?(rect: { x: number; y: number; width: number; height: number }): Promise<Uint8Array | null>;
 }
 
 export function desktopHost(): DesktopHost | null {

@@ -98,7 +98,11 @@ describe('guest messages', () => {
       const allowed = [];
       for (let i = allowedAt + 1; i < cmd.length && !cmd[i].startsWith('--'); i++) allowed.push(cmd[i]);
       for (const tool of ['Bash', 'Write', 'Edit']) assert.ok(!allowed.includes(tool), `${toolMode}: ${tool} allowed`);
-      assert.ok(allowed.includes('Read') && allowed.includes('WebFetch'), toolMode);
+      assert.ok(allowed.includes('Read(./**)') && allowed.includes('WebFetch'), toolMode);
+      for (const tool of ['Read', 'Glob', 'Grep']) {
+        assert.ok(!allowed.includes(tool), `${toolMode}: ${tool} allowed outside the agent's folder`);
+      }
+      assert.ok(!allowed.some(t => t.includes('workspace_')), `${toolMode}: workspace tools act with the owner's credential`);
       const disAt = cmd.indexOf('--disallowedTools');
       const disallowed = [];
       for (let i = disAt + 1; i < cmd.length && !cmd[i].startsWith('--'); i++) disallowed.push(cmd[i]);
@@ -139,6 +143,19 @@ describe('guest turn errors', () => {
     assert.deepEqual(adapter.responses, ['Partial answer.']);
     assert.equal(errors.length, 1);
     assert.doesNotMatch(errors[0], /req_123|safeguards/);
+    adapter._guestChannels.delete('share-abc');
+  });
+
+  it('keeps the raw error out of a guest thread when its layout differs', async () => {
+    const adapter = mkClaude();
+    const errors = [];
+    adapter.sendError = async (ch, text) => { errors.push(text); };
+    adapter._guestChannels.add('share-abc');
+    const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+    await adapter._postTurnOutcome({ lastErrorText: raw, responseModel: null }, 'share-abc', raw.replace('. ', '.\n\n'));
+    assert.deepEqual(adapter.responses, []);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(errors[0], /insufficient balance/);
     adapter._guestChannels.delete('share-abc');
   });
 

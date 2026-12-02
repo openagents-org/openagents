@@ -157,7 +157,6 @@ export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDra
           onBlur={() => setMention(null)}
           placeholder={placeholder}
           aria-label={placeholder}
-          aria-expanded={pickerOpen}
           aria-autocomplete="list"
           rows={1}
           className="min-h-0 p-3"

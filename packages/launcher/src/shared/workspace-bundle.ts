@@ -14,7 +14,7 @@
  * merely benefits from a newer method should feature-detect it instead, so it
  * keeps working on the launchers already installed.
  */
-export const WORKSPACE_HOST_API = 1
+export const WORKSPACE_HOST_API = 2 // 2: capture()
 
 /** A downloaded bundle that is ready to replace the one on screen. */
 export interface WorkspaceBundleUpdate {

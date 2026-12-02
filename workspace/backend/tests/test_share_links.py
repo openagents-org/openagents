@@ -302,10 +302,43 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     r = client.get("/v1/share/instructions")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/markdown")
-    assert "https://api.example.test/v1/share/publish" in r.text
+    assert "https://api.example.test/v1/jam/setup" in r.text
+    assert "/v1/share/publish" not in r.text
     assert "up --endpoint https://api.example.test" in r.text, "the launcher talks to this server"
     assert "{API}" not in r.text and "{APP}" not in r.text
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
+
+
+def test_an_agent_that_never_connected_is_not_blamed_on_an_old_launcher(client, db, no_push):
+    data = _published(client)
+    token = _token(data)
+    g = _guest(client, token)
+    r = _post(client, token, g["session"], "@pr-reviewer review https://github.com/example/repo/pull/1")
+    assert r.status_code == 200, r.text
+    contents = [m["payload"].get("content", "") for m in _messages(client, token)]
+    assert any("hasn't connected yet" in c and "Alex" in c for c in contents), contents[-2:]
+    assert not any("launcher" in c for c in contents)
+
+
+def test_an_online_agent_with_no_heartbeat_is_not_told_to_connect(client, db, no_push):
+    """Cloud agents and Yumi are stored online without a heartbeat or capabilities."""
+    data = _published(client)
+    member = db.query(WorkspaceMember).filter_by(workspace_id=data["workspaceId"], agent_name="pr-reviewer").one()
+    member.status = "online"
+    db.commit()
+    token = _token(data)
+    g = _guest(client, token)
+    _post(client, token, g["session"], "@pr-reviewer review https://github.com/example/repo/pull/1")
+    contents = [m["payload"].get("content", "") for m in _messages(client, token)]
+    assert not any("hasn't connected yet" in c for c in contents), contents[-2:]
+
+
+def test_the_owner_room_offers_the_command_that_starts_its_agents(client, db, no_push, monkeypatch):
+    import app.config as config
+    monkeypatch.setattr(config.config, "PUBLIC_API_BASE", "https://api.example.test/")
+    data = _published(client)
+    room = client.get(f"/v1/guest-links/jam?network={data['slug']}", headers={"X-Workspace-Token": data["token"]}).json()["data"]
+    assert room["launcherCommand"] == "npx -y @openagents-org/agent-launcher@latest"
 
 
 def test_an_older_launcher_never_gets_a_guests_request(client, db, no_push):
@@ -1212,3 +1245,92 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert client.get("/skill.md", headers=h).text == skill.text
     assert client.get("/v1/workspaces", headers=h).status_code == 404, "the rest of the API isn't on the jam host"
     assert client.get("/v1/share/instructions").status_code == 200, "other hosts are unaffected"
+
+
+def test_setup_requires_review_and_only_publishes_the_selection(client, db, no_push):
+    url = "/v1/jam/setup"
+    draft = {"title": "Review", "agent_name": "reviewer", "files": ["review.md", "notes.md"],
+             "excerpts": [{"author": "owner", "text": "For guests"}, {"author": "agent", "text": "Omit me"}]}
+    setup = client.post(url, json=draft).json()["data"]
+    headers = {"X-Jam-Setup": setup["setupToken"]}
+    assert setup["setupUrl"].endswith("/jam/setup#" + setup["setupToken"])
+    assert client.get(url).status_code == 404
+    pending = client.get(url, headers=headers).json()["data"]
+    assert pending["status"] == "draft" and "jam" not in pending
+    assert "idempotency_key" not in pending["draft"]
+    selection = {"title": "Team review", "intro": "Welcome, team!", "files": [1], "excerpts": [0], "guests_can_post": False,
+                 "guest_agent_access": "open", "guests_can_bring_agents": True, "access": "link", "expiry": "7"}
+    assert client.post(url + "/confirm", json=selection).status_code == 404
+    for invalid in ({"files": [-1]}, {"access": "invited"}, {"excerpts": [1, 1]}):
+        assert client.post(url + "/confirm", json={**selection, **invalid}, headers=headers).status_code == 400
+    assert db.query(Workspace).count() == 0
+    result = client.post(url + "/confirm", json=selection, headers=headers).json()["data"]
+    assert result["status"] == "published"
+    assert result["draft"]["files"] == ["notes.md"]
+    assert result["draft"]["excerpts"] == draft["excerpts"][:1]
+    assert result["draft"]["guests_can_bring_agents"] is False
+    assert result["jam"]["channel"]["title"] == "Team review"
+    assert result["jam"]["link"]["expiresAt"]
+    assert [m["payload"]["content"] for m in _messages(client, _token(result["jam"]))] == ["For guests", "Welcome, team!"]
+    assert client.get(url, headers=headers).json()["data"] == result
+    assert client.post(url + "/confirm", json=selection, headers=headers).json()["data"] == result
+    assert db.query(Workspace).count() == 1
+
+
+def test_setup_rejects_local_paths_and_expired_tokens(client, db):
+    from app.models import JamSetupDraft
+    draft = {"title": "Review", "agent_name": "reviewer"}
+    assert client.post("/v1/jam/setup", json={**draft, "files": ["../private.md"]}).status_code == 422
+    setup = client.post("/v1/jam/setup", json=draft).json()["data"]
+    row = db.query(JamSetupDraft).one()
+    row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    assert client.get("/v1/jam/setup", headers={"X-Jam-Setup": setup["setupToken"]}).status_code == 404
+
+
+def _confirm_with(client, selection_extra, intro="Hello from the agent", excerpt="x"):
+    draft = {"title": "Review", "agent_name": "reviewer", "intro": intro,
+             "excerpts": [{"author": "owner", "text": excerpt}]}
+    setup = client.post("/v1/jam/setup", json=draft).json()["data"]
+    selection = {"title": "Review", "files": [], "excerpts": [0], "guests_can_post": True,
+                 "guest_agent_access": "open", "guests_can_bring_agents": False, "access": "link", "expiry": "never",
+                 **selection_extra}
+    return client.post("/v1/jam/setup/confirm", json=selection, headers={"X-Jam-Setup": setup["setupToken"]})
+
+
+def test_setup_confirm_handles_the_opening_message(client, no_push):
+    kept = _confirm_with(client, {}).json()["data"]
+    assert [m["payload"]["content"] for m in _messages(client, _token(kept["jam"]))] == ["x", "Hello from the agent"], \
+        "an older client that sends no intro keeps the agent's"
+    none = _confirm_with(client, {"intro": ""}).json()["data"]
+    assert [m["payload"]["content"] for m in _messages(client, _token(none["jam"]))] == ["x"], "an empty intro posts nothing"
+    big = "y" * 8000
+    r = _confirm_with(client, {"intro": big}, excerpt="z" * 7999)
+    assert r.status_code == 200, "under the limit"
+    # 8 excerpts of 7,999 plus an 8,000 intro is over 60,000 in total.
+    draft = {"title": "Review", "agent_name": "reviewer", "excerpts": [{"author": "owner", "text": "z" * 7999}] * 7}
+    setup = client.post("/v1/jam/setup", json=draft).json()["data"]
+    over = client.post("/v1/jam/setup/confirm", headers={"X-Jam-Setup": setup["setupToken"]}, json={
+        "title": "Review", "files": [], "excerpts": list(range(7)), "intro": big, "guests_can_post": True,
+        "guest_agent_access": "open", "guests_can_bring_agents": False, "access": "link", "expiry": "never"})
+    assert over.status_code == 400 and "Choose fewer messages" in over.text
+
+
+def test_a_blocked_request_notice_comes_after_the_message(client, db, no_push):
+    data = _published(client, guest_agent_access="off")
+    token = _token(data)
+    g = _guest(client, token)
+    r = _post(client, token, g["session"], "@pr-reviewer quick question?")
+    assert r.status_code == 200, r.text
+    msgs = _messages(client, token)
+    contents = [m["payload"].get("content", "") for m in msgs]
+    i = next(k for k, c in enumerate(contents) if c == "@pr-reviewer quick question?")
+    notice = next(k for k, c in enumerate(contents) if "doesn't let guests ask" in c)
+    assert notice > i, contents[-3:]
+
+
+def test_a_jam_is_named_for_the_person_who_shared_it(client, db, no_push):
+    named = _published(client)
+    assert db.get(Workspace, named["workspaceId"]).name == "Alex's jam"
+    anon = _published(client, owner_name=None)
+    assert db.get(Workspace, anon["workspaceId"]).name == "Shared jam"

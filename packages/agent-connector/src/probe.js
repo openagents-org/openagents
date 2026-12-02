@@ -646,6 +646,35 @@ function failureMessage(res, code, timeoutMs) {
   return res.code === 0 ? 'The CLI finished without replying' : `Exited with code ${res.code}`;
 }
 
+// The section headers of `codex exec`'s stderr transcript, each on a line of
+// its own: reasoning, a command and its result, an MCP tool call, a web
+// search, a patch, a plan. One after the `codex` text means that text was a
+// progress note and the turn went on.
+const CODEX_TRANSCRIPT_SECTION = /^(user|codex|thinking|exec|tokens used|plan update|turn diff|mcp startup:.*|hook:.*|apply_patch.*|file update.*|tool .*|web search.*|(succeeded|exited -?\d+) in .*)$/i;
+// Codex's log records, interleaved with the transcript.
+const CODEX_LOG_LINE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s|^(TRACE|DEBUG|INFO|WARN|ERROR)\s/;
+// What may follow the final answer of a turn that is over or merely held
+// open: its token count and log records below ERROR. An ERROR record after
+// the answer (a stream retrying, say) is a session still failing.
+const CODEX_AFTER_ANSWER = /^$|^tokens used$|^[\d,]+$|^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^(TRACE|DEBUG|INFO|WARN)\s/;
+
+/**
+ * The final message under a `codex` header in `codex exec`'s stderr
+ * transcript; '' when there is none, or when the turn went on after it.
+ */
+function codexTranscriptReply(stderr) {
+  const raw = String(stderr || '').split(/\r?\n/);
+  const lines = raw.map((l) => l.trim());
+  const at = lines.lastIndexOf('codex');
+  if (at < 0) return '';
+  const rest = lines.slice(at + 1);
+  let end = rest.findIndex((l) => l === 'tokens used' || CODEX_LOG_LINE.test(l));
+  if (end < 0) end = rest.length;
+  if (rest.slice(0, end).some((l) => CODEX_TRANSCRIPT_SECTION.test(l))) return '';
+  if (!rest.slice(end).every((l) => CODEX_AFTER_ANSWER.test(l))) return '';
+  return withoutProbeNoise(raw.slice(at + 1, at + 1 + end).join('\n')).trim();
+}
+
 /** A model id safe to pass on a command line, through a Windows shell too. */
 const CODEX_MODEL_ARG = /^[\w.:@/-]{1,128}$/;
 
@@ -904,13 +933,20 @@ async function probeAgentType(connector, type, opts = {}) {
     // can I help you with?". Sign-in, endpoint and model all just worked, and
     // chat runs the CLI as a long-lived process where exiting never matters.
     // Only for output that reads as an answer, never as a retry or an error.
-    const looksLikeAnswer = reply && !classifyOutputText(output.toLowerCase())
-      && !/\b(error|errors|failed|failure|retrying|exception)\b/i.test(reply);
+    // `codex exec` writes its answer to stdout only once the turn completes;
+    // until then it is in the stderr transcript, under a `codex` line. Held
+    // open after answering, it timed out with "Timed out after 120s: codex
+    // Hi! What can I help you with?" and an empty stdout (daily errors
+    // dashboard, 2026-11-30).
+    const answered = reply
+      || (type === 'codex' && res.timedOut ? codexTranscriptReply(res.stderr) : '');
+    const looksLikeAnswer = answered && !classifyOutputText(output.toLowerCase())
+      && !/\b(error|errors|failed|failure|retrying|exception)\b/i.test(answered);
     if (res.timedOut && !res.spawnError && looksLikeAnswer) {
       return done({
         ok: true, method: 'cli', code: CODE.OK,
         message: `Responded${planNote} (the CLI did not exit within ${Math.round(timeoutMs / 1000)}s)`,
-        reply: tail(reply, REPLY_CAP),
+        reply: tail(answered, REPLY_CAP),
       });
     }
     let code = res.code === 0 && !res.timedOut && !res.spawnError
@@ -1041,4 +1077,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, codexProbeArgs, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
