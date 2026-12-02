@@ -1741,11 +1741,11 @@ export const messages: Messages = {
 
   handlePrompt: {
     title: '选择你的 OpenAgents 用户名',
-    description: '用户名是你在 OpenAgents 上的名字：一个指向你个人主页的短链接，也是工作区以外的人找到你的方式。队友看到的仍然是你的显示名称。',
+    description: '你在 OpenAgents 上已经有一个个人主页。领取一个用户名，让主页有一个好记、方便别人找到的短地址。队友看到的仍然是你的显示名称。',
+    currentPage: '你现在的主页：',
     label: '用户名',
     hint: '3–28 个字母、数字或连字符。前 30 天内可以修改一次。',
     linkPreview: '你的个人主页链接：{url}',
-    makePublic: '公开我的个人主页（名字、上传的头像、用户名和简介）',
     use: '使用 @{handle}',
     change: '修改',
     claim: '领取用户名',

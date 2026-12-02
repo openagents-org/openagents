@@ -8,14 +8,10 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { dismissHandlePrompt, getAccountPublicProfile, saveAccountPublicProfile } from '@/lib/account-api';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useT } from '@/lib/i18n';
+import { profileBaseUrl, profileUrl } from '@/lib/profile-url';
 import { onWorkspaceTourSeen, workspaceTourSeen } from '@/lib/workspace-tour';
 
 const HANDLE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-function profileBase(): string {
-  return process.env.NEXT_PUBLIC_PROFILE_BASE_URL ||
-    (typeof window !== 'undefined' && window.location.hostname === 'workspace.openagents.org' ? 'https://openagents.org' : '');
-}
 
 /**
  * One-time "choose your handle" step for accounts without a handle: shown on
@@ -40,7 +36,7 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
   const [suggested, setSuggested] = useState('');
   const [handle, setHandle] = useState('');
   const [editing, setEditing] = useState(false);
-  const [makePublic, setMakePublic] = useState(false);
+  const [currentUrl, setCurrentUrl] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   // Asked once per mount; a ref, so marking it does not re-run (and cancel) the request.
@@ -54,6 +50,7 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
     getAccountPublicProfile(idToken).then((profile) => {
       if (cancelled || !profile.promptHandle) return;
       const suggestion = profile.suggestedHandle ?? '';
+      setCurrentUrl(profileUrl(profile));
       setSuggested(suggestion);
       setHandle(suggestion);
       setEditing(!suggestion);
@@ -64,7 +61,7 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
 
   const normalized = handle.trim().toLowerCase();
   const valid = normalized.length >= 3 && normalized.length <= 28 && HANDLE.test(normalized);
-  const base = profileBase();
+  const base = profileBaseUrl();
 
   const notNow = () => {
     setOpen(false);
@@ -77,7 +74,7 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
     setSaving(true);
     setError('');
     try {
-      const saved = await saveAccountPublicProfile(idToken, { handle: normalized, bio: '', isPublic: makePublic });
+      const saved = await saveAccountPublicProfile(idToken, { handle: normalized });
       setOpen(false);
       toast.success(t('handlePrompt.claimed', { handle: saved.handle ?? normalized }));
     } catch (failure) {
@@ -94,6 +91,7 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
         <DialogHeader>
           <DialogTitle>{t('handlePrompt.title')}</DialogTitle>
           <DialogDescription>{t('handlePrompt.description')}</DialogDescription>
+          {currentUrl && <p className="text-sm text-muted-foreground">{t('handlePrompt.currentPage')} <span className="break-all font-medium text-foreground">{currentUrl}</span></p>}
         </DialogHeader>
         <form className="flex min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); void claim(); }}>
           <DialogBody className="flex flex-col gap-3">
@@ -108,12 +106,8 @@ export function HandlePrompt({ suppressed = false, waitForTour = false }: {
             )}
           </div>
           <p id="handle-prompt-hint" className="text-xs text-muted-foreground">
-            {base && valid ? t('handlePrompt.linkPreview', { url: `${base.replace(/\/+$/, '')}/u/${normalized}` }) : t('handlePrompt.hint')}
+            {base && valid ? t('handlePrompt.linkPreview', { url: `${base}/u/${normalized}` }) : t('handlePrompt.hint')}
           </p>
-          <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={makePublic} disabled={saving} onChange={(event) => setMakePublic(event.target.checked)} />
-            {t('handlePrompt.makePublic')}
-          </label>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           </DialogBody>
           <DialogFooter>

@@ -148,8 +148,13 @@ export function approveOAuth(idToken: string, approval: OAuthApproval): Promise<
 }
 
 export interface AccountPublicProfile {
+  /** Random address of the account's profile page: /u/~<publicId>. */
+  publicId?: string;
+  /** The page is hidden from everyone else (it is shown by default). */
+  hidden?: boolean;
   handle: string | null;
   bio: string;
+  /** Older servers: whether the profile was public. Now equal to !hidden. */
   isPublic: boolean;
   /** A free handle to pre-fill when none is claimed (GitHub username or display name). */
   suggestedHandle?: string | null;
@@ -164,10 +169,11 @@ export function getAccountPublicProfile(idToken: string, signal?: AbortSignal) {
   return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, { signal });
 }
 
-export function saveAccountPublicProfile(idToken: string, profile: Pick<AccountPublicProfile, 'handle' | 'bio' | 'isPublic'>) {
+/** Omit `handle` to change only visibility (or the bio, once a handle exists). */
+export function saveAccountPublicProfile(idToken: string, profile: { handle?: string | null; bio?: string; hidden?: boolean }) {
   return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, {
     method: 'PUT',
-    body: JSON.stringify({ handle: profile.handle, bio: profile.bio, is_public: profile.isPublic }),
+    body: JSON.stringify({ handle: profile.handle ?? undefined, bio: profile.bio, hidden: profile.hidden }),
   });
 }
 

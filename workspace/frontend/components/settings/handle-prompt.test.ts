@@ -36,7 +36,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
-it('accepts the suggested handle in one click, keeping the profile private', async () => {
+it('accepts the suggested handle in one click', async () => {
   api.getAccountPublicProfile.mockResolvedValue(profile());
   api.saveAccountPublicProfile.mockResolvedValue(profile({ handle: 'maya-chen', promptHandle: false }));
   await act(async () => root.render(createElement(HandlePrompt)));
@@ -44,7 +44,7 @@ it('accepts the suggested handle in one click, keeping the profile private', asy
   expect(document.body.textContent).toContain('Choose your OpenAgents handle');
   await act(async () => button('Use @maya-chen')!.click());
   await flush();
-  expect(api.saveAccountPublicProfile).toHaveBeenCalledWith('token', { handle: 'maya-chen', bio: '', isPublic: false });
+  expect(api.saveAccountPublicProfile).toHaveBeenCalledWith('token', { handle: 'maya-chen' });
   expect(document.body.textContent).not.toContain('Choose your OpenAgents handle');
 });
 
