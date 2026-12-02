@@ -116,6 +116,8 @@ describe('agent stop control', () => {
     assert.equal(adapter._resolveStopChannel('thread'), 'thread');
     assert.equal(adapter._resolveStopChannel(null), null);
     assert.equal(adapter._resolveStopChannel(''), '');
+    // The DM key the workspace now sends (`dm:<sender>`) is already bare.
+    assert.equal(adapter._resolveStopChannel('dm:human:owner@example.com'), 'dm:human:owner@example.com');
 
     // Nothing registered under the bare DM channel: fall back to stripping
     // this adapter's own address, the only suffix a DM with it can carry.
