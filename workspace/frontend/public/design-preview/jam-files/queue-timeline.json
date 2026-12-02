@@ -1,0 +1,22 @@
+{
+  "request": "guest-014",
+  "events": [
+    {
+      "time": "14:00:12",
+      "event": "request.created"
+    },
+    {
+      "time": "14:01:12",
+      "event": "request.waiting"
+    },
+    {
+      "time": "14:02:12",
+      "event": "request.claimed"
+    },
+    {
+      "time": "14:03:12",
+      "event": "request.completed"
+    }
+  ],
+  "replies": 1
+}

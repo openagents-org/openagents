@@ -1,6 +1,6 @@
 'use client';
 
-import { FileCode2, FileText, Folder, Globe, Layers, Pin, Search } from 'lucide-react';
+import { FileCode2, FileText, Folder, Globe, Layers, MonitorPlay, Pin, Search } from 'lucide-react';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Item } from '@/components/ui/item';
@@ -8,10 +8,10 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useT } from '@/lib/i18n';
 import { openArtifactPreview, sameArtifact, type ArtifactReference } from '@/lib/thread-artifacts';
 
-export type ArtifactEntry = { ref: ArtifactReference; title: string; kind: 'document' | 'html' | 'browser' | 'project'; here: boolean; detail?: string };
+export type ArtifactEntry = { ref: ArtifactReference; title: string; kind: 'document' | 'html' | 'browser' | 'project' | 'live'; here: boolean; detail?: string };
 
-const KINDS = ['project', 'document', 'html', 'browser'] as const;
-const ICONS = { project: Folder, document: FileText, html: FileCode2, browser: Globe };
+const KINDS = ['live', 'project', 'document', 'html', 'browser'] as const;
+const ICONS = { live: MonitorPlay, project: Folder, document: FileText, html: FileCode2, browser: Globe };
 
 /** The artifact panel's browse view: search, Thread / Workspace scope and the grouped list. */
 export function ArtifactBrowseList({ entries, pinned, query, onQueryChange, all, onAllChange }: {

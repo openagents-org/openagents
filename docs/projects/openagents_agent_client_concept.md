@@ -1,7 +1,9 @@
 # OpenAgents Agent Client: The Anaconda for Local Agents
 
-**Status:** Implementation In Progress
+**Status:** Historical design document (superseded)
 **Created:** 2026-03-08
+
+> **Note:** This is the original design proposal, not current usage. The `openagents ...` commands below were never shipped in this form. The client ships as the `agn` CLI (`@openagents-org/agent-launcher`); see the [Quick start in the README](../../README.md#get-started) and the [connector CLI reference](../../packages/agent-connector/README.md#cli-usage).
 
 ---
 
