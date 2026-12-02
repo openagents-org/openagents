@@ -77,6 +77,7 @@ const {
   interpretUpdate,
   permissionOutcome,
   isStaleSessionError,
+  isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
 } = require('./kiro-runtime');
@@ -545,7 +546,7 @@ class KiroAdapter extends BaseAdapter {
 
     const result = {
       stopReason: null, text: '', sessionId: null, anyOutput: false, userStopped: false,
-      staleSession: false, agentNotFound: null, error: null, stderr: '', watchdog: false,
+      staleSession: false, sessionBusy: false, agentNotFound: null, error: null, stderr: '', watchdog: false,
     };
 
     try {
@@ -564,6 +565,12 @@ class KiroAdapter extends BaseAdapter {
         } catch (e) {
           if (e instanceof AcpRpcError && isStaleSessionError(e.rpcError)) {
             result.staleSession = true;
+            return result;
+          }
+          if (e instanceof AcpRpcError && isSessionBusyError(e.rpcError)) {
+            this._log(`Kiro session/load refused: ${truncate(rpcErrorText(e.rpcError), 200)}`, 'warn');
+            result.staleSession = true;
+            result.sessionBusy = true;
             return result;
           }
           throw e;
@@ -696,6 +703,13 @@ class KiroAdapter extends BaseAdapter {
 
     // One retry: a remembered session the CLI no longer has is worth
     // re-running fresh rather than failing the message.
+    // A session another Kiro process holds is only borrowed for now: this
+    // turn runs on a new one, and the channel keeps its record so the next
+    // turn goes back to its own thread once that process lets go.
+    let keepStored = false;
+    const remember = (record) => {
+      if (record && !keepStored) this._rememberSession(channel, record);
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
       const resumable = attempt === 0 ? this._resumableSession(channel, workingDir, settings.agent) : null;
       const resumeId = resumable ? resumable.sessionId : null;
@@ -718,10 +732,15 @@ class KiroAdapter extends BaseAdapter {
       });
 
       if (run.staleSession) {
-        this._log(`Kiro session ${resumeId} is gone — clearing and starting a fresh one`, 'warn');
-        this._clearSession(channel);
+        this._log(run.sessionBusy
+          ? `Kiro session ${resumeId} is open in another Kiro process — starting a fresh one`
+          : `Kiro session ${resumeId} is gone — clearing and starting a fresh one`, 'warn');
+        if (run.sessionBusy) keepStored = true;
+        else this._clearSession(channel);
         if (attempt === 0) {
-          await this.sendStatus(channel, 'Previous Kiro session was unavailable — starting a new one.');
+          await this.sendStatus(channel, run.sessionBusy
+            ? 'Previous Kiro session is open in another Kiro process on this machine — starting a new one.'
+            : 'Previous Kiro session was unavailable — starting a new one.');
           continue;
         }
       }
@@ -732,7 +751,7 @@ class KiroAdapter extends BaseAdapter {
 
       if (run.userStopped) {
         // A cancelled session stays resumable, so the channel keeps its thread.
-        if (record) this._rememberSession(channel, record);
+        remember(record);
         return;
       }
 
@@ -749,7 +768,7 @@ class KiroAdapter extends BaseAdapter {
       }
 
       if (run.watchdog) {
-        if (record) this._rememberSession(channel, record);
+        remember(record);
         await this.sendError(channel,
           'Kiro produced no output for about 5 minutes and was stopped. Try a smaller task, or check the CLI on this machine.');
         return;
@@ -757,7 +776,7 @@ class KiroAdapter extends BaseAdapter {
 
       if (run.error) {
         // A failure after the model answered still delivers the answer.
-        if (record && run.anyOutput) this._rememberSession(channel, record);
+        if (run.anyOutput) remember(record);
         const verdict = this._classifyFailure(run, secrets);
         if (run.text && verdict.kind !== 'auth') {
           await this.sendResponse(channel, `${run.text}\n\n_${verdict.message}_`);
@@ -768,7 +787,7 @@ class KiroAdapter extends BaseAdapter {
         return;
       }
 
-      if (record) this._rememberSession(channel, record);
+      remember(record);
       const reply = this._finalText(run);
       try { await this.sendResponse(channel, reply); } catch {}
       return;

@@ -1182,6 +1182,15 @@ describe('a spent relay account is out of credit, not a rejected key', () => {
       CODE.OUT_OF_CREDIT,
     );
     assert.equal(classifyFailure('Forbidden: Insufficient account balance'), CODE.OUT_OF_CREDIT);
+    // Volcengine Ark and Alibaba Cloud (daily errors dashboard, 2026-12-01).
+    assert.equal(
+      classifyFailure('HTTP 403: {"error":{"code":"AccountOverdueError","message":"The request failed because your account has an overdue balance. Request id: x"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
+      CODE.OUT_OF_CREDIT,
+    );
   });
 
   it('still reads a bare 403 as a rejected key', () => {

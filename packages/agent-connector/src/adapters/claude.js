@@ -1354,7 +1354,18 @@ class ClaudeAdapter extends BaseAdapter {
       try { await this.sendError(msgChannel, GUEST_ERROR_TEXT); } catch {}
       return;
     }
-    if (finalResponse) {
+    // Claude Code also writes an API failure as the turn's only assistant
+    // text, so a run that said nothing else had a "response" that was the
+    // bare error: "Failed to authenticate. API Error: 403 insufficient
+    // balance" reached the channel as an answer, without the guidance below
+    // (daily errors dashboard, 2026-12-01).
+    // Compared with whitespace folded, and either way round: the two copies
+    // need not be laid out the same.
+    const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+    const said = squash(finalResponse);
+    const error = squash(pp.lastErrorText);
+    const onlyError = Boolean(error) && (!said.split(error).join('').trim() || error.includes(said));
+    if (finalResponse && !onlyError) {
       try { await this.sendResponse(msgChannel, finalResponse, { statusKind: pp.lastErrorText ? 'error' : 'completed', model: pp.responseModel }); } catch {}
     } else if (pp.lastErrorText) {
       try { await this.sendError(msgChannel, this._formatClaudeError(pp.lastErrorText)); } catch {}
