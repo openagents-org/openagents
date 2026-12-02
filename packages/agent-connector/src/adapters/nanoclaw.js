@@ -21,7 +21,7 @@
  * commands only — create/wiring are approval-gated). We never read or write
  * NanoClaw's databases, and never duplicate the workspace token into NanoClaw.
  *
- * Direct port target: sdk/src/openagents/adapters/nanoclaw.py
+ * Direct port target: openagents-sdk/src/openagents/adapters/nanoclaw.py
  */
 
 'use strict';

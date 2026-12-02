@@ -16,6 +16,7 @@ Never push directly to `openagents-release` or `release`; rulesets block it.
 - **Hosted-only code lives only on `openagents-release`.** Put it there with a PR whose base is `openagents-release` (merge commit, no squash). Keep hosted code in separate modules, and keep its hooks into core files small. Every `develop` change then merges into production cleanly.
 - Optional third-party integrations that self-hosters can use with their own credentials stay in `develop`, gated by env vars. Example: BrowserFabric through `BROWSERFABRIC_API_KEY`, which falls back to local Playwright when unset.
 - Clients (the agent connector, SDK and launcher) default to openagents.org so hosted onboarding has no setup. Every endpoint must also be overridable for self-hosting, and the override must be documented.
+- The Python SDK (`pip install openagents`: network core, mods, LLM providers, tools, Studio) lives in `openagents-org/openagents-sdk`, not here. Make SDK changes there; CI rejects an `sdk/` folder in this repo. The backend's ONM modules are its own copy in `workspace/backend/openagents/core/`.
 - Don't delete or rewrite alembic migrations on `develop`, even for removed hosted features. The chain is linear and production databases depend on it.
 
 ## Shipping to hosted production (openagents.org)

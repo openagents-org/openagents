@@ -20,8 +20,8 @@
         "zh": "应用内使用文档"
       },
       "description": {
-        "en": "Open it from Help in the Computer sidebar, or from the account menu in a workspace.",
-        "zh": "可从「此电脑」侧栏的「帮助」或工作区的账号菜单打开。"
+        "en": "Open it from Help in the Computer sidebar, or from the account menu in a workspace. It also covers how to use saved model access.",
+        "zh": "可从「此电脑」侧栏的「帮助」或工作区的账号菜单打开，也包含已保存模型访问的使用说明。"
       }
     },
     {
@@ -38,8 +38,15 @@
     {
       "type": "improvement",
       "title": {
-        "en": "Connection steps open under the chosen method",
-        "zh": "连接步骤在所选方式下方展开"
+        "en": "Update OpenAgents Core without restarting the app",
+        "zh": "无需重启应用即可更新 OpenAgents Core"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Fewer repeated agent errors, clearer reasons",
+        "zh": "agent 报错更少重复、原因更清楚"
       }
     },
     {
@@ -47,27 +54,6 @@
       "title": {
         "en": "Search finds pages and settings",
         "zh": "搜索支持页面和设置项"
-      }
-    },
-    {
-      "type": "improvement",
-      "title": {
-        "en": "How to use saved model access",
-        "zh": "说明如何使用已保存的模型访问"
-      }
-    },
-    {
-      "type": "improvement",
-      "title": {
-        "en": "Clearer WorkBuddy sign-in steps",
-        "zh": "WorkBuddy 登录步骤更清晰"
-      }
-    },
-    {
-      "type": "improvement",
-      "title": {
-        "en": "Tidier notifications with buttons",
-        "zh": "带按钮的通知排版更整齐"
       }
     },
     {
@@ -80,22 +66,8 @@
     {
       "type": "fix",
       "title": {
-        "en": "Pairing code field no longer clipped",
-        "zh": "配对码输入框不再被裁切"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "Controls in a row line up",
-        "zh": "并排控件高度一致"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "Update buttons readable in dark mode",
-        "zh": "深色模式下更新按钮清晰可读"
+        "en": "Layout and dark mode display fixes",
+        "zh": "界面排版与深色模式显示修复"
       }
     }
   ]

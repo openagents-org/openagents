@@ -28,6 +28,7 @@ import { TrashView } from '@/components/files/trash-view';
 import { BrowserView } from '@/components/browser/browser-view';
 import { ConnectAgentView } from '@/components/connect/connect-agent-view';
 import { FirstRunOnboarding } from '@/components/connect/first-run-onboarding';
+import { HandlePrompt } from '@/components/settings/handle-prompt';
 import { AgentProfilePanel } from '@/components/agents/agent-profile-panel';
 import { MonitorGrid } from '@/components/monitor/monitor-grid';
 import { IssuesView } from '@/components/issues/issues-view';
@@ -193,6 +194,7 @@ export function Wrapper() {
         welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
         forceWelcome={forceWelcome} onWelcomeComplete={finishWelcome} />
       <ImportSessionsHost />
+      <HandlePrompt suppressed={showOnboarding || welcomeActive} />
     </>;
   }
 
@@ -315,6 +317,8 @@ export function Wrapper() {
       {/* Runs once by itself, on a workspace that is set up: an agent added
           and no first-run setup on screen. The user menu reopens it. */}
       <WorkspaceTour autoStart={hasAgents && !showOnboarding && viewMode === 'threads'} />
+      {/* Once per account without a handle; after setup, and after the tour when it is due. */}
+      <HandlePrompt suppressed={showOnboarding || welcomeActive} waitForTour={hasAgents} />
     </SidebarProvider>
     </div>
     </OnboardingSurfaceContext.Provider>

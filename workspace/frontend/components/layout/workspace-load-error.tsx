@@ -11,7 +11,7 @@ export function WorkspaceLoadError({ status, onRetry }: {
   onRetry: () => void;
 }) {
   const t = useT();
-  const { user, signIn } = useOpenAgentsAuth();
+  const { user, signIn, isOpenAgentsDomain } = useOpenAgentsAuth();
   const [signingIn, setSigningIn] = useState(false);
   const [signInFailed, setSignInFailed] = useState(false);
   const accessError = status === 401 || status === 403;
@@ -50,6 +50,10 @@ export function WorkspaceLoadError({ status, onRetry }: {
         </Button>}
         {!notFound && <Button variant="outline" onClick={onRetry} disabled={signingIn}>{t('common.retry')}</Button>}
         <Button variant="outline" asChild><a href="/">{t('workspaceGate.goHome')}</a></Button>
+        {/* Self-hosted: the saved token is the only credential, so offer a way to replace it. */}
+        {!isOpenAgentsDomain && <Button variant="outline" asChild>
+          <a href="/?switch=1">{t('workspaceGate.useDifferentToken')}</a>
+        </Button>}
       </div>
     </EmptyContent>
   </Empty>;

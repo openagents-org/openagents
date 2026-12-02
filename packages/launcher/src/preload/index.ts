@@ -162,7 +162,7 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('window:full-screen', handler)
   },
 
-  onCoreUpdate: (cb: (info: { current: string; latest: string }) => void) =>
+  onCoreUpdate: (cb: (info: { current: string; latest: string } | null) => void) =>
     ipcRenderer.on('core-update-available', (_e, info) => cb(info)),
   onAgentUpdatesChanged: (cb: (updates: Array<{ name: string; current: string | null; latest: string | null }>) => void) =>
     ipcRenderer.on('agent-updates-changed', (_e, updates) => cb(updates)),

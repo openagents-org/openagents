@@ -12,7 +12,7 @@
  *
  * Subclasses must implement _handleMessage(msg).
  *
- * Direct port of Python: sdk/src/openagents/adapters/base.py
+ * Direct port of Python: openagents-sdk/src/openagents/adapters/base.py
  */
 
 'use strict';
@@ -448,8 +448,12 @@ class BaseAdapter {
       this._reportStatus(null); // joined OK → clear any prior error
       return true;
     } catch (e) {
-      const { reason, message } = classifyJoinError(e);
-      this._log(`${message} (status: ${e && e.statusCode != null ? e.statusCode : 'n/a'})`);
+      const { reason, message: classified } = classifyJoinError(e);
+      // The detail can quote the server's message; mask this agent's own
+      // token and credentials by value, which the shape rules can miss.
+      const message = this._redact(classified);
+      const status = httpStatusOf(e);
+      this._log(`${message} (status: ${status != null ? status : 'n/a'})`);
       this._reportStatus(reason, message);
       return false;
     }
@@ -1164,6 +1168,8 @@ class BaseAdapter {
       try {
         await this.client.reportSkillStatus(this.workspaceId, this.agentName, this.token, {
           skillId: reportSkillId, state: 'failed', error: msg, versionId,
+          keptPrevious: Boolean(e && e.keptPrevious),
+          previousIncomplete: Boolean(e && e.previousIncomplete),
         });
       } catch (e2) {
         this._log(`skill.install: also failed to report 'failed': ${e2 && e2.message ? e2.message : e2}`, 'warn');
@@ -2170,6 +2176,11 @@ class BaseAdapter {
     } catch (e) {
       this._log('Could not save or deliver the final reply; check the local response outbox and disk permissions.', 'error');
       throw e;
+    }
+    // The daemon re-tests an agent whose connection test is failing once it
+    // gets a reply through (Daemon._noteAgentReplied).
+    if (statusKind === 'completed' && typeof this.onReplyCompleted === 'function') {
+      try { this.onReplyCompleted(); } catch {}
     }
   }
 
