@@ -545,6 +545,12 @@ it('treats the names of people in the jam as mentions, and the reader’s own na
   expect(md.getAttribute('data-self')).toBe('Maya');
 });
 
+it('tells guests whose computer the agent runs on', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  expect(host.querySelector('[data-agent-row="claude-code"] [data-agent-place]')?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
