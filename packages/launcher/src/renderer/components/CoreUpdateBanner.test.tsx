@@ -80,6 +80,33 @@ describe("CoreUpdateBanner", () => {
     expect(useAgentsStore.getState().coreUpdating).toBe(false)
   })
 
+  it("keeps the offer when npm finished but an older core still loads", async () => {
+    mount(
+      IDLE,
+      vi.fn().mockResolvedValue({
+        success: false,
+        version: "0.2.215",
+        error: "v0.2.252 was installed, but v0.2.215 is still the one that loads",
+        pending: { current: "0.2.215", latest: "0.2.252" },
+      }),
+    )
+    await settle()
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /update now/i }))
+    })
+    await settle()
+    expect(useAgentsStore.getState().coreUpdateInfo).toEqual({ current: "0.2.215", latest: "0.2.252" })
+  })
+
+  it("goes away when main withdraws the offer", async () => {
+    mount()
+    await settle()
+    await act(async () => {
+      useAgentsStore.getState().setCoreUpdateInfo(null)
+    })
+    expect(screen.queryByText(/0\.2\.252/)).toBeNull()
+  })
+
   it("stays put off for that version after Later", async () => {
     mount()
     await settle()

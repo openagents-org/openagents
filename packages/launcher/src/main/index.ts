@@ -572,15 +572,19 @@ async function checkCoreUpdate(): Promise<void> {
     )
 
     const latestVersion = String(latest || "").trim()
+    // What loads now, read again: the core can change outside the app's own
+    // update (`agn` or npm by hand).
+    const current = readCoreVersion() || coreVersion
     // Only a newer core is an offer. A plain "differs" also offered the npm
     // `latest` when it trailed the core packaged with the app — a downgrade the
     // loader would not even run (see coreTiers).
-    if (coreVersion && latestVersion && isUpgradeAvailable(coreVersion, latestVersion)) {
-      _coreUpdateOffer = { current: coreVersion, latest: latestVersion }
-      sendCoreUpdateOffer()
-    } else {
-      _coreUpdateOffer = null
-    }
+    const had = _coreUpdateOffer
+    _coreUpdateOffer =
+      current && latestVersion && isUpgradeAvailable(current, latestVersion)
+        ? { current, latest: latestVersion }
+        : null
+    // A withdrawn offer is sent too, so the banner does not outlive it.
+    if (_coreUpdateOffer || had) sendCoreUpdateOffer()
   } catch {}
 }
 
@@ -594,9 +598,9 @@ async function checkCoreUpdate(): Promise<void> {
  */
 let _coreUpdateOffer: { current: string; latest: string } | null = null
 
-/** Tell the window about the pending core update, if there is one. */
+/** Tell the window about the pending core update, or null for none. */
 function sendCoreUpdateOffer(): void {
-  if (!_coreUpdateOffer || !mainWindow || mainWindow.isDestroyed()) return
+  if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.webContents.send("core-update-available", _coreUpdateOffer)
 }
 
@@ -2311,11 +2315,13 @@ function setupIPC(): void {
     // The daemon stops BEFORE npm replaces its files: a running daemon loads
     // modules lazily and spawns `agn` children from the same directory, so
     // mid-install it would mix the old core with the new one.
+    // Only a daemon that was running is started again afterwards: one the user
+    // had stopped stays stopped.
     let stopped = false
     if (agentManager) {
       try {
-        await agentManager.stopAll()
-        stopped = true
+        const result = (await agentManager.stopAll()) as { success?: boolean }
+        stopped = !!result?.success
       } catch {}
     }
     try {
@@ -2348,10 +2354,24 @@ function setupIPC(): void {
       // is still the one that runs. See coreTiers.
       coreVersion = readCoreVersion()
       if (agentManager) agentManager.reloadCore()
+      // Settings → Runtime reads the core version from this cache.
+      _runtimeCache.stableAt = 0
+      _runtimeCache.latestAt = 0
       if (_coreUpdateOffer && coreVersion && !isUpgradeAvailable(coreVersion, _coreUpdateOffer.latest)) {
         _coreUpdateOffer = null
       }
-      return { success: true, version: coreVersion }
+      // npm finished but the core that loads is still behind the offer: not
+      // an update, whatever npm said. The offer stays, and the renderer keeps
+      // it rather than clearing it on the strength of `success` alone.
+      if (_coreUpdateOffer) {
+        return {
+          success: false,
+          version: coreVersion,
+          error: `v${_coreUpdateOffer.latest} was installed, but v${coreVersion || "?"} is still the one that loads`,
+          pending: _coreUpdateOffer,
+        }
+      }
+      return { success: true, version: coreVersion, pending: null }
     } catch (e: unknown) {
       return { success: false, error: (e as Error).message }
     } finally {

@@ -42,9 +42,13 @@ export function RuntimeSection({
   const coreUpdating = useAgentsStore((s) => s.coreUpdating)
   const runCoreUpdate = useAgentsStore((s) => s.runCoreUpdate)
   const updateCore = async (): Promise<void> => {
+    const offered = useAgentsStore.getState().coreUpdateInfo?.latest
     const result = await runCoreUpdate()
     if (result.success) {
-      showToast(t("settings.updates.coreUpdated", { version: result.version || "" }), "success")
+      showToast(
+        t("settings.updates.coreUpdated", { version: result.version || offered || runtimeInfo?.latestVersion || "" }),
+        "success",
+      )
     } else if (result.error !== "already updating") {
       showToast(t("settings.updates.coreUpdateFailed", { error: result.error || "" }), "error")
     }

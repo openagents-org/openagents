@@ -28,7 +28,7 @@ interface AgentsState {
    * Update the core and restart the agents on it (main's `core:update`).
    * Resolves with what main said; the offer is cleared once it succeeds.
    */
-  runCoreUpdate: () => Promise<{ success: boolean; version?: string; error?: string }>
+  runCoreUpdate: () => Promise<{ success: boolean; version?: string | null; error?: string }>
 }
 
 export const useAgentsStore = create<AgentsState>((set, get) => ({
@@ -60,9 +60,11 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     set({ coreUpdating: true })
     try {
       const result = await window.api.updateCore()
-      if (result.success) {
-        set({ coreUpdateInfo: null, ...(result.version ? { coreVersion: result.version } : {}) })
-      }
+      if (result.version) set({ coreVersion: result.version })
+      // Main says whether an update is still pending; `success` alone does
+      // not (npm can finish while an older core still loads).
+      if (result.pending !== undefined) set({ coreUpdateInfo: result.pending })
+      else if (result.success) set({ coreUpdateInfo: null })
       return result
     } catch (e) {
       return { success: false, error: e instanceof Error ? e.message : String(e) }

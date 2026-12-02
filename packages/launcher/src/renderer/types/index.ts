@@ -805,8 +805,8 @@ declare global {
       cancelCliLogin(type: string): Promise<void>
       onCliLoginEvent(cb: (ev: CliLoginEvent) => void): () => void
       openAgentTerminal(agentName: string): Promise<void>
-      updateCore(): Promise<{ success: boolean; version?: string; error?: string }>
-      onCoreUpdate(cb: (info: { current: string; latest: string }) => void): void
+      updateCore(): Promise<{ success: boolean; version?: string | null; error?: string; pending?: { current: string; latest: string } | null }>
+      onCoreUpdate(cb: (info: { current: string; latest: string } | null) => void): void
 
       // ── Launcher self-update ──
       getUpdaterState(): Promise<UpdaterState>

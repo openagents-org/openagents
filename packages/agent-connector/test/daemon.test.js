@@ -2288,6 +2288,23 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
     assert.deepEqual(probed, ['claude-expired']);
   });
 
+  it('re-tests once per failure when the test keeps disagreeing with chat', async () => {
+    const { daemon } = setup({ 'claude-badmodel': { ok: false, code: 'bad_model', at: hoursAgo(3) } });
+    const probed = [];
+    daemon._probeAgent = async (name) => {
+      probed.push(name);
+      daemon._probes[name] = { ok: false, code: 'bad_model', at: hoursAgo(1) };
+      return daemon._probes[name];
+    };
+    daemon._saveProbes = () => {};
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(daemon._probes['claude-badmodel'].replyRetested, true);
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['claude-badmodel']);
+  });
+
   it('re-tests from a finished reply the adapter posts', async () => {
     const { daemon, probed } = setup({ 'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(3) } });
     const BaseAdapter = require('../src/adapters/base');
@@ -2322,6 +2339,13 @@ describe('Daemon — failure streak on probe results', () => {
     const other = withFailureStreak({ ok: false, code: 'network', at: '2026-12-02T03:00:00Z' }, second);
     assert.equal(other.since, '2026-12-02T03:00:00Z');
     assert.equal(other.failures, 1);
+  });
+
+  it('keeps the reply re-test mark only while the failure stays the same', () => {
+    const marked = { ok: false, code: 'bad_model', since: 'a', failures: 2, replyRetested: true };
+    assert.equal(withFailureStreak({ ok: false, code: 'bad_model', at: 'b' }, marked).replyRetested, true);
+    assert.equal(withFailureStreak({ ok: false, code: 'network', at: 'b' }, marked).replyRetested, undefined);
+    assert.equal(withFailureStreak({ ok: true, code: 'ok', at: 'b' }, marked).replyRetested, undefined);
   });
 
   it('drops the streak once the agent passes', () => {
