@@ -448,7 +448,10 @@ class BaseAdapter {
       this._reportStatus(null); // joined OK → clear any prior error
       return true;
     } catch (e) {
-      const { reason, message } = classifyJoinError(e);
+      const { reason, message: classified } = classifyJoinError(e);
+      // The detail can quote the server's message; mask this agent's own
+      // token and credentials by value, which the shape rules can miss.
+      const message = this._redact(classified);
       const status = httpStatusOf(e);
       this._log(`${message} (status: ${status != null ? status : 'n/a'})`);
       this._reportStatus(reason, message);
