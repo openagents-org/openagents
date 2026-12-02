@@ -79,7 +79,7 @@ def create(body: SetupDraft, db: Session = Depends(get_db)):
     draft = body.model_dump(exclude={"workspace_name", "agent_display_name"})
     db.add(JamSetupDraft(key_hash=svc._sha(secret), draft=draft, expires_at=now + timedelta(hours=1)))
     db.commit()
-    return _ok({"setupUrl": f"{svc.frontend_base()}/jam/setup#{secret}", "setupToken": secret})
+    return _ok({"setupUrl": svc.setup_url(secret), "setupToken": secret})
 
 
 def _lookup(db, secret, lock=False):
