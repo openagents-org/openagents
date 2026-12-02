@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
-import { AlertTriangle, Bot, Check, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -111,6 +111,8 @@ interface GuestThreadViewProps {
   agentActions?: AgentActions;
   /** Owner page: `npx -y <launcher>`, to offer the command that starts an offline agent. */
   launcherCommand?: string;
+  /** Owner page: "Invite people" (opens the link settings at who can open the jam). */
+  onInvite?: () => void;
 }
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
@@ -139,7 +141,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -266,6 +268,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (delivered) setDraft('');
   };
 
+  // "Invite people": the owner opens the link settings; a guest on a link jam copies its link
+  // (an invite-only jam is the owner's to share). Nothing in the read-only preview.
+  const inviteCopy = useCopyToClipboard();
+  const invite: InviteAction | null = preview ? null
+    : isOwner ? (onInvite ? { label: t('jamAgents.invitePeople'), onClick: onInvite } : null)
+    : info.access === 'invited' ? null
+    : { label: inviteCopy.isCopied ? t('jamAgents.inviteLinkCopied') : t('jamAgents.invitePeople'), hint: t('jamAgents.inviteCopiesLink'),
+        onClick: () => inviteCopy.copyToClipboard(`${window.location.origin}${window.location.pathname}`) };
+  const addAgentLabel = isOwner ? t('jamAgents.addAnAgent') : t('jamAgents.bringYourAgent');
+
   const sidebar = (
     <ShareSidebar
       workspaceName={info.workspace.name}
@@ -279,6 +291,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       expiresAt={isOwner ? undefined : info.expiresAt}
       ownerPanel={ownerPanel}
       agentActions={agentActions}
+      invite={invite}
+      addAgentLabel={addAgentLabel}
       notice={isOwner ? t('shareJam.ownerNotice') : removed ? t('guestThread.removedNotice') : info.canPost ? t('guestThread.guestNotice') : t('guestThread.readOnlyNotice')}
     />
   );
@@ -312,7 +326,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           <header className="flex h-12 min-w-0 shrink-0 items-center gap-1 border-b px-2 sm:gap-1.5 sm:px-4">
             <div className="flex w-0 flex-1 items-center gap-1">
               <h1 className="font-heading min-w-0 truncate px-1 text-base font-medium text-foreground" title={title}>{title}</h1>
-              <ThreadCounters agents={info.agents} people={people} ownerName={info.owner.name} viewerIsOwner={isOwner} />
+              <ThreadCounters agents={info.agents} people={people} ownerName={info.owner.name} viewerIsOwner={isOwner} invite={invite}
+                addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null} />
               {info.access === 'invited' && (
                 <Badge variant="secondary" className="hidden shrink-0 gap-1 sm:inline-flex" data-invite-only-badge="">
                   <Lock aria-hidden="true" />{t('guestThread.inviteOnlyBadge')}
@@ -463,6 +478,9 @@ function Logo({ size }: { size: number }) {
 /** The workspace sidebar, cut down to this one thread: brand, the thread,
  * its agents and people, and who you are. */
 /** What the viewer may do with the jam's agents (add one; remove some). */
+/** "Invite people" in the sidebar and the people list. */
+interface InviteAction { label: string; hint?: string; onClick: () => void }
+
 export interface AgentActions {
   canAdd: boolean;
   onAdd: () => void;
@@ -540,7 +558,7 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
   );
 }
 
-function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, expiresAt, notice, ownerPanel, agentActions }: {
+function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel }: {
   workspaceName: string;
   ownerName: string;
   viewerIsOwner: boolean;
@@ -556,6 +574,8 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
   /** Owner page: the owner's panel, above the thread. */
   ownerPanel?: ReactNode;
   agentActions?: AgentActions;
+  invite: InviteAction | null;
+  addAgentLabel: string;
 }) {
   const t = useT();
   const { formatDateTime } = useFormatters();
@@ -591,23 +611,22 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
 
         <div className="px-3"><Separator /></div>
         <SidebarGroup className="px-1.5">
-          {/* Laid out as the workspace's agents header: the label, then "+" to add one. */}
-          <div className="flex items-center">
-            <SidebarGroupLabel className="min-w-0 flex-1 px-2">{t('nav.agentsWithCount', { online, total: agents.length })}</SidebarGroupLabel>
-            {agentActions?.canAdd && (
-              <WithTooltip label={t('jamAgents.add')}>
-                <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label={t('jamAgents.add')} onClick={agentActions.onAdd} data-add-agent-button="">
-                  <Plus />
-                </Button>
-              </WithTooltip>
-            )}
-          </div>
+          <SidebarGroupLabel className="px-2">{t('nav.agentsWithCount', { online, total: agents.length })}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu className="gap-0.5">
               {agents.map((agent) => (
                 <AgentRow key={agent.name} agent={agent} ownerName={ownerName} viewerIsOwner={viewerIsOwner} rowClass={row}
                   onRemove={agentActions?.canRemove(agent) ? () => agentActions.onRemove(agent.name) : undefined} />
               ))}
+              {/* Spelled out, not a bare "+": owners add another of their agents, guests bring their own. */}
+              {agentActions?.canAdd && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={agentActions.onAdd} data-add-agent-button="">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><Plus className="size-3" /></span>
+                    <span className="truncate">{addAgentLabel}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -635,6 +654,14 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
+              {invite && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={invite.onClick} title={invite.hint} data-invite-people="">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><UserPlus className="size-3" /></span>
+                    <span className="truncate">{invite.label}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -672,7 +699,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
 // ── Header ──
 
 /** The workspace thread header's people / agents counters, each opening its list. */
-function ThreadCounters({ agents, people, ownerName, viewerIsOwner }: { agents: GuestThreadAgent[]; people: ThreadPerson[]; ownerName: string; viewerIsOwner: boolean }) {
+function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addAgent }: { agents: GuestThreadAgent[]; people: ThreadPerson[]; ownerName: string; viewerIsOwner: boolean; invite: InviteAction | null; addAgent: { label: string; onClick: () => void } | null }) {
   const t = useT();
   const placeOf = useAgentPlace();
   // Phones: the menu lists people and agents; the title gets the room.
@@ -697,7 +724,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner }: { agents: 
               title: person.isSelf ? `${person.name} (${t('guestThread.you')})` : person.name,
               description: person.role === 'owner' ? t('guestThread.ownerBadge') : person.role === 'guest' ? t('guestThread.guestBadge') : undefined,
             }))}
-            add={null}
+            add={invite ? { label: invite.label, icon: <UserPlus />, onClick: invite.onClick } : null}
           />
         </PopoverContent>
       </Popover>
@@ -721,7 +748,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner }: { agents: 
               // The name is the handle; the runtime ("Claude Code") is the secondary label.
               description: [agent.broughtBy ? t('jamAgents.broughtBy', { name: agent.broughtBy }) : null, placeOf(agent, ownerName, viewerIsOwner).label, isCloudAgent(agent) ? null : agentTypeLabel(agent.type), agent.online ? t('guestThread.online') : t('guestThread.offline')].filter(Boolean).join(' · '),
             }))}
-            add={null}
+            add={addAgent ? { label: addAgent.label, icon: <Plus />, onClick: addAgent.onClick } : null}
           />
         </PopoverContent>
       </Popover>
