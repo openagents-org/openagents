@@ -2,21 +2,55 @@
 
 import { memo, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
+import type { Root } from 'mdast';
 import { getAgentColor } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
+import { MarkdownCodeBlock } from './markdown-code-block';
 import { MermaidBlock } from './mermaid-block';
 import { getMermaidSource, hasOpenMermaidFence } from './mermaid-utils';
 import { MarkdownImage } from './markdown-image';
+import { Separator } from '@/components/ui/separator';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // Stable plugin arrays — avoids re-creating on every render
 const remarkPlugins = [remarkGfm];
-const rehypePlugins = [rehypeHighlight];
+
+/** Parse the full Markdown first so shortening it never breaks a fence or link. */
+function remarkExcerpt({ limit }: { limit: number }) {
+  return (tree: Root) => {
+    const firstHidden = tree.children.findIndex(node => (node.position?.end.offset ?? 0) > limit);
+    if (firstHidden === -1) return;
+    const block = tree.children[firstHidden];
+    let visible = Math.max(1, firstHidden);
+    if (block.type === 'paragraph' && (block.position?.start.offset ?? 0) < limit) {
+      const boundary = block.children.findIndex(child => (child.position?.end.offset ?? 0) > limit);
+      if (boundary !== -1) {
+        const inline = block.children[boundary];
+        const start = inline.position?.start.offset ?? limit;
+        const children = block.children.slice(0, boundary);
+        if (inline.type === 'text' && start < limit) {
+          const excerpt = inline.value.slice(0, limit - start).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+          children.push({ type: 'text', value: `${excerpt}…` });
+        }
+        if (children.length) {
+          block.children = children;
+          visible = firstHidden + 1;
+        }
+      }
+    }
+    tree.children = [
+      ...tree.children.slice(0, visible),
+      ...tree.children.slice(visible).filter(node => node.type === 'definition'),
+    ];
+  };
+}
 
 interface MarkdownContentProps {
   content: string;
   agentNames: string[];
+  excerptLimit?: number;
+  textOnlyImages?: boolean;
   /** agentName → display label; mentions render as @<label> (Slack-style)
    * while the underlying text keeps the ASCII agent name. */
   agentLabels?: Record<string, string>;
@@ -25,6 +59,8 @@ interface MarkdownContentProps {
   /** The viewer's own mention handle (their email). Mentions of it render
    * with a stronger, Slack-style highlight. */
   selfMention?: string;
+  /** Inline code naming one of these files opens it (e.g. `report.md` in a jam). */
+  fileRefs?: Record<string, () => void>;
 }
 
 /** Render human and agent handles in prose, preserving code and links. */
@@ -36,7 +72,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
 
   const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   escaped.push('[aA][lL][lL]');
-  const mentionRegex = new RegExp(`(?<![\\p{L}\\p{N}_@.-])(@(?:${escaped.join('|')}))(?![\\p{L}\\p{N}_@-]|\\.[\\p{L}\\p{N}])`, 'gu');
+  // ASCII-only boundaries, matching the backend's mention parser: CJK text
+  // need not put spaces around a mention ("你好@codex请看"), while ASCII
+  // letters/digits/`.` before the `@` (emails) or after it (longer handles) block it.
+  const mentionRegex = new RegExp(`(?<![A-Za-z0-9_@.+-])(@(?:${escaped.join('|')}))(?![A-Za-z0-9_@+-]|\\.[A-Za-z0-9_])`, 'gu');
 
   let keyCounter = 0;
 
@@ -58,8 +97,8 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
               className={cn(
                 'font-medium rounded px-0.5',
                 selfMention && name === selfMention
-                  ? 'bg-amber-200/80 text-amber-950 dark:bg-amber-400/25 dark:text-amber-100'
-                  : (humanNames[name] || name.toLowerCase() === 'all') ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : color.text,
+                  ? 'bg-warning/20 text-warning'
+                  : (humanNames[name] || name.toLowerCase() === 'all') ? 'bg-muted text-foreground' : color.text,
               )}
             >
               @{humanNames[name] || agentLabels?.[name] || name}
@@ -97,7 +136,7 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
   return processNode(children);
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention, excerptLimit, textOnlyImages, fileRefs }: MarkdownContentProps) {
   const hasStreamingMermaidFence = hasOpenMermaidFence(content);
 
   const components: Components = useMemo(() => ({
@@ -109,24 +148,24 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
       <h2 className="text-base font-bold mt-3 mb-1.5 first:mt-0">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</h2>
     ),
     h3: ({ children }) => (
-      <h3 className="font-semibold text-[15px] mt-3 mb-1 first:mt-0">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</h3>
+      <h3 className="font-semibold text-sm mt-3 mb-1 first:mt-0">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</h3>
     ),
     p: ({ children }) => (
       <p className="leading-relaxed mb-2 last:mb-0">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</p>
     ),
     blockquote: ({ children }) => (
-      <blockquote className="border-l-2 border-zinc-300 dark:border-zinc-600 pl-3 my-2 text-muted-foreground italic">
+      <blockquote className="border-l-2 border-border pl-3 my-2 text-muted-foreground italic">
         {children}
       </blockquote>
     ),
-    hr: () => <hr className="my-3 border-zinc-200 dark:border-zinc-700" />,
+    hr: () => <Separator className="my-3" />,
 
     // Lists
     ul: ({ children }) => (
-      <ul className="my-2 ml-4 space-y-0.5 list-disc">{children}</ul>
+      <ul className="my-2 ml-4 flex flex-col gap-0.5 list-disc">{children}</ul>
     ),
     ol: ({ children }) => (
-      <ol className="my-2 ml-4 space-y-0.5 list-decimal">{children}</ol>
+      <ol className="my-2 ml-4 flex flex-col gap-0.5 list-decimal">{children}</ol>
     ),
     li: ({ children }) => (
       <li className="leading-relaxed">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</li>
@@ -134,40 +173,47 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 
     // Tables
     table: ({ children }) => (
-      <div className="my-3 overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-700">
-        <table className="min-w-full text-sm">{children}</table>
+      <div className="my-3 overflow-hidden rounded-md border border-border">
+        <Table>{children}</Table>
       </div>
     ),
-    thead: ({ children }) => (
-      <thead className="bg-zinc-50 dark:bg-zinc-800/50">{children}</thead>
-    ),
-    tbody: ({ children }) => <tbody>{children}</tbody>,
-    tr: ({ children }) => (
-      <tr className="border-b border-zinc-200 dark:border-zinc-700 last:border-0">
-        {children}
-      </tr>
-    ),
+    thead: ({ children }) => <TableHeader className="bg-muted">{children}</TableHeader>,
+    tbody: ({ children }) => <TableBody>{children}</TableBody>,
+    tr: ({ children }) => <TableRow className="hover:bg-transparent">{children}</TableRow>,
+    // Prose cells wrap; the component's nowrap is for data grids.
     th: ({ children }) => (
-      <th className="px-3 py-1.5 text-left font-semibold text-xs text-muted-foreground">
+      <TableHead className="h-auto px-3 py-1.5 text-xs font-semibold whitespace-normal text-muted-foreground">
         {children}
-      </th>
+      </TableHead>
     ),
     td: ({ children }) => (
-      <td className="px-3 py-1.5">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</td>
+      <TableCell className="px-3 py-1.5 whitespace-normal">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</TableCell>
     ),
 
     // Code
     code: ({ className, children, ...props }) => {
-      const isBlock = className?.startsWith('language-') || className?.startsWith('hljs');
-      if (isBlock) {
+      // Fenced blocks render through `pre` below; this branch only keeps the
+      // language class on the element it reads.
+      if (className?.startsWith('language-')) {
         return (
-          <code className={cn('text-[13px]', className)} {...props}>
+          <code className={cn('text-sm', className)} {...props}>
             {children}
           </code>
         );
       }
+      const text = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : null;
+      // Exact match only: a fenced block's text ends in a newline, so it never turns into a link.
+      const open = text && fileRefs ? fileRefs[text] : undefined;
+      if (open) {
+        return (
+          <button type="button" onClick={open} data-file-ref={text!}
+            className="inline rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+            {children}
+          </button>
+        );
+      }
       return (
-        <code className="text-[13px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 font-mono">
+        <code className="text-sm px-1.5 py-0.5 rounded bg-muted font-mono">
           {children}
         </code>
       );
@@ -182,11 +228,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
           />
         );
       }
-      return (
-        <pre className="my-2 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 overflow-x-auto text-[13px] leading-relaxed font-mono">
-          {children}
-        </pre>
-      );
+      return <MarkdownCodeBlock>{children}</MarkdownCodeBlock>;
     },
 
     // Links
@@ -203,18 +245,17 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 
     // Inline
     img: ({ src, alt, title }) => (
-      <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
+      textOnlyImages ? (alt || null) : <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
     ),
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention]);
+  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention, textOnlyImages, fileRefs]);
 
   return (
     <div className="markdown-content">
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
+        remarkPlugins={excerptLimit ? [remarkGfm, [remarkExcerpt, { limit: excerptLimit }]] : remarkPlugins}
         components={components}
       >
         {content}
@@ -226,16 +267,20 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 // Compare props by VALUE, not identity. The `agentNames` array is rebuilt on
 // every discovery poll (every ~5s while an agent is active) even when the set
 // of names is unchanged; the default shallow memo would then re-render and make
-// ReactMarkdown re-parse + rehype-highlight rebuild the whole code-block DOM,
+// ReactMarkdown re-parse and re-highlight every code block,
 // which reads as a flash. Skipping the re-render when content and names are
 // value-equal keeps rendered messages static between polls.
 function arePropsEqual(prev: MarkdownContentProps, next: MarkdownContentProps): boolean {
   return (
     prev.content === next.content &&
+    prev.excerptLimit === next.excerptLimit &&
+    prev.textOnlyImages === next.textOnlyImages &&
     prev.agentNames.length === next.agentNames.length &&
     prev.agentNames.every((name, i) => name === next.agentNames[i]) &&
     prev.agentNames.every((name) => prev.agentLabels?.[name] === next.agentLabels?.[name]) &&
     JSON.stringify(prev.humanNames || {}) === JSON.stringify(next.humanNames || {}) &&
-    prev.selfMention === next.selfMention
+    prev.selfMention === next.selfMention &&
+    // Callbacks are recreated with the file list; compare the names they link.
+    Object.keys(prev.fileRefs || {}).join('\n') === Object.keys(next.fileRefs || {}).join('\n')
   );
 }

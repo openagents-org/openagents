@@ -15,7 +15,7 @@ Covers:
 import asyncio
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.config import config
 from app.models import CloudAgentConfig, EventRecord, WorkspaceMember
@@ -167,7 +167,8 @@ class TestYumiTools:
 
     def _api(self, data):
         from app.services.yumi import WorkspaceApi
-        return WorkspaceApi(data["workspaceId"], data["token"])
+        from tests.conftest import acting_api
+        return acting_api(data["workspaceId"])
 
     def test_pairing_redeem_nodes_and_commands(self, client, yumi_enabled):
         from app.services.yumi import execute_tool
@@ -298,7 +299,7 @@ class TestAssistantLoop:
             "target": channel_target,
             "source": "human:test@example.com",
             "payload": {"content": "hello", "message_type": "chat"},
-            "metadata": {"target_agents": ["yumi"]},
+            "metadata": {"target_agents": ["yumi"], "acting_for": "test@example.com"},
         }
 
         asyncio.run(cloud_agent._invoke_assistant_agent(db, ws_id, event_data, cfg, 0))
@@ -568,10 +569,9 @@ def _events(client, data, ch, limit=5):
 @pytest.fixture
 def quiet_background(monkeypatch):
     """POST /v1/events schedules background work after the response (push
-    fan-out, cloud-agent invocation, workflow/relay/campaign hooks) that opens
+    fan-out, cloud-agent invocation, workflow/relay hooks) that opens
     its own DB session against the configured DATABASE_URL — not available in
     unit tests. Stub them so posting a message exercises routing only."""
-    import app.services.campaign as campaign
     import app.services.cloud_agent as cloud_agent
     import app.services.integrations as integrations
     import app.services.push as push
@@ -585,7 +585,6 @@ def quiet_background(monkeypatch):
     monkeypatch.setattr(cloud_agent, "invoke_cloud_agents", noop)
     monkeypatch.setattr(workflow, "advance_workflow", noop)
     monkeypatch.setattr(integrations, "relay_for_event", noop)
-    monkeypatch.setattr(campaign, "on_agent_message", noop)
     monkeypatch.setattr(watches, "notify_watchers", noop)
 
 
@@ -665,13 +664,22 @@ class TestDelegationRouting:
 
 
 class TestManagerTools:
-    def test_add_agent_set_leader_read_post(self, client, yumi_enabled, quiet_background):
-        from app.services.yumi import WorkspaceApi, execute_tool
+    def test_add_agent_set_leader_read_post(self, client, db, yumi_enabled, quiet_background):
+        from app.models import Channel
+        from app.services.yumi import execute_tool
+        from tests.conftest import acting_api
 
         data = _create_workspace(client)
-        api = WorkspaceApi(data["workspaceId"], data["token"])
+        # Yumi works for test@example.com, who owns the threads it manages.
+        api = acting_api(data["workspaceId"])
+
+        def owned(name):
+            db.execute(update(Channel).where(Channel.name == name).values(owner_email="test@example.com"))
+            db.commit()
+            return name
+
         # Yumi is deliberately NOT the leader: the built-in may still manage membership.
-        ch = _make_thread(client, data, "Plan", ["agent-alpha"], master="agent-alpha")
+        ch = owned(_make_thread(client, data, "Plan", ["agent-alpha"], master="agent-alpha"))
         _join(client, data, "agent-beta")
 
         res = asyncio.run(execute_tool(api, "yumi", "add_agent_to_thread",
@@ -683,18 +691,20 @@ class TestManagerTools:
                                        {"agent_name": "nobody-here"}, channel_name=ch))
         assert res["ok"] is False
 
+        # Thread leaders (master mode) are retired; the API refuses them.
         res = asyncio.run(execute_tool(api, "yumi", "set_thread_leader",
                                        {"agent_name": "agent-beta"}, channel_name=ch))
-        assert res["ok"], res
-        assert _channel(client, data, ch)["masterAgent"] == "agent-beta"
+        assert res["ok"] is False
 
-        ch2 = _make_thread(client, data, "Research", ["agent-alpha"], master="agent-alpha")
+        ch2 = owned(_make_thread(client, data, "Research", ["agent-alpha"], master="agent-alpha"))
         res = asyncio.run(execute_tool(api, "yumi", "post_to_thread",
                                        {"thread": ch2, "message": "@agent-alpha please review the plan"},
                                        channel_name=ch, allow_delegation=True))
         assert res["ok"] and res["delivered_to"] == ["agent-alpha"], res
         newest = _events(client, data, ch2)[0]
-        assert newest["source"] == "openagents:yumi"
+        # Sent as the person, marked as sent through Yumi.
+        assert newest["source"] == "human:test@example.com"
+        assert newest["metadata"]["sent_via"] == "yumi"
         assert (newest.get("metadata") or {}).get("target_agents") == ["agent-alpha"]
 
         blocked = asyncio.run(execute_tool(api, "yumi", "post_to_thread",
@@ -704,12 +714,12 @@ class TestManagerTools:
 
         res = asyncio.run(execute_tool(api, "yumi", "read_thread", {"thread": ch2}))
         assert res["ok"], res
-        assert res["messages"][-1]["speaker"] == "yumi"
+        assert res["messages"][-1]["speaker"] != "yumi"
         assert "please review the plan" in res["messages"][-1]["text"]
 
         res = asyncio.run(execute_tool(api, "yumi", "list_threads", {}))
         row = next(t for t in res["threads"] if t["thread_id"] == ch)
-        assert row["leader"] == "agent-beta" and "agent-beta" in row["agents"]
+        assert "agent-beta" in row["agents"]
 
 
 class TestAssistantDelegation:
@@ -821,7 +831,7 @@ def test_yumi_does_not_advertise_identity_only_device_pairing():
     assert 'list_nodes' in names
 
 
-def test_seeded_welcome_asks_where_the_agent_will_run(db, yumi_enabled):
+def test_seeded_welcome_offers_all_four_connection_paths(db, yumi_enabled):
     from app.access import provision_workspace
     from app.models import User
     user = User(email="location-onboarding@example.com", display_name="New User")
@@ -833,9 +843,11 @@ def test_seeded_welcome_asks_where_the_agent_will_run(db, yumi_enabled):
         EventRecord.source == "openagents:yumi",
         EventRecord.type == "workspace.message.posted",
     )).scalar_one()
-    assert "Where will your agent run?" in greeting.payload["content"]
+    assert "How would you like to connect an agent?" in greeting.payload["content"]
     assert greeting.metadata_["onboarding"] == "agent_location"
-    assert greeting.metadata_["suggestions"] == ["On a remote machine", "On my computer"]
+    assert greeting.metadata_["suggestions"] == [
+        "On my computer", "On a remote machine", "From an agent I’m already using", "Use a cloud agent",
+    ]
 
 
 class TestClientPlatformGuide:

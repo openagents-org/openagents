@@ -1,0 +1,74 @@
+{
+  "version": "1.1.19",
+  "date": "2026-11-26",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "A guided tour of the Workspace",
+        "zh": "工作区功能引导"
+      },
+      "description": {
+        "en": "Shown once on first use; reopen it any time from Feature tour in the account menu.",
+        "zh": "首次使用时自动出现，之后可随时从账号菜单的「功能引导」重新打开。"
+      }
+    },
+    {
+      "type": "feature",
+      "title": {
+        "en": "User guide in the app",
+        "zh": "应用内使用文档"
+      },
+      "description": {
+        "en": "Open it from Help in the Computer sidebar, or from the account menu in a workspace. It also covers how to use saved model access.",
+        "zh": "可从「此电脑」侧栏的「帮助」或工作区的账号菜单打开，也包含已保存模型访问的使用说明。"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Sign-in options on the welcome page",
+        "zh": "欢迎页直接提供登录方式"
+      },
+      "description": {
+        "en": "Google, GitHub, Apple and email sign-in and sign-up are offered up front; joining with a pairing code is at the bottom.",
+        "zh": "首页即可使用 Google、GitHub、Apple 及邮箱登录或注册，配对码入口移至页面底部。"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Update OpenAgents Core without restarting the app",
+        "zh": "无需重启应用即可更新 OpenAgents Core"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Fewer repeated agent errors, clearer reasons",
+        "zh": "agent 报错更少重复、原因更清楚"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Search finds pages and settings",
+        "zh": "搜索支持页面和设置项"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "WorkBuddy is recognized as signed in after /login",
+        "zh": "WorkBuddy 通过 /login 登录后可正确识别"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Layout and dark mode display fixes",
+        "zh": "界面排版与深色模式显示修复"
+      }
+    }
+  ]
+}

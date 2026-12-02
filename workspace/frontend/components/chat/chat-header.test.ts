@@ -16,12 +16,11 @@ vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => state }));
 vi.mock('@/components/layout/layout-context', () => ({ useLayout: () => ({ isMobile: false, setSelectedAgentName: profile.openAgent }) }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
 vi.mock('@/lib/api', () => ({ workspaceApi: { listNodes: async () => [] } }));
-vi.mock('@/lib/analytics', () => ({ capture: vi.fn() }));
 vi.mock('@/hooks/use-polling', () => ({ useMessagePolling: () => ({ messages: [], generation: 0 }) }));
 vi.mock('@/hooks/use-composing-signal', () => ({ useComposingSignal: () => ({}) }));
 vi.mock('@/hooks/use-me', () => ({ useMe: () => null }));
 vi.mock('@/hooks/use-team-roster', () => ({ useHumanNames: () => ({}), useTeamRoster: () => [] }));
-vi.mock('./work-brief', () => ({ WorkBrief: () => null, useBrief: () => ({}) }));
+vi.mock('./work-brief', () => ({ useBrief: () => ({}) }));
 vi.mock('./chat-messages', () => ({ ChatMessages: () => null }));
 vi.mock('./chat-input', () => ({ ChatInput: () => null }));
 vi.mock('./human-profile', () => ({ HumanProfile: ({ email }: { email: string | null }) => email ? createElement('div', { 'data-human-profile': email }) : null }));
@@ -101,7 +100,7 @@ it('edits the open routine from its conversation header', async () => {
     (state as { routines: unknown[] }).routines = [{ id: 'r1', name: 'Daily digest', channelName: 'routine:r1' }];
     await act(async () => { root.render(createElement(DialogsProvider, null, createElement(ChatView))); });
     expect(document.querySelector('[data-editing-routine]')).toBeNull();
-    const edit = document.querySelector<HTMLButtonElement>('#app-header-actions button[title="routines.edit"]');
+    const edit = document.querySelector<HTMLButtonElement>('#app-header-actions button[aria-label="routines.edit"]');
     expect(edit).not.toBeNull();
     await act(async () => edit!.click());
     expect(document.querySelector('[data-editing-routine]')?.getAttribute('data-editing-routine')).toBe('Daily digest');
@@ -109,7 +108,7 @@ it('edits the open routine from its conversation header', async () => {
     state.currentSessionId = 'alpha';
     state.sessions = previous.sessions;
     await act(async () => { root.render(createElement(DialogsProvider, null, createElement(ChatView))); });
-    expect(document.querySelector('#app-header-actions button[title="routines.edit"]')).toBeNull();
+    expect(document.querySelector('#app-header-actions button[aria-label="routines.edit"]')).toBeNull();
   } finally {
     state.sessions = previous.sessions;
     state.routines = previous.routines;

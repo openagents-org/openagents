@@ -11,6 +11,7 @@ Expects context.extra to contain:
 """
 
 import logging
+import time
 from typing import List, Optional
 
 from openagents.core.onm_events import Event
@@ -41,6 +42,10 @@ class PersistenceMod(ObserveMod):
             logger.warning("persistence: no db or workspace in context, skipping")
             return None
 
+        # Stamp the time it is saved: routing can hold an event for seconds,
+        # and a timestamp older than events already visible would put it
+        # behind cursors that have moved past them.
+        event.timestamp = max(event.timestamp or 0, int(time.time() * 1000))
         record = EventRecord(
             id=event.id,
             network_id=workspace.id,
@@ -53,6 +58,11 @@ class PersistenceMod(ObserveMod):
             visibility=event.visibility if isinstance(event.visibility, str) else event.visibility,
         )
         db.add(record)
+        for notice in db.info.pop("notices_after_event", []):
+            # A system notice this event caused while being routed (e.g. "the
+            # owner doesn't let guests ask X") belongs right after it.
+            if notice.timestamp is not None and notice.timestamp <= event.timestamp:
+                notice.timestamp = event.timestamp + 1
         db.flush()  # flush, don't commit — the router commits
 
         if event.type.startswith("workspace.message") and event.target.startswith("channel/"):

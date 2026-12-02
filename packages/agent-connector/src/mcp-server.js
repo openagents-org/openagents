@@ -12,6 +12,7 @@
  * The workspace token is read from the OA_WORKSPACE_TOKEN env var.
  */
 
+const fs = require('fs');
 const readline = require('readline');
 const { execSync, spawn: spawnChild } = require('child_process');
 const net = require('net');
@@ -88,6 +89,18 @@ function buildToolDefs(disabledModules) {
               content_base64: { type: 'string' },
             }, required: ['path'] } },
           }, required: ['title', 'files'],
+        },
+      },
+      {
+        name: 'workspace_share_live_preview',
+        description: 'Show a running web server (dev server, app with a backend) in the workspace preview panel at full size, instead of opening a browser tab. The url must be https: expose a local server first, e.g. cloudflared tunnel --url http://localhost:3000. Pass preview_id to point an existing preview at a new address (a restarted tunnel) while keeping its link and pins. Static sites: use workspace_publish_project instead.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'https address of the running site' },
+            title: { type: 'string' },
+            preview_id: { type: 'string', description: 'Existing live preview to update' },
+          }, required: ['url'],
         },
       },
       {
@@ -403,13 +416,13 @@ function buildToolDefs(disabledModules) {
     tools.push(
       {
         name: 'workspace_create_routine',
-        description: 'Create a recurring scheduled routine. Each routine gets its own dedicated thread with full context. Two schedule modes: daily (hour+minute, optional days) or interval (every N minutes).',
+        description: 'Create a recurring scheduled routine. The routine stays linked to this conversation; scheduled output runs quietly in a background queue. Two schedule modes: daily (hour+minute, optional days) or interval (every N minutes).',
         inputSchema: {
           type: 'object',
           properties: {
             name: { type: 'string', description: 'Human-readable label for the routine (e.g. "Daily PR Review")' },
             message: { type: 'string', description: 'Short trigger message posted each time the routine fires' },
-            context: { type: 'string', description: 'Comprehensive context for the routine: what it should do, background info, goals, relevant details from the current conversation. This is posted at the start of the routine\'s dedicated thread so you have full background every time it fires. Be thorough — this is your only memory of why this routine exists.' },
+            context: { type: 'string', description: 'Comprehensive context for the routine: what it should do, background info, goals, relevant details from the current conversation. These instructions are included in every background run. Include the agreed task details. Update these instructions with workspace_update_routine when the team corrects the routine in its source conversation.' },
             hour: { type: 'integer', description: 'Daily mode: hour in UTC (0-23). Omit if using interval_minutes.' },
             minute: { type: 'integer', description: 'Daily mode: minute (0-59). Omit if using interval_minutes.' },
             days: {
@@ -523,6 +536,20 @@ function buildToolDefs(disabledModules) {
           wait_seconds: { type: 'integer', description: 'How long to wait for a decision before returning "pending" (default 300, max 900)' },
         },
         required: ['action', 'kind'],
+      },
+    },
+    {
+      name: 'workspace_request_public_link',
+      description: 'Ask a person to publish a public "anyone with the link" page for a workspace file (image, video, HTML page, web project, table, document…) or knowledge entry. Use ONLY when the user asked to share something publicly or with people outside the workspace. You cannot create the link yourself: this files a request in the thread, and a person who can manage the artifact approves or rejects it. The link shows a snapshot of the artifact as it is now — later edits are not visible until someone shares it again. Optionally set an expiry (default: never). Once approved, the link arrives as a message in this thread @mentioning you; until then, do not claim a link exists.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['file', 'knowledge'], description: 'file = a workspace file or web project; knowledge = a knowledge base entry' },
+          id: { type: 'string', description: 'The file id or knowledge entry id' },
+          reason: { type: 'string', description: 'Why it should be public, shown to the approver (e.g. "The user asked to send this report to a client")' },
+          expires_at: { type: 'string', description: 'Optional ISO 8601 date/time after which the link stops working, e.g. "2026-12-31T00:00:00Z". Omit for no expiry.' },
+        },
+        required: ['kind', 'id'],
       },
     },
     {
@@ -645,16 +672,33 @@ function isTextMime(mime) {
 // ── MCP Server ──────────────────────────────────────────────────────────────
 
 class McpServer {
-  constructor({ wsClient, workspaceId, channelName, agentName, token, disabledModules, requesterEmail = process.env.OPENAGENTS_REQUESTER_EMAIL || null }) {
+  constructor({ wsClient, workspaceId, channelName, agentName, token, disabledModules, requesterEmail = process.env.OPENAGENTS_REQUESTER_EMAIL || null, contextFile = null }) {
     this.ws = wsClient;
     this.workspaceId = workspaceId;
-    this.channelName = channelName;
+    this._channelName = channelName;
     this.agentName = agentName;
     this.token = token;
-    this.requesterEmail = requesterEmail;
+    this._requesterEmail = requesterEmail;
+    // A long-lived agent (OpenCode's warm server) serves many channels with one
+    // tools server: the channel and requester of the current turn are read from
+    // this file, which the adapter writes before each turn.
+    this.contextFile = contextFile;
     this.disabledModules = disabledModules || new Set();
     this.tools = buildToolDefs(this.disabledModules);
   }
+
+  _turnContext() {
+    if (!this.contextFile) return {};
+    try { return JSON.parse(fs.readFileSync(this.contextFile, 'utf-8')) || {}; } catch { return {}; }
+  }
+
+  get channelName() { return this._turnContext().channel || this._channelName; }
+  set channelName(v) { this._channelName = v; }
+  get requesterEmail() {
+    const ctx = this._turnContext();
+    return Object.prototype.hasOwnProperty.call(ctx, 'requesterEmail') ? ctx.requesterEmail : this._requesterEmail;
+  }
+  set requesterEmail(v) { this._requesterEmail = v; }
 
   start() {
     const rl = readline.createInterface({ input: process.stdin, terminal: false });
@@ -799,6 +843,15 @@ class McpServer {
           source:`openagents:${this.agentName}`, expected_revision:args.expected_revision,
         }, args.project_id);
         return text(`Project published (id: ${result.id}, revision: ${result.revision}). Link it in your reply: [${args.title}](/v1/files/${encodeURIComponent(result.id)})`);
+      }
+
+      case 'workspace_share_live_preview': {
+        const channel = this.channelName && !this.channelName.startsWith('dm:') ? this.channelName : undefined;
+        const result = await this.ws.shareLivePreview(this.workspaceId, this.token, {
+          url:args.url, title:args.title, channel_name:channel, visibility:channel ? 'inherit' : 'private',
+          source:`openagents:${this.agentName}`,
+        }, args.preview_id);
+        return text(`Live preview shared (id: ${result.id}). It works only while your server and tunnel keep running. Link it in your reply: [${result.title}](/v1/files/${encodeURIComponent(result.id)})`);
       }
 
       case 'workspace_write_file': {
@@ -1144,7 +1197,7 @@ class McpServer {
         }
         const channel = (result && result.channel_name) || `routine:${result.id}`;
         return text(
-          `Routine created: "${args.name}" ${scheduleStr} in dedicated thread \`${channel}\` (id: ${result.id})`,
+          `Routine created: "${args.name}" ${scheduleStr}${result.source_channel_name ? ` linked to conversation ${result.source_channel_name}` : ''} (background queue \`${channel}\`) (id: ${result.id})`,
         );
       }
 
@@ -1161,7 +1214,9 @@ class McpServer {
               (r.schedule_days ? ` [days: ${r.schedule_days.join(',')}]` : ' (daily)');
           }
           const state = r.status && r.status !== 'active' ? ` [${r.status}]` : '';
-          return `- ${r.id}: "${r.name}"${state} ${when} — next: ${r.next_fires_at} (by ${r.created_by})`;
+          return `- ${r.id}: "${r.name}"${state} ${when} — next: ${r.next_fires_at} (by ${r.created_by})` +
+            `\n  Source conversation: ${r.source_channel_name || 'not linked'}` +
+            `\n  Instructions: ${r.context || r.message || ''}`;
         });
         return text(lines.join('\n'));
       }
@@ -1247,6 +1302,23 @@ class McpServer {
           }
         }
         return text(formatApproval(approval));
+      }
+
+      case 'workspace_request_public_link': {
+        const approval = await this.ws.requestPublicShare(this.workspaceId, this.token, {
+          channel: this.channelName,
+          kind: args.kind || 'file',
+          id: args.id,
+          reason: args.reason,
+          expires_at: args.expires_at,
+          source: `openagents:${this.agentName}`,
+        });
+        return text(
+          `Public link request filed (approval id: ${approval.id}, status: ${approval.status || 'pending'}). ` +
+          'No link exists yet: a person who can manage the artifact must approve it in this thread. ' +
+          'Stop here and tell the user it is waiting for their approval; when approved, the link arrives ' +
+          'as a message @mentioning you. Check later with workspace_check_approval.'
+        );
       }
 
       case 'workspace_check_approval': {
@@ -1341,6 +1413,7 @@ function runMcpServer(opts) {
     agentName: opts.agentName,
     token: opts.token,
     disabledModules: opts.disabledModules,
+    contextFile: opts.contextFile || null,
   });
   server.start();
 }

@@ -1,10 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Check, Copy, Loader2, Pencil, Share2 } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Copy, Pencil, Share2 } from 'lucide-react';
+import { Separator } from '@/components/ui/separator';
+import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { WithTooltip } from '@/components/ui/with-tooltip';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { useLayout } from '@/components/layout/layout-context';
 import { DetailHeader } from '@/components/layout/app-header';
 import { workspaceApi } from '@/lib/api';
@@ -13,6 +20,7 @@ import { cn } from '@/lib/utils';
 import { knowledgeTitle } from '@/lib/knowledge-title';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useFormatters, useT } from '@/lib/i18n';
+import { KnowledgeOverview } from './knowledge-overview';
 import { KnowledgeExport } from './knowledge-export';
 import { KnowledgeEditor } from './knowledge-editor';
 import { knowledgeAuthorName, stripLeadingTitle } from './knowledge-utils';
@@ -92,12 +100,20 @@ export function KnowledgeView() {
     }
   }, [entry, t]);
 
+  if (!entry && !selectedKnowledgeId) return <KnowledgeOverview />;
+
   if (!entry) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
-        <BookOpen className="size-8 opacity-30" />
-        <p className="text-sm">{selectedKnowledgeId ? t('resourceLinks.unavailable') : t('knowledge.selectEntry')}</p>
-      </div>
+      <Empty className="h-full">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <BookOpen />
+          </EmptyMedia>
+          <EmptyDescription>
+            {selectedKnowledgeId ? t('resourceLinks.unavailable') : t('knowledge.selectEntry')}
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
@@ -107,13 +123,15 @@ export function KnowledgeView() {
         titleInHeader
         title={<>
           {isMobile && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-sm"
               onClick={openMobileList}
-              className="p-1 -ml-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              aria-label={t('common.back')}
+              className="-ms-1"
             >
-              <ArrowLeft className="size-4" />
-            </button>
+              <ArrowLeft />
+            </Button>
           )}
           <BookOpen className="size-4 shrink-0 text-muted-foreground" />
           <h2 className="min-w-0 truncate text-sm font-medium text-muted-foreground" title={entry.path || `/${[entry.folderPath, entry.slug].filter(Boolean).join('/')}`}>
@@ -123,52 +141,54 @@ export function KnowledgeView() {
       >
         <KnowledgeExport entry={{ ...entry, title: knowledgeTitle(entry.title, sessions) }} />
         <CopyResourceLink view="knowledge" id={entry.id} />
-        <ArtifactSharePopover
-          kind="knowledge"
-          id={entry.id}
-          name={knowledgeTitle(entry.title, sessions)}
-          visibility={entry.visibility}
-          effectiveVisibility={entry.effectiveVisibility}
-          canManage={entry.canManage}
-          onVisibilityChange={async (v) => { if (v) await updateKnowledge(entry.id, { visibility: v }); }}
-          trigger={
-            <Button
+        {/* Tooltip wraps the popover so its trigger can compose with the popover's. */}
+        <Tooltip>
+          <ArtifactSharePopover
+            kind="knowledge"
+            id={entry.id}
+            name={knowledgeTitle(entry.title, sessions)}
+            visibility={entry.visibility}
+            effectiveVisibility={entry.effectiveVisibility}
+            canManage={entry.canManage}
+            onVisibilityChange={async (v) => { if (v) await updateKnowledge(entry.id, { visibility: v }); }}
+            trigger={
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('artifactAccess.share')}
+                  className="text-muted-foreground"
+                >
+                  <Share2 />
+                </Button>
+              </TooltipTrigger>
+            }
+          />
+          <TooltipContent>{t('artifactAccess.share')}</TooltipContent>
+        </Tooltip>
+        <WithTooltip label={t('knowledge.editEntry')}><Button
               variant="ghost"
-              mode="icon"
-              size="sm"
-              aria-label={t('artifactAccess.share')}
-              title={t('artifactAccess.share')}
+              size="icon-sm"
+              aria-label={t('knowledge.editEntry')}
+              onClick={handleEdit}
               className="text-muted-foreground"
             >
-              <Share2 className="size-3.5" />
-            </Button>
-          }
-        />
-        <Button
-          variant="ghost"
-          mode="icon"
-          size="sm"
-          aria-label={t('knowledge.editEntry')}
-          onClick={handleEdit}
-          className="text-muted-foreground"
-        >
-          <Pencil className="size-3.5" />
-        </Button>
+              <Pencil />
+            </Button></WithTooltip>
       </DetailHeader>
 
-      {/* The article fills the pane rather than sitting in a centred column:
-          centring bought a readable measure at the cost of a wide gutter down
-          both sides. Readability is handled per-element instead — text is
-          capped at ~70ch (see the body below) while code blocks and tables
-          take the full width they need. */}
+      {/* One centred reading column, the way docs pages lay out an article:
+          title, card, divider and body all share the same width, so a wide
+          pane splits its spare room evenly instead of leaving the text
+          left-aligned under a full-width rule with an empty right half. */}
       <div className="flex-1 overflow-y-auto">
-        <article className="w-full px-5 py-7 sm:px-8 sm:py-9">
-          <header className="max-w-[70ch]">
-            <h1 className="text-2xl leading-snug font-semibold tracking-tight text-foreground sm:text-[28px]">
+        <article className="mx-auto w-full max-w-3xl px-5 py-7 sm:px-8 sm:py-9">
+          <header>
+            <h1 className="text-2xl leading-snug font-semibold tracking-tight text-foreground sm:text-3xl">
               {knowledgeTitle(entry.title, sessions)}
             </h1>
             {entry.description && (
-              <p className="mt-2.5 text-[15px] leading-relaxed text-muted-foreground">
+              <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
                 {entry.description}
               </p>
             )}
@@ -185,42 +205,46 @@ export function KnowledgeView() {
                 <ArtifactVisibilityBadge kind="knowledge" visibility={entry.visibility} effectiveVisibility={entry.effectiveVisibility} />
                 <AccessExplainer compact resourceKind="knowledge" resourceId={entry.id} />
               </div>
-              <button
-                type="button"
-                onClick={handleCopyMention}
-                aria-label={t('knowledge.copyMention')}
-                title={`@knowledge:${entry.slug}`}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2 py-1 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {copied ? (
-                  <Check className="size-3 text-green-600 dark:text-green-400" />
-                ) : (
-                  <Copy className="size-3" />
-                )}
-                {t('knowledge.copyMention')}
-              </button>
             </div>
+            <Card size="sm" className="mt-5">
+              <CardHeader>
+                <CardTitle>{t('knowledge.library.useTitle')}</CardTitle>
+                <CardDescription className="text-xs leading-5">{t('knowledge.library.mentionHint')}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <InputGroup>
+                  <InputGroupInput
+                    readOnly
+                    value={`@knowledge:${entry.slug}`}
+                    aria-label={t('knowledge.library.useTitle')}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="font-mono text-xs"
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton onClick={handleCopyMention}>
+                      {copied ? <Check className="text-success" /> : <Copy />}
+                      {t('knowledge.copyMention')}
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                </InputGroup>
+              </CardContent>
+            </Card>
           </header>
 
           {/* The header renders from list data that's already loaded, so only
               the body waits — the title no longer blinks in after a fetch.
               No `prose` wrapper on the body: MarkdownContent styles every
               element itself, and `prose-sm` would pin it back to 14px. */}
-          <div className="mt-6 border-t border-border/60 pt-7">
+          <Separator className="mt-6 mb-7" />
+          <div>
             {loading ? (
               <div className="flex items-center justify-center py-16">
-                <Loader2 className="size-6 animate-spin text-muted-foreground" />
+                <Spinner className="size-6 text-muted-foreground" />
               </div>
             ) : (
               <div
                 className={cn(
-                  'text-[15px] leading-7',
-                  // Text is held to a readable measure; code blocks, tables and
-                  // diagrams (the `div` wrappers MarkdownContent emits) bleed
-                  // out to the full column so long curl lines don't need a
-                  // horizontal drag to read.
-                  '[&_.markdown-content>*]:max-w-[70ch]',
-                  '[&_.markdown-content>div]:max-w-none [&_.markdown-content>pre]:max-w-none',
+                  'text-sm leading-7',
                   // MarkdownContent's own scale is tuned for chat bubbles, where
                   // headings sit inside a short message. In a long reference doc
                   // an h2 at 16px against 15px body text reads as bold text, not

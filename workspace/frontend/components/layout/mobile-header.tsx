@@ -24,7 +24,6 @@ import { UserMenu } from './user-menu';
 import { useLayout, type ViewMode } from './layout-context';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 
 export function MobileHeader() {
   const [isSheetOpen, setIsSheetOpen] = useState(false);
@@ -69,12 +68,12 @@ export function MobileHeader() {
           <div className="flex items-center gap-2 min-w-0">
             <Sheet open={isSheetOpen} onOpenChange={setIsSheetOpen}>
               <SheetTrigger asChild>
-                <Button variant="ghost" mode="icon" size="sm" className="shrink-0">
-                  <Menu className="size-4" />
+                <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label={t('nav.navigation')}>
+                  <Menu />
                 </Button>
               </SheetTrigger>
-              <SheetContent className="p-0 gap-0 w-[280px] h-dvh bottom-auto pt-[calc(0.75rem+env(safe-area-inset-top))]" side="left" close={false}>
-                <SheetHeader className="p-0 space-y-0">
+              <SheetContent className="p-0 gap-0 w-70 h-dvh bottom-auto pt-[calc(0.75rem+env(safe-area-inset-top))]" side="left" showCloseButton={false}>
+                <SheetHeader className="p-0 flex flex-col gap-0">
                   <SheetTitle className="sr-only">{t('nav.navigation')}</SheetTitle>
                 </SheetHeader>
                 <SheetBody className="grow flex flex-col min-h-0 p-0">
@@ -88,13 +87,14 @@ export function MobileHeader() {
                       <div className="shrink-0 px-1 pt-1 pb-1">
                         <Brand />
                       </div>
-                      <ScrollArea className="min-h-0 flex-1">
+                      {/* Manage Agents right under the brand, as on the desktop rail. */}
+                      <div className="shrink-0 px-1">
+                        <NavSecondary onNavigate={closeSheet} />
+                      </div>
+                      <ScrollArea className="min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]">
                         <NavMain onNavigate={closeSheet} />
                         <NavAgents onNavigate={closeSheet} />
                       </ScrollArea>
-                      <div className="shrink-0 border-t border-border px-1 pb-[env(safe-area-inset-bottom)]">
-                        <NavSecondary onNavigate={closeSheet} />
-                      </div>
                     </div>
                   </SidebarProvider>
                 </SheetBody>
@@ -125,19 +125,16 @@ export function MobileHeader() {
       <nav className="fixed bottom-0 start-0 end-0 z-50 bg-background/95 backdrop-blur-sm border-t safe-bottom">
         <div className="flex items-center justify-around h-12">
           {tabs.map(({ mode, icon: Icon, label }) => (
-            <button
+            <Button
               key={mode}
+              variant="ghost"
+              aria-current={(onboarding ? 'connect' : viewMode) === mode ? 'page' : undefined}
               onClick={() => handleViewSwitch(mode)}
-              className={cn(
-                'flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-colors',
-                (onboarding ? 'connect' : viewMode) === mode
-                  ? 'text-primary'
-                  : 'text-muted-foreground'
-              )}
+              className="h-full flex-1 flex-col gap-0.5 rounded-none text-muted-foreground hover:bg-transparent aria-[current=page]:text-foreground"
             >
               <Icon className="size-5" />
-              <span className="text-[10px] font-medium">{label}</span>
-            </button>
+              <span className="text-xs font-medium">{label}</span>
+            </Button>
           ))}
         </div>
       </nav>

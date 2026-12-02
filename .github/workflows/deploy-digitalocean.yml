@@ -2,7 +2,7 @@ name: Deploy workspace backend to DigitalOcean
 
 on:
   push:
-    branches: [release]
+    branches: [openagents-release]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/release'
+    if: github.ref == 'refs/heads/openagents-release'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -68,5 +68,6 @@ jobs:
           DO_DEPLOY_KNOWN_HOSTS: ${{ secrets.DO_DEPLOY_KNOWN_HOSTS }}
           DO_PRIMARY_HOST: ${{ vars.DO_PRIMARY_HOST }}
           DO_SECONDARY_HOST: ${{ vars.DO_SECONDARY_HOST }}
+          DO_EXTRA_HOSTS: ${{ vars.DO_EXTRA_HOSTS }}
           GH_TOKEN: ${{ github.token }}
         run: python3 workspace/operations/digitalocean/cd/ci.py

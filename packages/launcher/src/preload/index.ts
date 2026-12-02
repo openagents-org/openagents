@@ -94,6 +94,9 @@ contextBridge.exposeInMainWorld('api', {
   // Windows/Linux only: repaints the window-controls overlay while a dialog
   // scrims the page, so the buttons dim with it.
   setChromeDimmed: (dim: boolean) => ipcRenderer.invoke('window:chrome-dim', dim),
+  // Windows/Linux only: paints the overlay in the surface of the bar it sits
+  // in — the sidebar colour on the Workspace side, the page colour elsewhere.
+  setChromeSurface: (surface: 'page' | 'sidebar') => ipcRenderer.invoke('window:chrome-surface', surface),
   getAllSettings: () => ipcRenderer.invoke('settings:get-all'),
   getLocalConnector: () => ipcRenderer.invoke('local-connector:get'),
   setLocalConnector: (enabled: boolean) => ipcRenderer.invoke('local-connector:set', enabled),
@@ -159,7 +162,7 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('window:full-screen', handler)
   },
 
-  onCoreUpdate: (cb: (info: { current: string; latest: string }) => void) =>
+  onCoreUpdate: (cb: (info: { current: string; latest: string } | null) => void) =>
     ipcRenderer.on('core-update-available', (_e, info) => cb(info)),
   onAgentUpdatesChanged: (cb: (updates: Array<{ name: string; current: string | null; latest: string | null }>) => void) =>
     ipcRenderer.on('agent-updates-changed', (_e, updates) => cb(updates)),
@@ -316,7 +319,8 @@ contextBridge.exposeInMainWorld('api', {
     token?: string | null,
     sessionId?: string | null,
     title?: string | null,
-  ) => ipcRenderer.invoke('workspace-view:show', target, bounds, token, sessionId, title),
+    importAgent?: string | null,
+  ) => ipcRenderer.invoke('workspace-view:show', target, bounds, token, sessionId, title, importAgent),
   setWorkspaceViewBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke('workspace-view:set-bounds', bounds),
   hideWorkspaceView: () => ipcRenderer.invoke('workspace-view:hide'),

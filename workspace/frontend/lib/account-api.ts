@@ -120,73 +120,58 @@ export async function joinWorkspaceSelf(
   }
 }
 
-/**
- * API credits campaign — the signed-in user's milestone checklist. Returns
- * {enabled:false} on self-hosted deployments (campaign off), in which case the
- * UI renders nothing. The first call provisions the user's gateway key (the
- * signup milestone).
- */
-export interface CampaignStatus {
-  enabled: boolean;
-  /** The campaign has ended; an existing key holder still gets their key and usage (read-only). */
-  ended?: boolean;
-  /** Credits are gated on a verified address: no key and no grants until the
-      user confirms the welcome-email link (Google/Apple sign-ins are verified). */
-  requiresEmailVerification?: boolean;
-  email?: string;
-  /** Ladder total an unverified user may reach before verification is required. */
-  unverifiedAllowanceUsd?: number;
-  apiKey?: string | null;
-  gatewayUrl?: string;
-  capUsd?: number;
-  /** Onboarding-ladder grants only — the figure to compare against capUsd. */
-  totalGrantedUsd?: number;
-  /** Ladder + extras (pilot) — what the key actually holds. */
-  grandTotalUsd?: number;
-  /** Pilot Program bonus, stacked on top of the ladder; null until granted. */
-  pilot?: { amountUsd: number; grantedAt: string | null } | null;
-  milestones?: { key: string; amountUsd: number; grantedAt: string | null }[];
-  daily?: { grantUsd: number; daysGranted: number; todayGranted: boolean };
-  usage?: {
-    costUsdUsed: number;
-    costLimitUsd: number;
-    isActive: boolean;
-    inputTokens?: number | null;
-    outputTokens?: number | null;
-  } | null;
+// ── Agent hub: personal API keys and connected apps (OAuth) ────────────────
+
+export interface HubApiKey { id: string; name: string; prefix: string; created_at: string | null; last_used_at: string | null }
+export interface HubConnectedApp { id: string; client_id: string; name: string; connected_at: string | null; last_used_at: string | null }
+export interface HubCredentials { api_keys: HubApiKey[]; connected_apps: HubConnectedApp[]; mcp_url: string; docs_url: string; skill_url: string }
+
+export function listHubCredentials(idToken: string): Promise<HubCredentials> {
+  return bearerFetch<HubCredentials>('/v1/account/hub-credentials', idToken);
 }
 
-/** Window event carrying every fresh CampaignStatus, whoever fetched it. */
-export const CAMPAIGN_STATUS_EVENT = 'oa:campaign-status';
-
-export async function getCampaignStatus(idToken: string): Promise<CampaignStatus> {
-  const status = await bearerFetch<CampaignStatus>('/v1/campaign/status', idToken);
-  // The milestone toasts, the credits page and the sidebar card each ask on
-  // their own schedule; sharing each answer keeps them showing the same count.
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<CampaignStatus>(CAMPAIGN_STATUS_EVENT, { detail: status }));
-  }
-  return status;
+/** The raw key is returned once, here, and never again. `replace` regenerates: older keys stop working. */
+export function createHubApiKey(idToken: string, options: { name?: string; replace?: boolean } = {}): Promise<HubApiKey & { key: string }> {
+  return bearerFetch('/v1/account/api-keys', idToken, { method: 'POST', body: JSON.stringify(options) });
 }
 
-/** Model ids available on the campaign gateway (proxied by the backend). */
-export function getCampaignModels(idToken: string): Promise<{ models: string[] }> {
-  return bearerFetch<{ models: string[] }>('/v1/campaign/models', idToken);
+/** Revoke a key, or disconnect an app (every token it holds). */
+export function revokeHubCredential(idToken: string, id: string): Promise<{ revoked: boolean }> {
+  return bearerFetch(`/v1/account/hub-credentials/${encodeURIComponent(id)}`, idToken, { method: 'DELETE' });
 }
 
-/**
- * Ask openagents.org to send the verification email again. The workspace's
- * Firebase ID token carries the account email as a claim, which is what the
- * site's backend keys the account on. Returns whether a mail was queued.
- */
-export async function resendVerificationEmail(idToken: string): Promise<{ sent: boolean; alreadyVerified: boolean }> {
-  const base = process.env.NEXT_PUBLIC_OPENAGENTS_API_URL || 'https://endpoint.openagents.org';
-  const res = await fetch(`${base}/v1/auth/resend-verification`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${idToken}` },
+export interface OAuthApproval { client_id: string; redirect_uri: string; code_challenge: string; code_challenge_method: string; state?: string; approve: boolean }
+
+/** The consent page's answer; returns where to send the browser back to. */
+export function approveOAuth(idToken: string, approval: OAuthApproval): Promise<{ redirect: string; client_name: string }> {
+  return bearerFetch('/v1/oauth/approve', idToken, { method: 'POST', body: JSON.stringify(approval) });
+}
+
+export interface AccountPublicProfile {
+  handle: string | null;
+  bio: string;
+  isPublic: boolean;
+  /** A free handle to pre-fill when none is claimed (GitHub username or display name). */
+  suggestedHandle?: string | null;
+  /** The one allowed handle change is still available (until handleChangeDeadline). */
+  canChangeHandle?: boolean;
+  handleChangeDeadline?: string | null;
+  /** Offer the one-time "choose your handle" step (no handle yet, never answered "Not now"). */
+  promptHandle?: boolean;
+}
+
+export function getAccountPublicProfile(idToken: string, signal?: AbortSignal) {
+  return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, { signal });
+}
+
+export function saveAccountPublicProfile(idToken: string, profile: Pick<AccountPublicProfile, 'handle' | 'bio' | 'isPublic'>) {
+  return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, {
+    method: 'PUT',
+    body: JSON.stringify({ handle: profile.handle, bio: profile.bio, is_public: profile.isPublic }),
   });
-  if (!res.ok) throw new Error(`resend failed (${res.status})`);
-  const body = await res.json();
-  const data = body?.data ?? body;
-  return { sent: !!data?.sent, alreadyVerified: !!data?.email_verified };
+}
+
+/** "Not now" on the choose-your-handle step; remembered for the account on every device. */
+export function dismissHandlePrompt(idToken: string) {
+  return bearerFetch<{ promptHandle: boolean }>('/v1/account/public-profile/prompt-dismissed', idToken, { method: 'POST' });
 }

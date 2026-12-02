@@ -1,8 +1,6 @@
 'use client';
-import { useOnboardingSurface } from './onboarding-surface';
+import { useOnboardingSurface, useWelcomeSurface, useOpenConnect } from './onboarding-surface';
 
-import { useFirstDeviceGuide } from '@/hooks/use-first-device-guide';
-import { FirstDeviceHint } from './first-device-hint';
 import { ConnectAgentButton } from './connect-agent-button';
 import {
   SidebarGroup,
@@ -14,8 +12,8 @@ import { useT } from '@/lib/i18n';
 import { useLayout } from './layout-context';
 
 /**
- * Pinned footer nav. When the workspace has no agent yet this becomes the
- * primary call to action, mirroring the previous sidebar behaviour.
+ * Manage Agents at the top of the mobile drawer, under the brand. When the
+ * workspace has no agent yet it is the call to action to connect one.
  */
 export function NavSecondary({ onNavigate }: { onNavigate?: () => void }) {
   const { viewMode, openView } = useLayout();
@@ -23,21 +21,20 @@ export function NavSecondary({ onNavigate }: { onNavigate?: () => void }) {
   const t = useT();
   const hasConnectedAgents = agents.some((a) => !a.builtin);
   const onboarding = useOnboardingSurface();
-  const isActive = onboarding || viewMode === 'connect';
-  const setupStep = useFirstDeviceGuide();
-  const showSetupHint = !!setupStep && !isActive;
-  const connectLabel = hasConnectedAgents ? t('nav.manageAgents') : t('nav.connectFirstAgent');
+  const welcome = useWelcomeSurface();
+  const openConnect = useOpenConnect();
+  const isActive = !welcome && (onboarding || viewMode === 'connect');
+  const connectLabel = hasConnectedAgents ? t('nav.manageAgents') : t('nav.connectAgent');
 
   return (
     <SidebarGroup className="py-1">
-      {showSetupHint && setupStep && <FirstDeviceHint step={setupStep} />}
       <SidebarMenu>
         <SidebarMenuItem>
           <ConnectAgentButton
             label={connectLabel}
             active={isActive}
             onClick={() => {
-              openView('connect');
+              if (openConnect) openConnect(); else openView('connect');
               onNavigate?.();
             }}
           />

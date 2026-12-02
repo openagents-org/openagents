@@ -239,6 +239,128 @@ describe('CodeBuddyAdapter — headless invocation', () => {
     await send(a);
     assert.equal(readCapture(a).args[readCapture(a).args.indexOf('--model') + 1], 'picked-model');
   });
+
+  it('refuses to run on a model id with shell metacharacters', async () => {
+    for (const bad of ['m & calc', 'm" --resume x', 'm\nnext', 'm|x']) {
+      try { fs.rmSync(capturePath, { force: true }); } catch {}
+      const a = makeAdapter();
+      a.workspaceModel = bad;
+      await send(a);
+      assert.ok(!fs.existsSync(capturePath), 'the CLI must not run at all');
+      assert.match(a._captured.error.at(-1) || '', /Invalid CodeBuddy model id/);
+    }
+  });
+});
+
+describe('CodeBuddyAdapter — shim targets handed to Node', () => {
+  it('accepts JavaScript files and node-shebang scripts only', () => {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'targets-'));
+    const write = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+    const a = makeAdapter();
+    assert.equal(a._isNodeScript(write('cli.js', '')), true);
+    assert.equal(a._isNodeScript(write('cli.cjs', '')), true);
+    assert.equal(a._isNodeScript(write('codebuddy', '#!/usr/bin/env node\n')), true);
+    assert.equal(a._isNodeScript(write('codebuddy-code.cmd', '@ECHO off\r\n"%~dp0cli.js" %*\r\n')), false);
+    assert.equal(a._isNodeScript(write('tool', '#!/bin/sh\n')), false);
+    assert.equal(a._isNodeScript(dir), false);
+    assert.equal(a._isNodeScript(path.join(dir, 'missing.js')), false);
+  });
+});
+
+describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== 'win32' }, () => {
+  // npm's global layout: the .cmd shim forwards to the package's extensionless
+  // bin, after a node.exe probe. Spawned through cmd.exe the multi-line system
+  // prompt is cut at its first newline and --model / --resume behind it are
+  // lost, so the adapter has to run that script under Node itself.
+  const makeShim = () => {
+    const npmDir = path.join(tmpRoot, 'npm global');
+    const entry = path.join(npmDir, 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, FAKE_SCRIPT);
+    const cmd = path.join(npmDir, 'codebuddy.cmd');
+    fs.writeFileSync(cmd, [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+      'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+        + '"%dp0%\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy" %*',
+    ].join('\r\n'));
+    return { cmd, entry };
+  };
+
+  it('runs the script behind the shim under Node', () => {
+    const { cmd, entry } = makeShim();
+    const a = makeAdapter();
+    assert.deepEqual(a._spawnableCmd(cmd, ['-p']), [process.execPath, entry, '-p']);
+  });
+
+  // Wrappers of the user's own are run whole through cmd.exe, in their own
+  // order. That path needs the system Path to find cmd.exe, and cmd.exe /c
+  // cannot take a quoted script path with spaces — a limit develop shares — so
+  // these fixtures live in a directory without one.
+  const makeWrapper = (name, lines, files = {}) => {
+    const dir = path.join(tmpRoot, name);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+    const cmd = path.join(dir, 'codebuddy.cmd');
+    fs.writeFileSync(cmd, ['@ECHO off', ...lines, ''].join('\r\n'));
+    return cmd;
+  };
+  const node = `"${process.execPath}"`;
+
+  it('leaves wrappers of its own to cmd.exe', () => {
+    const a = makeAdapter();
+    const wrappers = [
+      makeWrapper('nested-cmd', ['"%~dp0codebuddy-code.cmd" %*'], { 'codebuddy-code.cmd': '' }),
+      makeWrapper('preflight-cmd', [`${node} "%~dp0preflight.cjs"`, 'call "%~dp0codebuddy-code.cmd" %*'],
+        { 'preflight.cjs': '', 'codebuddy-code.cmd': '' }),
+      makeWrapper('preflight-js', [`${node} "%~dp0preflight.cjs"`, `${node} "%~dp0cli.cjs" %*`],
+        { 'preflight.cjs': '', 'cli.cjs': '' }),
+    ];
+    for (const cmd of wrappers) {
+      assert.deepEqual(a._spawnableCmd(cmd, ['--version']), ['cmd.exe', '/c', cmd, '--version']);
+    }
+  });
+
+  // cmd.exe /c re-parses the quoted wrapper path, which breaks when the temp
+  // dir itself has a space in it (a profile like C:\Users\Jane Doe).
+  it('runs a preflight wrapper whole, so its CLI starts after the preflight', {
+    skip: /\s/.test(os.tmpdir()) && 'os.tmpdir() contains a space',
+  }, async () => {
+    const cmd = makeWrapper('preflight-run', [
+      `${node} "%~dp0preflight.cjs"`,
+      `${node} "%~dp0cli.js" %*`,
+    ], {
+      // The CLI refuses to run unless the preflight ran first.
+      'preflight.cjs': "require('fs').writeFileSync(require('path').join(__dirname, 'ready'), '1');\n",
+      'cli.js': FAKE_SCRIPT.replace("'use strict';",
+        "'use strict';\nif (!require('fs').existsSync(require('path').join(__dirname, 'ready'))) process.exit(3);"),
+    });
+    const { Path, SystemRoot, ComSpec } = process.env;
+    const a = makeAdapter({ agentEnv: { Path, SystemRoot, ComSpec } });
+    a._findCodeBuddyBinary = () => cmd;
+    await send(a, 'through the wrapper');
+    const capture = readCapture(a);
+    assert.ok(capture.stdin.includes('through the wrapper'), 'the CLI behind the preflight must run');
+    assert.ok(capture.env.CODEBUDDY_AUTH_TOKEN === null, 'the mock CLI must not inherit the parent credential');
+  });
+
+  it('delivers a model switch, the resume id and the whole briefing on the next turn', async () => {
+    const { cmd } = makeShim();
+    const a = makeAdapter();
+    a._findCodeBuddyBinary = () => cmd;
+    a.workspaceModel = 'model-a';
+    await send(a);
+    assert.equal(readCapture(a).args[readCapture(a).args.indexOf('--model') + 1], 'model-a');
+
+    a.workspaceModel = 'model-b';
+    await send(a, 'again');
+    const cap = readCapture(a);
+    assert.equal(cap.args[cap.args.indexOf('--model') + 1], 'model-b');
+    assert.equal(cap.args[cap.args.indexOf('--resume') + 1], 'sess-abc');
+    const brief = cap.args[cap.args.indexOf('--append-system-prompt') + 1];
+    assert.ok(brief.includes('\n') && brief.includes('cb-bot'), 'the multi-line briefing must arrive whole');
+  });
 });
 
 describe('CodeBuddyAdapter — replies', () => {

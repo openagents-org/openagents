@@ -1,25 +1,25 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
+import { WEB_PROJECT_TYPE, projectDisplayName } from '@/lib/web-projects';
 import { ProjectPreview } from './project-preview';
-import { Loader2 } from 'lucide-react';
+import { LivePreview } from './live-preview';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
+import { Spinner } from '@/components/ui/spinner';
 import { workspaceApi } from '@/lib/api';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useWorkspace } from '@/lib/workspace-context';
-import { MarkdownContent } from '@/components/chat/markdown-content';
 import { BrowserArtifactPreview } from './browser-artifact-preview';
-import { useT } from '@/lib/i18n';
+import { ArtifactBody, readArtifactResponse, type LoadedArtifact } from './artifact-body';
 import type { ArtifactReference } from '@/lib/thread-artifacts';
 
 export function ArtifactContent({ artifact, revision }: { artifact: ArtifactReference; revision: number }) {
-  const t = useT();
-  const { files } = useWorkspace();
+  const { files, currentSessionId } = useWorkspace();
   const { idToken } = useOpenAgentsAuth();
   const file = artifact.kind === 'file' ? files.find(f => f.id === artifact.id) : null;
-  const [loaded, setLoaded] = useState<{ key: string; text?: string; url?: string; type?: string; failed?: boolean } | null>(null);
+  const [loaded, setLoaded] = useState<(LoadedArtifact & { key: string }) | null>(null);
   const key = `${artifact.kind}:${artifact.id}:${revision}:${idToken}`;
   useEffect(() => {
-    if (artifact.kind === 'browser' || file?.contentType === WEB_PROJECT_TYPE) return;
+    if (artifact.kind === 'browser' || file?.contentType === WEB_PROJECT_TYPE || file?.contentType === LIVE_PREVIEW_TYPE) return;
     const abort = new AbortController(); let objectUrl: string | undefined;
     setLoaded(null);
     const load = async () => {
@@ -29,33 +29,18 @@ export function ArtifactContent({ artifact, revision }: { artifact: ArtifactRefe
         return;
       }
       const response = await workspaceApi.fetchFile(artifact.id, abort.signal);
-      const type = file?.contentType || response.headers.get('content-type') || '';
-      const filename = file?.filename || '';
-      if (type.includes(WEB_PROJECT_TYPE)) {
-        await response.body?.cancel();
-        if (!abort.signal.aborted) setLoaded({key,type:'project'});
-      } else if (/text\/html/.test(type) || /\.html?$/i.test(filename)) {
-        const text = await response.text();
-        if (!abort.signal.aborted) setLoaded({key,text,type:'html'});
-      } else if (type.startsWith('text/') || /\.(mdx?|json|csv)$/i.test(filename)) {
-        const text = await response.text();
-        if (!abort.signal.aborted) setLoaded({key,text,type: /markdown/.test(type) || /\.mdx?$/i.test(filename) ? 'markdown' : 'text'});
-      } else {
-        const blob = await response.blob(); if (abort.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob); setLoaded({key,url:objectUrl,type});
-      }
+      const result = await readArtifactResponse(response, { contentType: file?.contentType, filename: file?.filename, size: file?.size }, abort.signal);
+      if (!result) return;
+      objectUrl = result.url;
+      if (abort.signal.aborted) { if (objectUrl) URL.revokeObjectURL(objectUrl); return; }
+      setLoaded({ key, ...result });
     };
     void load().catch(() => { if (!abort.signal.aborted) setLoaded({key,failed:true}); });
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [key, file?.contentType, file?.filename]);
   if (artifact.kind === 'browser') return <BrowserArtifactPreview tabId={artifact.id} revision={revision} />;
-  if (file?.contentType === WEB_PROJECT_TYPE || (loaded?.key === key && loaded.type === 'project')) return <ProjectPreview id={artifact.id} revision={revision} showDetails={false} />;
-  if (!loaded || loaded.key !== key) return <div className="flex h-full items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>;
-  if (loaded.failed) return <p role="alert" className="p-6 text-sm text-muted-foreground">{t('artifactPanel.unavailable')}</p>;
-  if (loaded.type === 'html') return <iframe title={file?.filename || t('artifactPanel.html')} srcDoc={loaded.text} sandbox="allow-scripts" referrerPolicy="no-referrer" className="h-full w-full border-0 bg-white" />;
-  if (loaded.type === 'markdown') return <article className="h-full overflow-auto p-6"><MarkdownContent content={loaded.text || ''} agentNames={[]} /></article>;
-  if (loaded.text !== undefined) return <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-5 text-sm">{loaded.text}</pre>;
-  if (loaded.type?.startsWith('image/')) return <div className="flex h-full items-center justify-center overflow-auto p-4"><img src={loaded.url} alt={file?.filename || ''} className="max-h-full max-w-full object-contain" /></div>;
-  if (loaded.type?.includes('pdf')) return <iframe src={loaded.url} title={file?.filename || t('artifactPanel.document')} className="h-full w-full border-0" />;
-  return <div className="p-6"><a className="text-sm text-primary underline" href={loaded.url} download={file?.filename}>{t('artifactPanel.download')}</a></div>;
+  if (file?.contentType === LIVE_PREVIEW_TYPE || (loaded?.key === key && loaded.type === 'live')) return <LivePreview id={artifact.id} revision={revision} annotate sessionId={currentSessionId} agent={[file?.owner, file?.uploadedBy].find(who => who?.startsWith('openagents:'))?.slice('openagents:'.length) ?? null} />;
+  if (file?.contentType === WEB_PROJECT_TYPE || (loaded?.key === key && loaded.type === 'project')) return <ProjectPreview id={artifact.id} revision={revision} showDetails={false} annotateAs={projectDisplayName(file?.filename.split('/').at(-1) || 'Web project', file?.contentType)} />;
+  if (!loaded || loaded.key !== key) return <div className="flex h-full items-center justify-center"><Spinner className="size-5 text-muted-foreground" /></div>;
+  return <ArtifactBody key={loaded.key} loaded={loaded} filename={file?.filename || ''} />;
 }

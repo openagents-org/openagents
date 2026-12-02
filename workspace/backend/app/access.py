@@ -126,6 +126,10 @@ def get_or_create_user(db: Session, claims: dict) -> Optional[User]:
     email = (claims.get("email") or "").strip().lower()
     if not email:
         return None
+    if email.endswith("@guest.invalid"):
+        # Shared-thread guests post under this reserved domain
+        # (services/guest_links.py). No sign-in may ever claim one of them.
+        return None
 
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     verified = bool(claims.get("email_verified"))
@@ -141,8 +145,6 @@ def get_or_create_user(db: Session, claims: dict) -> Optional[User]:
         )
         user, created = _insert_user_or_get_winner(db, user)
         if created:
-            from app.services.analytics import track_account_created
-            track_account_created(email, provider=claims.get("provider"), email_verified=verified)
             return user
 
     # Backfill identity fields we didn't have yet (never clobber existing).
@@ -184,10 +186,7 @@ def get_or_create_user_by_email(db: Session, email: str) -> User:
     email = email.strip().lower()
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if user is None:
-        user, created = _insert_user_or_get_winner(db, User(email=email))
-        if created:
-            from app.services.analytics import track_account_created
-            track_account_created(email, provider=None, email_verified=False, via="invite")
+        user, _created = _insert_user_or_get_winner(db, User(email=email))
     return user
 
 
@@ -335,8 +334,6 @@ def provision_workspace(db: Session, user: User, name: str = "My Workspace") -> 
             seed_welcome_thread(db, ws)
     except Exception:
         logger.warning("provision_workspace: failed to provision Yumi", exc_info=True)
-    from app.services.analytics import track_workspace_created
-    track_workspace_created(user.email, ws.slug, auto_provisioned=True)
     return ws
 
 
@@ -469,7 +466,10 @@ def verify_workspace_access(
             )
         ).scalar_one_or_none()
         if node is not None:
-            return True
+            # A limited connection (scope_channel set) is never workspace-wide
+            # trust; the few things it may do are allowed explicitly
+            # (scoped_node / AuthMod / the event poll / heartbeat).
+            return not node.scope_channel
 
     # 2. Member identity (membership row or legacy email match).
     if db is not None:

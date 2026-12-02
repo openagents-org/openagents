@@ -14,9 +14,12 @@ import {
   DialogDescription,
 } from '@/components/ui/responsive-dialog';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
-import { History, Lock, Globe } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { AlertCircle, History, Lock, Globe } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import type { TeamMember, WorkspaceAgent, WorkspaceSession } from '@/lib/types';
 import { ParticipantPicker, type ParticipantOption } from './participant-picker';
 import type { ThreadVisibility } from '@/lib/access-ui';
@@ -36,6 +39,8 @@ import {
  * no-context choice needs a value of its own, unwrapped again on submit.
  */
 const NO_RESUME = 'none';
+/** Matches the length an auto-generated title is cut to. */
+const TITLE_MAX_LENGTH = 60;
 
 interface NewThreadDialogProps {
   open: boolean;
@@ -45,7 +50,7 @@ interface NewThreadDialogProps {
   teammates?: TeamMember[];
   /** Start with "Make it a channel" switched on (opened from a New channel button). */
   defaultAsChannel?: boolean;
-  onCreateThread: (opts: { participants: string[]; humanParticipants: string[]; resumeFrom?: string; visibility: ThreadVisibility; asChannel: boolean }) => Promise<void>;
+  onCreateThread: (opts: { title?: string; participants: string[]; humanParticipants: string[]; resumeFrom?: string; visibility: ThreadVisibility; asChannel: boolean }) => Promise<void>;
 }
 
 export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammates = [], defaultAsChannel = false, onCreateThread }: NewThreadDialogProps) {
@@ -64,8 +69,10 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
   const [visibility, setVisibility] = useState<ThreadVisibility>('private');
   const [selectedPeople, setSelectedPeople] = useState<Set<string>>(new Set());
   const [asChannel, setAsChannel] = useState(defaultAsChannel);
+  const [title, setTitle] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canCreate = !creating && (selected.size > 0 || selectedPeople.size > 0);
 
   const isAllSelected = bulkNames.length > 0 && bulkNames.every((n) => selected.has(n));
   const candidates: ParticipantOption[] = [
@@ -97,6 +104,7 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
       setVisibility('private');
       setSelectedPeople(new Set());
       setAsChannel(defaultAsChannel);
+      setTitle('');
       setError(null);
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -107,6 +115,7 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
     setError(null);
     try {
       await onCreateThread({
+        title: title.trim() || undefined,
         participants: agentNames.filter((n) => selected.has(n)),
         humanParticipants: teammates.filter((p) => selectedPeople.has(p.email)).map((p) => p.email),
         resumeFrom: hasClaudeAgent && resumeFrom !== NO_RESUME ? resumeFrom : undefined,
@@ -136,33 +145,53 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
       {/* Sized to match the confirm dialog's roomier spacing — this one carries a
           scrolling agent list, so it goes a step wider again. */}
       <DialogContent className="sm:max-w-xl">
-        <DialogHeader className="space-y-2 px-6 pt-6 pb-2">
+        <DialogHeader>
           <DialogTitle className="text-xl">{t(asChannel ? 'newThread.channelTitle' : 'newThread.title')}</DialogTitle>
-          <DialogDescription className="text-[15px] leading-relaxed">
+          <DialogDescription className="text-sm leading-relaxed">
             {t('newThread.descriptionMulti')}
           </DialogDescription>
         </DialogHeader>
 
-        <DialogBody className="space-y-3 px-6 py-2">
+        <DialogBody className="flex flex-col gap-3">
           <ParticipantPicker options={candidates} value={picks} disabled={creating}
             onChange={(next) => {
               setSelectedPeople(new Set(next.filter((p) => p.kind === 'human').map((p) => p.id)));
               setSelected(new Set(next.filter((p) => p.kind === 'agent').map((p) => p.id)));
             }}
             onToggleAllAgents={bulkNames.length ? toggleAll : undefined} allAgentsSelected={isAllSelected} />
-          {offlineAgentCount > 0 && <p className="text-[11px] text-muted-foreground/70">
+          {offlineAgentCount > 0 && <p className="text-xs text-muted-foreground/70">
             {t('newThread.offlineExcluded', { count: offlineAgentCount })}
           </p>}
 
+          {/* Optional: named up front, the thread keeps this title; left blank,
+              it is still titled from its first message as before. */}
+          <Field className="pt-1">
+            <FieldLabel htmlFor="new-thread-title">{t('newThread.titleLabel')}</FieldLabel>
+            <Input
+              id="new-thread-title"
+              value={title}
+              maxLength={TITLE_MAX_LENGTH}
+              disabled={creating}
+              placeholder={t('newThread.titlePlaceholder')}
+              onChange={(event) => setTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && canCreate) {
+                  event.preventDefault();
+                  void handleCreate();
+                }
+              }}
+            />
+          </Field>
+
           {/* Resume from past session — show when there are resumable sessions */}
           {hasClaudeAgent && resumableSessions.length > 0 && (
-            <div className="pt-1">
-              <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground mb-1.5">
-                <History className="size-3" />
+            <Field className="pt-1">
+              <FieldLabel htmlFor="new-thread-resume">
+                <History className="size-3.5" />
                 {t('newThread.resumeLabel')}
-              </label>
+              </FieldLabel>
               <Select value={resumeFrom} onValueChange={setResumeFrom}>
-                <SelectTrigger className="w-full h-8.5">
+                <SelectTrigger id="new-thread-resume" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -176,60 +205,57 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
                   </SelectGroup>
                 </SelectContent>
               </Select>
-            </div>
+            </Field>
           )}
 
           {/* v1.1 permission model: who can see the thread. Private by default;
               Public = everyone in the workspace can see and join. */}
-          <div className="space-y-1.5 pt-1">
-            <p className="px-1 text-xs font-medium text-muted-foreground">{t('threadAccess.newThreadVisibility')}</p>
-            <div className="grid gap-1.5 sm:grid-cols-2" role="radiogroup">
-              {(['private', 'public'] as const).map((v) => {
-                const active = visibility === v;
-                return (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setVisibility(v)}
-                    className={cn(
-                      'flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors',
-                      active ? 'border-border bg-muted/50' : 'border-transparent opacity-70 hover:opacity-100 hover:bg-muted/40',
-                    )}
-                  >
-                    {v === 'private'
-                      ? <Lock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                      : <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">
+          <FieldSet className="gap-0 pt-1">
+            <FieldLegend variant="label">{t('threadAccess.newThreadVisibility')}</FieldLegend>
+            {/* Choice cards: the whole card picks the radio inside it. */}
+            <RadioGroup value={visibility} onValueChange={(v) => setVisibility(v as ThreadVisibility)}
+              className="grid gap-1.5 sm:grid-cols-2">
+              {(['private', 'public'] as const).map((v) => (
+                <FieldLabel key={v} htmlFor={`new-thread-visibility-${v}`}>
+                  <Field orientation="horizontal">
+                    <RadioGroupItem value={v} id={`new-thread-visibility-${v}`} />
+                    <FieldContent>
+                      <FieldTitle>
+                        {v === 'private' ? <Lock className="size-3.5 text-muted-foreground" /> : <Globe className="size-3.5 text-muted-foreground" />}
                         {v === 'private' ? t('threadAccess.private') : t('threadAccess.public')}
-                      </span>
-                      <span className="block text-xs text-muted-foreground">
+                      </FieldTitle>
+                      <FieldDescription>
                         {v === 'private' ? t('threadAccess.newThreadPrivateHint') : t('threadAccess.newThreadPublicHint')}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                      </FieldDescription>
+                    </FieldContent>
+                  </Field>
+                </FieldLabel>
+              ))}
+            </RadioGroup>
+          </FieldSet>
           {/* A channel is a long-running thread, pinned under the Channels tab. */}
-          <label className="flex items-center justify-between gap-4 rounded-md border px-3 py-2.5">
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">{t('newThread.asChannel')}</span>
-              <span className="block text-xs text-muted-foreground">{t('newThread.asChannelHint')}</span>
-            </span>
-            <Switch checked={asChannel} disabled={creating} onCheckedChange={setAsChannel} />
-          </label>
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <FieldLabel htmlFor="new-thread-as-channel">
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldTitle>{t('newThread.asChannel')}</FieldTitle>
+                <FieldDescription>{t('newThread.asChannelHint')}</FieldDescription>
+              </FieldContent>
+              <Switch id="new-thread-as-channel" checked={asChannel} disabled={creating} onCheckedChange={setAsChannel} />
+            </Field>
+          </FieldLabel>
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircle />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
         </DialogBody>
 
-        <DialogFooter className="px-6 pt-3 pb-6 sm:space-x-3">
+        <DialogFooter>
           <Button variant="outline" className="min-w-24" onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
-          <Button className="min-w-24" onClick={handleCreate} disabled={creating || (selected.size === 0 && selectedPeople.size === 0)}>
+          <Button className="min-w-24" onClick={handleCreate} disabled={!canCreate}>
             {hasClaudeAgent && resumeFrom !== NO_RESUME ? t('newThread.resume') : t(asChannel ? 'newThread.startChannel' : 'newThread.start')}
           </Button>
         </DialogFooter>

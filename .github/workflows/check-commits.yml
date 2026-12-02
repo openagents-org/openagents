@@ -32,3 +32,19 @@ jobs:
             exit 1
           fi
           echo "All commit messages are clean."
+
+  no-sdk-folder:
+    name: Keep the Python SDK out of this repo
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reject files under sdk/
+        run: |
+          if [ -n "$(git ls-files sdk)" ]; then
+            echo "::error::The Python SDK lives in https://github.com/openagents-org/openagents-sdk — please open SDK changes there, not under sdk/ in this repo."
+            git ls-files sdk | head -20
+            exit 1
+          fi
+          echo "No sdk/ folder."

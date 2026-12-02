@@ -158,8 +158,13 @@ async def _handle_agent_join(event: Event, ctx: PipelineContext) -> Optional[Eve
     # next heartbeats or posts, which tells it to stop.
     new_session_id = _uuid.uuid4().hex
 
+    raw_caps = (event.payload or {}).get("capabilities")
+    capabilities = sorted({c for c in raw_caps if isinstance(c, str)})[:16] if isinstance(raw_caps, list) else []
     if existing:
         prior_session = existing.session_id
+        # Replaced on every join: a client downgraded to an older launcher
+        # must stop being handed what only the newer one can do.
+        existing.capabilities = capabilities
         existing.status = "online"
         existing.last_heartbeat = now
         existing.session_id = new_session_id
@@ -210,6 +215,7 @@ async def _handle_agent_join(event: Event, ctx: PipelineContext) -> Optional[Eve
             workspace_id=workspace.id,
             agent_name=agent_name,
             role=role,
+            capabilities=capabilities,
             agent_type=agent_type,
             server_host=server_host,
             working_dir=working_dir,
@@ -504,6 +510,9 @@ async def _handle_channel_create(event: Event, ctx: PipelineContext) -> Optional
         workspace_id=workspace.id,
         name=payload.get("name", f"channel-{event.id[:8]}"),
         title=payload.get("title"),
+        # A title the person typed in the New Thread dialog is kept, even when
+        # it happens to read like a default ("New Thread", "Session 1").
+        title_manually_set=bool(payload.get("title")) and payload.get("title_manually_set") is True,
         created_by=event.source,
         master_agent=payload.get("master"),
         resume_from=payload.get("resume_from"),
@@ -835,24 +844,25 @@ def _is_failure_report(event: Event) -> bool:
 
 
 def _extract_mentions(content: str, known_agents: List[str]) -> List[str]:
-    """Parse @agent-name mentions from message text, validated against known agents."""
+    """Parse @agent-name mentions from message text, validated against known agents.
+
+    Matches known handles directly, so CJK text right after a mention
+    ("@codex看一下") still counts: a generic ``@[\\w-]+`` would swallow the CJK
+    characters (``\\w`` matches them) and miss the agent.
+    """
     if not content or not known_agents:
         return []
-    # Match @word patterns (agent names are alphanumeric + hyphens)
-    raw_mentions = re.findall(r"@([\w-]+)", content)
-    # Only return mentions that match actual workspace members
-    known_set = set(known_agents)
-    return [m for m in raw_mentions if m in known_set]
+    return _explicit_human_mentions(content, known_agents)
 
 
 def _extract_leading_mention(content: str, known_agents: List[str]) -> Optional[str]:
     """Return the agent name if the message starts with @agent-name, else None."""
     if not content or not known_agents:
         return None
-    m = re.match(r"^\s*@([\w-]+)(?![\w@.+-])", content)
-    if m and m.group(1) in set(known_agents):
-        return m.group(1)
-    return None
+    # Known handles, longest first, so "@codex看一下" (CJK right after) still matches.
+    handles = "|".join(re.escape(name) for name in sorted(known_agents, key=len, reverse=True))
+    m = re.match(rf"^\s*@({handles})(?![a-zA-Z0-9_@+-]|\.[a-zA-Z0-9_])", content)
+    return m.group(1) if m else None
 
 
 def _member_is_online(m) -> bool:
@@ -1008,12 +1018,17 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
     }
     metadata = {"target_agents": ["__no_response__"], "system_notice": notice}
     try:
-        db.add(EventRecord(
+        record = EventRecord(
             id=ev_id, network_id=workspace.id, type="workspace.message.posted",
             source="system:workspace", target=target, payload=payload,
             metadata_=metadata, timestamp=ts, visibility="channel",
-        ))
+        )
+        db.add(record)
         db.flush()
+        # The message that caused this notice is saved after routing, with a
+        # later timestamp; persistence moves the notice just after it so it
+        # never shows above the message it explains (mods/persistence.py).
+        db.info.setdefault("notices_after_event", []).append(record)
     except Exception:
         logger.exception("workspace_mod: failed to persist system notice")
         return
@@ -1348,13 +1363,15 @@ async def _conversation_targets(event, channel, db, workspace, known_agents):
                 targets.append(name)
             remaining = re.sub(r"^\s*(?:(?:,|and\b|&)\s*)?(?=@)", "", remaining[len(name) + 1:]).lstrip()
         return targets
-    if (channel.response_mode or "proactive") == "passive":
-        return []
-    if _addresses_people_only(event) and not _explicit_human_mentions(content, known_agents):
-        return []
+    # An @agent anywhere in a person's message addresses that agent, in either
+    # mode: "看一下这个 @codex" means the same as "@codex 看一下这个".
     if event.metadata.get("blocked_agents"):
         return []  # Never redirect a denied explicit request to someone else.
     mentions = _explicit_human_mentions(content, known_agents)
+    if (channel.response_mode or "proactive") == "passive":
+        return mentions
+    if _addresses_people_only(event) and not mentions:
+        return []
     if mentions:
         return mentions
     from app.models import WorkspaceMember
@@ -1461,6 +1478,12 @@ def _anthropic_text(resp) -> str:
     )
 
 
+def _routing_model_configured() -> bool:
+    """The dedicated classifier or the general router can answer routing questions."""
+    from app.config import config
+    return bool((config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY) or _get_router_api_key())
+
+
 async def _route_with_llm(
     channel, new_event: Event, db, workspace, workflow_instruction: Optional[str] = None,
     allow_human_stop: bool = False, allowed_agents: Optional[List[str]] = None,
@@ -1479,7 +1502,9 @@ async def _route_with_llm(
     from app.models import EventRecord
 
     from app.config import config
-    dedicated_classifier = allow_human_stop and bool(config.MESSAGE_ROUTER_MODEL)
+    # Human and agent messages both go to the dedicated classifier first,
+    # with ROUTER_LLM as the backup when it fails or answers invalidly.
+    dedicated_classifier = bool(config.MESSAGE_ROUTER_MODEL)
 
     if allow_human_stop:
         new_event.metadata["routing_decision"] = "ask"
@@ -1649,7 +1674,8 @@ async def _route_with_llm(
                 # DeepSeek otherwise spends the output budget on reasoning.
                 **({"extra_body": {"thinking": {"type": "disabled"}}}
                    if model.lower().startswith("deepseek") else {}),
-                **({"temperature": 0} if allow_human_stop else {}),
+                # Greedy for human turns and for the dedicated classifier (trained greedy).
+                **({"temperature": 0} if allow_human_stop or model == config.MESSAGE_ROUTER_MODEL else {}),
                 messages=[{"role": "user", "content": prompt}],
             )
             return (response.choices[0].message.content or "").strip()
@@ -1669,7 +1695,9 @@ async def _route_with_llm(
                 provider, model = "openai", config.MESSAGE_ROUTER_MODEL
                 raw_result = router_health.timed("message", lambda: classify(client, provider, model, 500))
                 valid_targets = {f"next:{name.lower()}" for name in candidate_names}
-                if raw_result.lower() not in {"stop", "ask"} | valid_targets:
+                # Agent turns have no recipient chooser, so "ask" is not a valid answer there.
+                valid = ({"stop", "ask"} if allow_human_stop else {"stop"}) | valid_targets
+                if raw_result.lower() not in valid:
                     raise ValueError("Classifier returned an invalid routing decision")
             except Exception as primary_error:
                 # Never send the general router's credentials to the dedicated
@@ -1830,6 +1858,14 @@ def _next_task_position(db, workspace, status: str) -> int:
     return (max(rows) + 1) if rows else 0
 
 
+def _head_tail(text: str, limit: int) -> str:
+    """Keep the start and the end of long text: a closing question decides need_input."""
+    if len(text) <= limit:
+        return text
+    half = (limit - 7) // 2
+    return text[:half] + "\n[...]\n" + text[-half:]
+
+
 def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     """Classify a task's column from the assigned agent's latest message.
 
@@ -1840,7 +1876,7 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     from app.config import config
     from app.models import EventRecord
 
-    if not (config.ROUTER_LLM_ENABLED and _get_router_api_key()):
+    if not (config.ROUTER_LLM_ENABLED and _routing_model_configured()):
         return "in_progress"
 
     channel_target = f"channel/{task.channel_name}"
@@ -1876,24 +1912,44 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
         title=task.title,
         description=(task.description or "(none)")[:1000],
         history=history,
-        content=(latest_content or "")[:1000],
+        content=_head_tail(latest_content or "", 2000),
     )
 
+    def parse(raw):
+        result = (raw or "").strip().lower()
+        if result.startswith("status:"):
+            result = result[len("status:"):].strip()
+        return result if result in ("done", "need_input", "in_progress") else None
+
     try:
-        client, provider = _get_llm_client()
-        model = _get_router_model()
-        if provider == "openai":
-            resp = client.chat.completions.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = resp.choices[0].message.content.strip()
-        else:
-            resp = client.messages.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = _anthropic_text(resp).strip()
+        raw = None
+        if config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY:
+            try:
+                from app.services.message_router import dedicated_text
+                raw = dedicated_text([{"role": "user", "content": prompt}], max_tokens=15)
+                if parse(raw) is None:
+                    raise ValueError("invalid task status")
+            except Exception:
+                # Never log the prompt or provider errors: they contain thread content.
+                logger.warning("Dedicated task classifier unavailable or invalid; trying ROUTER_LLM backup")
+                raw = None
+                if not _get_router_api_key():
+                    return "in_progress"
+        if raw is None:
+            client, provider = _get_llm_client()
+            model = _get_router_model()
+            if provider == "openai":
+                resp = client.chat.completions.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = resp.choices[0].message.content.strip()
+            else:
+                resp = client.messages.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = _anthropic_text(resp).strip()
         result = raw.lower()
         logger.info("Task classifier: %s (task=%s)", raw, task.id)
         if "need_input" in result:
@@ -2081,12 +2137,14 @@ def _join_channel_as_human(channel, payload: dict, db, metadata: dict | None = N
     db.flush()
 
 
-def _auto_title_channel(channel, content: str, db) -> None:
-    """Set channel title from message content if still using a default title."""
-    if channel.title not in _DEFAULT_TITLES:
-        return
+def _auto_title_channel(channel, content: str, db) -> Optional[str]:
+    """Set channel title from message content if still using a default title
+    that nobody chose: a title set by hand stays, whatever it reads.
+    Returns the new title, or None when the title was left alone."""
+    if channel.title_manually_set or channel.title not in _DEFAULT_TITLES:
+        return None
     if not content or not content.strip():
-        return
+        return None
     # Use first line, truncated to 60 chars
     first_line = content.strip().split("\n")[0]
     title = first_line[:60].rstrip()
@@ -2094,6 +2152,7 @@ def _auto_title_channel(channel, content: str, db) -> None:
         title += "..."
     channel.title = title
     db.flush()
+    return title
 
 
 def _director_rule(event, channel, mentions: List[str], sender_email: Optional[str]) -> Optional[str]:
@@ -2101,8 +2160,11 @@ def _director_rule(event, channel, mentions: List[str], sender_email: Optional[s
 
     One person directs a shared thread (``Channel.director_email``). When a
     DIFFERENT person speaks there:
-      • without an @mention → the message is *information* for the record;
-        it wakes nobody (returns ``"informational"``);
+      • without an @mention → ``"informational"``: the caller asks the router
+        whether the message still requests work from a participant (an answer
+        to the agent's question, a follow-up). Only a concrete recipient is
+        woken, flagged as non-director; otherwise it stays information for
+        the record and wakes nobody;
       • with an explicit @mention → still a request to that agent, but flagged
         so the agent can weigh it against the director's instructions
         (returns ``"non_director"``).
@@ -2126,6 +2188,33 @@ def _director_rule(event, channel, mentions: List[str], sender_email: Optional[s
 
 
 
+async def _non_director_targets(event, channel, db, workspace, known_agents) -> List[str]:
+    """Agents a non-director's unmentioned message asks for work, per the router.
+
+    Only thread participants the sender may use are candidates. The router can
+    answer ``stop`` or ``ask``; both, a missing router and errors return [] so
+    the message stays information, as the director rule intends.
+    """
+    from app.config import config
+    # The thread's response mode still applies: a passive thread wakes agents
+    # only on an @mention, whoever speaks. A message addressed to a person
+    # (@email) is for that person, as in _conversation_targets.
+    if _has_response_mode(channel) and (channel.response_mode or "proactive") == "passive":
+        return []
+    if _addresses_people_only(event):
+        return []
+    names = [p.agent_name for p in channel.participants or []
+             if p.agent_name != "__no_response__" and p.agent_name in known_agents]
+    if not names or not config.ROUTER_LLM_ENABLED:
+        return []
+    targets = await _route_with_llm(
+        channel, event, db, workspace,
+        workflow_instruction=channel.orchestration_instruction if channel.orchestration_mode == "workflow" else None,
+        allow_human_stop=True, allowed_agents=names,
+    )
+    return [name for name in targets if name in names]
+
+
 _PERSON_MENTION_RE = re.compile(r"(?<![\w.@-])@[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
@@ -2147,7 +2236,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
 
     Routing rules (human messages):
     - Starts with @agent-name → route to that agent only
-    - Passive: no leading agent mention → no agent response
+    - Passive: no agent mention anywhere in the message → no agent response
     - Proactive: classify human vs agent audience and choose an agent or stop
 
     Routing rules (agent messages in multi-agent threads):
@@ -2198,12 +2287,30 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             # the router checks session_error and returns an error response.
             return event
 
+    # An agent a guest brought into a jam (OpenAgents Share) only replies, whatever the
+    # message type:
+    # what it posts never starts another agent, so a guest can't drive the
+    # owner's agents through it.
+    if event.source.startswith("openagents:"):
+        from app.services.room_agents import is_guest_agent as _guest_agent
+        if _guest_agent(db.get(WorkspaceMember, (str(workspace.id), event.source[len("openagents:"):]))):
+            event.metadata["target_agents"] = ["__no_response__"]
+            return event
+
     # "thinking", "status", and "todos" messages are intermediate agent output
     # — they should NOT trigger other agents. "approval" is an agent asking a
     # PERSON for permission (see services/approvals): it is addressed to humans,
     # never routed to agents.
     if message_type in ("thinking", "status", "todos", "approval", "artifact"):
         return event
+
+    # A guest's request waiting for the owner's approval (OpenAgents Share):
+    # stored and shown now, run only when approved (it is re-posted then).
+    if (event.metadata or {}).get("share_hold"):
+        from app.services.guest_links import is_guest_source as _held_guest
+        if _held_guest(event.source):
+            event.metadata["target_agents"] = ["__no_response__"]
+            return event
 
     # An agent's failure report ends its turn; it is never a request. Routed
     # like a reply it reached another agent, whose answer @-ing the failed one
@@ -2246,11 +2353,22 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # v1.1: a person may not post into a private thread they are not in.
     # (The REST layer already refuses identified callers; this catches the
     # pipeline path and token-only clients that still identify the sender.)
-    if channel is not None and (personal_channel or (channel.visibility or "workspace") == "private") and event.source.startswith("human:"):
+    from app.services.guest_links import is_guest_source as _guest_src
+    # A guest's post arrives only through its guest link, which already
+    # checked that the link opens exactly this thread.
+    if channel is not None and (personal_channel or (channel.visibility or "workspace") == "private") and event.source.startswith("human:") \
+            and not _guest_src(event.source):
         from app.services.visibility import Viewer as _Viewer, can_view_channel as _cvc
         if not _cvc(db, str(workspace.id), _Viewer(False, _sender_email), channel):
             logger.info("workspace_mod: refused post to private thread %s by %s", channel.name, _sender_email)
             raise EventRejected("workspace_mod", "private_thread")
+
+    # A person writing in an archived thread is using it again: bring it back
+    # to the active list (agents' and system posts leave it archived).
+    if channel is not None and channel.status == "archived" and event.source.startswith("human:"):
+        channel.status = "active"
+        event.metadata["thread_unarchived"] = True
+        logger.info("workspace_mod: unarchived %s on a new message", channel.name)
 
     if event.source.startswith("human:"):
         from app.services.message_replies import attach_reply
@@ -2293,8 +2411,16 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     mentions = _extract_mentions(content, known_agents)
 
     # Auto-name channel from first human message if title is default/empty
-    if event.source.startswith("human:") and channel:
-        _auto_title_channel(channel, content, db)
+    from app.services.guest_links import is_guest_source as _is_guest
+    if event.source.startswith("human:") and channel and _is_guest(event.source):
+        # A guest is never added to the workspace roster or the thread's
+        # people: they hold a link to this thread, not a membership.
+        pass
+    elif event.source.startswith("human:") and channel:
+        if _auto_title_channel(channel, content, db):
+            # A better title from the dedicated model replaces the first line shortly.
+            from app.services import thread_titles
+            thread_titles.schedule(channel.id, channel.title, content)
         # First post from a human → make sure they're in the workspace
         # roster so @-mention pushes can find their device tokens later.
         _upsert_human_collaborator(workspace, event.payload or {}, db, event.metadata)
@@ -2361,6 +2487,13 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
                 event.metadata["target_agents"] = [tgt[len("openagents:"):]]
             elif tgt.startswith("human:"):
                 event.metadata["target_agents"] = ["__no_response__"]
+        if (message_type or "chat") == "chat" and event.source.startswith("openagents:") and (event.target or "").startswith("openagents:"):
+            from app.services.dm_loop_guard import should_quiet
+            if should_quiet(db, str(workspace.id), event.source, event.target):
+                # Stored and visible as usual; it just no longer wakes the other agent.
+                event.metadata["target_agents"] = ["__no_response__"]
+                event.metadata["loop_guard"] = "agent_dm"
+                logger.info("workspace_mod: agent DM loop quieted %s -> %s", event.source, event.target)
         return event
 
     # Online participants — used so routing prefers a live agent over one whose
@@ -2389,11 +2522,23 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # and pushed like any message but starts no run, so it returns before the
     # router, the master fallback and the offline-agent notice.
     _director_verdict = _director_rule(event, channel, mentions, _sender_email)
+    director_targets = None
     if _director_verdict == "informational":
-        event.metadata["informational"] = True
-        event.metadata["director_email"] = channel.director_email
-        event.metadata["target_agents"] = ["__no_response__"]
-        return event
+        # A plain message can still ask an agent for work (an answer to its
+        # question, a follow-up). The classifier decides; a concrete
+        # recipient is delivered like a mention, anything else stays
+        # information for the record.
+        director_targets = await _non_director_targets(
+            event, channel, db, workspace, [n for n in known_agents if n not in protected]
+        )
+        if not director_targets:
+            for key in ("routing_choice", "routing_decision", "router_unavailable"):
+                event.metadata.pop(key, None)
+            event.metadata["informational"] = True
+            event.metadata["director_email"] = channel.director_email
+            event.metadata["target_agents"] = ["__no_response__"]
+            return event
+        _director_verdict = "non_director"
     if _director_verdict == "non_director":
         event.metadata["from_non_director"] = True
         event.metadata["director_email"] = channel.director_email
@@ -2403,7 +2548,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         p for p in (channel.participants or [])
         if p.agent_name != "__no_response__" and p.agent_name not in protected
     ]
-    conversation_targets = await _conversation_targets(
+    conversation_targets = director_targets if director_targets is not None else await _conversation_targets(
         event, channel, db, workspace, [n for n in known_agents if n not in protected]
     )
     if event.source.startswith("openagents:") and _agent_chat_stopped(db, workspace, channel):
@@ -2449,13 +2594,13 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         # router below, which weighs the conversation when picking the next hop.
         if mentions and event.source.startswith("human:"):
             targets = list(mentions)
-        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # LLM router steered by the user's natural-language plan.
             targets = await _route_with_llm(
                 channel, event, db, workspace,
                 workflow_instruction=getattr(channel, "orchestration_instruction", None),
             )
-        elif config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # "dynamic" (default) — generic LLM router, unless the sending
             # agent addressed someone explicitly (see _explicit_agent_targets).
             if explicit is not None:
