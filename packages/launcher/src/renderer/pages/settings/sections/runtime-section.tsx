@@ -1,8 +1,9 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { ClipboardCopy, FolderOpen, RefreshCw } from "lucide-react"
+import { ClipboardCopy, FolderOpen, Loader2, RefreshCw } from "lucide-react"
 
 import { Button } from "@renderer/components/ui/button"
+import { useAgentsStore } from "@renderer/store/agents"
 import { formatBytes } from "@renderer/lib/format"
 import { SettingsCard, Row, InfoRow } from "../components/settings-card"
 import type { RuntimeInfo, SystemInfo } from "@renderer/types"
@@ -35,6 +36,23 @@ export function RuntimeSection({
   const coreUpToDate =
     !!runtimeInfo?.latestVersion &&
     runtimeInfo.coreVersion === runtimeInfo.latestVersion
+  // The button follows main's own offer, which only names a NEWER core: the
+  // "available" line above also shows when npm trails the core in the app.
+  const coreUpdateOffered = useAgentsStore((s) => !!s.coreUpdateInfo)
+  const coreUpdating = useAgentsStore((s) => s.coreUpdating)
+  const runCoreUpdate = useAgentsStore((s) => s.runCoreUpdate)
+  const updateCore = async (): Promise<void> => {
+    const offered = useAgentsStore.getState().coreUpdateInfo?.latest
+    const result = await runCoreUpdate()
+    if (result.success) {
+      showToast(
+        t("settings.updates.coreUpdated", { version: result.version || offered || runtimeInfo?.latestVersion || "" }),
+        "success",
+      )
+    } else if (result.error !== "already updating") {
+      showToast(t("settings.updates.coreUpdateFailed", { error: result.error || "" }), "error")
+    }
+  }
 
   const memUsed = systemInfo ? systemInfo.totalMemory - systemInfo.freeMemory : 0
   const memPercent = systemInfo
@@ -73,7 +91,7 @@ export function RuntimeSection({
       {/* The poll interval belongs to the whole page — three of the four cards
           below are live readings — so it is stated once, up here, instead of
           under the one card that used to carry it. */}
-      <p className="mb-4 flex items-center gap-1.5 text-2xs text-muted-foreground">
+      <p className="mb-4 flex items-center gap-1.5 text-xs text-muted-foreground">
         <RefreshCw className="size-3" />
         {t("settings.runtime.refreshNote")}
       </p>
@@ -100,9 +118,19 @@ export function RuntimeSection({
           mono
           trailing={
             runtimeInfo?.coreVersion && runtimeInfo.latestVersion && !coreUpToDate ? (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className="size-1.5 rounded-full bg-(--warning)" />
-                {t("settings.runtime.updateTo", { version: runtimeInfo.latestVersion })}
+              <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-1.5 rounded-full bg-warning" />
+                  {t("settings.runtime.updateTo", { version: runtimeInfo.latestVersion })}
+                </span>
+                {/* Said and not offered, the newer core waited for the next
+                    app start, however far off that was. */}
+                {coreUpdateOffered && (
+                  <Button size="xs" variant="outline" disabled={coreUpdating} onClick={() => void updateCore()}>
+                    {coreUpdating && <Loader2 className="size-3 animate-spin" />}
+                    {t("settings.runtime.updateNow")}
+                  </Button>
+                )}
               </span>
             ) : undefined
           }
@@ -206,7 +234,7 @@ export function RuntimeSection({
 /** In place of a version: not on this machine, in the words that need acting on. */
 function Missing(): React.JSX.Element {
   const { t } = useTranslation()
-  return <span className="font-sans text-(--danger-text)">{t("common.notInstalled")}</span>
+  return <span className="font-sans text-destructive">{t("common.notInstalled")}</span>
 }
 
 function formatUptime(seconds: number): string {

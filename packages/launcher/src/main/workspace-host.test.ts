@@ -80,6 +80,18 @@ describe('shared workspace host', () => {
       'openagents://workspace/index.html#/team?token=device-secret&thread=thread',
     )
   })
+  it('opens a workspace on Import past sessions for an agent just added, open or not', () => {
+    const host = makeHost()
+    host.show('team', bounds, 'device-secret', null, null, 'my-codex')
+    expect(contents(0).loadURL).toHaveBeenLastCalledWith(
+      'openagents://workspace/index.html#/team?token=device-secret&import=my-codex',
+    )
+    host.show('team', bounds, null, null, null, 'my-claude')
+    expect(contents(0).loadURL).toHaveBeenLastCalledWith(
+      'openagents://workspace/index.html#/team?token=device-secret&import=my-claude',
+    )
+    expect(fakes.views).toHaveLength(1)
+  })
   it('resumes on first load and preserves the live page when returning from local management', () => {
     const host = makeHost()
     host.show(null, bounds)
@@ -239,6 +251,13 @@ describe('workspace tabs', () => {
     expect(fakes.views).toHaveLength(2)
     expect(last(host).active).toBe(last(host).tabs[0].id)
   })
+  it('titles a tab opened from the list with the name it was given', () => {
+    const host = makeHost(); host.show(null, bounds)
+    host.openRoute(contents(0) as never, '/acme', 'Acme Corp')
+    expect(last(host).tabs.map((t: { title: string }) => t.title)).toEqual(['Acme Corp'])
+    host.openRoute(contents(0) as never, '/beta', 42)
+    expect(last(host).tabs.map((t: { title: string }) => t.title)).toEqual(['Acme Corp', 'beta'])
+  })
   it('walks an open tab to a deeper route in place, and refuses routes that are not a workspace', () => {
     const host = makeHost(); host.show(null, bounds); host.show('acme', bounds)
     host.openRoute(contents(0) as never, '/acme/settings/members')
@@ -292,5 +311,32 @@ describe('workspace tabs', () => {
     contents(2).emit('before-input-event', { preventDefault }, key('2', { shift:true }))
     expect(last(host).active).toBe(ids[2])
     expect(preventDefault).toHaveBeenCalledTimes(2)
+  })
+  it('offers a bundle update to every page and reloads only pages on the bundle', async () => {
+    const host = makeHost()
+    host.show('a', bounds); host.show('b', bounds)
+    await settle()
+    host.announce({ version: 'v2' })
+    expect(contents(0).send).toHaveBeenCalledWith('workspace-view:bundle-update', { version: 'v2' })
+    expect(contents(1).send).toHaveBeenCalledWith('workspace-view:bundle-update', { version: 'v2' })
+    contents(1).url = 'https://openagents.org/login'
+    host.reloadAll()
+    expect(contents(0).reload).toHaveBeenCalledOnce()
+    expect(contents(1).reload).not.toHaveBeenCalled()
+    expect(host.hasPages()).toBe(true)
+  })
+  it('reports full loads of the bundle, and closed pages, to the bundle updater', () => {
+    const bundle = { pageStarted: vi.fn(), pageGone: vi.fn() }
+    const win = { webContents:{ on:vi.fn() }, contentView:{ addChildView:vi.fn(), removeChildView:vi.fn() } }
+    const host = new WorkspaceHost({ getWindow:() => win as never, endpoint:() => undefined, session:() => null, onExternalLogin:vi.fn(), bundle })
+    host.show('a', bounds)
+    const page = contents(0)
+    page.emit('did-start-navigation', { url:'openagents://workspace/index.html#/a', isMainFrame:true, isSameDocument:false })
+    page.emit('did-start-navigation', { url:'openagents://workspace/index.html#/a/x', isMainFrame:true, isSameDocument:true })
+    page.emit('did-start-navigation', { url:'https://openagents.org/login', isMainFrame:true, isSameDocument:false })
+    page.emit('did-start-navigation', { url:'openagents://workspace/frame.html', isMainFrame:false, isSameDocument:false })
+    expect(bundle.pageStarted).toHaveBeenCalledOnce()
+    page.emit('destroyed')
+    expect(bundle.pageGone).toHaveBeenCalledOnce()
   })
 })

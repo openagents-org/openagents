@@ -11,8 +11,8 @@ import NotFound from '@/app/not-found';
 import WorkspacePage from '@/app/[workspaceId]/page';
 import SettingsLayout from '@/app/[workspaceId]/settings/layout';
 import SettingsIndex from '@/app/[workspaceId]/settings/page';
-import SettingsApiCredits from '@/app/[workspaceId]/settings/api-credits/page';
 import SettingsApprovals from '@/app/[workspaceId]/settings/approvals/page';
+import SettingsConnectedApps from '@/app/[workspaceId]/settings/connected-apps/page';
 import SettingsDevices from '@/app/[workspaceId]/settings/devices/page';
 import SettingsGeneral from '@/app/[workspaceId]/settings/general/page';
 import SettingsIntegrations from '@/app/[workspaceId]/settings/integrations/page';
@@ -27,6 +27,7 @@ import SharePage from '@/app/share/[token]/page';
 
 import { DesktopRouter, type RouteTable } from './router';
 import { reportLocale, reportTheme, useHostAppearance, useHostNotices } from './host';
+import { BundleUpdates } from './bundle-update';
 import { createAppearanceSync } from './appearance-sync';
 
 /**
@@ -37,9 +38,6 @@ import { createAppearanceSync } from './appearance-sync';
  * and <body>. Everything BELOW that — the provider stack — is the same, in the
  * same order, and every page component underneath is imported from `app/`
  * untouched.
- *
- * The analytics snippets the web layout injects are deliberately absent: a
- * signed desktop binary should not fetch and run third-party script at start-up.
  */
 
 /**
@@ -149,8 +147,8 @@ const ROUTES: RouteTable = [
     ),
   },
   settingsRoute('/:workspaceId/settings', SettingsIndex),
-  settingsRoute('/:workspaceId/settings/api-credits', SettingsApiCredits),
   settingsRoute('/:workspaceId/settings/approvals', SettingsApprovals),
+  settingsRoute('/:workspaceId/settings/connected-apps', SettingsConnectedApps),
   settingsRoute('/:workspaceId/settings/devices', SettingsDevices),
   settingsRoute('/:workspaceId/settings/general', SettingsGeneral),
   settingsRoute('/:workspaceId/settings/integrations', SettingsIntegrations),
@@ -261,8 +259,14 @@ export default function App(): React.JSX.Element {
             <DesktopRouter routes={ROUTES} notFound={<NotFound />} />
           </DialogsProvider>
         </OpenAgentsAuthProvider>
-        <Toaster />
+        {/* Top-placed toasts (the bundle update offer) start below the app
+            header (card margin + border + 48px header, then a small gap), so
+            they never cover its toolbar. Bottom toasts keep sonner's default
+            offset. The mobile offset too: zooming the window far enough in
+            crosses sonner's narrow-screen breakpoint. */}
+        <Toaster offset={{ top: 64 }} mobileOffset={{ top: 64 }} />
         <HostNotices />
+        <BundleUpdates />
       </I18nProvider>
     </ThemeProvider>
   );

@@ -76,3 +76,19 @@ export function dmCounterpart(
 export function addressName(address: string): string {
   return address.replace(/^openagents:/, '').replace(/^human:/, '');
 }
+
+/**
+ * The one agent a Stop pressed in a DM session should target, or null when
+ * the session is not a DM-with-an-agent the viewer takes part in.
+ *
+ * A DM is not a channel row, so it has no `participants` list to read (#1080)
+ * — the agent on the other end has to come back out of the session id
+ * itself instead.
+ */
+export function dmStopTargetAgentName(
+  sessionId: string | null | undefined,
+  me: string,
+): string | null {
+  const counterpart = dmCounterpart(sessionId, me);
+  return counterpart?.startsWith('openagents:') ? addressName(counterpart) : null;
+}

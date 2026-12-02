@@ -1,29 +1,29 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Copy, Languages } from 'lucide-react';
 import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useAdminSettings, canAdminister } from '@/components/settings/admin-context';
 import { ReadOnlyBanner, SectionHeader } from '@/components/settings/section-chrome';
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { SettingsCard, SettingsRow } from '@/components/settings/settings-card';
+import { SaveButton } from '@/components/settings/save-button';
+import { CopyInput } from '@/components/settings/copy-input';
 import { workspaceApi } from '@/lib/api';
-import { LOCALES, LOCALE_LABELS, isLocale, useI18n } from '@/lib/i18n';
+import { useT } from '@/lib/i18n';
 import { shareOrigin } from '@/lib/share-origin';
+
+type Part = 'name' | 'experimental' | 'services';
 
 export default function GeneralSettingsPage() {
   const { workspace, me, refreshWorkspace } = useAdminSettings();
-  const { t, locale, setLocale, isAutoDetected } = useI18n();
+  const t = useT();
   const editable = canAdminister(me);
 
   const [name, setName] = useState(workspace.name);
   const [monitorMode, setMonitorMode] = useState(!!workspace.settings?.monitorMode);
-  const [saving, setSaving] = useState(false);
-  const { isCopied: urlCopied, copyToClipboard: copyUrl } = useCopyToClipboard();
-  const { isCopied: idCopied, copyToClipboard: copyId } = useCopyToClipboard();
+  const [servicesEnabled, setServicesEnabled] = useState(workspace.settings?.services_enabled === true);
+  const [saving, setSaving] = useState<Part | null>(null);
 
   // Deliberately without any ?token= — links we surface for sharing must
   // never carry the workspace machine token (use invite links instead).
@@ -31,104 +31,84 @@ export default function GeneralSettingsPage() {
     ? `${shareOrigin()}/${workspace.slug}`
     : '';
 
-  const dirty = name.trim() !== workspace.name || monitorMode !== !!workspace.settings?.monitorMode;
+  const nameDirty = name.trim() !== workspace.name;
+  const servicesDirty = servicesEnabled !== (workspace.settings?.services_enabled === true);
+  const monitorDirty = monitorMode !== !!workspace.settings?.monitorMode;
 
-  const handleSave = async () => {
-    if (!name.trim()) return;
-    setSaving(true);
+  // Each card saves only its own part, so an unsaved edit in another card is
+  // never sent along with it.
+  const save = async (part: Part) => {
+    if (part === 'name' && !name.trim()) return;
+    setSaving(part);
     try {
-      await workspaceApi.updateWorkspace({
-        name: name.trim(),
-        settings: { ...workspace.settings, monitorMode },
-      });
+      await workspaceApi.updateWorkspace(
+        part === 'name'
+          ? { name: name.trim() }
+          : { settings: part === 'services' ? { services_enabled: servicesEnabled } : { monitorMode } },
+      );
       await refreshWorkspace();
       toast.success(t('settings.saved'));
     } catch {
       toast.error(t('settings.saveFailed'));
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   };
 
   return (
-    <div className="space-y-8">
+    <div className="flex flex-col gap-6">
       <SectionHeader title={t('admin.generalTitle')} description={t('admin.generalDescription')} />
       {!editable && <ReadOnlyBanner />}
 
-      <div className="space-y-2">
-        <Label>{t('settings.workspaceName')}</Label>
+      <SettingsCard
+        title={t('settings.workspaceName')}
+        description={t('admin.workspaceNameHint')}
+        footer={editable && (
+          <SaveButton dirty={nameDirty} saving={saving === 'name'} disabled={!name.trim()} onClick={() => save('name')} />
+        )}
+      >
         <Input
+          aria-label={t('settings.workspaceName')}
           value={name}
           onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && nameDirty && name.trim()) void save('name'); }}
           placeholder={t('settings.workspaceNamePlaceholder')}
           disabled={!editable}
+          className="max-w-sm"
         />
-      </div>
+      </SettingsCard>
 
-      {/* Language — applies immediately for this browser; not part of Save. */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2">
-          <Languages className="size-4 text-muted-foreground" />
-          <Label>{t('language.label')}</Label>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {LOCALES.map((option) => (
-            <Button
-              key={option}
-              type="button"
-              size="sm"
-              variant={option === locale ? 'primary' : 'outline'}
-              onClick={() => { if (isLocale(option)) setLocale(option); }}
-            >
-              {LOCALE_LABELS[option]}
-            </Button>
-          ))}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {isAutoDetected ? t('language.autoHint') : t('language.description')}
-        </p>
-      </div>
+      <SettingsCard title={t('admin.workspaceLinksTitle')} description={t('admin.workspaceLinksHint')}>
+        <SettingsRow label={t('settings.workspaceUrl')} htmlFor="general-workspace-url">
+          <CopyInput id="general-workspace-url" value={workspaceUrl} />
+        </SettingsRow>
+        <SettingsRow label={t('settings.workspaceId')} htmlFor="general-workspace-id">
+          <CopyInput id="general-workspace-id" value={workspace.slug} />
+        </SettingsRow>
+      </SettingsCard>
 
-      <div className="space-y-2">
-        <Label variant="secondary">{t('settings.workspaceUrl')}</Label>
-        <div className="flex items-center gap-2">
-          <Input value={workspaceUrl} readOnly className="font-mono text-xs" />
-          <Button variant="outline" size="icon" onClick={() => copyUrl(workspaceUrl)}>
-            {urlCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
-          </Button>
-        </div>
-      </div>
+      <SettingsCard
+        title={t('settings.services')}
+        description={t('settings.servicesHint')}
+        footer={editable && (
+          <SaveButton dirty={servicesDirty} saving={saving === 'services'} onClick={() => save('services')} />
+        )}
+      >
+        <SettingsRow label={t('settings.enableServices')} htmlFor="general-services-enabled">
+          <Switch id="general-services-enabled" checked={servicesEnabled} onCheckedChange={setServicesEnabled} disabled={!editable} />
+        </SettingsRow>
+      </SettingsCard>
 
-      <div className="space-y-2">
-        <Label variant="secondary">{t('settings.workspaceId')}</Label>
-        <div className="flex items-center gap-2">
-          <Input value={workspace.slug} readOnly className="font-mono text-xs" />
-          <Button variant="outline" size="icon" onClick={() => copyId(workspace.slug)}>
-            {idCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between gap-4 rounded-lg border border-input px-4 py-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <Label>{t('settings.monitorMode')}</Label>
-            <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
-              {t('settings.experimental')}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">{t('settings.monitorModeHint')}</p>
-        </div>
-        <Switch checked={monitorMode} onCheckedChange={setMonitorMode} size="sm" disabled={!editable} />
-      </div>
-
-      {editable && (
-        <div className="flex justify-end">
-          <Button onClick={handleSave} disabled={saving || !dirty || !name.trim()}>
-            {saving ? t('common.saving') : t('common.save')}
-          </Button>
-        </div>
-      )}
+      <SettingsCard
+        title={t('settings.experimental')}
+        footer={editable && (
+          <SaveButton dirty={monitorDirty} saving={saving === 'experimental'} onClick={() => save('experimental')} />
+        )}
+      >
+        <SettingsRow label={t('settings.monitorMode')} description={t('settings.monitorModeHint')} htmlFor="general-monitor-mode">
+          <Switch id="general-monitor-mode" checked={monitorMode} onCheckedChange={setMonitorMode} disabled={!editable} />
+        </SettingsRow>
+      </SettingsCard>
     </div>
   );
 }

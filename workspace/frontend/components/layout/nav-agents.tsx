@@ -1,9 +1,12 @@
 'use client';
+import { AcentaSidebarRows, useAcentaSidebarAgents } from './acenta-sidebar-agents';
 import { MoreAgents } from './more-agents';
+import { Button } from '@/components/ui/button';
 import { AgentSectionLabel } from './agent-section-label';
 import { DmUnreadBadge } from './dm-unread-badge';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useState } from 'react';
 import { ChevronDown, Plus, Users } from 'lucide-react';
 import {
   SidebarGroup,
@@ -44,20 +47,22 @@ export function NavAgents({ onNavigate }: { onNavigate?: () => void }) {
   const { state: sidebarState } = useSidebar();
   const [truncatedAgent, setTruncatedAgent] = useState<string | null>(null);
 
-  const recentAgents = useMemo(() => sidebarAgents(agents, currentUser.id), [agents, currentUser.id]);
-  const onlineAgents = recentAgents.filter((a) => a.status === 'online');
-  const groups = sidebarAgentGroups(agents, currentUser.id, dmConversations);
+  const { pending: pendingCloudAgents, roster } = useAcentaSidebarAgents(agents);
+  const recentAgents = sidebarAgents(roster, currentUser.id);
+  const totalAgents = recentAgents.length + pendingCloudAgents.length;
+  const onlineAgents = recentAgents.filter(agent => agent.status === 'online');
+  const groups = sidebarAgentGroups(roster, currentUser.id, dmConversations);
   const visibleAgents = groups.flatMap(group => group.shown);
   const firstSharedIndex = visibleAgents.findIndex(agent => !isMySidebarAgent(agent, currentUser.id));
   const humanNames = useHumanNames();
   // Shared agents carry their owner's name, so they never pass for the viewer's own.
   const ownerName = (email: string | null | undefined) => email ? humanNames[email.toLowerCase()] || displayNameFromEmail(email) : '';
 
-  if (recentAgents.length === 0 && onlineUsers.length === 0) return null;
+  if (totalAgents === 0 && onlineUsers.length === 0) return null;
 
   return (
     <>
-      {recentAgents.length > 0 && (
+      {totalAgents > 0 && (
         <SidebarGroup>
           <div className="flex items-center">
           <SidebarGroupLabel
@@ -69,9 +74,8 @@ export function NavAgents({ onNavigate }: { onNavigate?: () => void }) {
               onClick={() => setOpen((prev) => !prev)}
               aria-expanded={open}
               aria-controls="sidebar-agent-list"
-              title={t('nav.agentsWithCount', { online: onlineAgents.length, total: recentAgents.length })}
             >
-              {t('nav.agentsWithCount', { online: onlineAgents.length, total: recentAgents.length })}
+              {t('nav.agentsWithCount', { online: onlineAgents.length, total: totalAgents })}
               <ChevronDown
                 className={cn(
                   'ml-auto size-4 shrink-0 opacity-60 transition-transform duration-200',
@@ -81,15 +85,17 @@ export function NavAgents({ onNavigate }: { onNavigate?: () => void }) {
             </button>
           </SidebarGroupLabel>
           {/* Same "+" as the Members header: straight to the add-agent gallery. */}
-          <button
-            type="button"
-            className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground group-data-[collapsible=icon]:hidden"
-            aria-label={t('nav.addAgent')}
-            title={t('nav.addAgent')}
-            onClick={() => { openAddAgent(); onNavigate?.(); }}
-          >
-            <Plus className="size-3.5" />
-          </button>
+          <WithTooltip label={t('nav.addAgent')}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden"
+              aria-label={t('nav.addAgent')}
+              onClick={() => { openAddAgent(); onNavigate?.(); }}
+            >
+              <Plus />
+            </Button>
+          </WithTooltip>
           </div>
 
           {/* The rail keeps avatars visible even when the group is collapsed on desktop */}
@@ -98,6 +104,7 @@ export function NavAgents({ onNavigate }: { onNavigate?: () => void }) {
             className={cn(!open && 'hidden group-data-[collapsible=icon]:block')}
           >
             <SidebarMenu className="gap-0.25">
+              <AcentaSidebarRows agents={pendingCloudAgents} onNavigate={onNavigate} />
               {visibleAgents.map((agent, index) => {
                 // v1.1 M3: one dot vocabulary everywhere — busy (blue), waiting
                 // for a person (amber), device down (grey with a red ring).
@@ -134,13 +141,13 @@ export function NavAgents({ onNavigate }: { onNavigate?: () => void }) {
                         />
                         <span
                           className={cn(
-                            'absolute -bottom-0.5 -right-0.5 size-2 rounded-full border-[1.5px] border-background',
+                            'absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-background',
                             availabilityDotClass(availability),
                           )}
                         />
                       </span>
                       <span className="min-w-0 truncate" data-truncatable>{agentLabel(agent)}</span>
-                      {!isMySidebarAgent(agent, currentUser.id) && agent.ownerEmail && <span className="ml-auto min-w-0 max-w-[45%] shrink truncate text-[11px] text-muted-foreground group-data-[collapsible=icon]:hidden" title={t('collab.ownedBy', { owner: ownerName(agent.ownerEmail) })}>{ownerName(agent.ownerEmail)}</span>}
+                      {!isMySidebarAgent(agent, currentUser.id) && agent.ownerEmail && <span className="ml-auto min-w-0 max-w-[45%] shrink truncate text-xs text-muted-foreground group-data-[collapsible=icon]:hidden" title={t('collab.ownedBy', { owner: ownerName(agent.ownerEmail) })}>{ownerName(agent.ownerEmail)}</span>}
                       {/* v1.1 M1: Personal badge + "device offline" marker */}
                       {isOwnedAgent(agent, currentUser.id) && <AgentRosterHints agent={agent} showShared={!agent.builtin} className="pointer-events-none ml-auto" />}
                       <DmUnreadBadge count={unreadDmCounts[dmSessionId(myAddress(currentUser), `openagents:${agent.agentName}`)]} />

@@ -164,3 +164,103 @@ class TestDirectorRule:
         meta = _post(client, workspace, channel=ch, by="x", content="Done — results attached.",
                      source="openagents:agent-alpha", email=False)
         assert not meta.get("informational") and not meta.get("from_non_director")
+
+
+class TestNonDirectorRouting:
+    """A non-director's plain message reaches an agent only when the router names one."""
+
+    @pytest.fixture
+    def router(self, monkeypatch):
+        from app.config import config
+        from app.mods import workspace_mod
+        monkeypatch.setattr(config, "ROUTER_LLM_ENABLED", True)
+        calls = []
+
+        def install(result, decision=None):
+            async def fake(channel, event, db, workspace, workflow_instruction=None,
+                           allow_human_stop=False, allowed_agents=None):
+                calls.append({"allowed": allowed_agents, "allow_human_stop": allow_human_stop})
+                if decision:
+                    event.metadata["routing_decision"] = decision
+                return list(result)
+            monkeypatch.setattr(workspace_mod, "_route_with_llm", fake)
+            return calls
+        return install
+
+    def test_answer_to_the_agent_reaches_it_flagged(self, client, workspace, people, router):
+        calls = router(["agent-alpha"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        meta = _post(client, workspace, channel=ch, by="ned", content="yes, go ahead and save it")
+        assert meta.get("target_agents") == ["agent-alpha"]
+        assert meta.get("from_non_director") is True
+        assert meta.get("director_email") == "mia@acme.test"
+        assert not meta.get("informational")
+        assert calls == [{"allowed": ["agent-alpha"], "allow_human_stop": True}]
+
+    def _set_passive(self, workspace, ch):
+        from sqlalchemy import select
+        from app.models import Channel
+        from tests.conftest import TestingSessionLocal
+        db = TestingSessionLocal()
+        row = db.execute(select(Channel).where(Channel.workspace_id == workspace["id"], Channel.name == ch)).scalar_one()
+        row.response_mode = "passive"
+        db.commit(); db.close()
+
+    def test_passive_thread_never_routes_a_plain_message(self, client, workspace, people, router):
+        calls = router(["agent-alpha"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        self._set_passive(workspace, ch)
+        meta = _post(client, workspace, channel=ch, by="ned", content="the alignment is off, redo the layout")
+        assert meta.get("informational") is True
+        assert meta.get("target_agents") == ["__no_response__"]
+        assert calls == []  # no router call at all
+
+    def test_passive_thread_still_delivers_mentions(self, client, workspace, people, router):
+        calls = router(["agent-alpha"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        self._set_passive(workspace, ch)
+        meta = _post(client, workspace, channel=ch, by="ned", content="@agent-alpha redo the layout")
+        assert meta.get("target_agents") == ["agent-alpha"]
+        assert meta.get("from_non_director") is True
+        assert calls == []
+
+    def test_message_to_a_person_is_not_routed(self, client, workspace, people, router):
+        calls = router(["agent-alpha"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        meta = _post(client, workspace, channel=ch, by="ned", content="@mia@acme.test can you fix the ripple issue?")
+        assert meta.get("informational") is True
+        assert calls == []
+
+    @pytest.mark.parametrize("decision", ["stop", "ask"])
+    def test_router_without_recipient_keeps_information(self, client, workspace, people, router, decision):
+        router([], decision=decision)
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        meta = _post(client, workspace, channel=ch, by="ned", content="FYI the staging DB was rotated")
+        assert meta.get("informational") is True
+        assert meta.get("target_agents") == ["__no_response__"]
+        # No chooser card or routing decision is shown for a non-director's note.
+        assert "routing_choice" not in meta and "routing_decision" not in meta
+
+    def test_router_cannot_wake_a_non_participant(self, client, workspace, people, router):
+        router(["agent-beta"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        meta = _post(client, workspace, channel=ch, by="ned", content="can someone check this?")
+        assert meta.get("informational") is True
+        assert meta.get("target_agents") == ["__no_response__"]
+
+    def test_director_messages_are_not_flagged(self, client, workspace, people, router):
+        router(["agent-alpha"], decision="assign")
+        ch = _create_thread(client, workspace, name="launch", by="mia")
+        meta = _post(client, workspace, channel=ch, by="mia", content="please start the eval")
+        assert meta.get("target_agents") == ["agent-alpha"]
+        assert not meta.get("from_non_director") and not meta.get("informational")
+
+
+@pytest.mark.parametrize("content", ["@agent-alpha看一下", "这个@agent-alpha帮我看看", "看一下@agent-alpha", "帮我看看 @agent-alpha。"])
+def test_cjk_adjacent_mention_reaches_the_agent(client, workspace, people, content):
+    """A mention with CJK text right next to it, anywhere in the message, is still a mention."""
+    ch = _create_thread(client, workspace, name="launch", by="mia")
+    for by in ("ned", "mia"):  # non-director and director
+        meta = _post(client, workspace, channel=ch, by=by, content=content)
+        assert meta.get("target_agents") == ["agent-alpha"]
+        assert not meta.get("informational")

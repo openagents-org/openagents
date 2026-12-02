@@ -135,6 +135,17 @@ class TestUpdateWorkspace:
         assert resp.status_code == 200
         assert resp.json()["data"]["settings"]["theme"] == "dark"
 
+    def test_services_setting_defaults_off_and_round_trips(self, client, workspace):
+        url = f"/v1/workspaces/{workspace['id']}"
+        headers = {"X-Workspace-Token": workspace["token"]}
+        assert client.get(url, headers=headers).json()["data"]["settings"].get("services_enabled", False) is False
+        for enabled in (True, False):
+            response = client.patch(url, json={"settings": {"services_enabled": enabled}}, headers=headers)
+            assert response.status_code == 200
+            assert client.get(url, headers=headers).json()["data"]["settings"]["services_enabled"] is enabled
+        response = client.patch(url, json={"settings": {"services_enabled": "false"}}, headers=headers)
+        assert response.status_code == 400
+
     def test_browser_enabled_defaults_false(self, client, workspace):
         """A fresh workspace has browserEnabled = false."""
         resp = client.get(f"/v1/workspaces/{workspace['id']}",
@@ -324,6 +335,49 @@ class TestGenerateMemberDescription:
         response = client.post(self._url(workspace), headers={"X-Workspace-Token": workspace["token"]})
         assert response.status_code == 500
         assert "empty description" in response.text
+
+    def _dedicated(self, monkeypatch, content=None, error=None):
+        from app.config import config
+        from app.services import message_router
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_MODEL", "routing-2b")
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_BASE_URL", "https://router.test/v1")
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_API_KEY", "k")
+        model_client = MagicMock()
+        model_client.with_options.return_value = model_client
+        if error:
+            model_client.chat.completions.create.side_effect = error
+        else:
+            model_client.chat.completions.create.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content=content))])
+        monkeypatch.setattr(message_router, "get_client", lambda *a: model_client)
+        return model_client
+
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="")
+    def test_dedicated_model_drafts_description(self, _key, get_client, monkeypatch, client, workspace):
+        dedicated = self._dedicated(monkeypatch, "Backend engineer for the billing API.")
+        r = client.post(self._url(workspace), headers={"X-Workspace-Token": workspace["token"]})
+        assert r.status_code == 200
+        assert r.json()["data"]["description"] == "Backend engineer for the billing API"
+        assert "Agent name: agent-alpha" in dedicated.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        get_client.assert_not_called()
+
+    @pytest.mark.parametrize("bad", [{"error": RuntimeError("offline")}, {"content": ""}, {"content": "line one\nline two"}])
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
+    def test_dedicated_failure_falls_back_to_router_llm(self, _key, get_client, bad, monkeypatch, client, workspace):
+        self._dedicated(monkeypatch, **bad)
+        backup = MagicMock()
+        backup.chat.completions.create.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content="Reviews code"))])
+        get_client.return_value = (backup, "openai")
+        r = client.post(self._url(workspace), headers={"X-Workspace-Token": workspace["token"]})
+        assert r.status_code == 200
+        assert r.json()["data"]["description"] == "Reviews code"
+
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="")
+    def test_dedicated_failure_without_backup_returns_500(self, _key, monkeypatch, client, workspace):
+        self._dedicated(monkeypatch, error=RuntimeError("offline"))
+        r = client.post(self._url(workspace), headers={"X-Workspace-Token": workspace["token"]})
+        assert r.status_code == 500
 
     def test_generate_unknown_member_returns_404(self, client, workspace):
         r = client.post(self._url(workspace, "nope-bot"), headers={"X-Workspace-Token": workspace["token"]})

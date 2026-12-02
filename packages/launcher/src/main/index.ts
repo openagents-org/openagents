@@ -98,6 +98,7 @@ import {
   registerWorkspaceScheme,
   serveWorkspaceBundle,
 } from "./workspace-bundle"
+import { createWorkspaceBundleUpdater, type WorkspaceBundleUpdater } from "./bundle-ota"
 import { normalizeWorkspaceEndpoint } from "./agents/env-normalize"
 import { attachRendererLogging, rendererLogPath } from "./renderer-log"
 import { crashLoopGuard, startStallWatchdog } from "./responsiveness"
@@ -115,6 +116,7 @@ import {
   createPlaceholderIcon,
   refreshTitleBarOverlay,
   setChromeDimmed,
+  setChromeSurface,
   splashPalette,
   titleBarOverlayColors,
 } from "./window-chrome"
@@ -282,6 +284,8 @@ const githubBindingsStore = new GitHubBindingsStore()
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let agentManager: AgentManager | null = null
+/** Keeps the Workspace bundle current between launcher releases. Set once ready. */
+let workspaceBundles: WorkspaceBundleUpdater | null = null
 let cliLogin: CliLoginManager | null = null
 let coreVersion: string | null = null
 // Last launcher-update version we notified about, so re-emitted
@@ -567,15 +571,37 @@ async function checkCoreUpdate(): Promise<void> {
       },
     )
 
-    if (coreVersion && latest && latest !== coreVersion) {
-      if (mainWindow) {
-        mainWindow.webContents.send("core-update-available", {
-          current: coreVersion,
-          latest,
-        })
-      }
-    }
+    const latestVersion = String(latest || "").trim()
+    // What loads now, read again: the core can change outside the app's own
+    // update (`agn` or npm by hand).
+    const current = readCoreVersion() || coreVersion
+    // Only a newer core is an offer. A plain "differs" also offered the npm
+    // `latest` when it trailed the core packaged with the app — a downgrade the
+    // loader would not even run (see coreTiers).
+    const had = _coreUpdateOffer
+    _coreUpdateOffer =
+      current && latestVersion && isUpgradeAvailable(current, latestVersion)
+        ? { current, latest: latestVersion }
+        : null
+    // A withdrawn offer is sent too, so the banner does not outlive it.
+    if (_coreUpdateOffer || had) sendCoreUpdateOffer()
   } catch {}
+}
+
+/**
+ * The core update found by the last check, until it is applied. The core only
+ * updated itself when the app started, and this offer reached a renderer that
+ * never showed it — so a computer that kept the app open for weeks kept
+ * reporting errors the core had long since fixed (daily errors 2026-12-01:
+ * about a third of the Claude/Codex connection errors came from cores older
+ * than 0.2.240).
+ */
+let _coreUpdateOffer: { current: string; latest: string } | null = null
+
+/** Tell the window about the pending core update, or null for none. */
+function sendCoreUpdateOffer(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send("core-update-available", _coreUpdateOffer)
 }
 
 function createWindow(): void {
@@ -657,16 +683,23 @@ function createWindow(): void {
   // script runs, which is long before `did-finish-load`. Clearing it there
   // overwrote the report of any dialog opened during startup — the release
   // notes are exactly that — and left the buttons bright over a scrimmed app.
-  mainWindow.webContents.on("did-start-loading", () =>
-    setChromeDimmed(mainWindow, false),
-  )
+  mainWindow.webContents.on("did-start-loading", () => {
+    setChromeDimmed(mainWindow, false)
+    // Same for the surface: the reloaded page reports its own once its
+    // Workspace bar (if any) mounts.
+    setChromeSurface(mainWindow, "page")
+  })
 
   // Repaint the overlay once the page is up, for a window created before the
   // stored theme took effect: its buttons wear a colour nothing on screen
   // explains. Whatever the renderer has since said about a dialog is kept.
-  mainWindow.webContents.on("did-finish-load", () =>
-    refreshTitleBarOverlay(mainWindow),
-  )
+  mainWindow.webContents.on("did-finish-load", () => {
+    refreshTitleBarOverlay(mainWindow)
+    // A window reopened from the tray is a new renderer: it has not heard
+    // about an update found while it was closed, and the next check is hours
+    // away.
+    sendCoreUpdateOffer()
+  })
 
   // Full screen hides the window buttons on every platform, which leaves the
   // strip the app reserves for them holding nothing. Tell the renderer so it
@@ -1608,6 +1641,12 @@ function setupIPC(): void {
     setChromeDimmed(mainWindow, dim === true)
   })
 
+  // The Workspace bar is sidebar-coloured, This Computer's header is the page
+  // colour; the window buttons follow whichever they sit in.
+  ipcMain.handle("window:chrome-surface", (_e, surface: unknown) => {
+    setChromeSurface(mainWindow, surface === "sidebar" ? "sidebar" : "page")
+  })
+
   // Not a plain setting: switching it starts or stops the daemon, and its
   // value before any choice depends on whether this device has agents.
   // Null while the manager is still loading: unknown, not off.
@@ -1626,6 +1665,8 @@ function setupIPC(): void {
     if (key === "workspaceEndpoint" && agentManager) {
       agentManager.reloadCore()
     }
+    // A downloaded Workspace bundle is the hosted front end; see reconsider.
+    if (key === "workspaceEndpoint") workspaceBundles?.reconsider()
     if (key === "startOnBoot") applyStartOnBoot()
     // Which surface announces an update rides on the updater state, so the
     // switch in Settings has to reach it — otherwise the banner keeps behaving
@@ -2271,6 +2312,18 @@ function setupIPC(): void {
     // non-ASCII home path survives on Windows — the `.cmd` shim does not.
     const npm = resolveNpmInvocation()
     if (!npm) return { success: false, error: "npm runtime not found" }
+    // The daemon stops BEFORE npm replaces its files: a running daemon loads
+    // modules lazily and spawns `agn` children from the same directory, so
+    // mid-install it would mix the old core with the new one.
+    // Only a daemon that was running is started again afterwards: one the user
+    // had stopped stays stopped.
+    let stopped = false
+    if (agentManager) {
+      try {
+        const result = (await agentManager.stopAll()) as { success?: boolean }
+        stopped = !!result?.success
+      } catch {}
+    }
     try {
       await execFileAsync(
         npm.node,
@@ -2281,6 +2334,10 @@ function setupIPC(): void {
           PORTABLE_NODE_DIR,
           `${CORE_PKG}@latest`,
           "--ignore-scripts",
+          // The registry startup picked for this network (a mirror where the
+          // default is slow); without it the update went to npmjs.org.
+          "--registry",
+          npmRegistryBase(),
         ],
         {
           timeout: 120000,
@@ -2296,15 +2353,31 @@ function setupIPC(): void {
       // the published core trails the one packaged with the app, the app's copy
       // is still the one that runs. See coreTiers.
       coreVersion = readCoreVersion()
-      if (agentManager) {
-        try {
-          await agentManager.stopAll()
-        } catch {}
-        agentManager._ensureDaemon().catch(() => {})
+      if (agentManager) agentManager.reloadCore()
+      // Settings → Runtime reads the core version from this cache.
+      _runtimeCache.stableAt = 0
+      _runtimeCache.latestAt = 0
+      if (_coreUpdateOffer && coreVersion && !isUpgradeAvailable(coreVersion, _coreUpdateOffer.latest)) {
+        _coreUpdateOffer = null
       }
-      return { success: true, version: coreVersion }
+      // npm finished but the core that loads is still behind the offer: not
+      // an update, whatever npm said. The offer stays, and the renderer keeps
+      // it rather than clearing it on the strength of `success` alone.
+      if (_coreUpdateOffer) {
+        return {
+          success: false,
+          version: coreVersion,
+          error: `v${_coreUpdateOffer.latest} was installed, but v${coreVersion || "?"} is still the one that loads`,
+          pending: _coreUpdateOffer,
+        }
+      }
+      return { success: true, version: coreVersion, pending: null }
     } catch (e: unknown) {
       return { success: false, error: (e as Error).message }
+    } finally {
+      // Back up on whichever core is there now, updated or not: a failed
+      // update must not leave every agent offline.
+      if (stopped && agentManager) agentManager._ensureDaemon().catch(() => {})
     }
   })
 
@@ -2670,6 +2743,7 @@ function setupIPC(): void {
       return requireManager()._ensureDaemon()
     },
     nudgeNode: () => agentManager?.nudgeNodeHeartbeat(),
+    bundles: workspaceBundles ?? undefined,
     // The launcher's own look and feel, which the hosted workspace shares.
     // `nativeTheme.themeSource` is already the mode the renderer put there
     // (see theme:set-source), so main does not keep a second copy of it.
@@ -2712,8 +2786,15 @@ if (!gotLock) {
 }
 
 app.whenReady().then(async () => {
+  // Which Workspace bundle to serve — a verified download newer than the one
+  // that shipped, or that one — decided before the first page asks for it.
+  workspaceBundles = createWorkspaceBundleUpdater({
+    endpoint: () => normalizeWorkspaceEndpoint(store.get("workspaceEndpoint")),
+    autoUpdate: () => store.get("autoUpdate") !== false,
+  })
   // The bundled workspace app, served off disk over that scheme.
   serveWorkspaceBundle()
+  workspaceBundles.start()
   // Local control server (--control-port=N / OPENAGENTS_CONTROL_PORT): a
   // curl-able status/driving surface for remote tests and diagnostics. Started
   // FIRST, before the first-run bootstrap (portable Node download can take

@@ -43,11 +43,33 @@ export interface DesktopHost {
    * to confirm it, so both sign-outs share one dialog. Optional, as onSession.
    */
   onSignOutRequest?(callback: () => void): () => void;
+  /**
+   * PNG of an area of this page in CSS pixels, frames included. Optional:
+   * bridge version 2 and later; used to screenshot previews for annotations.
+   */
+  capture?(rect: { x: number; y: number; width: number; height: number }): Promise<Uint8Array | null>;
 }
 
 export function desktopHost(): DesktopHost | null {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { __oaHost__?: DesktopHost }).__oaHost__ ?? null;
+}
+
+// What to call the launcher tab a route is about to open in. The All
+// Workspaces list knows each workspace's name; without this the new tab would
+// show the slug until the workspace has loaded and reported its name.
+const pendingTabTitles = new Map<string, string>();
+
+/** Call the tab that `route` opens `title` until its page names it. */
+export function hintTabTitle(route: string, title: string): void {
+  if (title.trim()) pendingTabTitles.set(route, title.trim());
+}
+
+/** The title hinted for `route`, once: reading it clears it. */
+export function takeTabTitle(route: string): string | undefined {
+  const title = pendingTabTitles.get(route);
+  pendingTabTitles.delete(route);
+  return title;
 }
 
 /** Resolve a notification deep link only after that workspace's threads load. */

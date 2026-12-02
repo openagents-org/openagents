@@ -126,6 +126,17 @@ class TestShouldPushMention:
         ok, reason, _t = _should_push(ev, {"claude-agent"})
         assert ok and reason == "mention"
 
+    def test_mention_with_adjacent_cjk_pushes(self):
+        for content in ("@claude-agent看一下", "你好@claude-agent请看"):
+            ev = _make_event(source="openagents:another-agent", content=content)
+            ok, reason, _t = _should_push(ev, {"claude-agent"})
+            assert ok and reason == "mention", content
+
+    def test_human_mention_with_adjacent_cjk_targets_that_person(self):
+        ev = _make_event(source="human:mia@example.com", content="@bary看一下这个")
+        ok, reason, target = _should_push(ev, set(), {"bary": "bary@example.com"})
+        assert ok and reason == "mention" and target == "bary@example.com"
+
     def test_mention_of_unknown_name_falls_through_to_chat(self):
         ev = _make_event(message_type="chat", content="see @random-username")
         ok, reason, _t = _should_push(ev, {"claude-agent"})
@@ -303,4 +314,18 @@ class TestHelpers:
     def test_extract_mentions(self):
         assert _extract_mentions("hey @alice and @bob-bot") == {"alice", "bob-bot"}
         assert _extract_mentions("no mentions here") == set()
-        assert _extract_mentions("email me@example.com is not a mention") == {"example"}  # naive regex; OK
+        assert _extract_mentions("email me@example.com is not a mention") == set()
+        # CJK right after the handle ends it instead of being swallowed by it.
+        assert _extract_mentions("@codex看一下") == {"codex"}
+        assert _extract_mentions("你好@codex请看") == {"codex"}
+
+    def test_extract_mentions_known_handles(self):
+        known = {"codex", "agent-alpha", "bary", "张三"}
+        assert _extract_mentions("@codex看一下", known) == {"codex"}
+        assert _extract_mentions("你好@Codex请看", known) == {"codex"}
+        assert _extract_mentions("@张三看一下", known) == {"张三"}
+        assert _extract_mentions("@agent-alpha。", known) == {"agent-alpha"}
+        # Emails, longer handles and glued-on ASCII prefixes aren't mentions.
+        assert _extract_mentions("mail bary@codex.io", known) == set()
+        assert _extract_mentions("foo@codex", known) == set()
+        assert _extract_mentions("@agent-alphabet @codex2", known) == set()

@@ -29,6 +29,8 @@ const { fixSpawnHelpers } = require('./node-pty-perms');
 const { isPostinstallStub } = require('./postinstall-stub');
 const { nativeBuildFor } = require('./native-build');
 const { classifyClineAuth } = require('./adapters/cline-stream');
+const { compareDshVersions } = require('./adapters/deepseek-runtime');
+const { codebuddySessionState } = require('./adapters/codebuddy-stream');
 
 /**
  * OPENAGENTS_NO_SCRIPT_REPAIR=1: never run an install script npm skipped
@@ -56,8 +58,8 @@ const keychainRefreshing = new Set();
 /**
  * Readers for a credential file whose content, not its existence, says whether
  * the agent is signed in. Named by `check_ready.creds_classifier`. Each takes
- * the parsed file (or `{ __parse_error: true }`) and returns 'ready',
- * 'no_credentials' (the file shows no sign-in) or 'unknown' (it cannot tell).
+ * the parsed file (or `{ __parse_error: true }`) and the agent's env, and
+ * returns 'ready', 'no_credentials' (the file shows no sign-in) or 'unknown' (it cannot tell).
  * They test fields for presence only; no value is returned or logged.
  *
  * Reading the file for one non-empty field said "signed in" for a Cline file
@@ -78,6 +80,12 @@ const CREDS_CLASSIFIERS = {
   copilot_logged_in_users(creds) {
     const users = creds && creds.loggedInUsers;
     return Array.isArray(users) && users.length > 0 ? 'ready' : 'unknown';
+  },
+  // The session file CodeBuddy's `/login` leaves. It looks the same for either
+  // site and the CLI keeps only one, so a session for the site the agent is
+  // not pinned to signs it in to nothing (codebuddySessionState).
+  codebuddy_session(creds, env) {
+    return codebuddySessionState(creds, env);
   },
 };
 
@@ -111,9 +119,9 @@ function parseJsonLoose(raw) {
 }
 
 /** The named classifier's verdict, or null when the entry names none. */
-function classifyCreds(checkReady, creds) {
+function classifyCreds(checkReady, creds, env = null) {
   const classify = checkReady && CREDS_CLASSIFIERS[checkReady.creds_classifier];
-  return classify ? classify(creds) : null;
+  return classify ? classify(creds, env || {}) : null;
 }
 
 /**
@@ -154,6 +162,18 @@ const INSTALL_STALL_MS = (() => {
 })();
 
 /**
+ * The last thing a stalled installer printed, for the stall message: its
+ * last non-empty line, terminal colours taken off, cut to a readable length.
+ * The command echo the launcher prints itself (`$ …`) does not count.
+ */
+function stallLastLine(output) {
+  const lines = String(output || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .split(/\r?\n|\r/).map((l) => l.trim()).filter((l) => l && !l.startsWith('$ '));
+  const last = lines[lines.length - 1] || '';
+  return last.length > 200 ? `${last.slice(0, 199)}…` : last;
+}
+
+/**
  * How often the stall watchdog checks. Capped at half the stall budget so the
  * poll granularity never dominates the deadline (matters for a short budget in
  * tests; in production the 15s ceiling applies).
@@ -178,7 +198,7 @@ const versionRefresh = new Set();
 /** The version token in a `--version` output, or its first line. */
 function parseVersionOutput(raw) {
   // The optional `-prerelease` tail is NOT decoration. An agent pinned to a
-  // preview release (`@deepseek-ai/dsh@0.1.0-rc.6`) is gated on the exact
+  // preview release (`@deepseek-ai/dsh@0.1.0-rc.6`) is gated on its
   // version, and dropping the suffix reported a correctly installed rc.6 as
   // plain `0.1.0` — which then failed its own gate. Agents without a
   // prerelease segment match exactly as before.
@@ -851,11 +871,12 @@ class Installer {
    *
    * Two gate shapes, in priority order:
    *
-   *   `install.supported_version` — EXACT match. For agents pinned to an
-   *   upstream preview whose configuration can change between releases, a floor
-   *   is the wrong shape: it happily admits the next preview, which is precisely
-   *   the version the adapter has not been written against. Declared by
-   *   deepseek (dsh is a developer preview).
+   *   `install.supported_version` — the release the adapter is written
+   *   against, used as a floor that orders prereleases (`0.2.1-rc.5` <
+   *   `0.2.2-rc.5`). For agents pinned to an upstream preview: the installer
+   *   and the Launcher install exactly this version, while a newer preview the
+   *   user installed is left to the adapter, which checks it composes before
+   *   running on it. Declared by deepseek (dsh is a developer preview).
    *
    *   `install.min_version` / `check_ready.min_version` — a floor (>=). The
    *   original behaviour, unchanged for every agent that does not declare
@@ -865,28 +886,29 @@ class Installer {
     const supported = (entry && entry.install && entry.install.supported_version) || null;
     if (supported) {
       // Compare the version-shaped token from each side, prerelease included.
-      // `compareVersions` cannot be used: it strips `-rc.N`, so rc.5 and rc.6
-      // would compare equal and the exact gate would admit the wrong preview.
+      // `compareVersions` cannot be used: it strips `-rc.N`, so rc.4 and rc.5
+      // would compare equal and the floor would admit the older preview.
       const norm = (v) => {
         const m = String(v == null ? '' : v).match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
         return m ? m[0] : null;
       };
       const got = norm(version);
       const want = norm(supported);
-      if (!got) {
+      const cmp = got && want ? compareDshVersions(got, want) : null;
+      if (cmp === null) {
         return {
           compatible: null,
           minVersion: supported,
-          message: `Version unknown (requires exactly ${supported})`,
+          message: `Version unknown (requires ${supported} or newer)`,
         };
       }
-      if (got !== want) {
+      if (cmp < 0) {
         return {
           compatible: false,
           minVersion: supported,
           message:
-            `${(entry.label || entry.name || 'This agent')} ${got} is not supported — ` +
-            `it is pinned to ${want} exactly (upstream ships it as a developer preview).`,
+            `${(entry.label || entry.name || 'This agent')} ${got} is too old — ` +
+            `it needs ${want} or newer.`,
         };
       }
       return { compatible: true, minVersion: supported, message: null };
@@ -1102,11 +1124,13 @@ class Installer {
    * The credential file to look at on this platform. `creds_file_windows`
    * names it for a CLI that keeps its home elsewhere on Windows — Hermes uses
    * %LOCALAPPDATA%\hermes there, so ~/.hermes/config.yaml never existed and a
-   * configured Hermes read "not configured".
+   * configured Hermes read "not configured". `creds_file_macos` does the same
+   * on macOS, where CodeBuddy keeps its session under ~/Library/Application Support.
    */
   _credsFile(checkReady) {
     if (!checkReady) return null;
     if (process.platform === 'win32' && checkReady.creds_file_windows) return checkReady.creds_file_windows;
+    if (process.platform === 'darwin' && checkReady.creds_file_macos) return checkReady.creds_file_macos;
     return checkReady.creds_file || null;
   }
 
@@ -1118,7 +1142,7 @@ class Installer {
           const stat = fs.statSync(credsPath);
           if (stat.isDirectory()) return fs.readdirSync(credsPath).length > 0;
           const creds = parseJsonLoose(fs.readFileSync(credsPath, 'utf-8'));
-          const verdict = classifyCreds(checkReady, creds);
+          const verdict = classifyCreds(checkReady, creds, savedEnv);
           if (verdict) return verdict === 'ready';
           if (checkReady.creds_key) return !!creds[checkReady.creds_key];
           return true;
@@ -1251,7 +1275,7 @@ class Installer {
         const raw = fs.readFileSync(p, 'utf-8');
         let parsed;
         try { parsed = parseJsonLoose(raw); } catch { parsed = { __parse_error: true }; }
-        const verdict = classifyCreds(checkReady, parsed);
+        const verdict = classifyCreds(checkReady, parsed, savedEnv);
         if (verdict) return verdict === 'ready' ? 'present' : verdict === 'unknown' ? 'unknown' : 'absent';
       }
       if (checkReady.creds_json_has_entries) {
@@ -1628,6 +1652,13 @@ class Installer {
 
     let env = this._buildShellEnv();
     const isWin = process.platform === 'win32';
+    // Nobody can answer a prompt here (stdin is closed and, on Windows, the
+    // console is hidden). A git fetch that asks for credentials — a GitHub
+    // answer it reads as "sign in", or Git Credential Manager's sign-in
+    // window — then waits until the stall watchdog kills it ten minutes
+    // later. Make git fail at once instead, with its reason in the log.
+    if (env.GIT_TERMINAL_PROMPT == null) env.GIT_TERMINAL_PROMPT = '0';
+    if (env.GCM_INTERACTIVE == null) env.GCM_INTERACTIVE = 'never';
 
     // Resolve a compatible host and keep inherited PowerShell 7 modules out
     // of Windows PowerShell. Qoder otherwise cannot load Get-FileHash when
@@ -1768,9 +1799,14 @@ class Installer {
           stalled = true;
           clearStallTimer();
           const minutes = Math.round(INSTALL_STALL_MS / 60000);
+          // What the installer said last is where it stopped: "Updating
+          // https://github.com/…" is a download from GitHub that never
+          // finished. Without it the stall said nothing about which step.
+          const lastLine = stallLastLine(outputTail);
           const msg = `Install stalled: no output for ${minutes} minutes. `
             + 'The installer was stopped. It may be waiting on a prompt, or on a '
-            + 'download that never returns.';
+            + 'download that never returns.'
+            + (lastLine ? ` Last output: ${lastLine}` : '');
           if (onData) onData(`\n${msg}\n`);
           this._killProcessTree(proc);
           reject(new Error(msg));
@@ -3289,4 +3325,4 @@ function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-module.exports = { Installer, compareVersions, clearVersionCache, loginVerdict, credentialListHasTarget, parseJsonLoose };
+module.exports = { Installer, compareVersions, clearVersionCache, loginVerdict, credentialListHasTarget, parseJsonLoose, stallLastLine };

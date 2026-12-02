@@ -13,6 +13,8 @@ import {
 import { slog } from "./bootstrap/startup-log"
 import { crashLoopGuard } from "./responsiveness"
 import { createWorkspaceView } from "./workspace-view-factory"
+import type { BundlePages } from "./bundle-ota/updater"
+import type { WorkspaceBundleUpdate } from "../shared/workspace-bundle"
 import { duplicateOf, findTab, neighbourAfterClose, routeWorkspace, tabOrigin } from "./workspace-tabs"
 import {
   WORKSPACE_BUNDLE_MISSING,
@@ -77,6 +79,11 @@ export interface WorkspaceHostDeps {
   onExternalLogin: () => void
   /** The tab strip changed: opened, closed, switched, renamed or reloaded. */
   onTabsChanged?: (snapshot: WorkspaceTabsSnapshot) => void
+  /**
+   * Told when a page starts loading the bundle, and when a page goes, so a
+   * downloaded bundle that does not start can be caught. See bundle-ota.
+   */
+  bundle?: { pageStarted: (id: number) => void; pageGone: (id: number) => void }
 }
 
 /** A loaded page and what it is for. */
@@ -104,7 +111,7 @@ interface ViewEntry {
   shouldReload: () => boolean
 }
 
-export class WorkspaceHost {
+export class WorkspaceHost implements BundlePages {
   private _home: ViewEntry | null = null
   private _tabs: ViewEntry[] = []
   private _active: ViewEntry | null = null
@@ -172,6 +179,34 @@ export class WorkspaceHost {
     return true
   }
 
+  /** Whether any workspace page is loaded. */
+  hasPages(): boolean {
+    return this._entries.length > 0
+  }
+
+  /** Offer every page a downloaded bundle update; null withdraws it. */
+  announce(update: WorkspaceBundleUpdate | null): void {
+    for (const entry of this._entries) entry.view.webContents.send("workspace-view:bundle-update", update)
+  }
+
+  /**
+   * Reload every page onto whichever bundle is served now. A page on the
+   * bundle reloads where it is, keeping its route; one that failed starts over
+   * from its own route. A page somewhere else — the account site mid-sign-in —
+   * is left alone and reaches the new bundle when it comes back.
+   */
+  reloadAll(): void {
+    for (const entry of this._entries) {
+      if (entry.view.webContents.isDestroyed()) continue
+      if (entry.state === "failed") this._load(entry, entry.baseUrl, true)
+      else if (entry.view.webContents.getURL().startsWith(`${WORKSPACE_SCHEME}://${WORKSPACE_HOST}/`)) {
+        entry.view.webContents.reload()
+      }
+    }
+    this._attachActive()
+    this._emit()
+  }
+
   /** The tab strip as the renderer draws it. */
   snapshot(): WorkspaceTabsSnapshot {
     return {
@@ -196,6 +231,8 @@ export class WorkspaceHost {
    *   It grants nothing new: the page uses it exactly as a browser would from
    *   a shared link.
    * @param title what to call a new tab until its page names the workspace.
+   * @param importAgent open "Import past sessions" for this agent once loaded
+   *   (an agent just added on the Add agent page).
    */
   show(
     target: string | null,
@@ -203,6 +240,7 @@ export class WorkspaceHost {
     token?: string | null,
     sessionId?: string | null,
     title?: string | null,
+    importAgent?: string | null,
   ): void {
     const window = this._deps.getWindow()
     if (!window) return
@@ -219,7 +257,7 @@ export class WorkspaceHost {
       throw new Error(WORKSPACE_BUNDLE_MISSING)
     }
     this._bounds = bounds
-    if (target) this._active = this._openTab(target, token ?? null, sessionId ?? null, title ?? null)
+    if (target) this._active = this._openTab(target, token ?? null, sessionId ?? null, title ?? null, importAgent ?? null)
     else if (!this._active) this._active = this._ensureHome(true)
     this._visible = true
     this._attachActive()
@@ -317,8 +355,10 @@ export class WorkspaceHost {
    * the All Workspaces list, another workspace chosen from inside one, or the
    * list itself. The route goes to the view that owns it, opening a tab when
    * no view does, so no page is ever navigated away from its own workspace.
+   * `title` names a tab opened here until its page reports the real name (the
+   * All Workspaces list already knows it), so the tab never shows the slug.
    */
-  openRoute(sender: Electron.WebContents, route: unknown): void {
+  openRoute(sender: Electron.WebContents, route: unknown, title?: unknown): void {
     if (!this._entryFor(sender) || typeof route !== "string") return
     const workspace = routeWorkspace(route)
     if (workspace === undefined) return
@@ -335,7 +375,8 @@ export class WorkspaceHost {
       }
       this._active = existing
     } else {
-      this._active = this._createTab(workspace, null, null, this._bundleOr(route))
+      const name = typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : null
+      this._active = this._createTab(workspace, null, name, this._bundleOr(route))
     }
     this._attachActive()
     this._emit()
@@ -475,9 +516,9 @@ export class WorkspaceHost {
     return this._entries.find((entry) => entry.view.webContents === contents)
   }
 
-  private _openTab(target: string, token: string | null, sessionId: string | null, title: string | null): ViewEntry {
+  private _openTab(target: string, token: string | null, sessionId: string | null, title: string | null, importAgent: string | null = null): ViewEntry {
     const existing = findTab(this._tabs, target, this._origin())
-    if (!existing) return this._createTab(target, token, title, this._urlFor(target, token, sessionId))
+    if (!existing) return this._createTab(target, token, title, this._urlFor(target, token, sessionId, importAgent))
     // A notification for a workspace already open has no need to carry its
     // access token through the notification centre: the tab kept its own.
     if (token && token !== existing.token) {
@@ -487,7 +528,7 @@ export class WorkspaceHost {
     if (title && !existing.named) existing.title = title
     // A second click on the same notification should return to its thread even
     // if the user selected another one since the first click.
-    if (sessionId) this._load(existing, this._urlFor(target, existing.token, sessionId))
+    if (sessionId || importAgent) this._load(existing, this._urlFor(target, existing.token, sessionId, importAgent))
     return existing
   }
 
@@ -554,6 +595,14 @@ export class WorkspaceHost {
   /** Load state, crashes and dead ends, per view. */
   private _watch(entry: ViewEntry): void {
     const contents = entry.view.webContents
+    // Every full load of the bundle — the first, a reload, a retry — not
+    // in-page route changes, which never re-run its start-up.
+    contents.on("did-start-navigation", (details: { url?: string; isMainFrame?: boolean; isSameDocument?: boolean }) => {
+      if (!details?.isMainFrame || details.isSameDocument) return
+      if (details.url?.startsWith(`${WORKSPACE_SCHEME}://${WORKSPACE_HOST}/`)) this._deps.bundle?.pageStarted(contents.id)
+    })
+    const id = contents.id
+    contents.on("destroyed", () => this._deps.bundle?.pageGone(id))
     contents.on("before-input-event", (event, input) => {
       if (this.handleTabShortcut(input)) event.preventDefault()
     })
@@ -660,12 +709,13 @@ export class WorkspaceHost {
    * the account is not a member of still opens, with the device's own token,
    * exactly as a browser would from a shared link.
    */
-  private _urlFor(target: string, token?: string | null, sessionId?: string | null): string {
+  private _urlFor(target: string, token?: string | null, sessionId?: string | null, importAgent?: string | null): string {
     const route = `/${encodeURIComponent(target)}`
-    if (!bundleExists()) return `${webBase(this._deps.endpoint())}${route}`
+    if (!bundleExists()) return `${webBase(this._deps.endpoint())}${route}${importAgent ? `?${new URLSearchParams({ import: importAgent })}` : ""}`
     const query = new URLSearchParams()
     if (token) query.set("token", token)
     if (sessionId) query.set("thread", sessionId)
+    if (importAgent) query.set("import", importAgent)
     return workspaceBundleUrl(`${route}${query.size ? `?${query}` : ""}`)
   }
 }

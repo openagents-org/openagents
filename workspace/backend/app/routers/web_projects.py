@@ -97,6 +97,14 @@ def read_archive(record):
     """Validate even bundles uploaded through the generic file API."""
     try:
         data = get_file_store().read(record.storage_key)
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+        raise HTTPException(404, 'Project bundle is unavailable or invalid.')
+    return open_archive(data)
+
+
+def open_archive(data):
+    """(archive, manifest) for a bundle's bytes; 404 when it is not a valid one."""
+    try:
         if len(data) > MAX_BYTES + 1024 * 1024: raise ValueError()
         archive = zipfile.ZipFile(io.BytesIO(data))
         infos = archive.infolist()
@@ -126,6 +134,23 @@ def readable(db, ctx, project_id, lock=False):
     return row
 
 
+def target_channel(db, ctx, channel_name):
+    """The thread a new artifact is published into, checked like a file upload."""
+    if channel_name.startswith('dm:'):
+        # A DM has no Channel row. Accept it when the caller is one of its two
+        # participants and the conversation exists, as the shared browser does.
+        conversation = _browser_conversation(db, ctx.wid, ctx.viewer.label, channel_name)
+        if not conversation:
+            raise HTTPException(404, 'Thread not available.')
+        return conversation[0]
+    # Like file uploads: a thread is checked, a channel without a thread row
+    # (the default "general") has nothing to protect.
+    channel = db.execute(select(Channel).where(Channel.workspace_id == ctx.wid, Channel.name == channel_name)).scalar_one_or_none()
+    if channel and (channel.status == 'deleted' or not can_view_channel(db, ctx.wid, ctx.viewer, channel)):
+        raise HTTPException(404, 'Thread not available.')
+    return channel_name
+
+
 def publish(body, project_id, db, token, authorization):
     ctx, error = _load(db, body.network, token, authorization)
     if error: return error
@@ -136,19 +161,8 @@ def publish(body, project_id, db, token, authorization):
             raise HTTPException(403, 'You cannot update this project.')
         if body.expected_revision != revision(row):
             raise HTTPException(409, 'The project changed. Refresh it before uploading an update.')
-    elif body.channel_name and body.channel_name.startswith('dm:'):
-        # A DM has no Channel row. Accept it when the caller is one of its two
-        # participants and the conversation exists, as the shared browser does.
-        conversation = _browser_conversation(db, ctx.wid, ctx.viewer.label, body.channel_name)
-        if not conversation:
-            raise HTTPException(404, 'Thread not available.')
-        body.channel_name = conversation[0]
     elif body.channel_name:
-        # Like file uploads: a thread is checked, a channel without a thread row
-        # (the default "general") has nothing to protect.
-        channel = db.execute(select(Channel).where(Channel.workspace_id == ctx.wid, Channel.name == body.channel_name)).scalar_one_or_none()
-        if channel and (channel.status == 'deleted' or not can_view_channel(db, ctx.wid, ctx.viewer, channel)):
-            raise HTTPException(404, 'Thread not available.')
+        body.channel_name = target_channel(db, ctx, body.channel_name)
     if not row and body.visibility == 'inherit' and not body.channel_name:
         raise HTTPException(400, 'Select a thread to inherit its sharing.')
     if not body.title.strip(): raise HTTPException(400, 'Enter a project name.')

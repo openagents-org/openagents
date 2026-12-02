@@ -1,3 +1,4 @@
+import pytest
 # -*- coding: utf-8 -*-
 """
 Tests for the Kanban task board (/v1/tasks).
@@ -303,6 +304,65 @@ class TestProgressHook:
         db.expire_all()
         row = db.execute(select(KanbanTask).where(KanbanTask.id == task["id"])).scalar_one()
         assert row.status == "in_progress"
+
+
+class TestDedicatedTaskClassifier:
+    """Task status uses the dedicated model first and the general router as backup."""
+
+    def _clients(self, monkeypatch, dedicated=None, error=None, backup="status:done", backup_key="k"):
+        from unittest.mock import MagicMock
+        from app.config import config
+        from app.mods import workspace_mod
+        from app.services import message_router
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_MODEL", "routing-2b")
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_BASE_URL", "https://router.test/v1")
+        monkeypatch.setattr(config, "MESSAGE_ROUTER_API_KEY", "k")
+        primary = MagicMock()
+        primary.with_options.return_value = primary
+        if error:
+            primary.chat.completions.create.side_effect = error
+        else:
+            primary.chat.completions.create.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content=dedicated))])
+        monkeypatch.setattr(message_router, "get_client", lambda *a: primary)
+        general = MagicMock()
+        general.chat.completions.create.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content=backup))])
+        monkeypatch.setattr(workspace_mod, "_get_router_api_key", lambda: backup_key)
+        monkeypatch.setattr(workspace_mod, "_get_llm_client", lambda: (general, "openai"))
+        monkeypatch.setattr(workspace_mod, "_get_router_model", lambda: "deepseek-v4.1-flash")
+        return primary, general
+
+    def _classify(self, content="All set. Which region should I deploy to, us-east or eu-west?"):
+        from types import SimpleNamespace
+        from app.mods.workspace_mod import _classify_task_progress
+        task = SimpleNamespace(id="t1", title="Deploy the API", description="", channel_name="task:t1")
+        ws = SimpleNamespace(id="00000000-0000-0000-0000-000000000000")
+        from unittest.mock import MagicMock
+        db = MagicMock()
+        db.execute.return_value.scalars.return_value.all.return_value = []
+        return _classify_task_progress(task, content, db, ws)
+
+    def test_dedicated_answer_is_used(self, monkeypatch):
+        primary, general = self._clients(monkeypatch, dedicated="status:need_input")
+        assert self._classify() == "need_input"
+        general.chat.completions.create.assert_not_called()
+        assert "Which region" in primary.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+
+    @pytest.mark.parametrize("bad", [{"error": RuntimeError("offline")}, {"dedicated": "I think it's done"}, {"dedicated": ""}])
+    def test_invalid_or_failed_dedicated_uses_backup(self, monkeypatch, bad):
+        _, general = self._clients(monkeypatch, **bad)
+        assert self._classify() == "done"
+        general.chat.completions.create.assert_called_once()
+
+    def test_no_backup_stays_in_progress(self, monkeypatch):
+        _, general = self._clients(monkeypatch, error=RuntimeError("offline"), backup_key="")
+        assert self._classify() == "in_progress"
+        general.chat.completions.create.assert_not_called()
+
+    def test_long_message_keeps_its_closing_question(self, monkeypatch):
+        primary, _ = self._clients(monkeypatch, dedicated="status:need_input")
+        self._classify("progress " * 300 + "Should I use the staging or production database?")
+        prompt = primary.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        assert "[...]" in prompt and "staging or production database?" in prompt
 
 
 class TestIssueWork:

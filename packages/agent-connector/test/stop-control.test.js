@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const EventEmitter = require('node:events');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -102,6 +103,95 @@ describe('agent stop control', () => {
     assert.equal(adapter._controlPollDelayMs(), 2000);
     adapter._channelBusy.add('thread');
     assert.equal(adapter._controlPollDelayMs(), 250);
+  });
+
+  it('resolves a DM composite stop channel to the bare channel the suffix names', () => {
+    const adapter = new BaseAdapter({
+      workspaceId: 'ws',
+      channelName: 'thread',
+      token: 'token',
+      agentName: 'kiro-comp01',
+    });
+
+    // Real channels/threads already arrive bare and must pass through unchanged.
+    assert.equal(adapter._resolveStopChannel('thread'), 'thread');
+    assert.equal(adapter._resolveStopChannel(null), null);
+    assert.equal(adapter._resolveStopChannel(''), '');
+    // The DM key the workspace now sends (`dm:<sender>`) is already bare.
+    assert.equal(adapter._resolveStopChannel('dm:human:owner@example.com'), 'dm:human:owner@example.com');
+
+    // Nothing registered under the bare DM channel: fall back to stripping
+    // this adapter's own address, the only suffix a DM with it can carry.
+    assert.equal(
+      adapter._resolveStopChannel('dm:human:owner@example.com,openagents:kiro-comp01'),
+      'dm:human:owner@example.com',
+    );
+
+    // A composite id for a DIFFERENT agent must not be truncated by this one.
+    assert.equal(
+      adapter._resolveStopChannel('dm:human:owner@example.com,openagents:some-other-agent'),
+      'dm:human:owner@example.com,openagents:some-other-agent',
+    );
+
+    // A channel this adapter is actually tracking work under wins over the
+    // suffix guess, whatever the composite convention turns out to be.
+    adapter._channelBusy.add('dm:human:owner@example.com');
+    assert.equal(
+      adapter._resolveStopChannel('dm:human:owner@example.com,openagents:kiro-comp01,extra'),
+      'dm:human:owner@example.com',
+    );
+
+    // An exact match on tracked work is returned unchanged, comma and all.
+    adapter._channelBusy.add('weird,but-registered');
+    assert.equal(adapter._resolveStopChannel('weird,but-registered'), 'weird,but-registered');
+  });
+
+  it('stopping a DM composite channel cancels the real work and announces on the bare channel (#1080)', async () => {
+    const adapter = new BaseAdapter({
+      workspaceId: 'ws',
+      channelName: 'thread',
+      token: 'token',
+      agentName: 'kiro-comp01',
+    });
+    const bareChannel = 'dm:human:owner@example.com';
+    const compositeChannel = `${bareChannel},openagents:kiro-comp01`;
+
+    adapter._channelProcesses = {};
+    const proc = new EventEmitter();
+    proc.pid = 99999993;
+    proc.exitCode = null;
+    adapter._channelProcesses[bareChannel] = proc;
+    adapter._stopProcess = async () => {};
+    const notices = [];
+    captureNotices(adapter, notices);
+
+    await adapter._onControlAction('stop', { channel: compositeChannel });
+
+    // The work registered under the bare channel actually stopped...
+    assert.equal(adapter._channelProcesses[bareChannel], undefined);
+    assert.equal(adapter._stoppingChannels.has(bareChannel), true);
+    assert.equal(adapter._stoppingChannels.has(compositeChannel), false);
+    // ...and the notice reached the same channel every other message in this
+    // DM uses, not the composite session id the workspace sent.
+    assert.deepEqual(notices, [{ channel: bareChannel, content: 'Execution stopped by user.' }]);
+  });
+
+  it('stopping an idle DM composite channel still announces on the bare channel', async () => {
+    const adapter = new BaseAdapter({
+      workspaceId: 'ws',
+      channelName: 'thread',
+      token: 'token',
+      agentName: 'kiro-comp01',
+    });
+    const bareChannel = 'dm:human:owner@example.com';
+    const notices = [];
+    captureNotices(adapter, notices);
+
+    // Nothing is running in this DM — the pre-#1080 bug would have reported
+    // this exact case as a no-op by never answering it in the right place.
+    await adapter._onControlAction('stop', { channel: `${bareChannel},openagents:kiro-comp01` });
+
+    assert.deepEqual(notices, [{ channel: bareChannel, content: 'Execution stopped by user.' }]);
   });
 
   it('marks Claude channels as user-stopped before terminating processes', async () => {

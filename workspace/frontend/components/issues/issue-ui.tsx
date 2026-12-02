@@ -1,12 +1,15 @@
 'use client';
-import { Circle, CircleCheck, CircleDot, CirclePause } from 'lucide-react';
+import { AlertCircle, Circle, CircleCheck, CircleDot, CirclePause } from 'lucide-react';
 import { useFormatters, useT } from '@/lib/i18n';
 import type { IssueStatus } from '@/lib/types';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useConfirm } from '@/components/ui/dialogs-provider';
 import { HumanAvatar } from '@/components/chat/human-avatar';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { cn } from '@/lib/utils';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export const statuses: IssueStatus[] = ['open', 'in_progress', 'paused', 'closed'];
 export const statusKeys = {
@@ -15,8 +18,6 @@ export const statusKeys = {
   closed: 'issues.closed',
   paused: 'issues.paused',
 } as const;
-export const selectClass =
-  'h-9 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 export const authorName = (source: string) =>
   source.replace(/^(human:|openagents:)/, '');
 
@@ -88,22 +89,14 @@ export function StatusIcon({
         status === 'open'
           ? 'text-muted-foreground'
           : status === 'in_progress'
-            ? 'text-amber-600 dark:text-amber-400'
-            : 'text-violet-600 dark:text-violet-400',
+            ? 'text-warning'
+            : status === 'closed'
+              ? 'text-success'
+              : 'text-muted-foreground',
         className,
       )}
       strokeWidth={1.8}
     />
-  );
-}
-
-export function StatusBadge({ status }: { status: IssueStatus }) {
-  const t = useT();
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-xs font-medium text-foreground/80">
-      <StatusIcon status={status} className="size-3.5" />
-      {t(statusKeys[status])}
-    </span>
   );
 }
 
@@ -112,18 +105,21 @@ export function IssueAvatar({
   name,
   source,
   size = 28,
+  hint = true,
 }: {
   name: string;
   source?: string;
   size?: number;
+  /** Name on hover; off where the name is already shown or a wider hint covers it. */
+  hint?: boolean;
 }) {
   if (source?.startsWith('human:'))
-    return <span title={name} className="inline-flex shrink-0" style={{ width: size, height: size }}><HumanAvatar email={source.slice(6)} className="size-full [&_svg]:size-3" /></span>;
+    return <WithTooltip label={hint ? name : undefined}><span className="inline-flex shrink-0" style={{ width: size, height: size }}><HumanAvatar email={source.slice(6)} className="size-full [&_svg]:size-3" /></span></WithTooltip>;
   if (source?.startsWith('openagents:'))
     return (
-      <span title={name} className="shrink-0">
+      <WithTooltip label={hint ? name : undefined}><span className="shrink-0">
         <AgentAvatar name={authorName(source)} size={size} />
-      </span>
+      </span></WithTooltip>
     );
   const initials =
     name
@@ -137,7 +133,7 @@ export function IssueAvatar({
     <span
       title={name}
       aria-hidden
-      className="inline-flex shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted text-[10px] font-medium text-foreground/70"
+      className="inline-flex shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted text-xs font-medium text-foreground/70"
       style={{ width: size, height: size }}
     >
       {initials}
@@ -147,24 +143,13 @@ export function IssueAvatar({
 
 export function IssueSkeleton({ detail = false }: { detail?: boolean }) {
   return (
-    <div
-      aria-hidden
-      className={cn(
-        'animate-pulse motion-reduce:animate-none',
-        detail ? 'space-y-6 py-8' : 'divide-y divide-border/60',
-      )}
-    >
+    <div aria-hidden className={cn(detail ? 'flex flex-col gap-6 py-8' : 'divide-y divide-border/60')}>
       {Array.from({ length: detail ? 3 : 5 }, (_, index) => (
         <div key={index} className={cn('flex gap-3', !detail && 'px-6 py-5')}>
-          <div className="mt-1 size-5 rounded-full bg-muted" />
-          <div className="flex-1 space-y-3">
-            <div
-              className={cn(
-                'h-3 rounded bg-muted',
-                index % 2 ? 'w-2/5' : 'w-3/5',
-              )}
-            />
-            <div className="h-2.5 w-1/3 rounded bg-muted/70" />
+          <Skeleton className="mt-1 size-5 rounded-full" />
+          <div className="flex flex-1 flex-col gap-3">
+            <Skeleton className={cn('h-3', index % 2 ? 'w-2/5' : 'w-3/5')} />
+            <Skeleton className="h-2.5 w-1/3" />
           </div>
         </div>
       ))}
@@ -181,16 +166,16 @@ export function ErrorNotice({
 }) {
   const t = useT();
   return (
-    <div
-      role="alert"
-      className="flex items-center justify-between gap-3 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"
-    >
-      {message}
+    <Alert variant="destructive">
+      <AlertCircle />
+      <AlertDescription className={cn(retry && 'pr-16')}>{message}</AlertDescription>
       {retry && (
-        <Button variant="ghost" size="sm" onClick={retry}>
-          {t('common.retry')}
-        </Button>
+        <AlertAction>
+          <Button variant="outline" size="xs" onClick={retry}>
+            {t('common.retry')}
+          </Button>
+        </AlertAction>
       )}
-    </div>
+    </Alert>
   );
 }

@@ -5,12 +5,13 @@
  * `opencode run --format json` as a subprocess. OpenCode handles its own
  * model configuration, provider selection, and tool chain.
  *
- * Port of Python PR #316: sdk/src/openagents/adapters/opencode.py
+ * Port of Python PR #316: openagents-sdk/src/openagents/adapters/opencode.py
  */
 
 'use strict';
 
 const fs = require('fs');
+const { rememberWorkspaceSessions } = require('../session-origins');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -22,7 +23,8 @@ const { spawn } = require('../wsl');
 const { opencodeTranscript } = require('../host-agent');
 
 const BaseAdapter = require('./base');
-const { formatAttachmentsForPrompt, redactSecrets, stripAnsi } = require('./utils');
+const { pendingImport } = require('../session-imports');
+const { formatAttachmentsForPrompt, redactSecrets, stripAnsi, CREDIT_EXHAUSTED } = require('./utils');
 const { buildOpenCodeSkillMd, buildOpenCodeSystemPrompt, workspaceSkillName } = require('./workspace-prompt');
 const { whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
 const { isPostinstallStub, isPostinstallStubOutput } = require('../postinstall-stub');
@@ -88,6 +90,30 @@ const CUSTOM_PROVIDER_ID = 'openagents-gateway';
 // Resolved per call, so it follows HOME.
 const ownDbPath = () => path.join(os.homedir(), '.openagents', 'opencode', 'opencode.db');
 const SHARED_DB_MIGRATED_RE = /database is not empty and has no session table/i;
+// Any other failure of OpenCode's local SQLite session store. OpenCode's SQL
+// layer reports every failed statement as "Failed to execute statement" and
+// keeps the SQLite error (a lock timeout, a full disk, a read-only file) in
+// the error's cause (opencode-ai 1.17.11, effect/sql SqlError); its Drizzle
+// path says "Failed query: <sql>". Two agents of one user on one Mac failed
+// this way in the same minute, each read as "failed for an undetermined
+// reason" (daily errors dashboard, 2026-11-20).
+const DATABASE_ERROR_RE = /failed to execute statement|failed query: |\bsqlerror\b|sqlite_(busy|locked|ioerr|full|readonly|corrupt|cantopen|notadb)|database (is locked|disk image is malformed)|attempt to write a readonly database/i;
+
+// Lets OpenCode's subagents read and write outside the working directory, as
+// the main session already may. `opencode run --dangerously-skip-permissions`
+// answers only the main session's permission prompts (opencode-ai 1.17.11,
+// packages/opencode/src/cli/cmd/run.ts: `permission.sessionID !== sessionID`
+// is skipped). A subagent started by the task tool runs in a child session,
+// and `external_directory` defaults to "ask", so its prompt went unanswered
+// until the idle watchdog stopped the turn: "OpenCode timed out before
+// producing a reply" (daily errors dashboard, 2026-11-17, ~10 runs from 4
+// users). Fixed upstream in 1.19.0, which also answers child sessions; the
+// pinned 1.17.11 is not. OPENCODE_PERMISSION is merged over the user's config
+// last (packages/opencode/src/config/config.ts), so it is left out when the
+// user set it, wrote an external_directory rule of their own, or set every
+// permission at once.
+const SUBAGENT_PERMISSION = JSON.stringify({ external_directory: 'allow' });
+const CONFIG_FILES = ['opencode.json', 'opencode.jsonc', path.join('.opencode', 'opencode.json'), path.join('.opencode', 'opencode.jsonc')];
 
 // Short, de-identified, actionable user messages per failure category. These
 // must NEVER default to "run auth login": only credential_missing / auth_failed
@@ -115,10 +141,78 @@ const FAILURE_MESSAGES = {
   permission_denied: 'OpenCode could not get permission for a tool call. Check the agent’s explicit deny rules or file access settings; sending continue alone will not change them.',
   process_crashed: 'OpenCode exited unexpectedly. Open diagnostics or retry.',
   cwd_unavailable: "OpenCode's working directory is not accessible. Check the agent's configured path (or agent home) permissions.",
+  database_error: "OpenCode could not read or write its local session database. This is usually another OpenCode process on this device holding the database, a full disk, or a file it cannot write. Retry; if every message fails this way, close other OpenCode windows and check free disk space, or set OPENCODE_DB in this agent's configuration to the full path of a new file.",
   shared_db_migrated: "OpenCode could not open its session database: a newer OpenCode (2.x, or the OpenCode desktop app) on this device has converted it to a format the OpenCode CLI that OpenAgents runs cannot read, and running it on a database of its own did not help either. Reinstall OpenCode from the launcher, or set OPENCODE_DB in this agent's configuration to the full path of a new file, then retry.",
+  malformed_tool_call: "The model sent back a tool call OpenCode could not read (it named no tool), so the run stopped. This comes from the model or the endpoint serving it, not from this agent's settings: retry, and if it keeps happening, switch this agent to another model or provider.",
   config_invalid: 'OpenCode would not start because one of its config files is invalid — the file and what is wrong with it are below. OpenCode reads it on every run, so every message fails until it is fixed: correct or remove that entry, then retry.',
   unknown_error: 'OpenCode failed for an undetermined reason. Open diagnostics or retry.',
 };
+
+/** Where the opencode CLI is: the launcher's runtime first, then PATH and
+ *  the usual install spots. Shared with src/local-sessions.js. */
+function findOpencodeBinary() {
+  const home = os.homedir();
+  const ext = IS_WINDOWS ? '.cmd' : '';
+
+  // Tier 0: the actual native binary the opencode-ai package ships, NOT the
+  // npm `.cmd`/`.bin` shim. opencode-ai's `bin` is a single self-contained
+  // executable named `opencode.exe` on every platform (on macOS/Linux it's
+  // the native Mach-O/ELF binary — the .exe suffix is just how the package
+  // names it). Returning it directly lets us spawn it without going through
+  // `cmd.exe /C opencode.cmd`, which on Windows is what flashed a console
+  // window — and an attached console makes opencode drop into its interactive
+  // TUI instead of non-interactive `run`, so it hung waiting for keypresses.
+  const nativeExe = path.join(home, '.openagents', 'runtimes', 'opencode', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
+  if (fs.existsSync(nativeExe)) return nativeExe;
+
+  // Tier 0b: Isolated runtime prefix shim — where the launcher installs agents
+  // (~/.openagents/runtimes/opencode/node_modules/.bin). Every other adapter
+  // checks this first; opencode was the lone exception, so a launcher-managed
+  // install was invisible unless its .bin happened to be on PATH — which is
+  // exactly why the workspace failed with "opencode CLI not found" even though
+  // the marketplace showed it installed.
+  const runtimeBin = path.join(home, '.openagents', 'runtimes', 'opencode', 'node_modules', '.bin', `opencode${ext}`);
+  if (fs.existsSync(runtimeBin)) return runtimeBin;
+
+  // Tier 0b: Legacy shared portable prefix.
+  const legacyBin = path.join(home, '.openagents', 'nodejs', 'node_modules', '.bin', `opencode${ext}`);
+  if (fs.existsSync(legacyBin)) return legacyBin;
+
+  // Tier 1: PATH. Use the ENRICHED env (node-version-manager/homebrew/npm
+  // dirs the launcher adds) so the lookup matches a packaged daemon's real
+  // reach; windowsHide stops a console window from flashing on Windows.
+  // Codepage-safe lookup (whereBinary forces UTF-8 output + verifies existence
+  // so a non-ASCII/Chinese username isn't mangled into an ENOENT). Uses the
+  // ENRICHED env so a packaged daemon's minimal PATH still reaches nvm/fnm/
+  // volta/homebrew/npm dirs.
+  const viaWhere = whereBinary('opencode');
+  if (viaWhere) return viaWhere;
+
+  // Tier 2: Next to Node.js
+  const nearNode = path.join(path.dirname(process.execPath), `opencode${ext}`);
+  if (fs.existsSync(nearNode)) return nearNode;
+
+  // Tier 3: Common locations
+  const candidates = IS_WINDOWS ? [
+    path.join(process.env.APPDATA || '', 'npm', 'opencode.cmd'),
+  ] : [
+    path.join(home, '.openagents', 'npm-global', 'bin', 'opencode'),
+    path.join(home, '.npm-global', 'bin', 'opencode'),
+    path.join(home, '.local', 'bin', 'opencode'),
+    '/usr/local/bin/opencode',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+
+  // Tier 4: Deep scan of every known bin dir (nvm/fnm/volta node-global,
+  // homebrew, …) — catches an `opencode` installed as a global npm package
+  // under a version-managed Node, which the fixed-PATH tiers above miss.
+  const viaWhich = whichBinary('opencode');
+  if (viaWhich) return viaWhich;
+
+  return null;
+}
 
 class OpenCodeAdapter extends BaseAdapter {
   /**
@@ -144,6 +238,8 @@ class OpenCodeAdapter extends BaseAdapter {
     fs.mkdirSync(this.agentHome, { recursive: true });
 
     this._channelSessions = {};
+    // Channels whose next run must start a new OpenCode session (routine fires).
+    this._freshChannels = new Set();
     this._sessionsFile = this._sessionsFileFor();
     this._migrateSessionsFile();
     this._loadSessions();
@@ -225,8 +321,15 @@ class OpenCodeAdapter extends BaseAdapter {
    * no longer be read turns seeding off.
    */
   _seedTranscript(msgChannel) {
-    const seed = this._seedSession;
-    if (!seed || Object.prototype.hasOwnProperty.call(this._channelSessions, msgChannel)) return '';
+    if (Object.prototype.hasOwnProperty.call(this._channelSessions, msgChannel)) return '';
+    // A channel that is an imported local OpenCode session (src/session-imports.js)
+    // starts from that session the same way, once.
+    this._adoptedImports = this._adoptedImports || new Set();
+    const imported = this._adoptedImports.has(msgChannel) ? null
+      : pendingImport(this.workspaceId, this.agentName, msgChannel, 'opencode');
+    if (imported) this._adoptedImports.add(msgChannel);
+    const seed = imported || this._seedSession;
+    if (!seed) return '';
     try {
       const r = spawnSync(this._opencodeBinary, ['export', seed.session_id], {
         env: this._spawnEnv(msgChannel), encoding: 'utf-8', timeout: 30000,
@@ -240,6 +343,10 @@ class OpenCodeAdapter extends BaseAdapter {
         + 'It is your own memory, quoted for reference; continue from it.\n\n<previous_conversation>\n'
         + `${text}\n</previous_conversation>`;
     } catch (e) {
+      if (imported) {
+        this._log(`Imported session ${seed.session_id} unavailable for ${msgChannel} (${e.message}); starting fresh`);
+        return '';
+      }
       this._log(`Seed conversation ${seed.session_id} unavailable (${e.message}); new channels start fresh`);
       this._seedSession = null;
       return '';
@@ -275,9 +382,73 @@ class OpenCodeAdapter extends BaseAdapter {
     touch();
     return { touch, cancel, timeoutMs };
   }
+
+  /**
+   * Whether the user's own OpenCode config has an external_directory rule,
+   * or sets every permission at once (`"permission": "deny"` or
+   * `{"*": "deny"}`): the global config and ~/.opencode, OPENCODE_CONFIG and
+   * OPENCODE_CONFIG_DIR, the inline config, and the project files from the
+   * run's folder up. A text match is enough, and errs toward leaving
+   * their rules alone.
+   */
+  static _userRulesExternalDirs(env, runCwd) {
+    const mentions = (text) => /external_directory/.test(String(text || ''))
+      || OpenCodeAdapter._setsEveryPermission(String(text || ''));
+    if (mentions(env.OPENCODE_CONFIG_CONTENT)) return true;
+    const home = env.HOME || env.USERPROFILE || os.homedir();
+    const globalDir = path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+    const files = ['config.json', 'opencode.json', 'opencode.jsonc'].map((f) => path.join(globalDir, f));
+    files.push(...['opencode.json', 'opencode.jsonc'].map((f) => path.join(home, '.opencode', f)));
+    if (env.OPENCODE_CONFIG) files.push(env.OPENCODE_CONFIG);
+    if (env.OPENCODE_CONFIG_DIR) files.push(...['opencode.json', 'opencode.jsonc'].map((f) => path.join(env.OPENCODE_CONFIG_DIR, f)));
+    for (let dir = runCwd ? path.resolve(runCwd) : ''; dir; ) {
+      files.push(...CONFIG_FILES.map((f) => path.join(dir, f)));
+      const up = path.dirname(dir);
+      dir = up === dir ? '' : up;
+    }
+    return files.some((file) => {
+      try { return mentions(fs.readFileSync(file, 'utf-8')); } catch { return false; }
+    });
+  }
+
+  /**
+   * Whether a config's text sets every permission at once: `"permission":
+   * "deny"`, or a `"*"` key anywhere in the permission object — not only as
+   * its first key: `{"bash": {"git *": "allow"}, "*": "deny"}` was read as
+   * no rule, and the external_directory allow then went over a lockdown.
+   * Only the object's own keys count, not a `"*"` inside a nested rule.
+   */
+  static _setsEveryPermission(text) {
+    const re = /"permission"\s*:\s*/g;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      let i = m.index + m[0].length;
+      if (text[i] === '"') return true;
+      if (text[i] !== '{') continue;
+      let depth = 0;
+      let inString = false;
+      for (let start = i; i < text.length; i++) {
+        const c = text[i];
+        if (inString) {
+          if (c === '\\') i++;
+          else if (c === '"') {
+            inString = false;
+            // A key of the permission object itself.
+            if (depth === 1 && text.slice(start, i + 1) === '"*"' && /^\s*:/.test(text.slice(i + 1))) return true;
+          }
+        } else if (c === '"') { inString = true; start = i; }
+        else if (c === '{') depth++;
+        else if (c === '}' && --depth === 0) break;
+      }
+    }
+    return false;
+  }
+
   _spawnEnv(channel, { contextFile = null } = {}) {
     const env = { ...(this.agentEnv || process.env) };
     if (!env.OPENCODE_DB && fs.existsSync(ownDbPath())) env.OPENCODE_DB = ownDbPath();
+    if (!env.OPENCODE_PERMISSION && !OpenCodeAdapter._userRulesExternalDirs(env, this._resolveCwd())) {
+      env.OPENCODE_PERMISSION = SUBAGENT_PERMISSION;
+    }
     if (!this._wiresWorkspaceMcp()) return env;
     // Give OpenCode the workspace tools (publish, todos, browser, ...) through
     // our MCP server, as the Claude adapter does. Merged into any inline config
@@ -326,6 +497,8 @@ class OpenCodeAdapter extends BaseAdapter {
     }
     this._log(`Shared OpenCode database was migrated by a newer OpenCode; using ${file}`);
     this._channelSessions = {};
+    // Channels whose next run must start a new OpenCode session (routine fires).
+    this._freshChannels = new Set();
     this._saveSessions();
     return true;
   }
@@ -370,6 +543,7 @@ class OpenCodeAdapter extends BaseAdapter {
         const data = JSON.parse(fs.readFileSync(this._sessionsFile, 'utf-8'));
         if (data && typeof data === 'object') {
           Object.assign(this._channelSessions, data);
+          rememberWorkspaceSessions('opencode', Object.values(data));
           this._log(`Loaded ${Object.keys(data).length} session(s)`);
         }
       }
@@ -380,6 +554,7 @@ class OpenCodeAdapter extends BaseAdapter {
 
   _saveSessions() {
     try {
+      rememberWorkspaceSessions('opencode', Object.values(this._channelSessions));
       fs.mkdirSync(path.dirname(this._sessionsFile), { recursive: true });
       fs.writeFileSync(this._sessionsFile, JSON.stringify(this._channelSessions));
     } catch {}
@@ -462,67 +637,7 @@ class OpenCodeAdapter extends BaseAdapter {
   // ------------------------------------------------------------------
 
   _findOpencodeBinary() {
-    const home = os.homedir();
-    const ext = IS_WINDOWS ? '.cmd' : '';
-
-    // Tier 0: the actual native binary the opencode-ai package ships, NOT the
-    // npm `.cmd`/`.bin` shim. opencode-ai's `bin` is a single self-contained
-    // executable named `opencode.exe` on every platform (on macOS/Linux it's
-    // the native Mach-O/ELF binary — the .exe suffix is just how the package
-    // names it). Returning it directly lets us spawn it without going through
-    // `cmd.exe /C opencode.cmd`, which on Windows is what flashed a console
-    // window — and an attached console makes opencode drop into its interactive
-    // TUI instead of non-interactive `run`, so it hung waiting for keypresses.
-    const nativeExe = path.join(home, '.openagents', 'runtimes', 'opencode', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
-    if (fs.existsSync(nativeExe)) return nativeExe;
-
-    // Tier 0b: Isolated runtime prefix shim — where the launcher installs agents
-    // (~/.openagents/runtimes/opencode/node_modules/.bin). Every other adapter
-    // checks this first; opencode was the lone exception, so a launcher-managed
-    // install was invisible unless its .bin happened to be on PATH — which is
-    // exactly why the workspace failed with "opencode CLI not found" even though
-    // the marketplace showed it installed.
-    const runtimeBin = path.join(home, '.openagents', 'runtimes', 'opencode', 'node_modules', '.bin', `opencode${ext}`);
-    if (fs.existsSync(runtimeBin)) return runtimeBin;
-
-    // Tier 0b: Legacy shared portable prefix.
-    const legacyBin = path.join(home, '.openagents', 'nodejs', 'node_modules', '.bin', `opencode${ext}`);
-    if (fs.existsSync(legacyBin)) return legacyBin;
-
-    // Tier 1: PATH. Use the ENRICHED env (node-version-manager/homebrew/npm
-    // dirs the launcher adds) so the lookup matches a packaged daemon's real
-    // reach; windowsHide stops a console window from flashing on Windows.
-    // Codepage-safe lookup (whereBinary forces UTF-8 output + verifies existence
-    // so a non-ASCII/Chinese username isn't mangled into an ENOENT). Uses the
-    // ENRICHED env so a packaged daemon's minimal PATH still reaches nvm/fnm/
-    // volta/homebrew/npm dirs.
-    const viaWhere = whereBinary('opencode');
-    if (viaWhere) return viaWhere;
-
-    // Tier 2: Next to Node.js
-    const nearNode = path.join(path.dirname(process.execPath), `opencode${ext}`);
-    if (fs.existsSync(nearNode)) return nearNode;
-
-    // Tier 3: Common locations
-    const candidates = IS_WINDOWS ? [
-      path.join(process.env.APPDATA || '', 'npm', 'opencode.cmd'),
-    ] : [
-      path.join(home, '.openagents', 'npm-global', 'bin', 'opencode'),
-      path.join(home, '.npm-global', 'bin', 'opencode'),
-      path.join(home, '.local', 'bin', 'opencode'),
-      '/usr/local/bin/opencode',
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
-    }
-
-    // Tier 4: Deep scan of every known bin dir (nvm/fnm/volta node-global,
-    // homebrew, …) — catches an `opencode` installed as a global npm package
-    // under a version-managed Node, which the fixed-PATH tiers above miss.
-    const viaWhich = whichBinary('opencode');
-    if (viaWhich) return viaWhich;
-
-    return null;
+    return findOpencodeBinary();
   }
 
   // ------------------------------------------------------------------
@@ -543,9 +658,13 @@ class OpenCodeAdapter extends BaseAdapter {
     const msgChannel = msg.sessionId || this.channelName;
     const sender = msg.senderName || msg.senderType || 'user';
     this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
+    // Every routine fire carries the routine's full instructions, so each run
+    // starts a new OpenCode session instead of resuming one that grows with every
+    // fire until it overflows the model. The new session is still saved for the
+    // channel, so a person replying in the routine thread continues that run.
+    if (sender === 'system:routine') this._freshChannels.add(msgChannel);
 
-    await this._autoTitleChannel(msgChannel, content);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, content);
 
     try {
       let responseText;
@@ -579,7 +698,7 @@ class OpenCodeAdapter extends BaseAdapter {
       const category = (e && e.category) ? e.category : this._classifyErrno(e);
       const diagnostic = this._redact((e && (e.diagnostic || e.message)) || '');
       this._log(`OpenCode failure [${category}] in ${msgChannel}: ${diagnostic.slice(0, 300)}`, 'error');
-      await this._sendClassifiedError(msgChannel, category, e && e.detail);
+      await this._sendClassifiedError(msgChannel, category, e && e.detail, !!(e && e.explained));
     }
   }
 
@@ -1036,7 +1155,9 @@ class OpenCodeAdapter extends BaseAdapter {
       this._log(`Gateway provider config failed (continuing): ${e.message}`);
     }
     const model = this._resolveModel();
-    const sessionId = this._channelSessions[msgChannel];
+    const fresh = this._freshChannels.delete(msgChannel);
+    if (fresh) this._log(`Routine run in ${msgChannel}: starting a new OpenCode session`);
+    const sessionId = fresh ? undefined : this._channelSessions[msgChannel];
     const args = this._buildRunArgs({ runCwd, model, sessionId, channel: msgChannel });
     const fullPrompt = this._composePrompt(content, msgChannel, sessionId);
 
@@ -1061,7 +1182,11 @@ class OpenCodeAdapter extends BaseAdapter {
       const contextFile = this._turnContextFile();
       const serverEnv = this._spawnEnv(this.channelName || 'general', { contextFile });
       return this._runViaServer({ msgChannel, runCwd, model, sessionId, fullPrompt, spawnEnv: serverEnv, contextFile })
-        .then((r) => (r === NO_SERVER ? this._runOpencode(content, msgChannel, { noServer: true }) : r));
+        .then((r) => {
+          if (r !== NO_SERVER) return r;
+          if (fresh) this._freshChannels.add(msgChannel);  // the fallback run starts fresh too
+          return this._runOpencode(content, msgChannel, { noServer: true });
+        });
     }
 
     return new Promise((resolve, reject) => {
@@ -1169,19 +1294,19 @@ class OpenCodeAdapter extends BaseAdapter {
       const cls = this.constructor._classifyFailure({ code, signal, stdout, stderr, stdoutErr });
       const category = (cls.category === 'unknown_error' || cls.category === 'process_crashed')
         ? 'timeout' : cls.category;
-      return { error: this._failure(category, cls.diagnostic || `idle=${timeoutMs}ms`, cls.detail) };
+      return { error: this._failure(category, cls.diagnostic || `idle=${timeoutMs}ms`, cls.detail, cls.explained) };
     }
 
     if (signal) {
       this._log(`opencode killed by signal ${signal} (output: ${!!stdout})`);
       const cls = this.constructor._classifyFailure({ code, signal, stdout, stderr, stdoutErr });
-      return { error: this._failure(cls.category, cls.diagnostic || `signal=${signal}`, cls.detail) };
+      return { error: this._failure(cls.category, cls.diagnostic || `signal=${signal}`, cls.detail, cls.explained) };
     }
 
     if (code !== 0) {
       const cls = this.constructor._classifyFailure({ code, signal, stdout, stderr, stdoutErr });
       this._log(`opencode exited code ${code} → [${cls.category}]: ${this._redact(cls.diagnostic).slice(0, 300)}`);
-      return { error: this._failure(cls.category, cls.diagnostic, cls.detail) };
+      return { error: this._failure(cls.category, cls.diagnostic, cls.detail, cls.explained) };
     }
 
     // Exit 0.
@@ -1190,7 +1315,7 @@ class OpenCodeAdapter extends BaseAdapter {
     if (outcome.text) return { text: outcome.text };
     const f = outcome.failure;
     this._log(`opencode exit 0 → [${f.category}]: ${this._redact(f.diagnostic).slice(0, 300)}`);
-    return { error: this._failure(f.category, f.diagnostic, f.detail) };
+    return { error: this._failure(f.category, f.diagnostic, f.detail, f.explained) };
   }
 
   /**
@@ -1235,6 +1360,7 @@ class OpenCodeAdapter extends BaseAdapter {
     const emitted = new Set();
     const roles = {};
     const early = [];  // parts seen before their message's role
+    const children = new Set();  // subagent sessions started from this turn's session
     let pending = Promise.resolve();
     let timedOut = false;
     const watchdog = this._createIdleWatchdog(() => {
@@ -1261,15 +1387,26 @@ class OpenCodeAdapter extends BaseAdapter {
         for (let k = early.length - 1; k >= 0; k--) {
           if (roles[early[k].messageID]) { const [part] = early.splice(k, 1); if (roles[part.messageID] === 'assistant') emit(part); }
         }
-      } else if (ev.type === 'permission.asked' && props.sessionID === sid) {
+      } else if (ev.type === 'session.created' && props.info && props.info.parentID
+        && (props.info.parentID === sid || children.has(props.info.parentID))) {
+        children.add(props.info.id);
+      } else if (ev.type === 'permission.asked' && (props.sessionID === sid || children.has(props.sessionID))) {
+        // A subagent's prompt arrives from its own child session; left
+        // unanswered it held the turn until the idle watchdog stopped it.
         watchdog.touch();
-        server.replyPermission(sid, props.id, 'once').catch(() => {});
+        server.replyPermission(props.sessionID, props.id, 'once').catch(() => {});
       } else if (ev.type === 'message.part.updated' && props.part && props.part.sessionID === sid) {
         watchdog.touch();
         const part = props.part;
         if (!roles[part.messageID]) early.push(part);
         else if (roles[part.messageID] === 'assistant') emit(part);
       } else if (ev.type === 'message.part.delta' && props.sessionID === sid) {
+        watchdog.touch();
+      } else if ((ev.type === 'message.part.updated' && props.part && children.has(props.part.sessionID))
+        || (ev.type === 'message.part.delta' && children.has(props.sessionID))) {
+        // A subagent at work is the turn at work: its parts are not this
+        // channel's reply, but a long task run in a child session left the
+        // turn's own session quiet until the watchdog stopped it.
         watchdog.touch();
       }
     });
@@ -1377,6 +1514,9 @@ class OpenCodeAdapter extends BaseAdapter {
       return { failure: { category: 'permission_denied', diagnostic: `permission rejected for ${lastTool}`,
         detail: `Tool: \`${lastTool}\`` } };
     }
+    // An error the run already got past (e.g. a too-long request that OpenCode
+    // answered by summarizing and continuing) is not why it ended.
+    if (stdoutErr && OpenCodeAdapter._errorRecovered(stdout)) stdoutErr = null;
     if (endedOnTool) {
       if (stdoutErr) {
         const cls = this._classifyFailure({ code: 0, signal: null, stdout, stderr, stdoutErr });
@@ -1386,6 +1526,7 @@ class OpenCodeAdapter extends BaseAdapter {
             category: vague ? 'incomplete_run' : cls.category,
             diagnostic: `exit 0 after tool ${lastTool} with error event: ${cls.diagnostic || ''}`,
             detail: cls.detail || `Last tool call: \`${lastTool}\``,
+            explained: !!cls.detail && cls.explained,
           },
         };
       }
@@ -1406,7 +1547,7 @@ class OpenCodeAdapter extends BaseAdapter {
     // stream, or a genuinely empty completion. Classify rather than guess.
     if (stdoutErr) {
       const cls = this._classifyFailure({ code: 0, signal: null, stdout, stderr, stdoutErr });
-      return { failure: { category: cls.category, diagnostic: `exit 0 with error event: ${cls.diagnostic || ''}`, detail: cls.detail } };
+      return { failure: { category: cls.category, diagnostic: `exit 0 with error event: ${cls.diagnostic || ''}`, detail: cls.detail, explained: cls.explained } };
     }
     const emptyCat = OpenCodeAdapter._emptyExitCategory(stdout);
     return {
@@ -1578,11 +1719,12 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   /** Build a categorized Error carrying diagnostic (for logs) + detail (for the user). */
-  _failure(category, diagnostic, detail) {
+  _failure(category, diagnostic, detail, explained = false) {
     const err = new Error(`opencode ${category}${detail ? `: ${detail}` : ''}`);
     err.category = category;
     err.diagnostic = diagnostic || '';
     err.detail = detail || '';
+    err.explained = !!explained;  // detail is the provider's own explanation (see _providerExplanation)
     return err;
   }
 
@@ -1598,7 +1740,7 @@ class OpenCodeAdapter extends BaseAdapter {
    * Post a user-visible, de-identified, actionable error that is clearly NOT a
    * normal reply. Carries `error_category` in metadata so the UI can route it.
    */
-  async _sendClassifiedError(channel, category, detail) {
+  async _sendClassifiedError(channel, category, detail, explained = false) {
     // A run the user stopped reads as "stopped mid-task"; it is not an error.
     if (this._isMuted(channel)) return;
     const messages = this._failureMessages();
@@ -1606,7 +1748,13 @@ class OpenCodeAdapter extends BaseAdapter {
     // The instance redaction: this agent's own secrets by value (whatever their
     // format), then the credential shapes the static pass already took.
     const safe = detail ? this._redact(detail).trim() : '';
-    const body = safe ? `${base}\n\n> ${safe}` : base;
+    // When the provider explained the failure in words (a platform's "included
+    // tokens used up until Dec 8, allow extra usage on its page"), that is the
+    // message: our generic line ("give this agent a key with credit") can be
+    // wrong for a managed gateway. Our hint still follows where it adds an action.
+    const body = safe && explained
+      ? (category === 'quota_exhausted' ? safe : `${safe}\n\n${base}`)
+      : safe ? `${base}\n\n> ${safe}` : base;
     const label = this._cliLabel();
     const headline = category === 'incomplete_run' ? `${label} stopped mid-task` : `${label} couldn't run`;
     const content = `⚠️ **${headline}** — ${body}`;
@@ -1658,6 +1806,22 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   /** Scan stdout JSONL for a structured error event; last one wins. */
+  /**
+   * True when the run carried on after its last error event: a step or tool
+   * call finished later in the same output, so the error was recovered from
+   * (OpenCode retried, or summarized a too-long conversation and continued).
+   */
+  static _errorRecovered(raw) {
+    const events = OpenCodeAdapter._splitJsonObjects(raw);
+    let lastError = -1;
+    events.forEach((ev, i) => { if (OpenCodeAdapter._errorFromEvent(ev)) lastError = i; });
+    if (lastError < 0) return false;
+    return events.slice(lastError + 1).some((ev) => {
+      const type = String((ev && ev.type) || '').toLowerCase();
+      return type === 'step_finish' || type === 'step-finish' || type === 'tool_use' || type === 'tool';
+    });
+  }
+
   static _extractErrorFromStdout(raw) {
     const events = OpenCodeAdapter._splitJsonObjects(raw);
     for (let i = events.length - 1; i >= 0; i--) {
@@ -1667,7 +1831,24 @@ class OpenCodeAdapter extends BaseAdapter {
     return null;
   }
 
-  /** Pull { message, name, status } from one event, tolerant of nesting. */
+  /**
+   * The underlying error a wrapper carries, as one short line, or ''. OpenCode
+   * wraps a SQLite failure as "Failed to execute statement" and keeps the
+   * SQLite error here, so this is what the daemon log needs to say why.
+   * Goes to the diagnostic only, never into the category match.
+   */
+  static _causeText(cause) {
+    if (!cause) return '';
+    if (typeof cause === 'string') return cause.slice(0, 200);
+    if (typeof cause !== 'object') return '';
+    const parts = [cause._tag, cause.name, cause.code, cause.message]
+      .filter((v) => (typeof v === 'string' && v.trim()) || typeof v === 'number')
+      .map(String);
+    const nested = cause.cause && cause.cause !== cause ? OpenCodeAdapter._causeText(cause.cause) : '';
+    return [...new Set(parts), nested].filter(Boolean).join(' ').slice(0, 200);
+  }
+
+  /** Pull { message, name, status, cause } from one event, tolerant of nesting. */
   static _errorFromEvent(ev) {
     if (!ev || typeof ev !== 'object') return null;
     const type = String(ev.type || '').toLowerCase();
@@ -1691,15 +1872,20 @@ class OpenCodeAdapter extends BaseAdapter {
       const data = (c.data && typeof c.data === 'object') ? c.data : {};
       const message = pick(c.message, c.error, c.detail, c.reason, data.message);
       const name = pick(c.name, c.type);
+      // OpenCode's own APIError keeps the HTTP status in data.statusCode
+      // (opencode-ai 1.17.11, session/message-v2.ts); the others are the
+      // shapes other providers' errors take.
       const statusRaw = c.status != null ? c.status
         : (c.statusCode != null ? c.statusCode
           : (data.status != null ? data.status
-            : (typeof c.code === 'number' ? c.code : null)));
+            : (data.statusCode != null ? data.statusCode
+              : (typeof c.code === 'number' ? c.code : null))));
       if (message || name || statusRaw != null) {
         return {
           message: String(message || ''),
           name: String(name || ''),
           status: statusRaw != null ? String(statusRaw) : '',
+          cause: OpenCodeAdapter._causeText(c.cause || data.cause || c.reason),
         };
       }
     }
@@ -1719,7 +1905,8 @@ class OpenCodeAdapter extends BaseAdapter {
     const status = err && err.status ? String(err.status) : '';
     const msg = (err && err.message) || '';
     const name = (err && err.name) || '';
-    const diagnostic = [name, status, msg].filter(Boolean).join(' ')
+    const cause = (err && err.cause) || '';
+    const diagnostic = [name, status, msg, cause && `(cause: ${cause})`].filter(Boolean).join(' ')
       || (stderr || '')
       || `exit code ${code}${signal ? `, signal ${signal}` : ''}`;
     const hay = `${name} ${status} ${msg} ${stderr || ''}`.toLowerCase();
@@ -1736,6 +1923,11 @@ class OpenCodeAdapter extends BaseAdapter {
       // free text ("Unrecognized key: model", "got {…401…}") that would read
       // as a bad model or a rejected key.
       category = 'config_invalid';
+    } else if (!/^[1-5]\d\d$/.test(status) && DATABASE_ERROR_RE.test(hay)) {
+      // After the config check, and never for an error that carries an HTTP
+      // status: a provider's or a config file's text may name a database
+      // ("PostgreSQLError") without OpenCode's own store having failed.
+      category = 'database_error';
     } else if (has(/(?:unrecognized|unknown) (?:flag|option|argument)s?:?\s*['"`]?--?[a-z]/)) {
       // The CLI refused a flag this adapter always passes, so it is not a
       // build we support (one whose version string we could not read gets
@@ -1743,14 +1935,21 @@ class OpenCodeAdapter extends BaseAdapter {
       // as "produced output this version could not parse", which said nothing
       // about reinstalling.
       category = 'unsupported_version';
-    } else if (has(/\b(401|403)\b/) || has(/unauthor|invalid api key|invalid_api_key|invalid or revoked api key|api key (?:has been |was )?revoked|authentication|auth(entication)? failed|forbidden|invalid token|no api key|missing api key|permission denied/)) {
-      category = 'auth_failed';
-    } else if (has(/\b402\b|insufficient (?:balance|credits?|funds)|insufficient_quota|out of credits?|payment required|余额不足|欠费|arrearage/)
-      || has(/allowance\b[^.]{0,60}\bused up|allowance_exhausted/)) {
+    } else if (has(CREDIT_EXHAUSTED) || has(/allowance\b[^.]{0,60}\bused up|allowance_exhausted/)) {
       // A spent account, not a busy one: waiting does not fix it. Seen in the
       // field as "Insufficient balance" under "undetermined reason", and as a
       // plan's "Your Pass allowance for this period is used up, and your
       // account is set not to…" with no status code in the run's error.
+      // Ahead of the 401/403 rule: "Forbidden: Insufficient account balance"
+      // came out as rejected credentials (daily errors dashboard, 2026-11-23).
+      category = 'quota_exhausted';
+    } else if (has(/\b(401|403)\b/) || has(/unauthor|invalid api key|invalid_api_key|invalid or revoked api key|api key (?:has been |was )?revoked|api[ _-]?key.{0,20}expired|authentication|auth(entication)? failed|forbidden|invalid token|invalid credentials?\b|no api key|missing api key|permission denied/)) {
+      // "Invalid credential" and "This API key has expired. Create a new API
+      // key in OpenCode Console" both came out as "failed for an undetermined
+      // reason" (daily errors dashboard, 2026-11-19).
+      category = 'auth_failed';
+    } else if (has(/\b402\b/)) {
+      // After the 401/403 rule: three digits can sit in a path or an id.
       category = 'quota_exhausted';
     } else if (has(/\b429\b/) || has(/rate.?limit|too many requests|quota|overloaded/)) {
       category = 'rate_limited';
@@ -1762,8 +1961,21 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'provider_not_configured';
     } else if (has(/econnrefused|enotfound|etimedout|eai_again|network|fetch failed|socket hang|connection (refused|reset|error)|getaddrinfo|\bdns\b/)) {
       category = 'network_error';
-    } else if (has(/\b5\d\d\b|server error|internal server|bad gateway|service unavailable|gateway timeout|server is busy|system is busy|系统繁忙|服务繁忙|đang bận/)) {
+    } else if (has(/\b5\d\d\b|server error|internal server|bad gateway|service unavailable|gateway timeout|server is busy|system is busy|系统繁忙|服务繁忙|đang bận/)
+      // A relay that was reached and then cut the reply off: "Upstream
+      // response stream was interrupted" read as "failed for an undetermined
+      // reason" (daily errors dashboard, 2026-11-25). Not "could not reach".
+      // "Upstream HTTP/2 stream failed" is the same cut-off (2026-11-26).
+      || has(/\bstream (?:was )?(?:interrupted|disconnected)\b|upstream http\/2 stream failed/)) {
       category = 'provider_server_error';
+    } else if (has(/expected '?function\.name'? to be a string/)) {
+      // The provider streamed a tool call with no tool name, and the AI SDK
+      // under OpenCode refused it: "Expected 'function.name' to be a string."
+      // Six times in a row from one user's agents on GLM / DeepSeek models
+      // (daily errors dashboard, 2026-11-18), each read as "OpenCode failed
+      // for an undetermined reason". After the provider categories: a key,
+      // credit or network failure in the same output is the cause to report.
+      category = 'malformed_tool_call';
     } else if (has(/timeout|timed out/)) {
       category = 'timeout';
     } else if (err) {
@@ -1778,10 +1990,31 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'unknown_error';
     }
 
+    const explanation = configError ? null : OpenCodeAdapter._providerExplanation(msg);
     const detail = configError
       ? OpenCodeAdapter._redact(configError).slice(0, 500)
-      : OpenCodeAdapter._redact(msg || stderr || '').slice(0, 200);
-    return { category, diagnostic, detail };
+      : explanation
+        ? OpenCodeAdapter._redact(explanation).slice(0, 600)
+        : OpenCodeAdapter._redact(msg || stderr || '').slice(0, 200);
+    return { category, diagnostic, detail, explained: !!explanation };
+  }
+
+  /**
+   * The provider's own sentence from an error body such as
+   * `Payment Required: {"detail":"…"}` or `{"error":{"message":"…"}}`, or null.
+   * Gateways put their real reason there; quoted raw, the channel showed JSON
+   * cut off mid-word before the part that mattered (the date it resumes).
+   */
+  static _providerExplanation(msg) {
+    const text = String(msg || '');
+    const start = text.indexOf('{');
+    if (start < 0) return null;
+    let body;
+    try { body = JSON.parse(text.slice(start, text.lastIndexOf('}') + 1)); } catch { return null; }
+    const pick = (v) => (typeof v === 'string' && v.trim().length >= 12 ? v.trim() : null);
+    if (!body || typeof body !== 'object') return null;
+    const err = body.error;
+    return pick(body.detail) || pick(err && typeof err === 'object' ? err.message : err) || pick(body.message) || null;
   }
 
   /**
@@ -1859,4 +2092,9 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 }
 
+// The warm-server "run the ordinary way instead" sentinel, for tests.
+OpenCodeAdapter._NO_SERVER = NO_SERVER;
+
 module.exports = OpenCodeAdapter;
+module.exports.findOpencodeBinary = findOpencodeBinary;
+module.exports.SHARED_DB_MIGRATED_RE = SHARED_DB_MIGRATED_RE;
