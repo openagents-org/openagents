@@ -266,9 +266,9 @@ function isStaleSessionError(error) {
 /**
  * True when session/load refused because another Kiro process holds the
  * session: "Failed to start session: Session is active in another process
- * (PID 46900)" — the user's own `kiro-cli chat`, say. The turn runs on a new
- * session and the channel keeps its own for later (daily errors dashboard,
- * 2026-12-01).
+ * (PID 46900)" — the user's own `kiro-cli chat`, say. The channel moves to a
+ * new session, rebuilt from its recap, instead of failing the message (daily
+ * errors dashboard, 2026-12-01).
  */
 function isSessionBusyError(error) {
   if (!error) return false;

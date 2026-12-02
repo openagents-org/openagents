@@ -99,3 +99,33 @@ test('a Claude turn whose only text is the error gets the error guidance', async
   await adapter._postTurnOutcome({ lastErrorText: raw }, 'one', `Partial answer.\n${raw}`);
   assert.match(sent[3].content, /^Partial answer\./);
 });
+
+test('what counts as a Claude turn that said only its error', () => {
+  const ClaudeAdapter = require('../src/adapters/claude');
+  const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+  assert.equal(ClaudeAdapter._isOnlyError(raw, 'API Error: 403 insufficient balance'), true);
+  assert.equal(ClaudeAdapter._isOnlyError('403', raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError('Failed', raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError(`Partial answer.\n${raw}`, raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError('Done.', ''), false);
+});
+
+test('a plan-mode turn that only failed does not attach an old plan', () => {
+  const ClaudeAdapter = require('../src/adapters/claude');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-claude-plan-'));
+  try {
+    fs.mkdirSync(path.join(dir, '.claude', 'plans'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude', 'plans', 'old.md'), 'An earlier plan');
+    const adapter = new ClaudeAdapter({ workspaceId: 'ws', agentName: 'worker', token: 'test', workingDir: dir });
+    adapter._mode = 'plan';
+    adapter.workingDir = dir;
+    const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+    assert.equal(adapter._composeFinalResponse({ lastErrorText: raw, lastResponseText: [raw] }), raw);
+    assert.match(adapter._composeFinalResponse({ lastErrorText: '', lastResponseText: ['Here is the plan.'] }), /An earlier plan/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

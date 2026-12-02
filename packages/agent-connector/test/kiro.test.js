@@ -398,8 +398,8 @@ describe('KiroAdapter — session continuity', () => {
     assert.ok(a._captured.status.some((s) => /open in another Kiro process/.test(s)));
     assert.deepEqual(a._captured.error, []);
     assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
-    // The channel's own session is borrowed, not lost.
-    assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, 'held-session');
+    // The new session is the channel's thread from now on.
+    assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, 'b07c91e7-ebd7-4551-8651-7159b0a70331');
   });
 });
 

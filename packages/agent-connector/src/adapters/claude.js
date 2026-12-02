@@ -1254,6 +1254,26 @@ class ClaudeAdapter extends BaseAdapter {
   }
 
   /**
+   * Whether a turn's text says nothing but its `result` error. Compared with
+   * whitespace folded, since the two copies need not be laid out the same.
+   * The text may carry the error plus Claude Code's own lead-in ("Failed to
+   * authenticate."), or be most of a longer error; a short answer that merely
+   * appears inside the error ("403") is still an answer.
+   */
+  static _isOnlyError(text, errorText) {
+    const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+    const said = squash(text);
+    const error = squash(errorText);
+    if (!error) return false;
+    if (!said || said === error) return true;
+    if (said.includes(error)) {
+      const rest = said.split(error).join(' ').trim();
+      return /^(?:failed to authenticate\.?|api error:?|error:?)$/i.test(rest);
+    }
+    return error.includes(said) && said.length * 2 >= error.length;
+  }
+
+  /**
    * Turn a raw Claude `result` error into a user-facing message. Auth failures
    * (401 / invalid token) are the most common real-world cause and are otherwise
    * invisible — add a concrete hint about which env vars to check.
@@ -1290,7 +1310,11 @@ class ClaudeAdapter extends BaseAdapter {
    * and the fresh-spawn path so their behavior can never drift.
    */
   _composeFinalResponse(pp) {
-    if (this._mode === 'plan') {
+    // A turn that only failed has no plan to show: the newest file may be
+    // an earlier turn's, and appending it hid the error as an answer.
+    const failedOnly = pp.lastErrorText
+      && ClaudeAdapter._isOnlyError(pp.lastResponseText.join('\n'), pp.lastErrorText);
+    if (this._mode === 'plan' && !failedOnly) {
       try {
         const planDir = path.join(this.workingDir || defaultAgentWorkdir(this.agentName), '.claude', 'plans');
         if (fs.existsSync(planDir)) {
@@ -1347,7 +1371,9 @@ class ClaudeAdapter extends BaseAdapter {
     if (pp.lastErrorText && this._effectiveMode(msgChannel) === 'guest') {
       // A guest sees the thread, not this computer: the CLI's own error text
       // (account, model and request details) stays in the owner's log.
-      const answer = String(finalResponse || '').split(pp.lastErrorText).join('').trim();
+      const answer = ClaudeAdapter._isOnlyError(finalResponse, pp.lastErrorText)
+        ? ''
+        : String(finalResponse || '').split(pp.lastErrorText).join('').trim();
       if (answer) {
         try { await this.sendResponse(msgChannel, answer, { statusKind: 'error', model: pp.responseModel }); } catch {}
       }
@@ -1359,12 +1385,7 @@ class ClaudeAdapter extends BaseAdapter {
     // bare error: "Failed to authenticate. API Error: 403 insufficient
     // balance" reached the channel as an answer, without the guidance below
     // (daily errors dashboard, 2026-12-01).
-    // Compared with whitespace folded, and either way round: the two copies
-    // need not be laid out the same.
-    const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
-    const said = squash(finalResponse);
-    const error = squash(pp.lastErrorText);
-    const onlyError = Boolean(error) && (!said.split(error).join('').trim() || error.includes(said));
+    const onlyError = ClaudeAdapter._isOnlyError(finalResponse, pp.lastErrorText);
     if (finalResponse && !onlyError) {
       try { await this.sendResponse(msgChannel, finalResponse, { statusKind: pp.lastErrorText ? 'error' : 'completed', model: pp.responseModel }); } catch {}
     } else if (pp.lastErrorText) {
