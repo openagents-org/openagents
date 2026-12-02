@@ -60,6 +60,13 @@ Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
 local Playwright browser is used).
 
+Public profile handles (`/v1/account/public-profile`) take two optional settings:
+`PROFILE_RESERVED_HANDLES`, a comma-separated list of extra handles nobody can
+claim (for example your staff's names), and `GITHUB_API_TOKEN`, which raises
+GitHub's rate limit for the GitHub-username suggestion shown to GitHub accounts
+(without it, GitHub's unauthenticated API is used and suggestions fall back to
+the display name when it is limited).
+
 ### Desktop app Workspace updates
 
 The desktop launcher ships the Workspace front end inside its installer, and on
