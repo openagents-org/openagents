@@ -1,0 +1,22 @@
+{
+  "request": "guest-014",
+  "events": [
+    {
+      "time": "14:00:12",
+      "event": "request.queued"
+    },
+    {
+      "time": "14:01:12",
+      "event": "launcher.connected"
+    },
+    {
+      "time": "14:02:12",
+      "event": "reply.delivered"
+    },
+    {
+      "time": "14:03:12",
+      "event": "launcher.reconnected"
+    }
+  ],
+  "replies": 1
+}

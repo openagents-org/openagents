@@ -544,7 +544,8 @@ class Daemon {
    */
   /** Install a missing CLI before its native browser sign-in, without creating an agent. */
   async _prepareBrowserLogin(type) {
-    if (!BROWSER_LOGIN_TYPES.includes(type) || !['linux', 'darwin'].includes(process.platform)) {
+    if (!BROWSER_LOGIN_TYPES.includes(type) || !loginMethods(type, process.platform).length
+      || !['linux', 'darwin', 'win32'].includes(process.platform)) {
       throw new Error('Browser sign-in is not supported for this agent or device.');
     }
     const { Installer } = require('./installer');
@@ -572,12 +573,14 @@ class Daemon {
       // Whatever `agn login` can sign in, which is wider than _hasCliSignIn:
       // OpenCode signs in without the registry marking it a sign-in agent.
       const out = this._agnLoginFor(rt.type) ? { ...rt, loginCommand: agnLoginCommand(rt.type) } : rt;
-      if (BROWSER_LOGIN_TYPES.includes(rt.type) && ['linux', 'darwin'].includes(process.platform)) {
-        this._browserLoginSupported ??= !!whichBinary('script');
-        if (this._browserLoginSupported) {
+      // Linux and macOS run the login in a pseudo-terminal (`script`); Windows
+      // runs the logins that work over plain pipes (see browser-login.js).
+      const methods = BROWSER_LOGIN_TYPES.includes(rt.type) ? loginMethods(rt.type, process.platform) : [];
+      if (methods.length && ['linux', 'darwin', 'win32'].includes(process.platform)) {
+        if (process.platform !== 'win32') this._browserLoginSupported ??= !!whichBinary('script');
+        if (process.platform === 'win32' || this._browserLoginSupported) {
           out.browserLogin = true;
           // A type with a choice of accounts (OpenCode: ChatGPT or Copilot) names them.
-          const methods = loginMethods(rt.type);
           if (methods.length > 1) out.browserLoginMethods = methods;
         }
       }
@@ -749,18 +752,12 @@ class Daemon {
     return next;
   }
 
-  /** Where this device's agents work: sessions run there are theirs, not the owner's. */
-  _agentWorkdirs() {
-    let agents = [];
-    try { agents = this.config.getAgents() || []; } catch {}
-    return agents.map((a) => resolveAgentWorkdir(a.path) || defaultAgentWorkdir(a.name)).filter(Boolean);
-  }
-
   async _importOne(n, args, commandId) {
     const { runLocalSessions } = require('./local-sessions-worker');
     const type = String(args.type || '');
     const session = await runLocalSessions('readLocalSession', [type, String(args.id || '')]);
     if (!session) throw new Error('That session is no longer on this device');
+    if (!session.messages.length) throw new Error('There are no messages to import in this session');
     const agentName = String(args.agent || '').trim();
     const client = this._nodeClientFor(n);
     const BATCH = Daemon.IMPORT_BATCH;
@@ -768,7 +765,7 @@ class Daemon {
     // owner started; every call names it.
     const head = { command_id: commandId, title: session.title, cwd: session.cwd, truncated: session.truncated, total: session.total };
     const batches = [];
-    for (let i = 0; i < Math.max(session.messages.length, 1); i += BATCH) batches.push(session.messages.slice(i, i + BATCH));
+    for (let i = 0; i < session.messages.length; i += BATCH) batches.push(session.messages.slice(i, i + BATCH));
     const first = await client.importSession(n.node_id, n.token, { ...head, messages: batches[0], final: batches.length === 1 });
     const channel = first && first.channel;
     if (!channel) throw new Error('The workspace did not create a thread for the import');
@@ -963,6 +960,26 @@ class Daemon {
    * protocol's own variables for an Anthropic-protocol agent, else LLM_API_KEY
    * or the variable resolve_env maps it to, inherited from the daemon or not.
    */
+  /** An endpoint typed into the add-agent form, read the way the agent would use it. */
+  _typedEndpoint(type, baseUrl, apiKey) {
+    let entry = null;
+    try { entry = this.registry.getEntry(type); } catch {}
+    if (type === 'deepseek') {
+      const { dshModelsEndpoint } = require('./adapters/deepseek-runtime');
+      return { ...dshModelsEndpoint(baseUrl), apiKey };
+    }
+    const protocol = (entry && entry.protocol) || 'openai';
+    // No endpoint typed: the provider the agent uses by default, so a plain
+    // API key can be tested and its models listed too.
+    if (!baseUrl) {
+      const declared = ((entry && entry.env_config) || []).find((f) => f && /_BASE_URL$/.test(f.name || '') && f.default);
+      baseUrl = declared ? declared.default
+        : type === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai'
+        : protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
+    }
+    return { baseUrl, apiKey, protocol };
+  }
+
   _agentEndpoint(a) {
     let typeEnv = {};
     try { typeEnv = this.envManager.load(a.type) || {}; } catch {}
@@ -1403,14 +1420,21 @@ async _runNodeCommand(n, cmd) {
         message = `Detected ${this._runtimes.length} runtime(s)`;
       } else if (action === 'list_models') {
         // The model picker asks what the agent's own endpoint serves. The
-        // request needs the key, which is why it runs here.
-        if (!name) throw new Error('Missing agent name');
-        const agent = this.config.getAgent(name);
-        if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
-          throw new Error(`Agent '${name}' is not managed by this workspace`);
+        // request needs the key, which is why it runs here. Before the agent
+        // exists (the add-agent form), the endpoint comes with the command and
+        // the key sealed for this device.
+        let endpoint;
+        if (name) {
+          const agent = this.config.getAgent(name);
+          if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
+            throw new Error(`Agent '${name}' is not managed by this workspace`);
+          }
+          endpoint = this._agentEndpoint(agent);
+          if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
+        } else {
+          if (!args.type) throw new Error('Missing agent name');
+          endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
         }
-        const endpoint = this._agentEndpoint(agent);
-        if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
         const listed = await listEndpointModels(endpoint);
         ok = listed.models.length > 0;
         message = ok ? `Listed ${listed.models.length} model(s)` : listed.error;
@@ -1425,9 +1449,7 @@ async _runNodeCommand(n, cmd) {
         const { runLocalSessions } = require('./local-sessions-worker');
         const sessions = await runLocalSessions('listLocalSessions', [args.type, {
           limit: Number(args.limit) || 200,
-          excludeCwds: this._agentWorkdirs(),
-          excludeIds: require('./session-imports').copiedIds(),
-        }]);
+        }], { timeoutMs: 40000 });
         data = { type: args.type, sessions };
         ok = true;
         message = `Found ${sessions.length} session(s)`;
@@ -1736,6 +1758,27 @@ async _runNodeCommand(n, cmd) {
     }
     this._log(`Command: start ${agentName}`);
     await this.restartAgent(agentName);
+  }
+
+  /**
+   * Rebind an agent to another workspace on the same server and restart it
+   * there (OpenAgents Share: a shared conversation was added to one of the
+   * person's workspaces). The restart runs after the adapter's control
+   * handler returns, so the adapter isn't waiting on its own shutdown.
+   */
+  _relocateAgent(agentName, target) {
+    const current = this.config.getAgent(agentName);
+    const networks = this.config.getNetworks ? this.config.getNetworks() : [];
+    const old = current && networks.find((n) => n.slug === current.network || n.id === current.network);
+    if (old && old.endpoint && target.endpoint && old.endpoint !== target.endpoint) {
+      this._log(`relocate ${agentName}: refused, different server (${target.endpoint})`, 'error');
+      return;
+    }
+    this.config.addNetwork({ id: target.workspaceId, slug: target.slug, name: target.name,
+      endpoint: target.endpoint || (old && old.endpoint), token: target.token });
+    this.config.setAgentNetwork(agentName, target.slug);
+    this._log(`relocate ${agentName}: now in workspace ${target.slug}`);
+    setTimeout(() => { this.restartAgent(agentName).catch((e) => this._log(`relocate restart failed: ${e.message}`, 'error')); }, 0);
   }
 
   /**
@@ -2228,6 +2271,7 @@ async _runNodeCommand(n, cmd) {
         seedSession: agentCfg.seed_session || null,
         // Live runtime/connectivity status → daemon.status.json (Agents list/TUI).
         onStatus: (update) => this._applyAdapterStatus(name, info, update),
+        onRelocate: (target) => this._relocateAgent(name, target),
         logSink: (level, msg) => this._logAs(`adapter [${name}]`, level, msg),
       });
     } catch (e) {

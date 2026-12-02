@@ -1,7 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
 
 const quote = value => `'${String(value).replace(/'/g, `'"'"'`)}'`;
 const stripAnsi = text => text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
@@ -13,17 +14,21 @@ const OPENAI_DEVICE = url => host(url, ['auth.openai.com'], p => p === '/codex/d
  * Every agent whose own CLI can sign in without a browser on the device.
  * `args` is the CLI's login, `link` accepts the only sign-in page it may
  * print, `deviceCode` means it also prints a one-time code to enter there,
- * `pasteCode` means the page hands back a code the CLI reads on stdin, and
- * `answers` presses keys for prompts the CLI asks before it prints the link.
+ * `pasteCode` means the page hands back a code the CLI reads on stdin,
+ * `answers` presses keys for prompts the CLI asks before it prints the link,
+ * and `pipes` means the login prints its link and reads its code over plain
+ * pipes, with no terminal — the only way it runs on Windows, which has no
+ * `script`. Checked by running each one with its stdio piped (claude 2.1,
+ * codex 0.172, opencode 1.17): GitHub Copilot's waits on a menu instead.
  */
 const LOGIN_SPECS = {
-  claude: { default: { args: ['auth', 'login'], link: url => host(url, ['claude.ai', 'claude.com'], p => p.endsWith('/oauth/authorize')), pasteCode: true } },
-  codex: { default: { args: ['login', '--device-auth'], link: OPENAI_DEVICE, deviceCode: true } },
+  claude: { default: { args: ['auth', 'login'], link: url => host(url, ['claude.ai', 'claude.com'], p => p.endsWith('/oauth/authorize')), pasteCode: true, pipes: true } },
+  codex: { default: { args: ['login', '--device-auth'], link: OPENAI_DEVICE, deviceCode: true, pipes: true } },
   // Separate from the Cursor editor; the CLI polls cursor.com until the page approves it.
   cursor: { default: { args: ['login'], link: url => host(url, ['cursor.com', 'www.cursor.com'], p => p === '/loginDeepControl') } },
   // `-p`/`-m` skip OpenCode's provider and method menus (1.17+).
   opencode: {
-    chatgpt: { args: ['auth', 'login', '-p', 'openai', '-m', 'ChatGPT Pro/Plus (headless)'], link: OPENAI_DEVICE, deviceCode: true },
+    chatgpt: { args: ['auth', 'login', '-p', 'openai', '-m', 'ChatGPT Pro/Plus (headless)'], link: OPENAI_DEVICE, deviceCode: true, pipes: true },
     copilot: { args: ['auth', 'login', '-p', 'github-copilot'], link: url => host(url, ['github.com'], p => p === '/login/device'), deviceCode: true,
       answers: [{ prompt: /GitHub deployment type/, keys: '\r' }] },
   },
@@ -36,8 +41,14 @@ function loginSpec(type, method) {
   return specs[method || 'default'] || specs[Object.keys(specs)[0]];
 }
 
-/** Sign-in methods a type offers in the workspace: ['default'] when it has one. */
-function loginMethods(type) { return Object.keys(LOGIN_SPECS[type] || {}); }
+/**
+ * Sign-in methods a type offers in the workspace: ['default'] when it has one.
+ * On Windows only those that run over plain pipes.
+ */
+function loginMethods(type, platform = process.platform) {
+  const specs = LOGIN_SPECS[type] || {};
+  return Object.keys(specs).filter(m => platform !== 'win32' || specs[m].pipes);
+}
 
 function loginDetails(type, raw, method) {
   const spec = loginSpec(type, method);
@@ -61,9 +72,13 @@ class BrowserLogin {
   }
 
   start(owner, type, binary, env, platform = process.platform, method) {
-    const spec = loginSpec(type, method);
-    if (!spec || !['linux', 'darwin'].includes(platform)) throw new Error('Browser sign-in is not supported on this device.');
-    if (!binary || !binary.startsWith('/')) throw new Error('Install this agent on the device before signing in.');
+    const windows = platform === 'win32';
+    // On Windows a method that needs a terminal (Copilot) is not offered.
+    const offered = loginMethods(type, platform);
+    const chosen = method ? (offered.includes(method) ? method : null) : offered[0];
+    const spec = windows ? (chosen ? loginSpec(type, chosen) : null) : loginSpec(type, method);
+    if (!spec || !(['linux', 'darwin'].includes(platform) || (windows && spec.pipes))) throw new Error('Browser sign-in is not supported on this device.');
+    if (!binary || !(windows ? path.win32.isAbsolute(binary) : binary.startsWith('/'))) throw new Error('Install this agent on the device before signing in.');
     for (const session of this.sessions.values()) {
       if (session.type === type && ['starting', 'waiting'].includes(session.status)) {
         if (session.owner !== owner) throw new Error('Another sign-in is already running on this device.');
@@ -71,19 +86,32 @@ class BrowserLogin {
       }
     }
     const args = spec.args;
-    // CLI links must not wrap at the pseudo-terminal's default 80 columns.
-    const command = `stty cols 500 rows 60; exec ${[binary, ...args].map(quote).join(' ')}`;
-    const scriptArgs = platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', '-c', command]
-      : ['-q', '-e', '-c', command, '/dev/null'];
-    const cleanEnv = { ...env, BROWSER: '/usr/bin/false', COLUMNS: '500', LINES: '60', TERM: 'xterm-256color' };
+    const cleanEnv = windows
+      ? { ...env, COLUMNS: '500' }
+      : { ...env, BROWSER: '/usr/bin/false', COLUMNS: '500', LINES: '60', TERM: 'xterm-256color' };
     for (const key of Object.keys(cleanEnv)) if (/API_KEY|AUTH_TOKEN|OAUTH_TOKEN|BASE_URL/.test(key)) delete cleanEnv[key];
-    // Node implements stdin pipes as sockets on macOS. BSD script rejects
-    // tcgetattr's ENOTSUP on those; cat gives it an ordinary POSIX pipe.
-    const program = platform === 'darwin' ? '/bin/bash' : 'script';
-    const programArgs = platform === 'darwin'
-      ? ['-c', `exec ${['script', ...scriptArgs].map(quote).join(' ')} < <(cat)`] : scriptArgs;
-    const proc = this.spawnProcess(program, programArgs, { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    const session = { id: crypto.randomUUID(), owner, type, method: method && LOGIN_SPECS[type][method] ? method : undefined, spec, answered: 0, proc, status: 'starting', raw: '', expiresAt: Date.now() + 10 * 60_000 };
+    let proc;
+    if (windows) {
+      // No pseudo-terminal: the CLI runs with its stdio piped, which the
+      // `pipes` logins handle. An npm `.cmd` shim needs cmd.exe to run.
+      const shim = /\.(cmd|bat)$/i.test(binary);
+      const line = [binary, ...args].map(a => `"${String(a).replace(/"/g, '""')}"`).join(' ');
+      proc = shim
+        ? this.spawnProcess(env.ComSpec || env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: true })
+        : this.spawnProcess(binary, args, { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    } else {
+      // CLI links must not wrap at the pseudo-terminal's default 80 columns.
+      const command = `stty cols 500 rows 60; exec ${[binary, ...args].map(quote).join(' ')}`;
+      const scriptArgs = platform === 'darwin' ? ['-q', '/dev/null', '/bin/sh', '-c', command]
+        : ['-q', '-e', '-c', command, '/dev/null'];
+      // Node implements stdin pipes as sockets on macOS. BSD script rejects
+      // tcgetattr's ENOTSUP on those; cat gives it an ordinary POSIX pipe.
+      const program = platform === 'darwin' ? '/bin/bash' : 'script';
+      const programArgs = platform === 'darwin'
+        ? ['-c', `exec ${['script', ...scriptArgs].map(quote).join(' ')} < <(cat)`] : scriptArgs;
+      proc = this.spawnProcess(program, programArgs, { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    }
+    const session = { id: crypto.randomUUID(), owner, type, method: method && LOGIN_SPECS[type][method] ? method : undefined, spec, answered: 0, proc, windows, status: 'starting', raw: '', expiresAt: Date.now() + 10 * 60_000 };
     this.sessions.set(session.id, session);
     const finish = (status) => {
       session.status = status;
@@ -150,7 +178,13 @@ class BrowserLogin {
       session.status = 'cancelled';
       session.raw = ''; session.url = undefined; session.code = undefined;
       clearTimeout(session.timer);
-      try { process.kill(-session.proc.pid, 'SIGTERM'); } catch { session.proc.kill(); }
+      if (session.windows) {
+        // The CLI can sit under cmd.exe (an npm shim): end the whole tree.
+        try { spawnSync('taskkill', ['/pid', String(session.proc.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }); } catch { /* fall through */ }
+        try { session.proc.kill(); } catch { /* already gone */ }
+      } else {
+        try { process.kill(-session.proc.pid, 'SIGTERM'); } catch { session.proc.kill(); }
+      }
     }
     return this.read(owner, id);
   }

@@ -13,6 +13,7 @@
 'use strict';
 
 const fs = require('fs');
+const { rememberWorkspaceSessions } = require('../session-origins');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -26,6 +27,7 @@ const https = require('https');
 
 const { whereBinary } = require('../paths');
 const BaseAdapter = require('./base');
+const { createCliEventQueue } = require('./cli-event-queue');
 const { pendingImport } = require('../session-imports');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText } = require('./utils');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
@@ -71,6 +73,15 @@ const CODEX_SIDE_NOTE = /^warning:/i;
 // the field they came first in stderr and were quoted as the reason a run
 // failed. Quoted only when nothing else was logged.
 const CODEX_SIDE_ERROR = /\brmcp::|failed to load skill\b/;
+// A Node exception from Codex's npm launcher (bin/codex.js), thrown before the
+// native binary ever ran: its headline ("Error: Missing optional dependency
+// @openai/codex-win32-x64. Reinstall Codex: …") and then a stack. The last
+// five lines of that were all stack frames, so the channel read "> at
+// file:///…/codex.js:113:20 at ModuleJob.run" on every message of one user's
+// agents (daily errors dashboard, 2026-11-25). With a stack present, the
+// headline is the reason.
+const NODE_STACK_FRAME = /^at\s+(?:async\s+)?(?:\S+\s+\()?(?:file:|node:|[A-Za-z]:\\|\/)\S*:\d+:\d+\)?$/;
+const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 // Codex's wording when the model service could not be reached or the stream
 // dropped. Seen in the field from devices that cannot reach OpenAI, and
 // reproduced against codex-cli 0.160 behind a dead proxy: the run then fails
@@ -184,6 +195,7 @@ class CodexAdapter extends BaseAdapter {
         const data = JSON.parse(fs.readFileSync(this._sessionsFile, 'utf-8'));
         if (data && typeof data === 'object') {
           Object.assign(this._channelThreads, data);
+          rememberWorkspaceSessions('codex', Object.values(data));
           this._log(`Loaded ${Object.keys(data).length} thread(s)`);
         }
       }
@@ -194,6 +206,7 @@ class CodexAdapter extends BaseAdapter {
 
   _saveSessions() {
     try {
+      rememberWorkspaceSessions('codex', Object.values(this._channelThreads));
       const dir = path.dirname(this._sessionsFile);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(this._sessionsFile, JSON.stringify(this._channelThreads));
@@ -228,9 +241,9 @@ class CodexAdapter extends BaseAdapter {
       const dir = path.join(home, 'sessions', String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
       const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      rememberWorkspaceSessions('codex', [newId]);
       fs.writeFileSync(path.join(dir, `rollout-${stamp}-${newId}.jsonl`), complete.split(entry.session_id).join(newId), { mode: 0o600 });
       this._channelThreads[msgChannel] = newId;
-      try { require('../session-imports').recordCopy(newId); } catch { /* only hides it from the import picker */ }
       this._saveSessions();
       this._log(`Channel ${msgChannel} continues imported Codex session ${entry.session_id} as ${newId}`);
     } catch (e) {
@@ -449,8 +462,7 @@ class CodexAdapter extends BaseAdapter {
     const summary = content || attachments.map((a) => a.filename).join(', ');
     this._log(`Processing message from ${sender} in ${msgChannel}: ${summary.slice(0, 80)}...`);
 
-    await this._autoTitleChannel(msgChannel, summary);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, summary);
 
     if (this._useCliMode) {
       // Another agent's message, not a workflow step handed on to this one.
@@ -677,14 +689,12 @@ class CodexAdapter extends BaseAdapter {
 
       const responseTexts = [];
       let hasToolUseSinceLastText = false;
-      let lineBuffer = '';
       const stderrChunks = [];
       let lastErrorMessage = '';
       let turnFailed = false;
       let turnStarted = false;
       let ranTools = false;
       let reconnectNoted = false;
-      let _pendingLines = Promise.resolve();
 
       if (proc.stderr) {
         proc.stderr.on('data', (chunk) => { stderrChunks.push(chunk); });
@@ -695,13 +705,7 @@ class CodexAdapter extends BaseAdapter {
         proc.stdin.end();
       }
 
-      const processLine = async (line) => {
-        line = line.trim();
-        if (!line) return;
-
-        let event;
-        try { event = JSON.parse(line); } catch { return; }
-
+      const events = createCliEventQueue(async (event, next) => {
         const eventType = event.type;
 
         if (eventType === 'thread.started') {
@@ -720,8 +724,9 @@ class CodexAdapter extends BaseAdapter {
               hasToolUseSinceLastText = false;
             }
             responseTexts.push(item.text);
-            // Stream as thinking (like Claude adapter)
-            try { await this.sendThinking(msgChannel, item.text); } catch {}
+            if (responseTexts.length !== 1 || turnFailed || next?.type !== 'turn.completed') {
+              try { await this.sendThinking(msgChannel, item.text); } catch {}
+            }
           } else if (item.type === 'command_execution') {
             hasToolUseSinceLastText = true;
             ranTools = true;
@@ -764,25 +769,14 @@ class CodexAdapter extends BaseAdapter {
             try { await this.sendStatus(msgChannel, status); } catch {}
           }
         }
-      };
+      });
 
       proc.stdout.on('data', (chunk) => {
-        lineBuffer += chunk.toString('utf-8');
-        const lines = lineBuffer.split('\n');
-        lineBuffer = lines.pop();
-        for (const line of lines) {
-          _pendingLines = _pendingLines.then(() => processLine(line)).catch(() => {});
-        }
+        events.write(chunk);
       });
 
       proc.on('exit', async (code, signal) => {
-        // Wait for all in-flight processLine calls
-        try { await _pendingLines; } catch {}
-
-        // Process remaining buffer
-        for (const line of lineBuffer.split('\n')) {
-          try { await processLine(line); } catch {}
-        }
+        await events.finish();
 
         delete this._channelProcesses[msgChannel];
 
@@ -1074,7 +1068,9 @@ class CodexAdapter extends BaseAdapter {
         (CODEX_SIDE_NOTE.test(line) ? notes : said).push(line);
       }
     }
-    const picked = said.length ? said : errors.length ? errors : notes;
+    const headlines = said.some((l) => NODE_STACK_FRAME.test(l))
+      ? said.filter((l) => NODE_ERROR_HEADLINE.test(l)) : [];
+    const picked = headlines.length ? headlines : said.length ? said : errors.length ? errors : notes;
     const text = picked.slice(-5).join('\n');
     return text.length > FAILURE_DETAIL_CAP ? `…${text.slice(-(FAILURE_DETAIL_CAP - 1))}` : text;
   }

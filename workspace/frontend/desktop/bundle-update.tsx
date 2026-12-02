@@ -39,10 +39,16 @@ export function BundleUpdates(): null {
       toast.dismiss(TOAST_ID);
       return;
     }
+    // Top right, under the app header, and dismissible: bundles ship several
+    // times a day, so the offer must never pin itself over the user's work.
+    // Dismissing loses nothing — the launcher serves the downloaded bundle on
+    // its next start anyway.
     toast(t('desktopBundle.ready'), {
       id: TOAST_ID,
       description: t('desktopBundle.readyHint'),
       duration: Infinity,
+      position: 'top-right',
+      cancel: { label: t('desktopBundle.later'), onClick: () => {} },
       action: { label: t('desktopBundle.refresh'), onClick: applyBundleUpdate },
     });
   }), [t]);

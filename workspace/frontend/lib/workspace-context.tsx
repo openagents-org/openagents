@@ -16,7 +16,7 @@ import { toast } from 'sonner';
 import { useT } from './i18n';
 import { newDesktopAgentReply } from './desktop-agent-reply';
 import { useUploadQueue } from '@/hooks/use-upload-queue';
-import { dmCounterpart, isMyAddress, myAddress } from './dm';
+import { dmCounterpart, dmStopTargetAgentName, isMyAddress, myAddress } from './dm';
 import { dmUnreadCounts } from './dm-unread';
 import { threadUnreadState } from './thread-unread';
 import { adoptRemoteMarkers, queueRead } from './read-state';
@@ -208,7 +208,7 @@ interface WorkspaceContextValue {
   refreshWorkspace: () => Promise<void>;
   workspaceLoadError: { message: string; status: number | null } | null;
   retryWorkspace: () => void;
-  refreshAgents: () => Promise<void>;
+  refreshAgents: (opts?: { panels?: boolean }) => Promise<void>;
   refreshFiles: () => Promise<void>;
   /** Queue a batch into `folder` and draw it going up; see {@link PendingUpload}. */
   enqueueUploads: (files: File[], folder: string) => void;
@@ -784,12 +784,22 @@ export function WorkspaceProvider({
 
     const session = targetSessionId ? sessions.find((s) => s.sessionId === targetSessionId) : null;
     const participants = session?.participants || [];
-    // Deliberately NOT falling back to every agent when the participant list is
-    // missing. Several adapters still ignore the channel a stop names and stop
-    // everything they are running, so broadcasting would let one thread's Stop
-    // kill an uninvolved agent's work in another thread.
+    // A DM isn't a channel, so it has no row in `sessions` and therefore no
+    // participants here — its agent lives in the session id itself
+    // (`dm:<a>,<b>`). Resolve that one counterpart instead of falling back to
+    // every agent: several adapters still ignore the channel a stop names and
+    // stop everything they are running, so broadcasting would let one thread's
+    // Stop kill an uninvolved agent's work in another thread.
+    const myAddr = myAddress(currentUserRef.current);
+    const dmAgentName = targetSessionId && !session
+      ? dmStopTargetAgentName(targetSessionId, myAddr)
+      : null;
+    // The connector keys DM work by the other party alone (`dm:<sender>`, the
+    // viewer here), never by this pair id, so name the DM the way it does —
+    // connectors already installed don't map the pair id back themselves.
+    const stopChannel = dmAgentName ? `dm:${myAddr}` : targetSessionId || undefined;
     const targetAgents = targetSessionId
-      ? agents.filter((a) => participants.includes(a.agentName))
+      ? agents.filter((a) => participants.includes(a.agentName) || a.agentName === dmAgentName)
       : agents;
 
     // Resolved BEFORE anything is shown as stopping. With no agent to ask,
@@ -818,10 +828,7 @@ export function WorkspaceProvider({
     const generation = stopRequestsRef.current.claim(sessionIds);
 
     const sendStop = () => Promise.allSettled(
-      targetAgents.map((a) => {
-        const channel = targetSessionId || undefined;
-        return workspaceApi.sendAgentControl(a.agentName, 'stop', { channel });
-      })
+      targetAgents.map((a) => workspaceApi.sendAgentControl(a.agentName, 'stop', { channel: stopChannel }))
     );
     await sendStop();
 
@@ -1966,10 +1973,11 @@ export function WorkspaceProvider({
   const hasActiveAgentsRef = React.useRef(false);
   hasActiveAgentsRef.current = Object.values(lastMessageBySession).some((m) => m.isStatus);
 
-  // Live stream (beta, workspace setting "realtime_stream"): one connection per
-  // tab carries thread/DM events and panel wake-ups. While it is live the
-  // discovery tick becomes a slow safety refresh; otherwise nothing changes.
-  const realtimeEnabled = workspace?.settings?.realtime_stream === true;
+  // Live stream: one connection per tab carries thread/DM events and panel
+  // wake-ups. On unless the server reports it off (settings.realtime_stream
+  // === false: no Redis, or LIVE_STREAM_ENABLED=false). While it is live the
+  // discovery tick becomes a slow safety refresh; otherwise polling continues.
+  const realtimeEnabled = workspace?.settings?.realtime_stream !== false;
   const [liveStream, setLiveStream] = useState<LiveStream | null>(null);
   const [liveState, setLiveState] = useState<LiveState>('stopped');
   const liveActiveRef = React.useRef(false);
@@ -2021,7 +2029,11 @@ export function WorkspaceProvider({
       try { void panelRefreshersRef.current[topic]?.(); } catch { /* best effort */ }
     };
     const offWake = liveStream.onWake((topics) => {
+      // A hidden tab keeps only unread state live; panel wake-ups are dropped
+      // and the full refresh on return (useDiscoveryPolling) catches them up.
+      const hidden = document.visibilityState === 'hidden';
       for (const topic of topics) {
+        if (hidden && topic !== 'discover') continue;
         if (!panelRefreshersRef.current[topic] || timers[topic]) continue;
         const gap = MIN_GAP_MS[topic] ?? 1_500;
         const wait = Math.max(500, (lastRun[topic] ?? 0) + gap - Date.now());

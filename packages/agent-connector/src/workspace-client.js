@@ -196,12 +196,15 @@ class WorkspaceClient {
   /**
    * Join a workspace via POST /v1/join.
    */
-  async joinNetwork(agentName, token, { network, agentType, serverHost, workingDir } = {}) {
+  async joinNetwork(agentName, token, { network, agentType, serverHost, workingDir, capabilities } = {}) {
     const body = { agent_name: agentName, token };
     if (network) body.network = network;
     if (agentType) body.agent_type = agentType;
     if (serverHost) body.server_host = serverHost;
     if (workingDir) body.working_dir = workingDir;
+    // Always sent (possibly empty): the server replaces the stored list on
+    // every join, so a client that can't do something stops being asked to.
+    body.capabilities = Array.isArray(capabilities) ? capabilities : [];
 
     const data = await this._post('/v1/join', body);
     return data.data || data;
@@ -737,11 +740,13 @@ class WorkspaceClient {
    * Skill Hub UI can render installing / installed / failed states. Best
    * effort — returns the updated payload or throws (caller decides).
    */
-  async reportSkillStatus(workspaceId, agentName, token, { skillId, state, path: installPath, error, partial, versionId } = {}) {
+  async reportSkillStatus(workspaceId, agentName, token, { skillId, state, path: installPath, error, partial, keptPrevious, previousIncomplete, versionId } = {}) {
     const body = { skill_id: skillId, state };
     if (installPath) body.path = installPath;
     if (error) body.error = String(error).slice(0, 2000);
     if (partial) body.partial = true;
+    if (keptPrevious) body.kept_previous = true;
+    if (previousIncomplete) body.previous_incomplete = true;
     if (versionId) body.version_id = versionId;
     const data = await this._post(
       `/v1/workspaces/${workspaceId}/members/${encodeURIComponent(agentName)}/skills/status`,
@@ -847,6 +852,15 @@ class WorkspaceClient {
     const data = projectId
       ? await this._put(route, body, this._wsHeaders(token), 60000)
       : await this._post(route, body, this._wsHeaders(token), 60000);
+    return data.data || data;
+  }
+
+  async shareLivePreview(workspaceId, token, preview, previewId) {
+    const body = { ...preview, network: workspaceId };
+    const route = '/v1/live-previews' + (previewId ? '/' + encodeURIComponent(previewId) : '');
+    const data = previewId
+      ? await this._put(route, body, this._wsHeaders(token), 30000)
+      : await this._post(route, body, this._wsHeaders(token), 30000);
     return data.data || data;
   }
 

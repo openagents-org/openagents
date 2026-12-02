@@ -30,6 +30,8 @@
 
 'use strict';
 
+const path = require('path');
+
 const { stripCliNoise } = require('./utils');
 
 // Supported floor. The 2.x line is what ships the `-p --output-format
@@ -139,6 +141,83 @@ function redactArgs(args) {
 }
 
 // ---------------------------------------------------------------------------
+// Windows .cmd shim
+// ---------------------------------------------------------------------------
+
+const NPM_SHIM_FIND_DIR = [':find_dp0', 'set dp0=%~dp0', 'exit /b'];
+const NPM_SHIM_HEADER = ['@echo off', 'goto start', ...NPM_SHIM_FIND_DIR, ':start', 'setlocal', 'call :find_dp0'];
+const NPM_SHIM_V3_HEADER = ['@echo off', 'setlocal', 'call :find_dp0'];
+const NPM_SHIM_V3_FOOTER = ['endlocal', 'exit /b %errorlevel%', ...NPM_SHIM_FIND_DIR];
+const NPM_SHIM_NODE_PROBE = [
+  'if exist "%dp0%\\node.exe" (', 'set "_prog=%dp0%\\node.exe"', ') else (', 'set "_prog=node"',
+];
+const NPM_SHIM_PATHEXT = 'set pathext=%pathext:;.js;=;%';
+const NPM_SHIM_RUN_PREFIX = String.raw`endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & `;
+const NPM_SHIM_NODE_COMMAND = String.raw`"%_prog%"\s+"%dp0%\\([^"]+)"\s+%\*`;
+const NPM_SHIM_DIRECT_JS = /^"%dp0%\\([^"]+\.[cm]?js)"\s+%\*$/i;
+
+// Match the whole file in order. Each regex captures the entry path from a
+// command that forwards %*. The oldest template has a command in each branch,
+// so both commands must name the same entry.
+const NPM_SHIM_TEMPLATES = [
+  // Current npm adjusts PATHEXT on the final line.
+  [...NPM_SHIM_HEADER, ...NPM_SHIM_NODE_PROBE, ')',
+    new RegExp('^' + NPM_SHIM_RUN_PREFIX + 'set pathext=%pathext:;\\.js;=;% & ' + NPM_SHIM_NODE_COMMAND + '$', 'i')],
+  // Older npm adjusts PATHEXT inside ELSE.
+  [...NPM_SHIM_HEADER, ...NPM_SHIM_NODE_PROBE, NPM_SHIM_PATHEXT, ')',
+    new RegExp('^' + NPM_SHIM_RUN_PREFIX + NPM_SHIM_NODE_COMMAND + '$', 'i')],
+  [...NPM_SHIM_HEADER, NPM_SHIM_DIRECT_JS],
+  [...NPM_SHIM_V3_HEADER, ...NPM_SHIM_NODE_PROBE, NPM_SHIM_PATHEXT, ')',
+    new RegExp('^' + NPM_SHIM_NODE_COMMAND + '$', 'i'), ...NPM_SHIM_V3_FOOTER],
+  [...NPM_SHIM_V3_HEADER, NPM_SHIM_DIRECT_JS, ...NPM_SHIM_V3_FOOTER],
+  // cmd-shim 2.1 selects _prog before invoking the script.
+  ['@setlocal', '@if exist "%~dp0\\node.exe" (', '@set "_prog=%~dp0\\node.exe"',
+    ') else (', '@set "_prog=node"', '@' + NPM_SHIM_PATHEXT, ')',
+    /^"%_prog%"\s+"%~dp0\\([^"]+)"\s+%\*$/i, '@endlocal'],
+  // cmd-shim 1 invokes the script within either branch.
+  ['@if exist "%~dp0\\node.exe" (', /^"%~dp0\\node\.exe"\s+"%~dp0\\([^"]+)"\s+%\*$/i,
+    ') else (', '@setlocal', '@' + NPM_SHIM_PATHEXT, /^node\s+"%~dp0\\([^"]+)"\s+%\*$/i, ')'],
+];
+
+/**
+ * The script a standard npm `.cmd` shim runs, or null for anything else.
+ *
+ * The CLI's package bin is an extensionless Node script, and the modern shim
+ * probes `IF EXIST "%dp0%\node.exe"` before the line that runs it. The old
+ * parser took that probe, found no script, and the turn fell back to
+ * `cmd.exe /c` — where the multi-line `--append-system-prompt` is cut at its
+ * first newline and every argument after it (`--model`, `--resume`) is lost.
+ *
+ * Match the complete npm template, including both branches of a Node probe.
+ * Custom wrappers keep running through cmd.exe so their own conditions and
+ * preflight steps still apply.
+ *
+ * Pure (string + path math only) with win32 path semantics, so it is
+ * unit-testable on any OS. Existence and file type are the caller's check.
+ *
+ * @param {string} content  the .cmd file's text
+ * @param {string} cmdDir   the directory the .cmd lives in
+ * @returns {string|null} absolute path of the script the shim runs
+ */
+function parseCmdShimTarget(content, cmdDir) {
+  const lines = String(content || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const template of NPM_SHIM_TEMPLATES) {
+    if (lines.length !== template.length) continue;
+    let target = null;
+    const matches = template.every((pattern, index) => {
+      const line = lines[index];
+      if (typeof pattern === 'string') return line.toLowerCase() === pattern;
+      const match = pattern.exec(line);
+      if (!match || (target !== null && target !== match[1])) return false;
+      target = match[1];
+      return true;
+    });
+    if (matches && target && !/\.exe$/i.test(target)) return path.win32.resolve(cmdDir, target);
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Child environment
 // ---------------------------------------------------------------------------
 
@@ -151,6 +230,41 @@ const REGIONS = {
   // CLI documents for it; the endpoint that selects is Tencent's own.
   china: { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' },
 };
+
+/**
+ * The domains a session for each pinned region signs in from: the CLI's own
+ * internalDomain list, as a suffix match so the staging hosts match too.
+ * `international` pins nothing, so the CLI follows whatever site the session
+ * on disk belongs to and any session will do.
+ */
+const REGION_SESSION_DOMAINS = {
+  china: /(?:codebuddy|workbuddy)\.cn$|copilot\.tencent\.com$/i,
+};
+
+/**
+ * What the session file a `/login` leaves says about signing in THIS agent:
+ * 'ready', or 'no_credentials' when there is no session in it or the session
+ * belongs to the other site (the CLI keeps one session, and an agent pinned to
+ * the China site cannot authenticate on a codebuddy.ai one).
+ *
+ * Mirrors the desktop app's codebuddySessionMatchesRegion
+ * (packages/launcher/src/main/agents/codebuddy-signin.ts). Only `auth.domain`
+ * is read; the token beside it is never touched.
+ *
+ * @param {object} creds - the parsed session file
+ * @param {object} agentEnv - the agent's configured environment
+ */
+function codebuddySessionState(creds, agentEnv = {}) {
+  const auth = creds && typeof creds === 'object' ? creds.auth : null;
+  if (!auth || typeof auth !== 'object') return 'no_credentials';
+  const region = String((agentEnv && agentEnv.CODEBUDDY_REGION) || '').trim().toLowerCase();
+  const domains = REGION_SESSION_DOMAINS[region];
+  if (!domains) return 'ready';
+  const domain = typeof auth.domain === 'string' ? auth.domain.trim() : '';
+  // A session older than the domain field has nothing to disagree with.
+  if (!domain) return 'ready';
+  return domains.test(domain) ? 'ready' : 'no_credentials';
+}
 
 /**
  * Environment overlay for one headless run — pure, so the whole auth/region
@@ -214,6 +328,20 @@ const DISALLOWED_TOOLS = [
 ];
 
 /**
+ * Model ids the CLI is ever handed: plain ids (`hunyuan-2.0-thinking`,
+ * `gpt-5.6-sol`), aliases (`default-model`), provider/model and tagged forms
+ * (`deepseek/deepseek-v3.2`, `qwen3:32b`, `org@model`, `claude-sonnet-4[1m]`).
+ * Nothing with whitespace, quotes or shell metacharacters: on the cmd.exe
+ * fallback those would be re-parsed by cmd.exe.
+ */
+const MODEL_ID_RE = /^[\w.:/@+\-[\]]+$/;
+
+/** True for a model id that is safe to put on the command line. */
+function isValidModelId(model) {
+  return typeof model === 'string' && model.length <= 200 && MODEL_ID_RE.test(model);
+}
+
+/**
  * Build the argv for one headless run.
  *
  * THE PROMPT IS NOT HERE. `-p` is passed with no value and the prompt is piped
@@ -241,9 +369,6 @@ function buildCodeBuddyArgs(o = {}) {
     '--verbose',
   ];
 
-  const systemPrompt = (o.appendSystemPrompt || '').trim();
-  if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
-
   if (o.planMode) {
     // Investigate and propose; no writes, no shell.
     args.push('--permission-mode', 'plan');
@@ -256,7 +381,12 @@ function buildCodeBuddyArgs(o = {}) {
   args.push('--disallowedTools', ...DISALLOWED_TOOLS);
 
   const model = (o.model || '').trim();
-  if (model) args.push('--model', model);
+  if (model) {
+    // Callers check first (isValidModelId) so the user gets a clear error;
+    // this is the backstop that keeps a bad id out of argv entirely.
+    if (!isValidModelId(model)) throw new Error(`Invalid CodeBuddy model id: ${JSON.stringify(model)}`);
+    args.push('--model', model);
+  }
 
   const effort = (o.effort || '').trim();
   if (effort) args.push('--effort', effort);
@@ -269,6 +399,14 @@ function buildCodeBuddyArgs(o = {}) {
 
   const resume = (o.resumeSessionId || '').trim();
   if (resume) args.push('--resume', resume);
+
+  // LAST, on purpose. The briefing is multi-line, and on the cmd.exe fallback
+  // (a .cmd wrapper we could not resolve to a script) cmd.exe cuts the command
+  // line at its first newline. Anything after the prompt would be lost with it;
+  // with the prompt at the end, only the prompt can be cut, never --model,
+  // --resume or --mcp-config.
+  const systemPrompt = (o.appendSystemPrompt || '').trim();
+  if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
 
   return args;
 }
@@ -502,14 +640,17 @@ module.exports = {
   DISALLOWED_TOOLS,
   ERROR_CATEGORIES,
   REGIONS,
+  codebuddySessionState,
   parseCodeBuddyVersion,
   compareVersions,
   classifyCodeBuddyVersion,
   redactSecrets,
   redactArgs,
+  parseCmdShimTarget,
   truncate,
   resolveCodeBuddyEnv,
   buildCodeBuddyArgs,
+  isValidModelId,
   parseFrame,
   toolInputPreview,
   interpretCodeBuddyFrame,

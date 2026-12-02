@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { probeAgentType, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
+const { probeAgentType, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
 
 // A minimal fake connector: registry entry + health + env are all injectable
 // so no real CLI or network is touched.
@@ -686,6 +686,21 @@ describe('probeAgentType', () => {
     }
   });
 
+  // The adapter runs a China-pinned agent with CODEBUDDY_INTERNET_ENVIRONMENT
+  // set; a probe without it asked the other site and passed for an agent
+  // that then failed every message.
+  it('asks CodeBuddy on the site the agent runs on', async () => {
+    const entry = {
+      name: 'codebuddy', label: 'CodeBuddy',
+      probe: { args: ['-e', 'console.log("site=" + (process.env.CODEBUDDY_INTERNET_ENVIRONMENT || "default"))'], timeout_s: 30 },
+    };
+    const health = { installed: true, ready: false, auth_status: 'unknown', binary: process.execPath };
+    const china = await probeAgentType(fakeConnector({ entry, health, env: { CODEBUDDY_REGION: 'china' } }), 'codebuddy');
+    assert.equal(china.reply, 'site=internal');
+    const intl = await probeAgentType(fakeConnector({ entry, health }), 'codebuddy');
+    assert.equal(intl.reply, 'site=default');
+  });
+
   it('treats exit-0-with-no-output as empty_response', async () => {
     const entry = { name: 'claude', label: 'Claude', probe: { args: ['-e', ''], timeout_s: 30 } };
     const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
@@ -725,6 +740,60 @@ describe('probeAgentType', () => {
     assert.equal(r.ok, false);
     assert.doesNotMatch(r.message, /Reading additional input|WARN/);
     assert.match(r.message, /failed to install system skills/);
+  });
+
+  // `codex exec` prints its answer to stdout only when the turn completes;
+  // held open after answering, the answer was only in the stderr transcript
+  // and the test failed as a timeout (daily errors dashboard, 2026-11-30).
+  it('counts a Codex answer still only in the stderr transcript as a pass', async () => {
+    const stderr = ['OpenAI Codex v0.165.0', '--------', 'model: gpt-6.1-sol', '--------', 'user', 'hi', 'codex', 'Hi! What can I help you with?'].join('\n');
+    const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    // Long enough for node to start and flush stderr on a slow runner.
+    const r = await probeAgentType(c, 'codex', { timeoutMs: 3000 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.message, /did not exit within/);
+    assert.equal(r.reply, 'Hi! What can I help you with?');
+  });
+
+  it('still reports a Codex timeout when the transcript holds no answer, or an error', async () => {
+    for (const stderr of [
+      ['user', 'hi', 'codex'].join('\n'),
+      ['user', 'hi', 'codex', 'Hi!', 'ERROR: Reconnecting... 5/5'].join('\n'),
+      ['user', 'hi', 'ERROR codex_models_manager::manager: failed to refresh available models: request timed out'].join('\n'),
+    ]) {
+      const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+      const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+      const r = await probeAgentType(c, 'codex', { timeoutMs: 500 });
+      assert.equal(r.ok, false, stderr);
+    }
+  });
+
+  it('reads the last codex message of a transcript, up to the next section', () => {
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nfirst\nexec\nls\ncodex\nHello there.\nSecond line.\ntokens used\n1,024'), 'Hello there.\nSecond line.');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me check the workspace.\nexec\nls'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me look.\ntool workspace.workspace_status({})'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nSearching.\nweb search: openagents'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z ERROR codex_core::codex: stream disconnected - retrying turn (5/5)'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z  WARN codex_core: slow'), 'Hi!');
+    assert.equal(codexTranscriptReply('codex is starting'), '');
+    assert.equal(codexTranscriptReply(''), '');
+  });
+
+  // NODE_EXTRA_CA_CERTS pointing at a file another app left behind: Node warns
+  // and carries on, and the warning was quoted as why CodeBuddy failed
+  // (daily errors dashboard, 2026-11-30).
+  it('drops Node\'s extra-certs warning that comes ahead of the real error', async () => {
+    const stderr = [
+      'Warning: Ignoring extra certs from `C:\\Users\\u\\AppData\\Local\\x\\server-cert.pem`, load failed: error:80000002:system library::No such file or directory',
+      'Request failed: socket hang up',
+    ].join('\n');
+    const entry = { name: 'codebuddy', label: 'CodeBuddy', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); process.exit(1)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    const r = await probeAgentType(c, 'codebuddy', { timeoutMs: 5000 });
+    assert.equal(r.ok, false);
+    assert.doesNotMatch(r.message, /extra certs/);
+    assert.match(r.message, /socket hang up/);
   });
 
   it('drops Node process warnings that come ahead of the real error', async () => {
@@ -1113,6 +1182,15 @@ describe('a spent relay account is out of credit, not a rejected key', () => {
       CODE.OUT_OF_CREDIT,
     );
     assert.equal(classifyFailure('Forbidden: Insufficient account balance'), CODE.OUT_OF_CREDIT);
+    // Volcengine Ark and Alibaba Cloud (daily errors dashboard, 2026-12-01).
+    assert.equal(
+      classifyFailure('HTTP 403: {"error":{"code":"AccountOverdueError","message":"The request failed because your account has an overdue balance. Request id: x"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
+      CODE.OUT_OF_CREDIT,
+    );
   });
 
   it('still reads a bare 403 as a rejected key', () => {
@@ -1238,6 +1316,29 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
     assert.equal(
       classifyFailure('API Error: 400 Your account (2104615010) does not have a valid AgentPlan subscription, or your subscription has expired.'),
       CODE.OUT_OF_CREDIT,
+    );
+    // Daily errors dashboard, 2026-11-26: twelve Claude Code tests.
+    assert.equal(
+      classifyFailure("You've hit your weekly limit · resets Nov 27, 2am (America/Sao_Paulo)"),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(classifyFailure("You've hit your limit · resets 5pm"), CODE.OUT_OF_CREDIT);
+    assert.equal(classifyFailure("You've hit your usage limits for this period"), CODE.OUT_OF_CREDIT);
+    assert.equal(classifyFailure("You've hit your rate limit, try again shortly"), CODE.RATE_LIMITED);
+    assert.notEqual(classifyFailure("You've hit your concurrency limit"), CODE.OUT_OF_CREDIT);
+  });
+
+  it('reads a ChatGPT sign-in Codex can no longer renew as expired, not a bad key', () => {
+    assert.equal(
+      classifyFailure('ERROR codex_login::auth::manager: Failed to refresh token: 401 Unauthorized'),
+      CODE.SESSION_EXPIRED,
+    );
+    // An outage while refreshing is not an expired sign-in.
+    assert.notEqual(classifyFailure('Failed to refresh token: 503 Service Unavailable'), CODE.SESSION_EXPIRED);
+    // Claude Code's transient one is not this.
+    assert.notEqual(
+      classifyFailure('Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.'),
+      CODE.SESSION_EXPIRED,
     );
   });
 
