@@ -87,7 +87,11 @@ def _is_intermediate_step(content: str) -> bool:
     return bool(_TOOL_CALL_MARKER_RE.match(content.lstrip()))
 
 
-_MENTION_RE = re.compile(r"@([\w][\w\-_]{0,63})")
+# A mention handle is ASCII (agent names are `[A-Za-z0-9_-]`): CJK text need
+# not put spaces around mentions, and `\w` would swallow it ("@codex看一下"
+# would read as the unknown handle "codex看一下"). The lookbehind keeps email
+# addresses ("me@example.com") from reading as mentions.
+_MENTION_RE = re.compile(r"(?<![A-Za-z0-9._%+@-])@([A-Za-z0-9_][A-Za-z0-9_\-]{0,63})")
 
 # The structured "this turn is over" marker — the real signal the comment on
 # _TERMINAL_STATUS_PATTERNS says to prefer over matching English words in
@@ -169,8 +173,25 @@ def _is_terminal_status(content: str) -> bool:
     return any(pat in lower for pat in _TERMINAL_STATUS_PATTERNS)
 
 
-def _extract_mentions(content: str) -> set[str]:
-    return {m.group(1).lower() for m in _MENTION_RE.finditer(content or "")}
+def _extract_mentions(content: str, handles=None) -> set[str]:
+    """Lowercased `@handle` mentions in `content`.
+
+    With `handles` (the workspace's known agent names / human mention keys),
+    matches those directly, longest first, with the same ASCII-only
+    boundaries as the agent router (`workspace_mod._explicit_human_mentions`):
+    CJK on either side is fine, an email or a longer handle is not. Without
+    `handles`, falls back to the generic ASCII `_MENTION_RE`.
+    """
+    if not content:
+        return set()
+    if handles is None:
+        return {m.group(1).lower() for m in _MENTION_RE.finditer(content)}
+    names = sorted({h for h in handles if h}, key=len, reverse=True)
+    if not names:
+        return set()
+    alt = "|".join(re.escape(n) for n in names)
+    pattern = rf"(?<![a-zA-Z0-9_@.+-])@({alt})(?![a-zA-Z0-9_@+-]|\.[a-zA-Z0-9_])"
+    return {m.lower() for m in re.findall(pattern, content, re.IGNORECASE)}
 
 
 def _should_push(
@@ -208,7 +229,9 @@ def _should_push(
     # Mentions take priority — applies to both chat and status, agent or
     # human. Agent-name match → broadcast within the workspace as before.
     # Human-name match → scope to that human's device tokens.
-    mentions = _extract_mentions(content)
+    mentions = _extract_mentions(
+        content, set(workspace_agent_names) | set(workspace_human_keys or ()),
+    )
     if mentions:
         if mentions & {n.lower() for n in workspace_agent_names}:
             return True, "mention", None

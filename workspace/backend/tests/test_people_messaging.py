@@ -241,6 +241,12 @@ class TestMentions:
         assert rows[0].title == "Mia mentioned you in Title t1"
         assert [p["recipient_email"] for p in pushes] == [ADAM]
 
+    def test_mention_with_adjacent_cjk_notifies_the_person(self, client, workspace, people, db, pushes):
+        _thread(client, workspace, name="t1cjk", by="mia")
+        _say(client, workspace, channel="t1cjk", by="mia", content="你好@adam请看一下")
+        rows = _notifs(db, kind="mention")
+        assert [(r.recipient_email, r.channel_name) for r in rows] == [(ADAM, "t1cjk")]
+
     def test_mention_two_people_one_notification_each(self, client, workspace, people, db, pushes):
         _thread(client, workspace, name="t2", by="mia")
         _say(client, workspace, channel="t2", by="mia", content=f"@adam and @{VIC} please review",

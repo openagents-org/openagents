@@ -72,7 +72,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
 
   const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   escaped.push('[aA][lL][lL]');
-  const mentionRegex = new RegExp(`(?<![\\p{L}\\p{N}_@.-])(@(?:${escaped.join('|')}))(?![\\p{L}\\p{N}_@-]|\\.[\\p{L}\\p{N}])`, 'gu');
+  // ASCII-only boundaries, matching the backend's mention parser: CJK text
+  // need not put spaces around a mention ("你好@codex请看"), while ASCII
+  // letters/digits/`.` before the `@` (emails) or after it (longer handles) block it.
+  const mentionRegex = new RegExp(`(?<![A-Za-z0-9_@.+-])(@(?:${escaped.join('|')}))(?![A-Za-z0-9_@+-]|\\.[A-Za-z0-9_])`, 'gu');
 
   let keyCounter = 0;
 
