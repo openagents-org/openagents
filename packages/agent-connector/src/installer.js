@@ -877,7 +877,7 @@ class Installer {
    *   and the Launcher install exactly this version, while a newer preview the
    *   user installed is left to the adapter, which checks it composes before
    *   running on it. Declared by deepseek (dsh is a developer preview).
-
+   *
    *   `install.min_version` / `check_ready.min_version` — a floor (>=). The
    *   original behaviour, unchanged for every agent that does not declare
    *   supported_version.

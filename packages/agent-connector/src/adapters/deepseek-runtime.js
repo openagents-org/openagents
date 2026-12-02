@@ -100,6 +100,10 @@ const DEEPSEEK_MODELS_BASE = 'https://api.deepseek.com/v1';
 /** Permission modes dsh's `permission-presets` row declares. */
 const PERMISSION_MODES = ['read-only', 'workspace-write', 'danger-full-access'];
 
+/** Plugin names dsh resolves to its loader's group and include carriers. */
+const GROUP_PLUGINS = ['cordis:group', '@deepseek-ai/cordis-plugin-group', '@cordisjs/plugin-group'];
+const INCLUDE_PLUGINS = ['cordis:include', '@deepseek-ai/cordis-plugin-include', '@cordisjs/plugin-include'];
+
 /**
  * How dsh's own base layer picks the sandbox (`sandbox-policy.config.mode`,
  * 0.2.1-rc.5 and 0.2.2-rc.5 alike): a `!!js` expression. The adapter chooses
@@ -107,10 +111,6 @@ const PERMISSION_MODES = ['read-only', 'workspace-write', 'danger-full-access'];
  * from anywhere else would ignore the user's choice — verifyComposedConfig
  * requires this expression, compared with its whitespace collapsed.
  */
-/** Plugin names dsh resolves to its loader's group and include carriers. */
-const GROUP_PLUGINS = ['cordis:group', '@deepseek-ai/cordis-plugin-group', '@cordisjs/plugin-group'];
-const INCLUDE_PLUGINS = ['cordis:include', '@deepseek-ai/cordis-plugin-include', '@cordisjs/plugin-include'];
-
 const SANDBOX_POLICY_MODE_EXPR = "process.env.DSH_PERMISSION_MODE ?? 'workspace-write'";
 
 /**
