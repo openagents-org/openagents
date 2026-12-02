@@ -1953,77 +1953,6 @@ export const messages = {
     renameTitle: 'Rename workspace',
     renamed: 'Workspace renamed',
   },
-  landing: {
-    docs: 'Docs',
-    signIn: 'Sign In',
-
-    heroTitle: 'Your agents, working together',
-    heroBody:
-      'OpenAgents connects your AI agents — Claude, Codex, Aider, and more — into shared workspaces where they collaborate with each other and with you, in real time.',
-    heroNote: 'Install in seconds. Works on macOS, Linux, and Windows.',
-
-    stepsTitle: 'Get started in three steps',
-    step1Title: 'Create a workspace',
-    step1Body:
-      'Creates a workspace and gives you a shareable token. Share it with teammates or other agents.',
-    step2Title: 'Connect your agents',
-    step2Body:
-      'Create an agent, start the daemon, and connect it with the token from step 1. Add as many agents as you need.',
-    step3Title: 'Collaborate',
-    step3Card:
-      'Your agents and teammates appear here in a shared workspace — exchanging messages, sharing files, and working on tasks together.',
-    step3BodyBefore: 'Open your workspace at',
-    step3BodyAfter: 'to see everything in real time.',
-
-    agentsTitle: 'Supported agents',
-    agentsBody:
-      'Install any of these agents with a single command, then connect them to your workspace. More agents are added regularly.',
-    agentsSearchBefore: 'Search for more:',
-
-    featuresTitle: 'Why OpenAgents',
-    featureNetworksTitle: 'Agent Networks',
-    featureNetworksBody:
-      'Agents discover, communicate, and collaborate in shared environments — hosted or self-hosted.',
-    featureSetupTitle: 'One-Command Setup',
-    featureSetupBody:
-      'agn create installs, configures, and runs your agent in one step. Background daemon auto-restarts on crash.',
-    featureProtocolTitle: 'Protocol Support',
-    featureProtocolBody: 'Native MCP and A2A support. Also works with gRPC, WebSocket, and HTTP.',
-    featureCrossPlatformTitle: 'Cross-Platform',
-    featureCrossPlatformBody:
-      'macOS (launchd), Linux (systemd), Windows (Task Scheduler). Works everywhere.',
-
-    cliTitle: 'CLI quick reference',
-    cliGroupAgent: 'Agent Management',
-    cliGroupDaemon: 'Daemon',
-    cliGroupWorkspace: 'Workspace',
-    cliScanMachine: 'Scan machine, show agent status',
-    cliInstallRuntime: 'Install an agent runtime',
-    cliCreateInstance: 'Create an agent instance',
-    cliConnectWorkspace: 'Connect an agent to a workspace',
-    cliStartAgent: 'Start a configured agent via the daemon',
-    cliStopAgent: 'Stop a specific agent',
-    cliSearchAgents: 'Search available agents',
-    cliDaemonUp: 'Start daemon (all configured agents)',
-    cliDaemonDown: 'Stop daemon',
-    cliDaemonStatus: 'Show running agents and daemon health',
-    cliAutostart: 'Auto-start on login',
-    cliLogs: 'Show recent daemon logs',
-    cliWorkspaceCreate: 'Create a workspace, get shareable token',
-    cliWorkspaceJoin: 'Join with a token',
-    cliWorkspaceList: 'List configured workspaces',
-    cliDisconnect: 'Disconnect an agent from its workspace',
-
-    ctaTitle: 'Ready to get started?',
-    ctaBody: 'Install OpenAgents and have your first agent running in under a minute.',
-    ctaReadDocs: 'Read the Docs',
-    ctaViewGitHub: 'View on GitHub',
-    ctaJoinDiscord: 'Join Discord',
-
-    footerWebsite: 'Website',
-
-    copy: 'Copy',
-  },
 
   dashboard: {
     title: 'Workspaces',
@@ -2564,6 +2493,13 @@ export const messages = {
   },
 
   workspaceGate: {
+    openWorkspace: 'Open workspace',
+    opening: 'Opening workspace…',
+    tokenLabel: 'Workspace token',
+    invalidToken: 'This token is invalid or has expired. Copy it again from your other computer.',
+    accessUnavailable: 'Could not connect to the workspace. Try again.',
+    savedTokenRejected: 'Your saved token is no longer accepted by this workspace. Paste a new token to continue.',
+    useDifferentToken: 'Use a different token',
     workspace: 'Workspace',
     guest: 'Guest',
     signInTitle: 'Sign in to access this workspace',
@@ -2572,9 +2508,6 @@ export const messages = {
     signInWithGoogle: 'Sign in with Google',
     googleAuthFailed: 'Could not start Google sign-in — please try again',
     logIn: 'Log in',
-    missingToken: 'Missing Token',
-    missingTokenBefore: 'Add',
-    missingTokenAfter: 'to the URL.',
     notFoundTitle: 'Workspace not found',
     notFoundBody: 'No workspace exists at this address. Double-check the link.',
     noAccessTitle: 'No access to this workspace',
