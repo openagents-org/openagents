@@ -390,6 +390,21 @@ it('offers no start command while the agent is online', async () => {
   expect(host.querySelector('[data-start-agent-help]')).toBeNull();
 });
 
+it('says where each agent runs: the owner’s own computer, a guest’s computer, or the cloud', async () => {
+  serve(ownerServer({ ...JAM, agents: [
+    JAM.agents[0],
+    { name: 'maya-bot', displayName: 'maya-bot', type: 'claude', online: true, acceptsGuests: true, broughtBy: 'Maya' },
+    { name: 'acenta-1', displayName: 'Acenta', type: 'cloud:acenta', online: true, acceptsGuests: false },
+  ] }));
+  await open();
+  const place = (name: string) => host.querySelector(`[data-owner-panel-slot] ~ * [data-agent-row="${name}"] [data-agent-place], [data-agent-row="${name}"] [data-agent-place]`)!;
+  expect(place('claude-code').getAttribute('data-agent-place')).toBe('computer');
+  expect(place('claude-code').textContent).toBe('jamAgents.runsOnYourComputer');
+  expect(place('maya-bot').textContent).toBe('jamAgents.broughtBy:{"name":"Maya"} · jamAgents.runsOnComputer:{"name":"Maya"}');
+  expect(place('acenta-1').getAttribute('data-agent-place')).toBe('cloud');
+  expect(place('acenta-1').textContent).toBe('jamAgents.runsInCloud');
+});
+
 it('opens the link settings at the part a policy line names', async () => {
   serve(ownerServer());
   await open();
