@@ -702,8 +702,11 @@ class JamHostMiddleware:
     """On the Jam host (JAM_HOST, e.g. jam.openagents.org) answer only Jam's
     short addresses; the rest of the API doesn't live there.
 
-      /                 -> how an agent starts a jam (the share instructions)
+      /                 -> how an agent starts a jam (the share instructions);
+                           a person opening it in a browser goes to the page
+                           about Jam (JAM_LANDING_URL, else the web app)
       /skills.md        -> the OpenAgents Jam skill (/skill.md is an alias)
+      /llms.txt         -> a short overview for LLMs, linking to the above
       /<token>          -> 302 to the guest page in the web app
       /own/<slug>?token -> 302 to the owner page in the web app
     """
@@ -711,7 +714,15 @@ class JamHostMiddleware:
     _ALLOWED = ("/health", "/ready")
     _TOKEN = re.compile(r"^/([A-Za-z0-9_-]{8,64})/?$")
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
-    _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md"}
+    _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt"}
+
+    @staticmethod
+    def _browser_navigation(scope) -> bool:
+        """A person opening the page in a browser, not an agent fetching it: browsers
+        send Sec-Fetch-Mode: navigate with Sec-Fetch-Dest: document; agents' fetch
+        tools don't, so "read jam.openagents.org" keeps getting the instructions."""
+        h = {k.lower(): v.decode("latin-1").lower() for k, v in scope.get("headers", [])}
+        return h.get(b"sec-fetch-mode", "") == "navigate" and h.get(b"sec-fetch-dest", "") == "document"
 
     def __init__(self, app):
         self.app = app
@@ -728,6 +739,11 @@ class JamHostMiddleware:
             raw = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"host"), "")
             if raw.split(":")[0].lower() == host:
                 path = scope.get("path", "") or "/"
+                if path == "/" and self._browser_navigation(scope):
+                    from app.services.guest_links import jam_landing
+                    await self._respond(send, 302, [(b"location", jam_landing().encode("latin-1")),
+                                                    (b"cache-control", b"no-store"), (b"vary", b"sec-fetch-mode, sec-fetch-dest")])
+                    return
                 if path in self._REWRITE:
                     path = self._REWRITE[path]
                     scope = {**scope, "path": path, "raw_path": path.encode()}

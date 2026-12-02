@@ -103,6 +103,12 @@ def jam_host() -> str:
     return (app_config.config.JAM_HOST or "").strip().lower()
 
 
+def jam_landing() -> str:
+    """The page about Jam for people: JAM_LANDING_URL, else this server's web app."""
+    import app.config as app_config  # read at call time: settings can be reloaded
+    return (app_config.config.JAM_LANDING_URL or "").rstrip("/") or frontend_base()
+
+
 def guest_url(token: str) -> str:
     """The link guests open: https://<JAM_HOST>/<token> when the short host is set."""
     host = jam_host()
