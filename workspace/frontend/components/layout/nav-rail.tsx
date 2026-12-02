@@ -26,7 +26,7 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
  // v1.1 M1
 import { cn } from '@/lib/utils';
 import { useWorkspace } from '@/lib/workspace-context';
-import { unreadIssueCounts } from '@/lib/signals';
+import { latestUnreadIssueId, unreadIssueCounts } from '@/lib/signals';
 import { useT } from '@/lib/i18n';
 import {
 useLayout,type ViewMode
@@ -58,12 +58,20 @@ interface RailItem {
 export function NavRail() {
   const {
     viewMode, railViewMode, openView, setSelectedAgentName, isRailExpanded, setThreadFilter, openMobileDetail,
+    setPendingIssueId,
   } = useLayout();
   const {
     workspace, agents, unreadThreadsTotal, unreadNotificationCount, pendingApprovalsByAgent,
     onlineUsers, currentUser, setCurrentSessionId, unreadDmCounts, dmConversations, unreadSignals,
   } = useWorkspace();
   const unreadIssues = Object.values(unreadIssueCounts(unreadSignals)).reduce((sum, n) => sum + n, 0);
+  // The issues badge opens the newest unread issue; the row itself still opens the list.
+  const openLatestUnreadIssue = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    const issueId = latestUnreadIssueId(unreadSignals);
+    openView('issues');
+    if (issueId) setPendingIssueId(issueId);
+  };
   const t = useT();
 
   // Yumi (built-in) still appears in the roster, but does not satisfy the
@@ -252,14 +260,16 @@ export function NavRail() {
                       <UnreadBadge
                         count={item.count}
                         size={showLabels ? 'default' : 'corner'}
-                        className={showLabels ? 'ml-auto' : 'absolute right-0 top-0'}
+                        className={cn(showLabels ? 'ml-auto' : 'absolute right-0 top-0', item.mode === 'issues' && 'cursor-pointer hover:ring-2 hover:ring-destructive/30')}
                         aria-label={t('nav.unreadCount', { count: item.count })}
+                        {...(item.mode === 'issues' ? { title: t('nav.openLatestUnreadIssue'), onClick: openLatestUnreadIssue } : {})}
                       />
                     ) : (
                       <Badge
                         variant="secondary"
-                        className={cn('justify-center tabular-nums', showLabels ? 'ml-auto h-4 min-w-4 px-1' : 'absolute right-0 top-0 h-3.5 min-w-3.5 px-0.5 leading-none')}
+                        className={cn('justify-center tabular-nums', showLabels ? 'ml-auto h-4 min-w-4 px-1' : 'absolute right-0 top-0 h-3.5 min-w-3.5 px-0.5 leading-none', item.mode === 'issues' && 'cursor-pointer hover:ring-2 hover:ring-destructive/30')}
                         aria-label={t('nav.unreadCount', { count: item.count })}
+                        {...(item.mode === 'issues' ? { title: t('nav.openLatestUnreadIssue'), onClick: openLatestUnreadIssue } : {})}
                       >
                         {item.count > 99 ? '99+' : item.count}
                       </Badge>
