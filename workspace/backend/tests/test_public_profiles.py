@@ -19,7 +19,7 @@ def test_profiles_are_opt_in_and_public_response_is_allowlisted(client, db, monk
     headers = {"Authorization": "Bearer test-user"}
     assert client.put(SETTINGS, json={"handle": "maya-chen"}).status_code == 401
     assert client.get(SETTINGS, headers=headers).json()["data"] == {
-        "handle": None, "bio": "", "isPublic": False, "suggestedHandle": "maya-chen",
+        "promptHandle": True, "handle": None, "bio": "", "isPublic": False, "suggestedHandle": "maya-chen",
         "canChangeHandle": False, "handleChangeDeadline": None,
     }
     claimed = client.put(SETTINGS, headers=headers, json={"handle": " Maya-Chen "})
@@ -131,3 +131,27 @@ def test_github_accounts_get_their_github_username_suggested(client, db, monkeyp
     # Accounts with a handle get no suggestion; nothing is derived from the email address.
     plain_data = client.get(SETTINGS, headers={"Authorization": "Bearer plain"}).json()["data"]
     assert plain_data["handle"] == "octo-cat" and plain_data["suggestedHandle"] is None
+
+
+def test_handle_prompt_shows_until_claimed_or_not_now(client, db, monkeypatch):
+    claimer = User(email="claimer@example.test", display_name="Claimer")
+    skipper = User(email="skipper@example.test")
+    db.add_all([claimer, skipper])
+    db.commit()
+    _as(monkeypatch, {"Bearer c": claimer.id, "Bearer s": skipper.id})
+    claimer_auth = {"Authorization": "Bearer c"}
+    skipper_auth = {"Authorization": "Bearer s"}
+    prompt = lambda auth: client.get(SETTINGS, headers=auth).json()["data"]["promptHandle"]
+
+    assert prompt(claimer_auth) is True and prompt(skipper_auth) is True
+    # Claiming a handle ends the prompt.
+    assert client.put(SETTINGS, headers=claimer_auth, json={"handle": "claimer"}).json()["data"]["promptHandle"] is False
+    assert prompt(claimer_auth) is False
+    # "Not now" ends it for this account on every device, and repeating it is harmless.
+    assert client.post(SETTINGS + "/prompt-dismissed").status_code == 401
+    for _ in range(2):
+        reply = client.post(SETTINGS + "/prompt-dismissed", headers=skipper_auth)
+        assert reply.status_code == 200 and reply.json()["data"]["promptHandle"] is False
+    assert prompt(skipper_auth) is False
+    # The handle can still be claimed later from settings.
+    assert client.put(SETTINGS, headers=skipper_auth, json={"handle": "skipper"}).status_code == 200

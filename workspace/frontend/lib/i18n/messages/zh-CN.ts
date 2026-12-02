@@ -1729,6 +1729,22 @@ export const messages: Messages = {
     notificationsHint: '新消息与被提及时的提示音。',
   },
 
+  handlePrompt: {
+    title: '选择你的 OpenAgents 用户名',
+    description: '用户名是你在 OpenAgents 上的名字：一个指向你个人主页的短链接，也是工作区以外的人找到你的方式。队友看到的仍然是你的显示名称。',
+    label: '用户名',
+    hint: '3–28 个字母、数字或连字符。前 30 天内可以修改一次。',
+    linkPreview: '你的个人主页链接：{url}',
+    makePublic: '公开我的个人主页（名字、上传的头像、用户名和简介）',
+    use: '使用 @{handle}',
+    change: '修改',
+    claim: '领取用户名',
+    saving: '保存中…',
+    notNow: '以后再说',
+    later: '你可以随时在「设置 → 个人资料」中选择。',
+    claimed: '你的用户名是 @{handle}。',
+    failed: '无法保存你的用户名。',
+  },
   profile: {
     title: '个人资料',
     description: '你的名字和头像，会展示给你所有工作区中的其他成员。',

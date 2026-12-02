@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.access import resolve_current_user
 from app.database import get_db
-from app.models import ProfileHandleHold, PublicProfile, User
+from app.models import ProfileHandleHold, ProfileHandlePrompt, PublicProfile, User
 from app.response import ResponseCode, json_response, success_response
 
 logger = logging.getLogger(__name__)
@@ -127,6 +127,8 @@ def suggest_handle(db: Session, user: User) -> str | None:
 def _own_profile(db: Session, user: User, profile: PublicProfile | None) -> dict:
     deadline = _change_deadline(profile) if profile else None
     return {
+        # Show the one-time "choose your handle" step: no handle yet and no "Not now".
+        "promptHandle": profile is None and db.get(ProfileHandlePrompt, user.id) is None,
         "handle": profile.handle if profile else None,
         "bio": profile.bio if profile else "",
         "isPublic": bool(profile and profile.is_public),
@@ -195,6 +197,23 @@ def save_own_profile(body: ProfileUpdate, db: Session = Depends(get_db), authori
         db.rollback()
         return json_response(ResponseCode.CONFLICT, "This handle is already taken.")
     return success_response(payload)
+
+
+@router.post("/account/public-profile/prompt-dismissed")
+def dismiss_handle_prompt(db: Session = Depends(get_db), authorization: str | None = Header(None)):
+    """Not now: stop offering the choose-a-handle step to this account on every device."""
+    user = resolve_current_user(db, authorization)
+    if not user:
+        return json_response(ResponseCode.UNAUTHORIZED, "Sign in to manage your profile.")
+    if db.get(ProfileHandlePrompt, user.id) is None:
+        db.add(ProfileHandlePrompt(user_id=user.id))
+        try:
+            db.commit()
+        except IntegrityError:  # dismissed at the same moment on another device
+            db.rollback()
+    else:
+        db.commit()
+    return success_response({"promptHandle": False})
 
 
 @router.get("/profiles/{handle}")
