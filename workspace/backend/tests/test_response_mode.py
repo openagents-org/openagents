@@ -76,6 +76,17 @@ def test_passive_agent_reply_does_not_start_a_loop(db, multi_agent_workspace):
     assert route(db, multi_agent_workspace, '@agent-worker self', 'openagents:agent-worker') == ['__no_response__']
 
 
+@pytest.mark.parametrize('mode', ['proactive', 'passive'])
+def test_leading_mentions_with_adjacent_cjk(db, multi_agent_workspace, mode):
+    # CJK right after a leading @handle ends the handle instead of being read as part of it.
+    multi_agent_workspace['channel'].response_mode = mode
+    with patch('app.mods.workspace_mod._route_with_llm', new_callable=AsyncMock) as router:
+        assert route(db, multi_agent_workspace, '@agent-master @agent-worker看一下') == ['agent-master', 'agent-worker']
+        router.assert_not_called()
+    if mode == 'passive':
+        assert route(db, multi_agent_workspace, '@agent-master看一下', 'openagents:agent-worker') == ['agent-master']
+
+
 @pytest.mark.parametrize('marker', [{'metadata': {'status_kind': 'error'}}, {'metadata': {'status_kind': 'failed'}},
                                     {'payload': {'message_type': 'error'}}])
 def test_agent_failure_report_wakes_no_agent(db, multi_agent_workspace, marker):
