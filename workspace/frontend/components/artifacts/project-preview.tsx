@@ -8,8 +8,10 @@ import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useT } from '@/lib/i18n';
 import type { ProjectPreview as Preview } from '@/lib/web-projects';
 import { ProjectUpload } from './project-upload';
+import { AnnotationLayer } from './annotation-layer';
 
-export function ProjectPreview({id, revision=0, showDetails=true}: {id: string; revision?: number; showDetails?: boolean}) {
+/** `annotateAs` (the project's name) turns on annotation, for the thread's artifact panel. */
+export function ProjectPreview({id, revision=0, showDetails=true, annotateAs}: {id: string; revision?: number; showDetails?: boolean; annotateAs?: string}) {
   const t = useT(); const {idToken} = useOpenAgentsAuth();
   const [data,setData] = useState<Preview|null>(null); const [failed,setFailed] = useState(false);
   const [version,setVersion] = useState(0); const [tree,setTree] = useState(false);
@@ -38,6 +40,8 @@ export function ProjectPreview({id, revision=0, showDetails=true}: {id: string; 
       {tree && <ul className="max-h-36 overflow-auto rounded bg-muted/30 p-2 font-mono text-xs">{data.files.map(path=><li key={path} className="py-0.5">{path}</li>)}</ul>}
       {data.can_update&&<ProjectUpload projectId={id} revision={data.revision} onPublished={()=>setVersion(v=>v+1)} />}
     </div>}
-    <iframe key={data.preview_path} title={t('webProject.preview')} src={data.preview_path} sandbox="allow-scripts" referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 border-0 bg-white" />
+    {(()=>{const frame=<iframe key={data.preview_path} title={t('webProject.preview')} src={data.preview_path} sandbox="allow-scripts" referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 border-0 bg-white" />;
+      // The preview address is a short-lived ticket: name the project, not the URL.
+      return annotateAs ? <AnnotationLayer fileId={id} title={annotateAs}>{frame}</AnnotationLayer> : frame;})()}
   </div>;
 }

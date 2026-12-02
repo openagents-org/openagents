@@ -265,3 +265,18 @@ it("hands the page the web origin its shared links must carry", () => {
   fakes.listeners.get("workspace-view:config")!(event)
   expect(event.returnValue?.webUrl).toBe("https://workspace.openagents.org")
 })
+
+it("screenshots only the asking workspace page, within a valid area", async () => {
+  const capture = fakes.handlers.get("workspace-view:capture")!
+  const png = new Uint8Array([137, 80])
+  const sender = { capturePage: vi.fn().mockResolvedValue({ isEmpty: () => false, toPNG: () => png }) }
+  fakes.isWorkspaceSender.mockReturnValue(true)
+  await expect(capture({ sender }, { x: 10.4, y: 20, width: 600, height: 400 })).resolves.toBe(png)
+  expect(sender.capturePage).toHaveBeenCalledWith({ x: 10, y: 20, width: 600, height: 400 })
+  for (const bad of [null, { x: -1, y: 0, width: 10, height: 10 }, { x: 0, y: 0, width: 0, height: 10 }, { x: "0", y: 0, width: 10, height: 10 }]) {
+    await expect(capture({ sender }, bad)).rejects.toThrow()
+  }
+  fakes.isWorkspaceSender.mockReturnValue(false)
+  await expect(capture({ sender }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow()
+  expect(sender.capturePage).toHaveBeenCalledTimes(1)
+})

@@ -1,4 +1,5 @@
 import { WEB_PROJECT_TYPE } from './web-projects';
+import { LIVE_PREVIEW_TYPE } from './live-previews';
 import { shareOrigin } from './share-origin';
 import { browserFabricLiveUrl } from './thread-browser';
 import type { BrowserTab, WorkspaceFile } from './types';
@@ -11,7 +12,7 @@ export function openArtifactPreview(artifact: ArtifactReference) {
   window.dispatchEvent(new CustomEvent(ARTIFACT_OPEN_EVENT, { detail: artifact }));
 }
 export function isDocumentFile(file: Pick<WorkspaceFile,'filename'|'contentType'>) {
-  return file.contentType === WEB_PROJECT_TYPE || file.contentType.startsWith('text/') || /\.(md|mdx|html?|txt|pdf|json|csv)$/i.test(file.filename) || file.contentType === 'application/pdf';
+  return file.contentType === WEB_PROJECT_TYPE || file.contentType === LIVE_PREVIEW_TYPE || file.contentType.startsWith('text/') || /\.(md|mdx|html?|txt|pdf|json|csv)$/i.test(file.filename) || file.contentType === 'application/pdf';
 }
 // New uploads have UUIDs. Known legacy records may use other identifiers.
 // Reject instructional placeholders without waiting for the file list to refresh.
@@ -42,7 +43,9 @@ export function artifactFromLink(href: string, files: WorkspaceFile[], tabs: Bro
     }
     const file = files.find(f => href === f.filename || decodeURIComponent(url.pathname) === `/v1/files/${f.id}` || decodeURIComponent(url.pathname).endsWith('/' + f.filename));
     if (file && (local || !/^https?:/i.test(href))) return {kind:'file',id:file.id};
-    const tab = tabs.find(t => t.liveUrl === url.href) || tabs.find(t => t.url === url.href);
+    // Only a tab's own live link identifies it. A page address does not: other
+    // threads may have that site open in a different, unrelated tab.
+    const tab = tabs.find(t => t.liveUrl === url.href);
     if (tab) return {kind:'browser',id:tab.id};
     const live = browserFabricLiveUrl(href);
     return live ? {kind:'browser',id:live} : null;

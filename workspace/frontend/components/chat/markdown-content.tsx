@@ -10,6 +10,8 @@ import { MarkdownCodeBlock } from './markdown-code-block';
 import { MermaidBlock } from './mermaid-block';
 import { getMermaidSource, hasOpenMermaidFence } from './mermaid-utils';
 import { MarkdownImage } from './markdown-image';
+import { Separator } from '@/components/ui/separator';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // Stable plugin arrays — avoids re-creating on every render
 const remarkPlugins = [remarkGfm];
@@ -57,6 +59,8 @@ interface MarkdownContentProps {
   /** The viewer's own mention handle (their email). Mentions of it render
    * with a stronger, Slack-style highlight. */
   selfMention?: string;
+  /** Inline code naming one of these files opens it (e.g. `report.md` in a jam). */
+  fileRefs?: Record<string, () => void>;
 }
 
 /** Render human and agent handles in prose, preserving code and links. */
@@ -129,7 +133,7 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
   return processNode(children);
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention, excerptLimit, textOnlyImages }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention, excerptLimit, textOnlyImages, fileRefs }: MarkdownContentProps) {
   const hasStreamingMermaidFence = hasOpenMermaidFence(content);
 
   const components: Components = useMemo(() => ({
@@ -151,7 +155,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
         {children}
       </blockquote>
     ),
-    hr: () => <hr className="my-3 border-border" />,
+    hr: () => <Separator className="my-3" />,
 
     // Lists
     ul: ({ children }) => (
@@ -166,26 +170,21 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 
     // Tables
     table: ({ children }) => (
-      <div className="my-3 overflow-x-auto rounded-md border border-border">
-        <table className="min-w-full text-sm">{children}</table>
+      <div className="my-3 overflow-hidden rounded-md border border-border">
+        <Table>{children}</Table>
       </div>
     ),
-    thead: ({ children }) => (
-      <thead className="bg-muted">{children}</thead>
-    ),
-    tbody: ({ children }) => <tbody>{children}</tbody>,
-    tr: ({ children }) => (
-      <tr className="border-b border-border last:border-0">
-        {children}
-      </tr>
-    ),
+    thead: ({ children }) => <TableHeader className="bg-muted">{children}</TableHeader>,
+    tbody: ({ children }) => <TableBody>{children}</TableBody>,
+    tr: ({ children }) => <TableRow className="hover:bg-transparent">{children}</TableRow>,
+    // Prose cells wrap; the component's nowrap is for data grids.
     th: ({ children }) => (
-      <th className="px-3 py-1.5 text-left font-semibold text-xs text-muted-foreground">
+      <TableHead className="h-auto px-3 py-1.5 text-xs font-semibold whitespace-normal text-muted-foreground">
         {children}
-      </th>
+      </TableHead>
     ),
     td: ({ children }) => (
-      <td className="px-3 py-1.5">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</td>
+      <TableCell className="px-3 py-1.5 whitespace-normal">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</TableCell>
     ),
 
     // Code
@@ -197,6 +196,17 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
           <code className={cn('text-sm', className)} {...props}>
             {children}
           </code>
+        );
+      }
+      const text = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : null;
+      // Exact match only: a fenced block's text ends in a newline, so it never turns into a link.
+      const open = text && fileRefs ? fileRefs[text] : undefined;
+      if (open) {
+        return (
+          <button type="button" onClick={open} data-file-ref={text!}
+            className="inline rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+            {children}
+          </button>
         );
       }
       return (
@@ -237,7 +247,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention, textOnlyImages]);
+  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention, textOnlyImages, fileRefs]);
 
   return (
     <div className="markdown-content">
@@ -266,6 +276,8 @@ function arePropsEqual(prev: MarkdownContentProps, next: MarkdownContentProps): 
     prev.agentNames.every((name, i) => name === next.agentNames[i]) &&
     prev.agentNames.every((name) => prev.agentLabels?.[name] === next.agentLabels?.[name]) &&
     JSON.stringify(prev.humanNames || {}) === JSON.stringify(next.humanNames || {}) &&
-    prev.selfMention === next.selfMention
+    prev.selfMention === next.selfMention &&
+    // Callbacks are recreated with the file list; compare the names they link.
+    Object.keys(prev.fileRefs || {}).join('\n') === Object.keys(next.fileRefs || {}).join('\n')
   );
 }
