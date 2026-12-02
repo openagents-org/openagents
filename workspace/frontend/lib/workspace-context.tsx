@@ -16,7 +16,7 @@ import { toast } from 'sonner';
 import { useT } from './i18n';
 import { newDesktopAgentReply } from './desktop-agent-reply';
 import { useUploadQueue } from '@/hooks/use-upload-queue';
-import { dmCounterpart, isMyAddress, myAddress } from './dm';
+import { dmCounterpart, dmStopTargetAgentName, isMyAddress, myAddress } from './dm';
 import { dmUnreadCounts } from './dm-unread';
 import { threadUnreadState } from './thread-unread';
 import { adoptRemoteMarkers, queueRead } from './read-state';
@@ -779,12 +779,17 @@ export function WorkspaceProvider({
 
     const session = targetSessionId ? sessions.find((s) => s.sessionId === targetSessionId) : null;
     const participants = session?.participants || [];
-    // Deliberately NOT falling back to every agent when the participant list is
-    // missing. Several adapters still ignore the channel a stop names and stop
-    // everything they are running, so broadcasting would let one thread's Stop
-    // kill an uninvolved agent's work in another thread.
+    // A DM isn't a channel, so it has no row in `sessions` and therefore no
+    // participants here — its agent lives in the session id itself
+    // (`dm:<a>,<b>`). Resolve that one counterpart instead of falling back to
+    // every agent: several adapters still ignore the channel a stop names and
+    // stop everything they are running, so broadcasting would let one thread's
+    // Stop kill an uninvolved agent's work in another thread.
+    const dmAgentName = targetSessionId && !session
+      ? dmStopTargetAgentName(targetSessionId, myAddress(currentUserRef.current))
+      : null;
     const targetAgents = targetSessionId
-      ? agents.filter((a) => participants.includes(a.agentName))
+      ? agents.filter((a) => participants.includes(a.agentName) || a.agentName === dmAgentName)
       : agents;
 
     // Resolved BEFORE anything is shown as stopping. With no agent to ask,

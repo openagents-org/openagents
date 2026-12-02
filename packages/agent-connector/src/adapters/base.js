@@ -749,6 +749,36 @@ class BaseAdapter {
   }
 
   /**
+   * A DM is not a channel row with its own participant list, so the
+   * frontend names a DM stop by its own session id instead of the bare
+   * channel name: `<bare-channel>,openagents:<agentName>`. This adapter
+   * registers and announces DM work under the bare channel the inbound
+   * message carried, so an exact-key lookup on that composite value always
+   * misses and the stop silently does nothing (#1080).
+   *
+   * Resolve it back to the bare channel: prefer one this adapter is
+   * currently tracking work under (covers any composite convention, not
+   * only this one), then fall back to stripping this adapter's own address
+   * — the only suffix a DM-with-this-agent id can carry — so a stop on an
+   * idle DM still lands on the channel every other message in it uses.
+   */
+  _resolveStopChannel(channel) {
+    if (!channel) return channel;
+    const hasWork = (c) => (this._channelProcesses && Object.prototype.hasOwnProperty.call(this._channelProcesses, c))
+      || this._channelBusy.has(c);
+    if (hasWork(channel)) return channel;
+    const tracked = new Set([
+      ...(this._channelProcesses ? Object.keys(this._channelProcesses) : []),
+      ...this._channelBusy,
+    ]);
+    for (const key of tracked) {
+      if (channel.startsWith(`${key},`)) return key;
+    }
+    const ownSuffix = `,openagents:${this.agentName}`;
+    return channel.endsWith(ownSuffix) ? channel.slice(0, -ownSuffix.length) : channel;
+  }
+
+  /**
    * Stop what a user asked to stop, and nothing else.
    *
    * `channel` is the thread the Stop button was pressed in; the workspace
@@ -764,6 +794,7 @@ class BaseAdapter {
    *   4. announce the stop last — the UI reads the latest message.
    */
   async _handleUserStop(channel) {
+    channel = this._resolveStopChannel(channel);
     const channels = channel ? [channel] : this._channelsWithWork();
     // A repeat stop for a thread that has not started a new turn since its
     // last stop — the workspace client re-sends Stop after 3s while it still
