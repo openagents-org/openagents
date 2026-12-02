@@ -18,8 +18,12 @@ def routine_runs(db: Session, routine: RoutineRecord, limit: int = 20) -> list[d
     for fire in fires:
         # The queue is shared per agent. The next fire, including another
         # routine's fire, closes this run's response window.
+        # Fires are always posted messages; the type filter lets this use a
+        # (network_id, type, ...) index instead of walking every newer event
+        # in the workspace (73 s for a days-old latest fire in a busy one).
         next_fire = db.execute(select(EventRecord.timestamp).where(
             EventRecord.network_id == routine.workspace_id,
+            EventRecord.type == 'workspace.message.posted',
             EventRecord.target == fire.target,
             EventRecord.source == 'system:routine',
             EventRecord.timestamp > fire.timestamp,
