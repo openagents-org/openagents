@@ -441,6 +441,22 @@ class PublicProfile(Base):
     )
 
 
+class ProfileLink(Base):
+    """An account's profile page at a random address (/u/~<public_id>), shown unless hidden.
+
+    Created the first time the page is needed. Once a handle is claimed the
+    random address redirects to /u/<handle>; hidden applies to both.
+    """
+    __tablename__ = "profile_links"
+
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    public_id = Column(String(16), nullable=False)
+    hidden = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (UniqueConstraint("public_id", name="uq_profile_links_public_id"),)
+
+
 class ProfileHandlePrompt(Base):
     """An account that answered "Not now" to the choose-a-handle prompt."""
     __tablename__ = "profile_handle_prompts"
