@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const EventEmitter = require('node:events');
 const http = require('node:http');
 const { spawn } = require('node:child_process');

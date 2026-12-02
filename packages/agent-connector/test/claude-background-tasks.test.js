@@ -9,6 +9,7 @@
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const { EventEmitter } = require('node:events');
 
 // claude.js destructures `spawn` from ../wsl at load time, so install a

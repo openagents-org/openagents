@@ -4,10 +4,16 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// The same home os.homedir() resolves from process.env, but read from `env` so
+// a caller (or a test) that passes its own environment gets its own home.
+function homeDir(env) {
+  return (process.platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir();
+}
+
 // Existing adapter maps live under the OS home even on installations that set
 // OPENAGENTS_HOME for the picker. Keep reading both when the paths differ.
 function openAgentsHomes(env = process.env) {
-  const standard = path.join(os.homedir(), '.openagents');
+  const standard = path.join(homeDir(env), '.openagents');
   const configured = env.OPENAGENTS_HOME && path.resolve(env.OPENAGENTS_HOME);
   return configured && path.relative(standard, configured) ? [configured, standard] : [standard];
 }

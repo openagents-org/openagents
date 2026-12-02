@@ -2,6 +2,7 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

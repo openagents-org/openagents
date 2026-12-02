@@ -22,8 +22,9 @@ const CODEX_SID = '01a11d54-e2e8-7aa3-9fb3-579101b2b98e';
 let tmp; let saved;
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-import-'));
-  saved = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME, OPENAGENTS_HOME: process.env.OPENAGENTS_HOME };
+  saved = Object.fromEntries(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENAGENTS_HOME', 'HOME', 'USERPROFILE'].map((k) => [k, process.env[k]]));
   mock.method(os, 'homedir', () => tmp); // keep the adapter's import and copy records in the fixture
+  process.env.HOME = process.env.USERPROFILE = tmp;
   process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claude');
   process.env.CODEX_HOME = path.join(tmp, 'codex');
   process.env.OPENAGENTS_HOME = path.join(tmp, 'custom-openagents');

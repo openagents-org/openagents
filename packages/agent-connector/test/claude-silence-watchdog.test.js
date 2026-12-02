@@ -14,6 +14,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 
 const ClaudeAdapter = require('../src/adapters/claude');
 const { pinnedFingerprint } = require('../src/adapters/decision-log');
