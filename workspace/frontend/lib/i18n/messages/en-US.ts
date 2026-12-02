@@ -1755,6 +1755,22 @@ export const messages = {
     notificationsHint: 'Sounds for new messages and for mentions.',
   },
 
+  handlePrompt: {
+    title: 'Choose your OpenAgents handle',
+    description: 'Your handle is your name across OpenAgents: a short link to your profile, and how people outside your workspaces can find you. Teammates still see your display name.',
+    label: 'Handle',
+    hint: 'Use 3–28 letters, numbers or hyphens. You can change it once in the first 30 days.',
+    linkPreview: 'Your profile link: {url}',
+    makePublic: 'Make my profile page public (name, uploaded photo, handle and bio)',
+    use: 'Use @{handle}',
+    change: 'Change',
+    claim: 'Claim handle',
+    saving: 'Saving…',
+    notNow: 'Not now',
+    later: 'You can choose one any time in Settings → Profile.',
+    claimed: 'You are @{handle}.',
+    failed: 'Could not save your handle.',
+  },
   profile: {
     title: 'Profile',
     description: 'Your name and photo, shown to other members across all your workspaces.',
