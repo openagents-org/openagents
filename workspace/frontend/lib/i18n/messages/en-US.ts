@@ -479,7 +479,6 @@ export const messages = {
     unreadCount: '{count} unread',
     agentSettings: 'Settings for {name}',
     viewAllMembers: 'View all members',
-    claimHandle: 'Claim your OpenAgents handle',
     editProfile: 'Edit name and avatar',
     moreMembers: '+{count} more members',
     newHumanDM: 'New direct message',

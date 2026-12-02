@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SettingsCard } from '@/components/settings/settings-card';
 import { getAccountPublicProfile, saveAccountPublicProfile, type AccountPublicProfile } from '@/lib/account-api';
-import { markHandleNudgeSeen } from '@/lib/handle-nudge';
 
 function slug(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28).replace(/-$/, '');
@@ -27,8 +26,6 @@ export function PublicProfileCard({ idToken, displayName }: { idToken: string; d
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
-
-  useEffect(() => { markHandleNudgeSeen(); }, []);
 
   const apply = (profile: AccountPublicProfile) => {
     setClaimed(profile.handle ?? '');
@@ -71,7 +68,7 @@ export function PublicProfileCard({ idToken, displayName }: { idToken: string; d
       : 'Your handle is permanent.';
 
   return (
-    <SettingsCard title="Public profile" description="Claim a handle across this OpenAgents platform. You can keep your profile private.">
+    <SettingsCard title="Public profile" description="An optional handle for people outside your workspaces, with a profile page you can keep private. Teammates still see your display name.">
       {ready ? (
         <form className="flex max-w-md flex-col gap-3" onSubmit={async (event) => {
           event.preventDefault();
