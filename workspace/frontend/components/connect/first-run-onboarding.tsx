@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Check, Loader2 } from 'lucide-react';
+import { ArrowLeft, Check } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useLayout } from '@/components/layout/layout-context';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
@@ -17,6 +18,8 @@ import { getAccountProfile, updateAccountProfile } from '@/lib/account-api';
 import type { PairingCode } from '@/lib/types';
 import dynamic from 'next/dynamic';
 import { ConnectAgentView } from './connect-agent-view';
+import { Spinner } from '@/components/ui/spinner';
+import { Separator } from '@/components/ui/separator';
 
 const WelcomePage = dynamic(() => import('./welcome-scroll').then(module => module.WelcomeScroll), { ssr: false });
 
@@ -127,7 +130,7 @@ function OnboardingSteps({ current, thisComputer = false }: { current: number; t
                   {label}
                 </span>
               </div>
-              {n < steps.length && <span className="w-6 h-px bg-border" />}
+              {n < steps.length && <Separator className="data-horizontal:w-6" />}
             </div>
           );
         })}
@@ -142,6 +145,7 @@ function OnboardingSteps({ current, thisComputer = false }: { current: number; t
  * Once a device connects it advances to step 3 (add an agent).
  */
 function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; onDismiss?: () => void }) {
+  const t = useT();
   const host = desktopHost();
   const { workspace } = useWorkspace();
   const { connectSetupRequest } = useLayout();
@@ -154,6 +158,7 @@ function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; o
     }
   }, [connectSetupRequest]);
   const [connectedNodeId, setConnectedNodeId] = useState<string | null>(null);
+  const [cloud, setCloud] = useState(false);
   // Older preload versions can briefly coexist with an updated bundle in dev.
   if (!host?.getComputerStatus || !workspace) return <RemoteNodeOnboardingStep footer={footer} onBack={onDismiss} />;
   if (connectedNodeId) return (
@@ -163,12 +168,20 @@ function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; o
     </div>
   );
   if (otherDevice) return <RemoteNodeOnboardingStep onBack={() => setOtherDevice(false)} footer={footer} requireNewNode />;
+  if (cloud) return (
+    <div className="flex h-full flex-col">
+      <div className="shrink-0 px-6 pt-4">
+        <Button variant="ghost" size="sm" onClick={() => setCloud(false)}><ArrowLeft data-icon="inline-start" />{t('common.back')}</Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden"><ConnectAgentView initialTab="cloud" /></div>
+    </div>
+  );
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-2xl space-y-6 px-6 py-10">
           <DesktopComputerStep key={workspace.workspaceId} host={host} workspaceId={workspace.workspaceId} workspaceName={workspace.name}
-            onConnected={setConnectedNodeId} onOtherDevice={() => setOtherDevice(true)} />
+            onConnected={setConnectedNodeId} onOtherDevice={() => setOtherDevice(true)} onCloudAgent={() => setCloud(true)} />
           {footer}
         </div>
       </div>
@@ -270,7 +283,7 @@ function RemoteNodeOnboardingStep({ onBack, footer, requireNewNode = false }: { 
             </div>
           ) : (
             <div className="flex items-center justify-center py-14 text-muted-foreground">
-              <Loader2 className="size-5 animate-spin" />
+              <Spinner aria-hidden="true" className="size-5" />
             </div>
           )}
 

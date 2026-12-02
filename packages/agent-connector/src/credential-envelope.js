@@ -35,7 +35,7 @@ function credentialContext(nodeId, action, args) {
 function decryptCredentials(configDir, nodeId, action, args) {
   const envelope = args.encryptedCredentials;
   if (!envelope) return args;
-  if (!['create_agent', 'configure_agent', 'login_input'].includes(action) || args.apiKey || args.config || args.modelAccessId) {
+  if (!['create_agent', 'configure_agent', 'login_input', 'list_models'].includes(action) || args.apiKey || args.config || args.modelAccessId) {
     throw new Error('Invalid encrypted credential command');
   }
   const key = deviceCredentialKey(configDir);

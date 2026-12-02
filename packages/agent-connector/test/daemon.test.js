@@ -847,17 +847,21 @@ describe('Daemon', () => {
       { type: 'pi', installed: true, ready: true },
       { type: 'gemini', installed: true, ready: true },
       { type: 'cursor', installed: false, ready: false },
+      { type: 'opencode', installed: false, ready: false },
     ];
     daemon._cliModels[daemon._cliModelsKey(daemon._signInAgent('codex'))] = listedNow();
     const piModels = [{ id: 'openai/gpt-6.1-sol', label: 'gpt-6.1-sol (openai)' }];
     daemon._cliModels[daemon._cliModelsKey(daemon._signInAgent('pi'))] = { models: piModels, askedAt: Date.now() };
     assert.deepEqual(daemon._heartbeatRuntimes(), [
-      { type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: ACCOUNT_MODELS },
+      { type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: ACCOUNT_MODELS },
       // Not answered yet: the form keeps the catalog list.
-      { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: null },
+      { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: null },
       { type: 'pi', installed: true, ready: true, loginCommand: 'agn login pi', cliModels: piModels },
       { type: 'gemini', installed: true, ready: true, loginCommand: 'agn login gemini' },
-      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor' },
+      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}) },
+      // A choice of accounts is named, so the workspace can ask which one.
+      // On Windows only ChatGPT's runs without a terminal, so there is no choice.
+      { type: 'opencode', installed: false, ready: false, loginCommand: 'agn login opencode', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true, browserLoginMethods: ['chatgpt', 'copilot'] } : process.platform === 'win32' ? { browserLogin: true } : {}) },
     ]);
     // The detection snapshot itself is left as it was.
     assert.equal(daemon._runtimes[0].cliModels, undefined);
@@ -872,7 +876,8 @@ describe('Daemon', () => {
       let sent = null;
       daemon._nodeClients.set('n1', { nodeHeartbeat: async (id, token, body) => { sent = body; return {}; } });
       await daemon._nodeHeartbeat();
-      assert.deepEqual(sent.runtimes, [{ type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', cliModels: ACCOUNT_MODELS }]);
+      // Windows needs no `script`: its sign-in runs over pipes.
+      assert.deepEqual(sent.runtimes, [{ type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', ...(process.platform === 'win32' ? { browserLogin: true } : {}), cliModels: ACCOUNT_MODELS }]);
     });
   });
 
@@ -1531,6 +1536,44 @@ describe('Daemon', () => {
     );
     assert.equal(reported.ok, false);
     assert.equal(requests.length, 0);
+  });
+
+  it('_runNodeCommand list_models lists a typed endpoint before the agent exists', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'qwen-max' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'codex', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-typed-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://relay.example.com/v1/models');
+    assert.equal(requests[0].headers.Authorization, 'Bearer sk-typed-123456');
+    assert.deepEqual(reported.data.models.map((m) => m.id), ['qwen-max']);
+    assert.ok(!JSON.stringify(reported).includes('sk-typed-123456'));
+  });
+
+  it('_runNodeCommand list_models tests a plain key against the agent default provider', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'claude-sonnet-5' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'claude', apiKey: 'sk-ant-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://api.anthropic.com/v1/models?limit=100');
+    assert.equal(reported.ok, true);
   });
 
   it('_runNodeCommand reports error when a step fails', async () => {
@@ -2217,7 +2260,7 @@ describe('browser sign-in preparation', () => {
     const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
     daemon._browserLoginSupported = true;
     daemon._runtimes = [{ type: 'codex', installed: false, ready: false }];
-    assert.equal(daemon._heartbeatRuntimes()[0].browserLogin, ['linux', 'darwin'].includes(process.platform) ? true : undefined);
+    assert.equal(daemon._heartbeatRuntimes()[0].browserLogin, ['linux', 'darwin', 'win32'].includes(process.platform) ? true : undefined);
   });
 
   it('installs a missing CLI once before opening native browser sign-in', { skip: !['linux', 'darwin'].includes(process.platform) }, async () => {
