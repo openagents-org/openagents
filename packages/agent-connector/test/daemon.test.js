@@ -840,23 +840,28 @@ describe('Daemon', () => {
 
   it('_heartbeatRuntimes puts each type sign-in list on its runtime entry', () => {
     const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    daemon._browserLoginSupported = true;
     daemon._runtimes = [
       { type: 'codex', installed: true, ready: true },
       { type: 'claude', installed: true, ready: false },
       { type: 'pi', installed: true, ready: true },
       { type: 'gemini', installed: true, ready: true },
       { type: 'cursor', installed: false, ready: false },
+      { type: 'opencode', installed: false, ready: false },
     ];
     daemon._cliModels[daemon._cliModelsKey(daemon._signInAgent('codex'))] = listedNow();
     const piModels = [{ id: 'openai/gpt-6.1-sol', label: 'gpt-6.1-sol (openai)' }];
     daemon._cliModels[daemon._cliModelsKey(daemon._signInAgent('pi'))] = { models: piModels, askedAt: Date.now() };
     assert.deepEqual(daemon._heartbeatRuntimes(), [
-      { type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', cliModels: ACCOUNT_MODELS },
+      { type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: ACCOUNT_MODELS },
       // Not answered yet: the form keeps the catalog list.
-      { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', cliModels: null },
+      { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: null },
       { type: 'pi', installed: true, ready: true, loginCommand: 'agn login pi', cliModels: piModels },
       { type: 'gemini', installed: true, ready: true, loginCommand: 'agn login gemini' },
-      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor' },
+      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}) },
+      // A choice of accounts is named, so the workspace can ask which one.
+      // On Windows only ChatGPT's runs without a terminal, so there is no choice.
+      { type: 'opencode', installed: false, ready: false, loginCommand: 'agn login opencode', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true, browserLoginMethods: ['chatgpt', 'copilot'] } : process.platform === 'win32' ? { browserLogin: true } : {}) },
     ]);
     // The detection snapshot itself is left as it was.
     assert.equal(daemon._runtimes[0].cliModels, undefined);
@@ -865,12 +870,14 @@ describe('Daemon', () => {
   it('_nodeHeartbeat sends the runtimes with their sign-in lists', async () => {
     await withPairings([P1], async () => {
       const daemon = heartbeatDaemon();
+      daemon._browserLoginSupported = false;
       daemon._runtimes = [{ type: 'codex', installed: true, ready: true }];
       daemon._cliModels[daemon._cliModelsKey(daemon._signInAgent('codex'))] = listedNow();
       let sent = null;
       daemon._nodeClients.set('n1', { nodeHeartbeat: async (id, token, body) => { sent = body; return {}; } });
       await daemon._nodeHeartbeat();
-      assert.deepEqual(sent.runtimes, [{ type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', cliModels: ACCOUNT_MODELS }]);
+      // Windows needs no `script`: its sign-in runs over pipes.
+      assert.deepEqual(sent.runtimes, [{ type: 'codex', installed: true, ready: true, loginCommand: 'agn login codex', ...(process.platform === 'win32' ? { browserLogin: true } : {}), cliModels: ACCOUNT_MODELS }]);
     });
   });
 
@@ -1036,6 +1043,43 @@ describe('Daemon', () => {
       assert.deepEqual(rosters.w1, [{ name: 'agent-for-ws1' }]);
       assert.deepEqual(rosters.w2, [{ name: 'agent-for-ws2' }]);
     });
+  });
+
+  it('_runNodeCommand publishes only a public key, decrypts locally, and never echoes secrets', async () => {
+    const crypto = require('node:crypto');
+    const { credentialContext, ALGORITHM } = require('../src/credential-envelope');
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    const node = { node_id: 'n1', workspace_id: 'w1', workspace_slug: 'ws-slug', token: 'tok' };
+    const reports = [];
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (_id, _tok, res) => reports.push(res) });
+    daemon._probeAgent = async () => null;
+    daemon._askCliModels = () => {};
+    daemon._nodeHeartbeat = async () => {};
+    daemon._runAgn = async (args) => {
+      if (args[0] === 'create') config.addAgent({ name: args[1], type: 'claude' });
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    await daemon._runNodeCommand(node, { commandId: 'key', action: 'credential_key', args: {} });
+    const key = reports[0].data;
+    assert.equal(reports[0].ok, true);
+    assert.equal(key.algorithm, ALGORITHM);
+    assert.deepEqual(Object.keys(key).sort(), ['algorithm', 'keyId', 'publicKey']);
+    const args = { name: 'sealed-coder', type: 'claude', workingDir: path.join(tmpDir, 'wd') };
+    const aes = crypto.randomBytes(32), iv = crypto.randomBytes(12), expiresAt = Date.now() + 60000;
+    const cipher = crypto.createCipheriv('aes-256-gcm', aes, iv);
+    cipher.setAAD(Buffer.from(`${credentialContext('n1', 'create_agent', args)}\n${expiresAt}`));
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ apiKey: 'sk-local-secret' })), cipher.final(), cipher.getAuthTag()]);
+    const wrappedKey = crypto.publicEncrypt({ key: crypto.createPublicKey({ key: Buffer.from(key.publicKey, 'base64'), type: 'spki', format: 'der' }), oaepHash: 'sha256' }, aes);
+    const encryptedCredentials = { algorithm: ALGORITHM, keyId: key.keyId, expiresAt, iv: iv.toString('base64'), ciphertext: ciphertext.toString('base64'), wrappedKey: wrappedKey.toString('base64') };
+    await daemon._runNodeCommand(node, { commandId: 'create', action: 'create_agent', args: { ...args, encryptedCredentials } });
+    assert.equal(reports[1].ok, true);
+    assert.equal(config.getAgent(args.name).env.LLM_API_KEY, 'sk-local-secret');
+    assert.equal(JSON.stringify(reports).includes('sk-local-secret'), false);
+    await daemon._runNodeCommand(node, { commandId: 'tampered', action: 'create_agent', args: { ...args, name: 'other', encryptedCredentials } });
+    assert.equal(reports[2].ok, false);
+    assert.ok(!config.getAgent('other'));
+    assert.equal(JSON.stringify(reports).includes('sk-local-secret'), false);
   });
 
   it('_runNodeCommand create_agent runs create+connect and reports ok', async () => {
@@ -1494,6 +1538,44 @@ describe('Daemon', () => {
     assert.equal(requests.length, 0);
   });
 
+  it('_runNodeCommand list_models lists a typed endpoint before the agent exists', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'qwen-max' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'codex', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-typed-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://relay.example.com/v1/models');
+    assert.equal(requests[0].headers.Authorization, 'Bearer sk-typed-123456');
+    assert.deepEqual(reported.data.models.map((m) => m.id), ['qwen-max']);
+    assert.ok(!JSON.stringify(reported).includes('sk-typed-123456'));
+  });
+
+  it('_runNodeCommand list_models tests a plain key against the agent default provider', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => { requests.push({ url, headers: init.headers }); return jsonResponse(200, { data: [{ id: 'claude-sonnet-5' }] }); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'claude', apiKey: 'sk-ant-123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests[0].url, 'https://api.anthropic.com/v1/models?limit=100');
+    assert.equal(reported.ok, true);
+  });
+
   it('_runNodeCommand reports error when a step fails', async () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'coder', type: 'claude' });
@@ -1769,6 +1851,32 @@ describe('Daemon', () => {
     }
   });
 
+  it('finishes a stale create reload before restarting the connected agent', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let agent = { name: 'codex-2', type: 'codex' };
+    config.load = () => {};
+    config.getAgents = () => [{ ...agent }];
+    config.getAgent = () => ({ ...agent });
+    const launches = [];
+    daemon._launchAgent = (cfg) => { launches.push(cfg.network || '(local)'); };
+    daemon.stopAgent = async () => {};
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    let entered;
+    const enteredReload = new Promise(resolve => { entered = resolve; });
+    daemon._ensureAdapterCleared = async () => { entered(); await waiting; };
+    const reload = daemon._reload();
+    await enteredReload;
+    agent = { ...agent, network: 'workspace' };
+    const restart = daemon.restartAgent('codex-2');
+    await Promise.resolve();
+    release();
+    await Promise.all([reload, restart]);
+    assert.deepEqual(launches, ['(local)', 'workspace']);
+    assert.equal(daemon._reloadInFlight, null);
+  });
+
   it('_ensureAdapterCleared force-releases stuck adapter', async () => {
     const config = new Config(tmpDir);
     const env = new EnvManager(tmpDir);
@@ -1903,6 +2011,118 @@ describe('Daemon._probeAgent — the child reads daemon.yaml mid-save', () => {
   });
 });
 
+describe('Daemon._adapterLoop — a start that is stopped or restarted while preflight runs', () => {
+  const adapters = require('../src/adapters');
+  let realCreate;
+  beforeEach(() => { realCreate = adapters.createAdapter; });
+  afterEach(() => { adapters.createAdapter = realCreate; });
+
+  /** An adapter whose preflight answers only when the test says so. */
+  function pendingAdapter() {
+    let answer;
+    let fail;
+    const adapter = {
+      runs: 0,
+      preflight: () => new Promise((resolve, reject) => { answer = resolve; fail = reject; }),
+      run: async () => { adapter.runs += 1; },
+      stop() {},
+    };
+    adapters.createAdapter = () => adapter;
+    return { adapter, answer: (pf) => answer(pf), fail: (e) => fail(e) };
+  }
+
+  function start(daemon, name) {
+    const info = { state: 'starting' };
+    daemon._processes[name] = info;
+    const loop = daemon._adapterLoop(name, { name, type: 'deepseek' }, info, { slug: 'ws', token: 't' });
+    return { info, loop };
+  }
+
+  function makeDaemon() {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    daemon._writeStatus = () => {};
+    daemon._log = () => {};
+    return daemon;
+  }
+
+  it('does not run an agent stopped while its preflight was pending', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._stoppedAgents.add('ds');
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 0);
+    assert.equal(daemon._adapters.ds, undefined);
+  });
+
+  it('leaves a restart to the new start instead of running the old one too', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._processes.ds = { state: 'starting' }; // what _launchAgent does on restart
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  // Review of 455f9e769: a preflight that threw went through the catch and
+  // straight on to run().
+  it('does not run an agent stopped while its preflight was pending and then threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._stoppedAgents.add('ds');
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+    assert.equal(daemon._adapters.ds, undefined);
+  });
+
+  it('does not run the old start of a restart whose preflight threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._processes.ds = { state: 'starting' };
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  it('does not run during shutdown when preflight threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._shuttingDown = true;
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  it('still runs a start whose preflight threw when nobody interrupted it', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 1);
+  });
+
+  it('runs a start nobody interrupted', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 1);
+  });
+});
+
 describe('Daemon._repairRuntime', () => {
   const { Installer } = require('../src/installer');
   let realInstall;
@@ -2007,13 +2227,36 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
 
   it('re-runs a finished setup hourly but an unfinished one only daily', async () => {
     const { daemon, probed } = setup({
-      'claude-broken': { code: 'invalid_api_key', at: hoursAgo(2) },
-      'claude-nologin': { code: 'not_logged_in', at: hoursAgo(2) },
-      'openclaw-nokey': { code: 'not_ready', at: hoursAgo(25) },
+      'claude-fine': { ok: true, code: 'ok', at: hoursAgo(2) },
+      'claude-nologin': { ok: false, code: 'not_logged_in', at: hoursAgo(2) },
+      'openclaw-nokey': { ok: false, code: 'not_ready', at: hoursAgo(25) },
     });
     await daemon._probeConfiguredAgents(3600 * 1000);
-    assert.deepEqual(probed, ['claude-broken', 'openclaw-nokey']);
+    assert.deepEqual(probed, ['claude-fine', 'openclaw-nokey']);
   });
+
+  it('re-runs a failure only the user can fix daily, not hourly', async () => {
+    const { daemon, probed } = setup({
+      'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(2) },
+      'codex-badkey': { ok: false, code: 'invalid_api_key', at: hoursAgo(23) },
+      'claude-oldexpired': { ok: false, code: 'session_expired', at: hoursAgo(25) },
+    });
+    await daemon._probeConfiguredAgents(3600 * 1000);
+    assert.deepEqual(probed, ['claude-oldexpired']);
+  });
+
+  it('backs off a failure that repeats: 1h, 2h, 4h, … up to a day', async () => {
+    const { daemon, probed } = setup({
+      'codex-first': { ok: false, code: 'network', failures: 1, at: hoursAgo(1.5) },
+      'codex-second': { ok: false, code: 'network', failures: 2, at: hoursAgo(1.5) },
+      'codex-third': { ok: false, code: 'timeout', failures: 3, at: hoursAgo(4.5) },
+      'codex-many': { ok: false, code: 'timeout', failures: 12, at: hoursAgo(23) },
+      'codex-manyold': { ok: false, code: 'timeout', failures: 12, at: hoursAgo(25) },
+    });
+    await daemon._probeConfiguredAgents(3600 * 1000);
+    assert.deepEqual(probed, ['codex-first', 'codex-third', 'codex-manyold']);
+  });
+
 
   it('re-runs an unfinished agent as soon as its type is detected signed in', async () => {
     const { daemon, probed } = setup({
@@ -2031,5 +2274,139 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
     ]));
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(probed, ['claude-nologin']);
+  });
+
+  it('re-tests a failing agent once it gets a reply through in chat', async () => {
+    const { daemon, probed } = setup({
+      'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(3) },
+      'claude-justtested': { ok: false, code: 'session_expired', at: new Date().toISOString() },
+      'claude-fine': { ok: true, code: 'ok', at: hoursAgo(3) },
+      'claude-unconfirmed': { ok: false, code: 'static_only', at: hoursAgo(3) },
+    });
+    for (const name of Object.keys(daemon._probes)) daemon._noteAgentReplied(name);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['claude-expired']);
+  });
+
+  it('re-tests once per failure when the test keeps disagreeing with chat', async () => {
+    const { daemon } = setup({ 'claude-badmodel': { ok: false, code: 'bad_model', at: hoursAgo(3) } });
+    const probed = [];
+    daemon._probeAgent = async (name) => {
+      probed.push(name);
+      daemon._probes[name] = { ok: false, code: 'bad_model', at: hoursAgo(1) };
+      return daemon._probes[name];
+    };
+    daemon._saveProbes = () => {};
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(daemon._probes['claude-badmodel'].replyRetested, true);
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['claude-badmodel']);
+  });
+
+  it('re-tests from a finished reply the adapter posts', async () => {
+    const { daemon, probed } = setup({ 'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(3) } });
+    const BaseAdapter = require('../src/adapters/base');
+    const sent = [];
+    const adapter = {
+      _isMuted: () => false, modelLabel: () => null, _channelTriggerId: {},
+      _replyOutbox: () => ({ enqueue: async (e) => { sent.push(e); } }),
+      onReplyCompleted: () => daemon._noteAgentReplied('claude-expired'),
+    };
+    // A run that ended in an error is no sign the agent works.
+    await BaseAdapter.prototype.sendResponse.call(adapter, 'general', 'partial', { statusKind: 'error' });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, []);
+    await BaseAdapter.prototype.sendResponse.call(adapter, 'general', 'hello');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sent.length, 2);
+    assert.deepEqual(probed, ['claude-expired']);
+  });
+});
+
+describe('Daemon — failure streak on probe results', () => {
+  const { withFailureStreak, probeMaxAge } = require('../src/daemon');
+  const HOUR = 3600 * 1000;
+
+  it('keeps when a failure began while it repeats the same way', () => {
+    const first = withFailureStreak({ ok: false, code: 'session_expired', at: '2026-12-01T01:00:00Z' }, null);
+    assert.equal(first.since, '2026-12-01T01:00:00Z');
+    assert.equal(first.failures, 1);
+    const second = withFailureStreak({ ok: false, code: 'session_expired', at: '2026-12-02T01:00:00Z' }, first);
+    assert.equal(second.since, '2026-12-01T01:00:00Z');
+    assert.equal(second.failures, 2);
+    const other = withFailureStreak({ ok: false, code: 'network', at: '2026-12-02T03:00:00Z' }, second);
+    assert.equal(other.since, '2026-12-02T03:00:00Z');
+    assert.equal(other.failures, 1);
+  });
+
+  it('keeps the reply re-test mark only while the failure stays the same', () => {
+    const marked = { ok: false, code: 'bad_model', since: 'a', failures: 2, replyRetested: true };
+    assert.equal(withFailureStreak({ ok: false, code: 'bad_model', at: 'b' }, marked).replyRetested, true);
+    assert.equal(withFailureStreak({ ok: false, code: 'network', at: 'b' }, marked).replyRetested, undefined);
+    assert.equal(withFailureStreak({ ok: true, code: 'ok', at: 'b' }, marked).replyRetested, undefined);
+  });
+
+  it('drops the streak once the agent passes', () => {
+    const passed = withFailureStreak({ ok: true, code: 'ok', at: 'x' }, { ok: false, code: 'network', since: 'y', failures: 4 });
+    assert.equal(passed.since, undefined);
+    assert.equal(passed.failures, undefined);
+    assert.equal(passed.ok, true);
+  });
+
+  it('starts the streak from a result saved before streaks existed', () => {
+    const next = withFailureStreak({ ok: false, code: 'network', at: 'b' }, { ok: false, code: 'network', at: 'a' });
+    assert.equal(next.since, 'a');
+    assert.equal(next.failures, 2);
+  });
+
+  it('never waits longer than a day, nor less than the sweep', () => {
+    assert.equal(probeMaxAge(null, HOUR), HOUR);
+    assert.equal(probeMaxAge({ ok: true, code: 'ok' }, HOUR), HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 3 }, HOUR), 4 * HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 99 }, HOUR), 24 * HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'bad_model', failures: 1 }, HOUR), 24 * HOUR);
+  });
+});
+
+
+describe('browser sign-in preparation', () => {
+  it('advertises browser sign-in before a supported CLI is installed', () => {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    daemon._browserLoginSupported = true;
+    daemon._runtimes = [{ type: 'codex', installed: false, ready: false }];
+    assert.equal(daemon._heartbeatRuntimes()[0].browserLogin, ['linux', 'darwin', 'win32'].includes(process.platform) ? true : undefined);
+  });
+
+  it('installs a missing CLI once before opening native browser sign-in', { skip: !['linux', 'darwin'].includes(process.platform) }, async () => {
+    const { Installer } = require('../src/installer');
+    const original = Installer.prototype.which;
+    let installed = false;
+    Installer.prototype.which = () => installed ? '/managed/codex' : null;
+    try {
+      const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+      const calls = [];
+      daemon._runAgn = async (args) => { calls.push(args); await Promise.resolve(); installed = true; return { code: 0 }; };
+      daemon._refreshRuntimes = async () => {};
+      daemon._nodeHeartbeat = async () => {};
+      const binaries = await Promise.all([daemon._prepareBrowserLogin('codex'), daemon._prepareBrowserLogin('codex')]);
+      assert.deepEqual(binaries, ['/managed/codex', '/managed/codex']);
+      assert.deepEqual(calls, [['install', 'codex']]);
+      assert.equal(await daemon._prepareBrowserLogin('codex'), '/managed/codex');
+      assert.equal(calls.length, 1);
+    } finally { Installer.prototype.which = original; }
+  });
+
+  it('does not open sign-in after installation fails', { skip: !['linux', 'darwin'].includes(process.platform) }, async () => {
+    const { Installer } = require('../src/installer');
+    const original = Installer.prototype.which;
+    Installer.prototype.which = () => null;
+    try {
+      const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+      daemon._runAgn = async () => ({ code: 1, stderr: 'private installation output' });
+      await assert.rejects(daemon._prepareBrowserLogin('codex'), /Could not install/);
+      assert.equal(daemon._loginInstalls.size, 0);
+    } finally { Installer.prototype.which = original; }
   });
 });

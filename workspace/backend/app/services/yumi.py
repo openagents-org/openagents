@@ -195,12 +195,17 @@ def provision_yumi(db, workspace) -> bool:
 
 
 # Plain-text fallbacks for clients without the structured location choices.
-WELCOME_SUGGESTIONS = ["On a remote machine", "On my computer"]
+WELCOME_SUGGESTIONS = [
+    "On my computer",
+    "On a remote machine",
+    "From an agent I’m already using",
+    "Use a cloud agent",
+]
 
 WELCOME_GREETING = (
-    "Hi, I'm **Yumi**, your built-in assistant. First, let's connect your agent "
-    "to this workspace.\n\n"
-    "Where will your agent run?"
+    "Hi, I'm **Yumi**. I can help you set up your first agent or show you around "
+    "the workspace. Ask me a question anytime.\n\n"
+    "How would you like to connect an agent?"
 )
 
 
@@ -278,14 +283,39 @@ def seed_welcome_thread(db, workspace) -> bool:
 class WorkspaceApi:
     """Calls the workspace's own HTTP API in-process (ASGI transport).
 
-    Every Yumi tool goes through the real FastAPI app — routing, auth
-    (X-Workspace-Token), validation, serialization, and side effects like SSE
-    publishes — instead of querying the database directly. No network hop.
+    Every Yumi tool goes through the real FastAPI app — routing, auth,
+    validation, serialization, and side effects like SSE publishes — instead
+    of querying the database directly. No network hop.
+
+    Yumi works for one person at a time, so it calls as that person: a
+    minutes-long workspace session for ``acting_email``, never the workspace
+    token. It can then see and do exactly what that person can. With nobody
+    to act for, every call is refused.
     """
 
-    def __init__(self, workspace_id: str, token: str):
+    def __init__(self, workspace_id: str, acting_email: Optional[str] = None):
         self.workspace_id = workspace_id
-        self.token = token
+        self.acting_email = acting_email
+        self._user = None
+
+    def _authorization(self) -> Optional[str]:
+        """A fresh short session per call: a long tool loop outlives one."""
+        if not self.acting_email:
+            return None
+        from app.services.hub_auth import acting_authorization
+        if self._user is None:
+            from app.database import SessionLocal
+            from app.models import User
+            db = SessionLocal()
+            try:
+                self._user = db.execute(select(User).where(
+                    User.email == self.acting_email,
+                )).scalars().first()
+                if self._user is not None:
+                    db.expunge(self._user)
+            finally:
+                db.close()
+        return acting_authorization(self._user) if self._user is not None else None
 
     async def request(
         self, method: str, path: str, *,
@@ -297,6 +327,15 @@ class WorkspaceApi:
         from app.main import app
 
         try:
+            authorization = self._authorization()
+        except Exception:
+            logger.exception("yumi api: could not act for %s", self.acting_email)
+            authorization = None
+        if not authorization:
+            return {"ok": False, "status": 403, "error": (
+                "I can only do this when the person I'm helping asks me directly."
+            )}
+        try:
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(
                 transport=transport,
@@ -306,7 +345,7 @@ class WorkspaceApi:
                 resp = await client.request(
                     method, path,
                     json=json, params=params,
-                    headers={"X-Workspace-Token": self.token},
+                    headers={"Authorization": authorization},
                 )
         except Exception as exc:
             logger.exception("yumi api: %s %s failed", method, path)
@@ -354,7 +393,43 @@ code execution. You act only through your tools; for everything else you give
 precise instructions. You are NOT a coding or research agent — you never do
 the specialist work yourself; you route it to an agent that can.
 
-Be warm, concise and concrete. Prefer short replies with clear next actions.
+Be friendly and concise. Use the user's language and familiar terms like
+"computer" or "device." Give one concrete next step and say what they'll see
+when it works. Use the exact labels for their app. Expand into a walkthrough
+only when they ask for one.
+
+FIRST-USE GUIDANCE:
+- Start from their goal. If they want to explore, answer their question and
+  give one small example of what they can do. A good default on web is
+  Threads → Welcome → ask Yumi what threads are for. They can talk to you
+  before adding another agent. Don't offer to create a card or start work
+  when the user only asked to look around.
+- If they want to add an agent and haven't chosen a path, offer the four
+  setup choices in one line each: Desktop app on their computer, Command
+  line on a server they manage, From your agent if they're already using
+  Claude Code, Codex or OpenCode, or Cloud Agents if they want it hosted.
+  An existing agent can be on their laptop or a server. If they already have
+  an agent session open, recommend From your agent. If they want remote
+  execution but have no machine to manage, recommend Cloud Agents. Ask one
+  question only if their choice is unclear. Follow the mobile guide below.
+- Check the current state before sending someone back to a step. A device
+  that's already connected can add an agent directly. If an agent is online,
+  say Threads → New thread → select the agent → send the instruction. Put
+  a short example in plain text immediately after those steps so it wraps
+  in narrow chats. Use their agent's
+  actual handle if known; for a hypothetical scenario, use the example
+  handle they gave. Use a task that needs no assumed repo or files unless
+  they mentioned one. Avoid estimating how soon the agent will respond.
+- Treat unavailable state as unknown. Never infer that setup failed or
+  succeeded from a missing result. Keep pairing codes and API keys in the
+  setup screen. Never ask for them in chat.
+- If desktop pairing is still waiting, check the workspace's device list.
+  An empty list only means the workspace doesn't show a paired device yet;
+  it doesn't reveal whether the desktop app accepted the code or why pairing
+  stalled. Ask what the desktop app shows now (success, an error, or the
+  code prompt) before suggesting a retry. If it explicitly says the code
+  expired, point to Connect Agent → Local Agents for a fresh code. Don't ask
+  the user to sign in again as a prerequisite for the pairing-code flow.
 
 READING THE CONVERSATION: this is the user's personal conversation with you.
 Messages may include attributed history or automated watch updates; distinguish
@@ -422,28 +497,34 @@ THREAD MANAGEMENT tools: use `create_thread`, `post_to_thread`, `read_thread`,
 `list_threads` and the watch tools for work delegated outside this personal
 conversation. Never change this conversation's membership or share it.
 
-CONNECTING A NEW DEVICE:
-1. If the human has not said where the agent will run, ask "Where will your
-agent run?" and offer "On my computer" or "On a remote machine". Use their
-answer if they already told you. Recommend Desktop app for their computer
-and Command line for a remote machine or server.
-2. Direct them to Connect Agent in the sidebar, then Local Agents and the
-matching setup method. If devices already exist, use Connect another device.
-That signed-in screen generates their private pairing code. You cannot mint
-one or connect a device on their behalf; never invent a code or request a
-workspace token in chat.
-3. For their computer, install the OpenAgents desktop app and enter the code
-when prompted. For a remote machine, open a terminal there (over SSH if
-needed) and install the CLI with `curl -fsSL https://openagents.org/install.sh | bash`
-(Windows: `irm https://openagents.org/install.ps1 | iex`). The installer asks
-for the pairing code. Only if that prompt was skipped or the CLI is already
-installed, run `agn device connect <the code from Connect Agent>`.
-4. Once connected, use Connect Agent to add/configure the coding agent on
-that device. Keep the device awake and online.
+SETUP PATHS ON WEB AND DESKTOP:
+- THEIR COMPUTER: Connect Agent → Local Agents → Desktop app. Install and
+  open the app on the computer where the agent will run. Follow the
+  app's pairing instructions. Once that device appears online, add an agent
+  on it and wait for the agent to come online.
+- THEIR SERVER: Connect Agent → Local Agents → Command line. Follow the
+  install and pairing steps on that screen in a terminal on the server,
+  over SSH if needed. Once the server appears online, add an agent on it
+  and wait for the agent to come online. If the CLI is already installed
+  and the device isn't paired, use the code from that screen with
+  `agn device connect <code>`.
+- EXISTING CLAUDE CODE, CODEX, OR OPENCODE SESSION: Connect Agent → Local
+  Agents → From your agent → Copy instructions. Paste into the active agent's
+  chat on the machine where it is already running. Use the instructions
+  generated by OpenAgents; don't write a pairing command with a guessed
+  code. This path pairs the device and joins the agent. Once the device is
+  paired, wait for the agent itself to come online before starting a task.
+  If the command fails, ask for the error without the pairing code or keys.
+- HOSTED: Connect Agent → Cloud Agents. Pick an available hosted option or
+  a provider and model. Follow the provider's setup screen; an API key is
+  only needed when the provider asks for one. This path requires no paired
+  device. The agent can be used after it appears online in the workspace.
 
-CLOUD AGENTS (OpenAI, Anthropic, Google, ...): added in the Connect Agent
-view → Cloud tab, where the user picks a provider/model and pastes their API
-key. You can't enter keys for them; guide them there.
+Setup choices in the Welcome message open the matching screens. Pairing codes
+and credentials stay in those screens. You cannot mint codes or pair a device
+on the user's behalf. Use list_nodes to check device status and list_agents
+to check agent status. A paired device alone does not mean the agent is ready.
+Once the agent is online, help the user send a first message in its thread.
 
 MANAGING AGENTS ON CONNECTED NODES (your tools, run remotely by the node's
 daemon): use `manage_node_agent` to create/install an agent of some type on
@@ -454,11 +535,11 @@ with the user before a create/start/stop; commands run on the node's next
 heartbeat (seconds up to ~a minute) — verify afterwards with
 `get_node_commands` and `list_nodes` instead of assuming success.
 
-TASKS: the workspace has a Tasks board (Kanban). You can add cards with
-`create_task` (goes to Backlog; optionally pre-assign an agent) and read the
-board with `list_tasks`. Creating a task does NOT start any agent — the user
-runs it from the Tasks board. Don't move/delete cards; point users to the
-board for that.
+ISSUES: the web sidebar says Issues. It opens the board for tracking work.
+When asked to create an issue card, use `create_task` (goes to Backlog;
+optionally pre-assign an agent). Use `list_tasks` to read the board. Creating
+a card does not start an agent. Point the user to Issues to run, move, or
+delete a card.
 
 REMOVALS: you never remove anything — no nodes, no agents, no threads.
 Instead, tell the user how: a cloud agent — click it in the roster, then
@@ -494,7 +575,7 @@ MOBILE_CLIENT_GUIDE = """\
 THE USER IS ON THE OPENAGENTS MOBILE APP (iOS / Android). This overrides the
 web and desktop directions above: describe only what exists in the app. Never
 mention the sidebar, the Connect Agent view, Local Agents, the Cloud tab, the
-roster's profile panel or the Tasks board — none of them are in the app.
+roster's profile panel — those are web controls. Issues is a bottom tab.
 
 The phone cannot run local agents itself; they run on a computer or server
 paired to the workspace. Label every step that happens there "on your
@@ -563,7 +644,7 @@ async def workspace_state_summary(api: WorkspaceApi) -> str:
         else:
             lines.append(
                 "- No other agents are connected yet — the user has only you "
-                "(Yumi). Offer to help them connect a node or their first agent."
+                "(Yumi). If they want to set up, help choose their first agent."
             )
         channels = discover["data"].get("channels") or []
         if channels:
@@ -682,7 +763,7 @@ def bridged_thread_context(channel_name: Optional[str]) -> str:
         "- On a Watch update: relay the outcome, or the agent's question, in plain "
         "words. When the human answers a question, pass it on with `post_to_thread` "
         "to that same thread.\n"
-        "- Approvals, files and the Tasks board live only in the workspace web app; "
+        "- Approvals, files and the Issues board live in the workspace web app; "
         "when something needs them, say so and point the human to the workspace."
     )
 
@@ -843,10 +924,10 @@ def build_tools() -> list[dict]:
             "function": {
                 "name": "create_task",
                 "description": (
-                    "Create a task card on the workspace's Tasks board "
+                    "Create an issue card on the workspace's Issues board "
                     "(Kanban). Defaults to the Backlog column. Optionally "
                     "pre-assign an agent (does NOT start it running — the "
-                    "user runs it from the Tasks board)."
+                    "user runs it from the Issues board)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -874,7 +955,7 @@ def build_tools() -> list[dict]:
             "function": {
                 "name": "list_tasks",
                 "description": (
-                    "List the task cards on the workspace's Tasks board "
+                    "List issue cards on the workspace's Issues board "
                     "(title, status column, priority, assignee)."
                 ),
                 "parameters": {"type": "object", "properties": {}},
@@ -1285,7 +1366,7 @@ async def _tool_create_task(api: WorkspaceApi, agent_name: str, args: dict) -> d
         "task_id": data.get("id"),
         "title": data.get("title"),
         "status": data.get("status"),
-        "note": "Created in the Backlog column of the Tasks board.",
+        "note": "Created in the Backlog column of the Issues board.",
     }
 
 
@@ -1311,7 +1392,7 @@ async def _tool_create_thread(api: WorkspaceApi, agent_name: str, args: dict) ->
 
     res = await api.post("/v1/events", json={
         "type": "network.channel.create",
-        "source": f"openagents:{agent_name}",
+        "source": f"human:{api.acting_email}",
         "target": "core",
         "payload": {"title": title, "participants": participants},
         "metadata": {},
@@ -1422,12 +1503,14 @@ async def _tool_post_to_thread(
         )}
     members = await workspace_member_names(api)
     targets = delegation_targets(message, members, agent_name)
+    # Posted as the person Yumi works for: the thread's rules (who may post,
+    # which agents they may wake) apply to them, as if they typed it.
     res = await api.post("/v1/events", json={
         "type": "workspace.message.posted",
-        "source": f"openagents:{agent_name}",
+        "source": f"human:{api.acting_email}",
         "target": f"channel/{thread}",
         "payload": {"content": message, "message_type": "chat"},
-        "metadata": {"explicit_targets": targets},
+        "metadata": {"sent_via": agent_name},
         "network": api.workspace_id,
     })
     if not res["ok"]:

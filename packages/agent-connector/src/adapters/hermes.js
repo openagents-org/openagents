@@ -5,7 +5,7 @@
  * to an OpenAgents workspace by spawning `hermes chat -q <prompt> -Q` per
  * incoming message and posting the response back to the workspace channel.
  *
- * Mirrors the Python adapter at sdk/src/openagents/adapters/hermes.py:
+ * Mirrors the Python adapter at openagents-sdk/src/openagents/adapters/hermes.py:
  * - per-channel Hermes session IDs persisted to ~/.openagents/sessions/
  * - profile auto-detection from the agent name (falls back to 'default')
  * - workspace context injection (identity + recent history + agent roster)
@@ -24,6 +24,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const { rememberWorkspaceSessions } = require('../session-origins');
 const os = require('os');
 const path = require('path');
 const { execSync, execFile } = require('child_process');
@@ -302,6 +303,7 @@ class HermesAdapter extends BaseAdapter {
         const data = JSON.parse(fs.readFileSync(this._sessionsFile, 'utf-8'));
         if (data && typeof data === 'object') {
           Object.assign(this._channelSessions, data);
+          rememberWorkspaceSessions('hermes', Object.values(data));
           this._log(`Loaded ${Object.keys(data).length} Hermes session(s)`);
         }
       }
@@ -312,6 +314,7 @@ class HermesAdapter extends BaseAdapter {
 
   _saveSessions() {
     try {
+      rememberWorkspaceSessions('hermes', Object.values(this._channelSessions));
       fs.mkdirSync(path.dirname(this._sessionsFile), { recursive: true });
       fs.writeFileSync(this._sessionsFile, JSON.stringify(this._channelSessions));
     } catch {}
@@ -892,8 +895,7 @@ class HermesAdapter extends BaseAdapter {
       return;
     }
 
-    await this._autoTitleChannel(msgChannel, content);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, content);
 
     try {
       const run = await this._converse(msgChannel, content);

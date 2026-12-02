@@ -5,7 +5,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { artifactFromLink, openArtifactPreview } from '@/lib/thread-artifacts';
 const mocks = vi.hoisted(() => ({
   workspace: { refreshBrowserTabs:vi.fn().mockResolvedValue(undefined),workspace:{workspaceId:'workspace',slug:'demo'}, currentSessionId:'one',currentUser:{id:'owner'},loading:false,files:[] as any[],browserTabs:[] as any[],sessions:[] as any[] },
-  layout:{viewMode:'threads',openArtifact:vi.fn(),setSelectedArtifact:vi.fn(),setShowBrowserPreview:vi.fn(),setSplitBrowser:vi.fn()},
+  layout:{viewMode:'threads',openArtifact:vi.fn(),setSelectedArtifact:vi.fn(),setShowBrowserPreview:vi.fn(),setSplitBrowser:vi.fn(),hasSavedThreadView:false,applyThreadArtifactDefault:vi.fn()},
   get:vi.fn(),fetch:vi.fn(),knowledge:vi.fn(),
 }));
 vi.mock('@/lib/workspace-context',()=>({useWorkspace:()=>mocks.workspace}));
@@ -16,21 +16,19 @@ vi.mock('@/lib/i18n',()=>({useT:()=>(key:string)=>key}));
 vi.mock('@/components/chat/markdown-content',()=>({MarkdownContent:({content}:any)=>React.createElement('article',null,content)}));
 vi.mock('@/components/browser/browser-view',()=>({BrowserView:({artifactTabId}:any)=>React.createElement('div',{'data-browser':artifactTabId})}));
 import { useThreadArtifactPreview } from './thread-artifact-controller';
-import { ThreadArtifactLinks } from './thread-artifact-links';
 import { ArtifactContent } from './artifact-content';
 function Controller(){useThreadArtifactPreview();return null;}
 let host:HTMLDivElement,root:Root;
 beforeEach(()=>{Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});vi.clearAllMocks();mocks.workspace.currentSessionId='one';mocks.workspace.files=[];mocks.workspace.browserTabs=[];host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();});
-it('restores the owner default on each entry and clears previews for an unpinned thread',async()=>{
+it('offers owner defaults without clearing personal previews on thread entry',async()=>{
   mocks.get.mockResolvedValueOnce({artifact:{kind:'file',id:'dashboard'}}).mockResolvedValueOnce({artifact:null});
   await act(async()=>root.render(React.createElement(Controller)));
-  expect(mocks.layout.openArtifact).toHaveBeenCalledWith({kind:'file',id:'dashboard'});
+  expect(mocks.layout.applyThreadArtifactDefault).toHaveBeenCalledWith({kind:'file',id:'dashboard'});
   mocks.workspace.currentSessionId='two';
   await act(async()=>root.render(React.createElement(Controller)));
-  expect(mocks.layout.setSelectedArtifact).toHaveBeenLastCalledWith(null);
-  expect(mocks.layout.setShowBrowserPreview).toHaveBeenLastCalledWith(false);
-  expect(mocks.layout.openArtifact).toHaveBeenCalledTimes(1);
+  expect(mocks.layout.setSelectedArtifact).not.toHaveBeenCalled();
+  expect(mocks.layout.applyThreadArtifactDefault).toHaveBeenCalledTimes(1);
 });
 it('ignores late default responses from a previous thread and respects a manual selection',async()=>{
   let resolveOne:(value:any)=>void=()=>{},resolveTwo:(value:any)=>void=()=>{};
@@ -45,7 +43,7 @@ it('ignores late default responses from a previous thread and respects a manual 
 it('opens a helpful panel for an unavailable pin without exposing its reference',async()=>{
   mocks.get.mockResolvedValue({artifact:null,unavailable:true});
   await act(async()=>root.render(React.createElement(Controller)));
-  expect(mocks.layout.setShowBrowserPreview).toHaveBeenLastCalledWith(true);
+  expect(mocks.layout.applyThreadArtifactDefault).toHaveBeenCalledWith(null, true);
   expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
 });
 it('recognizes canonical document links, uploaded paths, and existing live tabs',()=>{
@@ -57,7 +55,10 @@ it('recognizes canonical document links, uploaded paths, and existing live tabs'
   expect(artifactFromLink('uploaded_files/report.md',files,[],'demo')).toEqual({kind:'file',id:'doc'});
   expect(artifactFromLink('https://evil.example/uploaded_files/report.md',files,[],'demo')).toBeNull();
   expect(artifactFromLink('/other/files/doc',[],[],'demo')).toBeNull();
-  expect(artifactFromLink('https://example.com/',[],[{id:'tab',url:'https://example.com/'}] as any,'demo')).toEqual({kind:'browser',id:'tab'});
+  const tabs=[{id:'tab',url:'https://example.com/',liveUrl:'https://browser.example/live/tab'}] as any;
+  expect(artifactFromLink('https://browser.example/live/tab',[],tabs,'demo')).toEqual({kind:'browser',id:'tab'});
+  // A page address is not a tab identity: another thread may have that site open.
+  expect(artifactFromLink('https://example.com/',[],tabs,'demo')).toBeNull();
 });
 it('fetches HTML through the authenticated API and isolates scripts from the app origin',async()=>{
   mocks.workspace.files=[{id:'html',filename:'dashboard.html',contentType:'text/html'}];
@@ -108,15 +109,40 @@ it('uses stable browser IDs across navigation and rejects example IDs',()=>{
   expect(artifactFromLink(`https://external.example/v1/browser/tabs/${id}`,[],[],'demo')).toBeNull();
 });
 
-it('keeps a browser shortcut after activity expires only in its associated thread',async()=>{
-  mocks.workspace.browserTabs=[{id:'live',url:'https://example.com/',title:'Example',status:'active',createdBy:'openagents:agent',artifactChannels:['one'],activity:null}];
-  await act(async()=>root.render(React.createElement(ThreadArtifactLinks)));
-  expect(host.textContent).toContain('Example');
-  const opened=vi.fn(); window.addEventListener('workspace:open-artifact',opened);
-  await act(async()=>Array.from(host.querySelectorAll('button')).find(button=>button.textContent==='Example')!.click());
-  expect(opened.mock.calls[0][0].detail).toEqual({kind:'browser',id:'live'});
-  window.removeEventListener('workspace:open-artifact',opened);
-  mocks.workspace.currentSessionId='two';
-  await act(async()=>root.render(React.createElement(ThreadArtifactLinks)));
-  expect(host.textContent).not.toContain('Example');
+it('skips owner defaults when this viewer already has saved thread preferences', async () => {
+  mocks.layout.hasSavedThreadView = true;
+  try {
+    await act(async () => root.render(React.createElement(Controller)));
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.layout.applyThreadArtifactDefault).not.toHaveBeenCalled();
+  } finally { mocks.layout.hasSavedThreadView = false; }
+});
+
+const previewFile=(id:string,contentType:string,extra:Record<string,unknown>={})=>({id,filename:`${id}.x`,contentType,size:1,uploadedBy:'openagents:coder',channelName:'one',status:'active',createdAt:new Date().toISOString(),owner:'openagents:coder',ownerLabel:null,visibility:null,effectiveVisibility:null,canManage:true,...extra});
+const LIVE='application/vnd.openagents.live-preview+json', WEB='application/vnd.openagents.web-project+zip';
+it('opens a live preview or web project an agent shares while the thread is open',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  mocks.workspace.files=[previewFile('old',LIVE)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled(); // already there on arrival
+  mocks.workspace.files=[previewFile('old',LIVE),previewFile('site',WEB)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).toHaveBeenCalledWith({kind:'file',id:'site'});
+  // Posted together with a web project, the live preview is the one shown.
+  mocks.workspace.files=[...mocks.workspace.files,previewFile('backup',WEB),previewFile('live',LIVE)];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).toHaveBeenLastCalledWith({kind:'file',id:'live'});
+  expect(mocks.layout.openArtifact).toHaveBeenCalledTimes(2);
+});
+it('does not open previews from people, other threads, other file types or long ago',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  mocks.workspace.files=[
+    previewFile('mine',LIVE,{uploadedBy:'human:mia@acme.test'}),
+    previewFile('elsewhere',LIVE,{channelName:'two'}),
+    previewFile('report',  'text/html'),
+    previewFile('stale',LIVE,{createdAt:new Date(Date.now()-60*60*1000).toISOString()}),
+  ];
+  await act(async()=>root.render(React.createElement(Controller)));
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
 });

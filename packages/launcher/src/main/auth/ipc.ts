@@ -15,6 +15,7 @@ import { webBase } from "./endpoints"
 import type { AccountInfo } from "./session-store"
 import type { NodeStatus } from "../agent-manager"
 import { pushNotification } from "../notifications"
+import type { WorkspaceBundleUpdater } from "../bundle-ota/updater"
 
 /**
  * The account's IPC surface, kept out of index.ts.
@@ -48,6 +49,8 @@ export interface AccountIpcDeps {
    * for it is picked up at once instead of on the next 10s tick.
    */
   nudgeNode: () => void
+  /** Keeps the Workspace bundle current. Absent when nothing updates it (tests). */
+  bundles?: Pick<WorkspaceBundleUpdater, "attach" | "pending" | "apply" | "pageReady" | "pageStarted" | "pageGone">
 }
 
 const NOTICE_TYPES = new Set(["info", "success", "error", "warning"])
@@ -97,9 +100,11 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
     // Main owns the tabs, so a renderer that reloads asks for them again
     // rather than losing track of pages that are still open.
     onTabsChanged: (snapshot) => deps.getWindow()?.webContents.send("workspace-tabs:changed", snapshot),
+    bundle: deps.bundles,
   })
 
   workspaceHost = host
+  deps.bundles?.attach(host)
 
   // The renderer is the only thing that talks to the widget; main just
   // forwards a ticket/randstr pair and only when it is well-formed.
@@ -147,6 +152,7 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
       token?: string | null,
       sessionId?: string | null,
       title?: string | null,
+      importAgent?: string | null,
     ) => {
       const request = ++viewRequest
       // Renew before the page reads the session: the preload plants whatever
@@ -161,7 +167,8 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
       if (request !== viewRequest) return
       host.show(target === null ? null : String(target || ""), bounds, token ?? null,
         typeof sessionId === "string" && sessionId.length <= 200 ? sessionId : null,
-        typeof title === "string" && title ? title.slice(0, 200) : null)
+        typeof title === "string" && title ? title.slice(0, 200) : null,
+        typeof importAgent === "string" && importAgent.length <= 200 ? importAgent : null)
     },
   )
   ipcMain.handle("workspace-view:set-bounds", (_e, bounds: ViewBounds) =>
@@ -225,14 +232,22 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
     if (host.isWorkspaceSender(event.sender)) account.signOut()
   })
   // A page routing somewhere that belongs to another tab. See openRoute.
-  ipcMain.on("workspace-view:open-route", (event, route: unknown) => {
-    if (host.isWorkspaceSender(event.sender)) host.openRoute(event.sender, route)
+  ipcMain.on("workspace-view:open-route", (event, route: unknown, title: unknown) => {
+    if (host.isWorkspaceSender(event.sender)) host.openRoute(event.sender, route, title)
   })
   ipcMain.on("workspace-view:report-workspace", (event, info: unknown) => {
     if (host.isWorkspaceSender(event.sender)) host.reportWorkspace(event.sender, info)
   })
   ipcMain.on("workspace-view:nudge-computer", (event) => {
     if (host.isWorkspaceSender(event.sender)) deps.nudgeNode()
+  })
+  // A page loaded from a downloaded bundle proving it started, and the user
+  // accepting the refresh onto a newer one. See bundle-ota/updater.
+  ipcMain.on("workspace-view:bundle-ready", (event) => {
+    if (host.isWorkspaceSender(event.sender)) deps.bundles?.pageReady(event.sender.id)
+  })
+  ipcMain.on("workspace-view:bundle-apply", (event) => {
+    if (host.isWorkspaceSender(event.sender)) deps.bundles?.apply()
   })
   ipcMain.on("workspace-view:open-computer", (event) => {
     if (host.isWorkspaceSender(event.sender)) deps.getWindow()?.webContents.send("workspace:open-computer")
@@ -296,6 +311,22 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
     try { return await connecting }
     finally { connections.delete(id) }
   })
+  // A screenshot of part of the asking page, for annotating previews. The
+  // page's own frames are cross-origin, so it cannot read those pixels
+  // itself; only its own view is captured, never another window.
+  ipcMain.handle("workspace-view:capture", async (event, rect: unknown) => {
+    if (!host.isWorkspaceSender(event.sender)) throw new Error("Invalid capture request")
+    const r = rect as Record<string, unknown> | null
+    const n = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 100000
+    if (!r || !n(r.x) || !n(r.y) || !n(r.width) || !n(r.height) || !(r.width as number) || !(r.height as number)) {
+      throw new Error("Invalid capture area")
+    }
+    const image = await event.sender.capturePage({
+      x: Math.round(r.x as number), y: Math.round(r.y as number),
+      width: Math.round(r.width as number), height: Math.round(r.height as number),
+    })
+    return image.isEmpty() ? null : image.toPNG()
+  })
   // Synchronous by necessity — see the preload.
   ipcMain.on("workspace-view:config", (event) => {
     const { theme, language } = deps.appearance()
@@ -306,6 +337,7 @@ export function registerAccountIpc(deps: AccountIpcDeps): AccountManager {
       theme,
       locale: toWorkspaceLocale(language),
       scope: host.scopeFor(event.sender),
+      bundleUpdate: deps.bundles?.pending() ?? null,
     }
   })
 

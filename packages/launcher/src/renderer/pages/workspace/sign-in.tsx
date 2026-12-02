@@ -14,15 +14,15 @@ import { accountError } from "@renderer/lib/account-errors"
 import { capture } from "@renderer/lib/analytics"
 import { CaptchaCancelled, useTencentCaptcha } from "@renderer/lib/tencent-captcha"
 import { registrationPasswordError } from "../../../shared/account-registration"
+import { useBrowserSignIn } from "./use-browser-sign-in"
 
 /** Email accounts use the account service in-app; OAuth uses the browser. */
 export function WorkspaceSignIn(): React.JSX.Element {
   const { t } = useTranslation()
-  const { signInWithPassword, signUpWithPassword, signIn, signingIn, authMode, openSignIn, openSignUp, accountSignInError } = useAccountStore(
+  const { signInWithPassword, signUpWithPassword, signingIn, authMode, openSignIn, openSignUp, accountSignInError } = useAccountStore(
     useShallow((s) => ({
       signInWithPassword: s.signInWithPassword,
       signUpWithPassword: s.signUpWithPassword,
-      signIn: s.signIn,
       signingIn: s.signingIn,
       authMode: s.authMode,
       openSignIn: s.openSignIn,
@@ -38,6 +38,7 @@ export function WorkspaceSignIn(): React.JSX.Element {
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const creatingAccount = authMode === "sign-up"
+  const startBrowserSignIn = useBrowserSignIn()
   // Human verification when the account service asks for it; a no-op otherwise.
   const captcha = useTencentCaptcha(creatingAccount ? "register" : "login")
 
@@ -103,13 +104,7 @@ export function WorkspaceSignIn(): React.JSX.Element {
 
   const browserSignIn = async (): Promise<void> => {
     setError(null)
-    const ok = await signIn()
-    if (ok) {
-      capture("sign_in", { method: "browser" })
-      return
-    }
-    setError(accountError(useAccountStore.getState().error, t))
-    useAccountStore.getState().clearError()
+    setError(await startBrowserSignIn())
   }
 
   const pending = busy || signingIn
@@ -163,7 +158,7 @@ export function WorkspaceSignIn(): React.JSX.Element {
                 disabled={pending}
                 aria-describedby={creatingAccount ? "sign-up-password-hint" : undefined}
               />
-              {creatingAccount && <p id="sign-up-password-hint" className="text-3xs leading-relaxed text-muted-foreground">{t("account.signUpPage.passwordHint")}</p>}
+              {creatingAccount && <p id="sign-up-password-hint" className="text-xs leading-relaxed text-muted-foreground">{t("account.signUpPage.passwordHint")}</p>}
             </Field>
 
             {creatingAccount && (
@@ -199,10 +194,16 @@ export function WorkspaceSignIn(): React.JSX.Element {
             {signingIn ? <Spinner className="size-3.5" /> : <Globe className="size-4" />}
             {signingIn ? t("account.signingIn") : t(creatingAccount ? "account.signUpPage.browser" : "account.signInPage.browser")}
           </Button>
-          <p className="mt-2 text-center text-2xs text-muted-foreground">
+          <p className="mt-2 text-center text-xs text-muted-foreground">
             {signingIn ? t("account.signingInHint") : t("account.signInPage.browserHint")}
+            {/* A closed browser tab never calls back, so the wait can be ended here. */}
+            {signingIn && (
+              <Button type="button" variant="link" className="ml-1 h-auto p-0 text-xs" onClick={() => useAccountStore.getState().cancelSignIn()}>
+                {t("account.cancel")}
+              </Button>
+            )}
           </p>
-          {creatingAccount && <p className="mt-4 text-center text-3xs text-muted-foreground">{t("account.signUpPage.terms")}</p>}
+          {creatingAccount && <p className="mt-4 text-center text-xs text-muted-foreground">{t("account.signUpPage.terms")}</p>}
 
           <div className="mt-8 flex items-center justify-between text-sm">
             <button

@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Button } from "@renderer/components/ui/button"
 import {
   Dialog,
   DialogBody,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@renderer/components/ui/dialog"
 import { Skeleton } from "@renderer/components/ui/skeleton"
 import { capture } from "@renderer/lib/analytics"
+import { useAgentsStore } from "@renderer/store/agents"
 import { ConnectWorkspacePair } from "./connect-workspace-pair"
 import { ConnectWorkspacePicker } from "./connect-workspace-picker"
 import type { WorkspaceOption } from "./workspace-option-row"
@@ -41,17 +44,24 @@ function pairedOnly(
 }
 
 export function ConnectWorkspaceDialog({
-  open,
   agentName,
   onClose,
   showToast,
   onConnected,
+  importTool,
+  onImport,
 }: {
-  open: boolean
   agentName: string
   onClose: () => void
   showToast: (msg: string, type?: ToastType) => void
   onConnected: () => void
+  /**
+   * The agent's tool keeps sessions on this computer (Claude Code, Codex,
+   * OpenCode, Hermes): once it has joined, offer bringing them in.
+   */
+  importTool?: string | null
+  /** Open the workspace on its "Import past sessions" picker. */
+  onImport?: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   // Bumped to re-read the pairings after a code joined one this dialog could
@@ -60,9 +70,12 @@ export function ConnectWorkspaceDialog({
   // null until the pairings have answered — an empty list is a real answer
   // ("this device is in no workspace") and the two must not read alike.
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[] | null>(null)
+  // Joined, and its past sessions are on offer.
+  const [offerImport, setOfferImport] = useState(false)
+  const joining = useAgentsStore(s => s.pendingAgentActions.has(agentName))
+  const network = useAgentsStore(s => s.agents.find(a => a.name === agentName)?.network)
 
   useEffect(() => {
-    if (!open) return
     setWorkspaces(null)
     let cancelled = false
 
@@ -102,22 +115,33 @@ export function ConnectWorkspaceDialog({
     return () => {
       cancelled = true
     }
-  }, [open, reload])
+  }, [reload])
 
   const options = workspaces || []
+  const current = options.find(ws => ws.slug === network || ws.id === network)
+  const unavailable = (ref: string) => joining || ref === network || ref === current?.slug || ref === current?.id
 
   const doConnect = async (slug: string): Promise<void> => {
+    const store = useAgentsStore.getState()
+    if (unavailable(slug) || store.pendingAgentActions.has(agentName)) return
+    store.addPendingAction(agentName)
     try {
       showToast(
         t("agents.connectDialog.toast.connecting", { name: agentName }),
         "info",
       )
       await window.api.connectWorkspace(agentName, slug)
+      // A reopened dialog sees the completed bind immediately, even while
+      // the authoritative agent list is still being refreshed.
+      useAgentsStore.setState(({ agents }) => ({
+        agents: agents.map(agent => agent.name === agentName ? { ...agent, network: slug } : agent),
+      }))
       capture("workspace_connected", { agent_name: agentName })
       window.api.signalReload()
       showToast(t("agents.connectDialog.toast.connectedTo", { slug }), "success")
       onConnected()
-      onClose()
+      if (importTool && onImport) setOfferImport(true)
+      else onClose()
     } catch (err: unknown) {
       showToast(
         t("agents.connectDialog.toast.error", {
@@ -125,6 +149,8 @@ export function ConnectWorkspaceDialog({
         }),
         "error",
       )
+    } finally {
+      store.removePendingAction(agentName)
     }
   }
 
@@ -136,7 +162,7 @@ export function ConnectWorkspaceDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
       {/* The handle is on the shell rather than only on the list, so "the
           dialog never opened" and "it opened with nothing to offer" stay
           separate failures for the e2e matrix. */}
@@ -152,11 +178,33 @@ export function ConnectWorkspaceDialog({
           )}
         </DialogHeader>
 
-        {workspaces === null ? (
+        {offerImport ? (
+          <>
+            <DialogBody>
+              <p className="text-sm text-muted-foreground" data-testid="connect-ws-import-offer">
+                {t("agents.connectDialog.importOffer", { tool: importTool })}
+              </p>
+            </DialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>
+                {t("agents.connectDialog.importLater")}
+              </Button>
+              <Button
+                data-testid="connect-ws-import"
+                onClick={() => {
+                  onClose()
+                  onImport?.()
+                }}
+              >
+                {t("agents.connectDialog.importNow")}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : workspaces === null ? (
           /* Not the empty state: until the pairings answer, "this device is in
              no workspace" is not yet known, and showing it would send the user
              off to re-pair a device that is paired. */
-          <DialogBody className="gap-2 py-6">
+          <DialogBody className="gap-2">
             <Skeleton className="h-9 shrink-0" />
             <Skeleton className="h-9 shrink-0" />
             <Skeleton className="h-9 shrink-0" />
@@ -174,6 +222,7 @@ export function ConnectWorkspaceDialog({
         ) : (
           <ConnectWorkspacePicker
             options={options}
+            unavailable={unavailable}
             onConnect={(slug) => void doConnect(slug)}
             onPaired={onPaired}
             onCancel={onClose}

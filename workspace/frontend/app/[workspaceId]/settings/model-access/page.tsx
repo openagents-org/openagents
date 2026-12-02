@@ -10,12 +10,17 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowRight, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/dialogs-provider';
 import { useAdminSettings, canAdminister } from '@/components/settings/admin-context';
+import { IconAction } from '@/components/settings/icon-action';
 import { ReadOnlyBanner, SectionHeader } from '@/components/settings/section-chrome';
+import { SettingsCard } from '@/components/settings/settings-card';
+import { ListEmpty, ListLoading, SettingsList } from '@/components/settings/settings-list';
 import { ProviderIcon } from '@/components/icons/agent-icons';
 import { AddModelAccessDialog } from '@/components/settings/model-access-dialog';
 import { workspaceApi } from '@/lib/api';
@@ -23,7 +28,7 @@ import type { CloudAgentProvider, ModelAccessEntry } from '@/lib/types';
 import { useT } from '@/lib/i18n';
 
 export default function ModelAccessSettingsPage() {
-  const { me } = useAdminSettings();
+  const { me, workspaceId, query } = useAdminSettings();
   const t = useT();
   const confirm = useConfirm();
   const editable = canAdminister(me);
@@ -67,60 +72,83 @@ export default function ModelAccessSettingsPage() {
   };
 
   return (
-    <div className="space-y-8">
+    <div className="flex flex-col gap-6">
       <SectionHeader title={t('admin.modelAccessTitle')} description={t('admin.modelAccessDescription')} />
       {!editable && <ReadOnlyBanner />}
 
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">{t('admin.modelAccessListTitle')}</span>
+      <SettingsCard
+        title={t('admin.modelAccessListTitle')}
+        action={(
           <div className="flex items-center gap-1.5">
-            <Button variant="ghost" size="sm" onClick={load} disabled={loading}>
-              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
+            <IconAction label={t('common.refresh')} onClick={load} disabled={loading}>
+              <RefreshCw className={loading ? 'animate-spin' : undefined} />
+            </IconAction>
             {editable && (
               <Button size="sm" onClick={() => setAdding(true)}>
-                <Plus className="size-3.5 mr-1" />{t('admin.modelAccessAdd')}
+                <Plus data-icon="inline-start" />{t('admin.modelAccessAdd')}
               </Button>
             )}
-          </div>
-        </div>
-
-        {loading && entries.length === 0 ? (
-          <div className="flex items-center justify-center py-10">
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          </div>
-        ) : entries.length === 0 ? (
-          <div className="rounded-lg border border-dashed px-6 py-10 text-center">
-            <KeyRound className="mx-auto size-6 text-muted-foreground/50" />
-            <p className="mt-2 text-sm text-muted-foreground">{t('admin.modelAccessEmpty')}</p>
-            {editable && (
-              <Button size="sm" className="mt-3" onClick={() => setAdding(true)}>
-                <Plus className="size-3.5 mr-1" />{t('admin.modelAccessAdd')}
-              </Button>
-            )}
-          </div>
-        ) : (
-          <div className="divide-y rounded-lg border">
-            {entries.map((e) => (
-              <div key={e.id} className="flex items-center gap-3 px-4 py-3">
-                <ProviderIcon name={e.provider} size={32} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{e.label}</p>
-                  <p className="truncate font-mono text-xs text-muted-foreground">
-                    {[e.provider, e.apiKeyMasked, e.baseUrl].filter(Boolean).join(' · ')}
-                  </p>
-                </div>
-                {editable && (
-                  <Button variant="ghost" size="icon" onClick={() => remove(e)} title={t('admin.modelAccessDelete')}>
-                    <Trash2 className="size-4 text-muted-foreground" />
-                  </Button>
-                )}
-              </div>
-            ))}
           </div>
         )}
-      </div>
+      >
+        {loading && entries.length === 0 ? (
+          <ListLoading />
+        ) : entries.length === 0 ? (
+          <ListEmpty
+            icon={<KeyRound />}
+            action={editable && (
+              <Button size="sm" onClick={() => setAdding(true)}>
+                <Plus data-icon="inline-start" />{t('admin.modelAccessAdd')}
+              </Button>
+            )}
+          >
+            {t('admin.modelAccessEmpty')}
+          </ListEmpty>
+        ) : (
+          <SettingsList>
+            {entries.map((e) => (
+              <Item key={e.id} size="sm">
+                <ItemMedia>
+                  <ProviderIcon name={e.provider} size={32} />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle>{e.label}</ItemTitle>
+                  <ItemDescription className="line-clamp-1 font-mono text-xs">
+                    {[e.provider, e.apiKeyMasked, e.baseUrl].filter(Boolean).join(' · ')}
+                  </ItemDescription>
+                </ItemContent>
+                {editable && (
+                  <ItemActions>
+                    <IconAction label={t('admin.modelAccessDelete')} destructive onClick={() => remove(e)}>
+                      <Trash2 />
+                    </IconAction>
+                  </ItemActions>
+                )}
+              </Item>
+            ))}
+          </SettingsList>
+        )}
+      </SettingsCard>
+
+      {/* Saving a key here does not hand it to any agent: each agent picks one
+          in its own form. People who had saved one asked how it gets used. */}
+      <SettingsCard
+        title={t('admin.modelAccessUseTitle')}
+        action={(
+          <Button size="sm" variant="outline" asChild>
+            <Link href={`/${workspaceId}${query ? `${query}&` : '?'}view=connect`}>
+              {t('admin.modelAccessUseOpenAgents')}
+              <ArrowRight data-icon="inline-end" />
+            </Link>
+          </Button>
+        )}
+      >
+        <ol className="flex list-decimal flex-col gap-2 ps-5 text-sm leading-relaxed marker:text-muted-foreground">
+          <li>{t('admin.modelAccessUseStep1')}</li>
+          <li>{t('admin.modelAccessUseStep2')}</li>
+          <li>{t('admin.modelAccessUseStep3')}</li>
+        </ol>
+      </SettingsCard>
 
       {adding && (
         <AddModelAccessDialog

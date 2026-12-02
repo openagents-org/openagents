@@ -1,56 +1,43 @@
 'use client';
-import { useOnboardingSurface, useDismissOnboarding } from './onboarding-surface';
-import { FirstDeviceHint } from './first-device-hint';
+import { useOnboardingSurface, useDismissOnboarding, useWelcomeSurface, useWelcomeNavigation, useOpenConnect } from './onboarding-surface';
 import { ConnectAgentButton } from './connect-agent-button';
-import { useFirstDeviceGuide } from '@/hooks/use-first-device-guide';
-import { MoreAgents } from './more-agents';
-import { AgentSectionLabel } from './agent-section-label';
-import { DmUnreadBadge } from './dm-unread-badge';
-
 import * as React from 'react';
 import Image from 'next/image';
 import {
-  BookOpen, Bot, CircleDot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, FileText, Globe,
-  Inbox, KanbanSquare, MessageSquare, Settings, Sparkles, Users, Waypoints,
+BookOpen,Bot,CircleDot,CalendarClock,FileText,Globe,
+Inbox,Mail,MessageSquare,Sparkles,Waypoints
 } from 'lucide-react';
 import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
+Sidebar,
+SidebarContent,
+SidebarFooter,
+SidebarGroup,
+SidebarGroupContent,
+SidebarGroupLabel,
+SidebarHeader,
+SidebarMenu,
+SidebarMenuButton,
+SidebarMenuItem,
 } from '@/components/ui/sidebar';
-import { Separator } from '@/components/ui/separator';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { AgentAvatar } from '@/components/agents/agent-avatar';
-import { AgentRosterHints, isDeviceOffline } from '@/components/agents/agent-roster-hints'; // v1.1 M1
-import { cn, hasTruncatedLabel } from '@/lib/utils';
-import { agentLabel } from '@/lib/helpers';
-import { sidebarAgents, isOwnedAgent, isMySidebarAgent, sidebarAgentGroups } from '@/lib/sidebar-agents';
-import { displayNameFromEmail } from '@/lib/collab';
-import { useHumanNames } from '@/hooks/use-team-roster';
-import { agentPresence } from '@/lib/approvals';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { UnreadBadge } from '@/components/ui/unread-badge';
+import { WithTooltip } from '@/components/ui/with-tooltip';
+ // v1.1 M1
+import { cn } from '@/lib/utils';
 import { useWorkspace } from '@/lib/workspace-context';
-import { dmSessionId, myAddress } from '@/lib/dm';
 import { unreadIssueCounts } from '@/lib/signals';
 import { useT } from '@/lib/i18n';
 import {
-  useLayout,
-  RAIL_WIDTH_COLLAPSED,
-  RAIL_WIDTH_EXPANDED,
-  type ViewMode,
+useLayout,type ViewMode
 } from './layout-context';
+import { DesktopNotificationPrompt } from '@/components/threads/desktop-notification-prompt';
 import { SearchMenu } from './search-menu';
-import { NotificationsMenu } from './notifications-menu';
-import { InviteMemberButton } from './invite-member-button';
+import { DesktopAppOffer } from './desktop-app-offer';
 import { UserMenu } from './user-menu';
 import { SidebarMembers } from './sidebar-members';
-import { CampaignSidebarCard } from '@/components/campaign/campaign-sidebar-card';
+import { RailEdge } from './rail-edge';
+import { RailAgents } from './rail-agents';
 
 interface RailItem {
   mode: ViewMode;
@@ -62,143 +49,6 @@ interface RailItem {
   urgent?: boolean;
 }
 
-const RAIL_SNAP_POINT = (RAIL_WIDTH_COLLAPSED + RAIL_WIDTH_EXPANDED) / 2;
-
-function clampRailWidth(width: number) {
-  return Math.min(RAIL_WIDTH_EXPANDED, Math.max(RAIL_WIDTH_COLLAPSED, width));
-}
-
-/**
- * The rail's trailing seam: a drag strip riding the border line, with a round
- * toggle button floating over it at mid-height — the DingTalk treatment. Both
- * gestures land on the same two states.
- *
- * Dragging is Lark-style: the rail follows the pointer, then snaps to whichever
- * state the release landed nearest; a drag that never really moved counts as a
- * click and just toggles. The strip is `fixed` rather than absolute because the
- * sidebar shell clips its overflow, and the control straddles the seam.
- */
-function RailResizeHandle() {
-  const {
-    isRailExpanded, toggleRail, setRailExpanded, railDragWidth, setRailDragWidth,
-  } = useLayout();
-  const t = useT();
-  const dragRef = React.useRef<{ startX: number; startWidth: number; moved: boolean } | null>(null);
-  const isDragging = railDragWidth !== null;
-  const toggleLabel = isRailExpanded ? t('nav.collapseSidebar') : t('nav.expandSidebar');
-
-  // While dragging, the resize cursor has to win everywhere — the pointer
-  // leaves the handle long before the rail stops following it.
-  React.useEffect(() => {
-    if (!isDragging) return;
-    const { style } = document.body;
-    const prevCursor = style.cursor;
-    const prevSelect = style.userSelect;
-    style.cursor = 'col-resize';
-    style.userSelect = 'none';
-    return () => {
-      style.cursor = prevCursor;
-      style.userSelect = prevSelect;
-    };
-  }, [isDragging]);
-
-  const startWidth = () => (isRailExpanded ? RAIL_WIDTH_EXPANDED : RAIL_WIDTH_COLLAPSED);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    dragRef.current = { startX: e.clientX, startWidth: startWidth(), moved: false };
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setRailDragWidth(startWidth());
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    if (Math.abs(dx) > 3) drag.moved = true;
-    setRailDragWidth(clampRailWidth(drag.startWidth + dx));
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    dragRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    setRailDragWidth(null);
-    if (!drag.moved) {
-      toggleRail();
-      return;
-    }
-    setRailExpanded(clampRailWidth(drag.startWidth + (e.clientX - drag.startX)) >= RAIL_SNAP_POINT);
-  };
-
-  const handlePointerCancel = () => {
-    dragRef.current = null;
-    setRailDragWidth(null);
-  };
-
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-valuenow={isRailExpanded ? RAIL_WIDTH_EXPANDED : RAIL_WIDTH_COLLAPSED}
-      aria-valuemin={RAIL_WIDTH_COLLAPSED}
-      aria-valuemax={RAIL_WIDTH_EXPANDED}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
-      onDoubleClick={toggleRail}
-      style={{ left: 'var(--sidebar-width-icon)' }}
-      className={cn(
-        'group/seam fixed inset-y-0 z-30 w-3 -translate-x-1/2 cursor-col-resize touch-none select-none',
-        railDragWidth === null && 'transition-[left] duration-200 ease-linear',
-      )}
-    >
-      {/* The seam lights up while it is hovered or being dragged */}
-      <span
-        aria-hidden="true"
-        className={cn(
-          'absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-primary/50 opacity-0 transition-opacity',
-          'group-hover/seam:opacity-100',
-          isDragging && 'opacity-100',
-        )}
-      />
-
-      {/* Mid-height toggle, floating over the border line */}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label={toggleLabel}
-            aria-expanded={isRailExpanded}
-            onPointerDown={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onClick={toggleRail}
-            className={cn(
-              'absolute top-1/2 left-1/2 flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center',
-              'rounded-full border border-border bg-background text-muted-foreground shadow-xs',
-              'opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-              'group-hover/seam:opacity-100',
-              isDragging && 'opacity-0',
-            )}
-          >
-            {isRailExpanded ? (
-              <ChevronLeft className="size-3.5" />
-            ) : (
-              <ChevronRight className="size-3.5" />
-            )}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="right">{toggleLabel}</TooltipContent>
-      </Tooltip>
-    </div>
-  );
-}
-
 /**
  * The icon rail: the app-shell-4 first inner sidebar. It always fills
  * `--sidebar-width-icon`, and that width follows the rail's own expanded state
@@ -206,7 +56,7 @@ function RailResizeHandle() {
  */
 export function NavRail() {
   const {
-    viewMode, railViewMode, openView, setSelectedAgentName, isRailExpanded, railDragWidth, setThreadFilter, openMobileDetail,
+    viewMode, railViewMode, openView, setSelectedAgentName, isRailExpanded, setThreadFilter, openMobileDetail,
   } = useLayout();
   const {
     workspace, agents, unreadThreadsTotal, unreadNotificationCount, pendingApprovalsByAgent,
@@ -214,25 +64,12 @@ export function NavRail() {
   } = useWorkspace();
   const unreadIssues = Object.values(unreadIssueCounts(unreadSignals)).reduce((sum, n) => sum + n, 0);
   const t = useT();
-  const [agentsOpen, setAgentsOpen] = React.useState(true);
-  // The agent row under the pointer whose name is cut off, if any: with
-  // labels showing, only such a row repeats its name in a tooltip.
-  const [truncatedAgent, setTruncatedAgent] = React.useState<string | null>(null);
 
-  const recentAgents = sidebarAgents(agents, currentUser.id);
   // Yumi (built-in) still appears in the roster, but does not satisfy the
   // "connect your first agent" call to action.
   const hasConnectedAgents = agents.some((a) => !a.builtin);
-  const onlineAgents = recentAgents.filter((a) => a.status === 'online');
-  const groups = sidebarAgentGroups(agents, currentUser.id, dmConversations);
-  const visibleAgents = groups.flatMap(group => group.shown);
-  const firstSharedIndex = visibleAgents.findIndex(agent => !isMySidebarAgent(agent, currentUser.id));
-  const humanNames = useHumanNames();
-  // Shared agents carry their owner's name, so they never pass for the viewer's own.
-  const ownerName = (email: string | null | undefined) => email ? humanNames[email.toLowerCase()] || displayNameFromEmail(email) : '';
 
   // Unread threads, @mentions and DMs — only what the Threads view lists.
-
 
   const items: RailItem[] = [
     {
@@ -266,62 +103,65 @@ export function NavRail() {
   ];
 
   const onboarding = useOnboardingSurface();
+  const welcome = useWelcomeSurface();
+  const welcomeNavigation = useWelcomeNavigation();
+  const openConnect = useOpenConnect();
   const dismissOnboarding = useDismissOnboarding();
-  const isConnectActive = onboarding || viewMode === 'connect';
-  const setupStep = useFirstDeviceGuide();
-  const showFirstDeviceHint = !!setupStep && !isConnectActive;
-  const connectLabel = hasConnectedAgents ? t('nav.manageAgents') : t('nav.connectFirstAgent');
+  const isConnectActive = !welcome && (onboarding || viewMode === 'connect');
+  const connectLabel = hasConnectedAgents ? t('nav.manageAgents') : t('nav.connectAgent');
   const workspaceLabel = workspace?.name || t('nav.workspaceFallback');
 
-  // Mid-drag the rail previews the state it would snap to, so labels appear
-  // and disappear under the pointer instead of only after the release.
-  const showLabels =
-    railDragWidth !== null ? railDragWidth >= RAIL_SNAP_POINT : isRailExpanded;
+  const showLabels = isRailExpanded;
+  // Expanded, Inbox is the envelope beside Manage Agents (shadcn dashboard-01's
+  // Quick Create row); collapsed there is no room beside it, so it stays a
+  // regular rail item.
+  const navItems = showLabels ? items.filter((item) => item.mode !== 'inbox') : items;
+  const inboxActive = !onboarding && railViewMode === 'inbox';
 
   return (
-    /* The trailing border uses `border-border`, the same seam the list panel
-       draws on its own trailing edge — `border-sidebar-border` is transparent
-       in this theme, which left the rail bleeding into the list. */
+    /* No trailing border: the list and detail panes beside the rail form an
+       inset card with its own edge (see Wrapper). The extra pixel of width is
+       the gap that border used to fill, kept so the shell's width math holds. */
     <Sidebar
       collapsible="none"
       className={cn(
-        'relative w-[calc(var(--sidebar-width-icon)+1px)]! shrink-0 border-e border-border',
-        // No easing mid-drag: the width has to track the pointer exactly.
-        railDragWidth === null && 'transition-[width] duration-200 ease-linear',
+        'relative w-[calc(var(--sidebar-width-icon)+1px)]! shrink-0',
+        'transition-[width] duration-200 ease-linear',
       )}
     >
-      {/* Brand. The expand/collapse control lives in the footer now — a fixed
-          bottom-left button, plus the draggable seam on the trailing edge. */}
-      <SidebarHeader className="py-3">
+      {/* Brand, sized as shadcn dashboard-01's: a 20px mark and the name in
+          text-base. Expanding and collapsing is the trailing edge's job
+          (RailEdge) and Cmd/Ctrl+B. */}
+      <SidebarHeader className="px-1.5 pt-3 pb-0">
         <div
           className={cn(
-            'flex items-center',
-            showLabels ? 'w-full gap-2 px-1' : 'justify-center',
+            'flex h-8 items-center',
+            showLabels ? 'w-full gap-2 p-1.5' : 'justify-center',
           )}
         >
           <span
-            className="flex size-8 shrink-0 items-center justify-center overflow-hidden"
+            className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
             title={workspaceLabel}
           >
             <Image
               src="/logo-black.png"
               alt=""
-              width={32}
-              height={32}
+              width={20}
+              height={20}
               className="size-full object-contain dark:hidden"
             />
             <Image
               src="/logo-white.png"
               alt=""
-              width={32}
-              height={32}
+              width={20}
+              height={20}
               className="hidden size-full object-contain dark:block"
             />
           </span>
 
           {showLabels && (
             <span
-              className="min-w-0 flex-1 truncate text-sm font-semibold"
+              className="min-w-0 flex-1 truncate text-base font-semibold"
               aria-label={workspaceLabel}
               onMouseEnter={(event) => {
                 const label = event.currentTarget;
@@ -342,6 +182,41 @@ export function NavRail() {
 
       {/* View nav + agents */}
       <SidebarContent>
+        {/* The primary action, as dashboard-01's Quick Create row: Manage
+            Agents, with Inbox beside it while there is room. */}
+        <SidebarGroup className="px-1.5 pb-0">
+          <SidebarMenu>
+            <SidebarMenuItem className="flex items-center gap-2" data-tour="manage-agents">
+              <ConnectAgentButton
+                label={connectLabel}
+                active={isConnectActive}
+                showLabels={showLabels}
+                onClick={() => openConnect ? openConnect() : openView('connect')}
+              />
+              {showLabels && (
+                <WithTooltip label={t('views.inbox')}><Button
+                      variant="outline"
+                      size="icon"
+                      className="relative shrink-0"
+                      aria-label={t('views.inbox')}
+                      aria-current={inboxActive ? 'page' : undefined}
+                      onClick={() => openView('inbox')}
+                    >
+                      <Mail />
+                      {unreadNotificationCount > 0 && (
+                        <UnreadBadge
+                          count={unreadNotificationCount}
+                          size="corner"
+                          className="absolute -top-1 -right-1"
+                          aria-label={t('nav.unreadCount', { count: unreadNotificationCount })}
+                        />
+                      )}
+                    </Button></WithTooltip>
+              )}
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
+
         <SidebarGroup className="px-1.5">
           {/* Group labels only make sense once there is room for them — the
               collapsed rail is icon-only, and a 52px column has nowhere to put
@@ -349,8 +224,17 @@ export function NavRail() {
           {showLabels && <SidebarGroupLabel className="px-2">{t('nav.collaboration')}</SidebarGroupLabel>}
           <SidebarGroupContent>
             <SidebarMenu className="gap-0.5">
-              {items.map((item) => (
-                <SidebarMenuItem key={item.mode}>
+              {welcomeNavigation.available && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={welcome} aria-current={welcome ? 'page' : undefined} aria-label={t('nav.welcome')}
+                    tooltip={{ children: t('nav.welcome'), hidden: showLabels }}
+                    className={cn(!showLabels && 'justify-center!')} onClick={() => welcomeNavigation.open ? welcomeNavigation.open() : openView('connect')}>
+                    <Sparkles />{showLabels && <span>{t('nav.welcome')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {navItems.filter((item) => item.mode !== 'agents' || workspace?.settings?.services_enabled === true).map((item) => (
+                <SidebarMenuItem key={item.mode} data-tour={`view-${item.mode}`}>
                   <SidebarMenuButton
                     className={cn('relative', !showLabels && 'justify-center!')}
                     aria-label={item.label}
@@ -363,7 +247,22 @@ export function NavRail() {
                     {/* Collapsed, the badge sits inside the button's corner: the button
                         (and the scrolling rail) clip overflow, so a negative
                         offset cut it in half. */}
-                    {!!item.count && <span className={cn('flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-medium tabular-nums', showLabels ? 'ml-auto' : 'absolute right-0 top-0', (item.urgent || item.mode === 'inbox' || item.mode === 'threads') ? 'bg-destructive text-white' : 'bg-muted text-foreground')} aria-label={t('nav.unreadCount', { count: item.count })}>{item.count > 99 ? '99+' : item.count}</span>}
+                    {!!item.count && ((item.urgent || item.mode === 'inbox' || item.mode === 'threads') ? (
+                      <UnreadBadge
+                        count={item.count}
+                        size={showLabels ? 'default' : 'corner'}
+                        className={showLabels ? 'ml-auto' : 'absolute right-0 top-0'}
+                        aria-label={t('nav.unreadCount', { count: item.count })}
+                      />
+                    ) : (
+                      <Badge
+                        variant="secondary"
+                        className={cn('justify-center tabular-nums', showLabels ? 'ml-auto h-4 min-w-4 px-1' : 'absolute right-0 top-0 h-3.5 min-w-3.5 px-0.5 leading-none')}
+                        aria-label={t('nav.unreadCount', { count: item.count })}
+                      >
+                        {item.count > 99 ? '99+' : item.count}
+                      </Badge>
+                    ))}
 
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -372,133 +271,26 @@ export function NavRail() {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Agents — avatars stay on the rail so presence is always visible */}
-        {recentAgents.length > 0 && (
-          <>
-            <div className="px-3">
-              <Separator />
-            </div>
-            <SidebarGroup className="px-1.5">
-              {showLabels && (
-                <SidebarGroupLabel
-                  asChild
-                  className="cursor-pointer px-2 focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setAgentsOpen((prev) => !prev)}
-                    aria-expanded={agentsOpen}
-                    aria-controls="rail-agent-list"
-                    title={t('nav.agentsWithCount', { online: onlineAgents.length, total: recentAgents.length })}
-                  >
-                    {t('nav.agentsWithCount', { online: onlineAgents.length, total: recentAgents.length })}
-                    <ChevronDown
-                      className={cn(
-                        'ml-auto size-4 shrink-0 opacity-60 transition-transform duration-200',
-                        !agentsOpen && '-rotate-90',
-                      )}
-                    />
-                  </button>
-                </SidebarGroupLabel>
-              )}
-              {/* Collapsing the group only applies to the expanded rail —
-                  icon-only, keeping presence visible is the rail's whole job,
-                  so the avatars stay. */}
-              <SidebarGroupContent
-                id="rail-agent-list"
-                className={cn(showLabels && !agentsOpen && 'hidden')}
-              >
-                <SidebarMenu className="gap-0.5">
-                  {visibleAgents.map((agent, index) => (
-                    <React.Fragment key={agent.agentName}>
-                      {(index === 0 || index === firstSharedIndex) && <AgentSectionLabel owned={index !== firstSharedIndex} online={groups[index === firstSharedIndex ? 1 : 0].all.length} total={groups[index === firstSharedIndex ? 1 : 0].total} first={index === 0} showLabels={showLabels} />}
-                    <SidebarMenuItem key={agent.agentName} className="group/agent">
-                      <SidebarMenuButton
-                        className={cn(!showLabels && 'justify-center!', showLabels && 'group-hover/agent:pr-8 group-focus-within/agent:pr-8')}
-                        aria-label={agentLabel(agent)}
-                        // Collapsed, the tooltip is the only name there is. With
-                        // labels, it shows only for a name cut off by the ellipsis,
-                        // or to say what the device-offline marker means (it is the
-                        // row's one hover hint; the marker no longer has its own).
-                        tooltip={{
-                          children: isDeviceOffline(agent) ? `${agentLabel(agent)} · ${t('collab.deviceOffline')}` : agentLabel(agent),
-                          hidden: showLabels && truncatedAgent !== agent.agentName && !isDeviceOffline(agent),
-                        }}
-                        onPointerEnter={(e) => setTruncatedAgent(hasTruncatedLabel(e.currentTarget) ? agent.agentName : null)}
-                        onClick={() => {
-                          setSelectedAgentName(null);
-                          setCurrentSessionId(dmSessionId(myAddress(currentUser), `openagents:${agent.agentName}`));
-                          openView('threads');
-                          setThreadFilter('all');
-                          openMobileDetail();
-                        }}
-                      >
-                        <AgentAvatar
-                          name={agent.agentName}
-                          size={20}
-                          status={agentPresence(agent.status, pendingApprovalsByAgent, agent.agentName)}
-                          showStatus
-                          className="[&_svg]:size-full!"
-                        />
-                        {showLabels && <span className="truncate" data-truncatable>{agentLabel(agent)}</span>}
-                        {showLabels && !isMySidebarAgent(agent, currentUser.id) && agent.ownerEmail && <span className="ml-auto min-w-0 max-w-[45%] shrink truncate text-[11px] text-muted-foreground" title={t('collab.ownedBy', { owner: ownerName(agent.ownerEmail) })}>{ownerName(agent.ownerEmail)}</span>}
-                        {/* v1.1 M1: Personal badge + "device offline" marker (labelled rail only) */}
-                        {showLabels && isOwnedAgent(agent, currentUser.id) && <AgentRosterHints agent={agent} showShared={!agent.builtin} className="pointer-events-none ml-auto" />}
-                        <DmUnreadBadge count={unreadDmCounts[dmSessionId(myAddress(currentUser), `openagents:${agent.agentName}`)]} compact={!showLabels} />
-                      </SidebarMenuButton>
-                      {/* Labelled rail only: collapsed, it landed on the avatar
-                          and stacked its own hint on the row's. */}
-                      {showLabels && <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-sidebar text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-foreground group-hover/agent:opacity-100 group-focus-within/agent:opacity-100 [@media(hover:none)]:opacity-100" title={t('nav.agentSettings', { name: agentLabel(agent) })} aria-label={t('nav.agentSettings', { name: agentLabel(agent) })} onClick={() => { setSelectedAgentName(agent.agentName); openMobileDetail(); }}><Settings className="size-3.5" /></button>}
-                    </SidebarMenuItem>
-                    {groups.map(group => group.shown.at(-1)?.agentName === agent.agentName && group.all.length > group.shown.length ? <MoreAgents key={String(group.owned)} agents={group.all} moreOnline={group.moreOnline} owned={group.owned} showLabels={showLabels} /> : null)}
-                    </React.Fragment>
-                  ))}
-                  {groups.filter(group => !group.shown.length && group.all.length).map(group => <MoreAgents key={String(group.owned)} agents={group.all} moreOnline={0} owned={group.owned} showLabels={showLabels} />)}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          </>
-        )}
+        <RailAgents showLabels={showLabels} />
 
         <SidebarMembers showLabels={showLabels} />
       </SidebarContent>
 
-      {/* Connect agent + global tools */}
-      <SidebarFooter className="gap-1 px-1.5 pb-3">
-        {/* Credits-campaign progress (expanded rail only; self-hides when the
-            campaign is off or complete). */}
-        {showLabels && <CampaignSidebarCard />}
-        {showFirstDeviceHint && setupStep && <FirstDeviceHint step={setupStep} compact={!showLabels} />}
-        <SidebarMenu className="gap-0.5">
-          <SidebarMenuItem>
-            <ConnectAgentButton
-              label={connectLabel}
-              active={isConnectActive}
-              showLabels={showLabels}
-              onClick={() => openView('connect')}
-            />
-          </SidebarMenuItem>
+      {/* Notification permission stays inside the rail, above the global tools. */}
+      <SidebarFooter className={cn('gap-1 px-1.5 pb-3', !showLabels && 'items-center')}>
+        <DesktopNotificationPrompt hidden={!showLabels} />
+        {/* dashboard-01's footer: secondary nav (the desktop app offer, then
+            Search) above the NavUser row — avatar, name and email, opening the
+            account menu. Collapsed, all shrink to their icons. */}
+        <SidebarMenu>
+          <DesktopAppOffer iconOnly={!showLabels} />
+          <SearchMenu iconOnly={!showLabels} />
         </SidebarMenu>
-
-        <div className="px-1.5">
-          <Separator />
-        </div>
-
-        <div
-          className={cn(
-            'flex gap-0.5',
-            showLabels ? 'flex-row items-center justify-evenly px-1' : 'flex-col items-center',
-          )}
-        >
-          <SearchMenu iconOnly />
-          <NotificationsMenu side="right" align="end" />
-          <InviteMemberButton />
-          <UserMenu side="right" align="end" />
-        </div>
+        <UserMenu variant={showLabels ? 'row' : 'icon'} side="right" align="end" />
 
       </SidebarFooter>
 
-      <RailResizeHandle />
+      <RailEdge />
     </Sidebar>
   );
 }

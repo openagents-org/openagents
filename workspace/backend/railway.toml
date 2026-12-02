@@ -3,7 +3,7 @@
 # /Dockerfile (for the full OpenAgents Network + Studio image) and we
 # observed Railway picking up that one instead of workspace/backend's
 # local Dockerfile, then failing because the build context (rootDirectory
-# = /workspace/backend) doesn't contain docker-entrypoint.sh / sdk/src/.
+# = /workspace/backend) doesn't contain docker-entrypoint.sh / the old SDK sources.
 # Using a unique name removes the ambiguity.
 dockerfilePath = "backend.Dockerfile"
 watchPatterns = ["**"]

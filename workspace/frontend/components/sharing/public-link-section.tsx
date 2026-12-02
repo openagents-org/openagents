@@ -13,11 +13,12 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, Link2, Loader2, Link2Off, RefreshCw } from 'lucide-react';
+import { Copy, Link2, Link2Off, RefreshCw } from 'lucide-react';
+import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SelectGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { workspaceApi } from '@/lib/api';
 import { useFormatters, useT } from '@/lib/i18n';
 import { publicShareUrl } from '@/lib/share-origin';
@@ -47,23 +48,55 @@ export function expiryTimestamp(choice: Expiry, customDate: string, now = new Da
   return new Date(now.getTime() + Number(choice) * 86_400_000).toISOString();
 }
 
+/**
+ * The last link state read per artifact, so the section opens on it instead
+ * of "Loading…" while the fresh one is fetched. The Share button warms it on
+ * hover (prefetchPublicShare); the section still re-reads on every open.
+ */
+const known = new Map<string, PublicShareState>();
+const reading = new Map<string, Promise<PublicShareState>>();
+const shareKey = (kind: PublicShareKind, id: string) => `${workspaceApi.currentWorkspaceId()}\n${kind}:${id}`;
+
+function readPublicShare(kind: PublicShareKind, id: string): Promise<PublicShareState> {
+  const key = shareKey(kind, id);
+  const pending = reading.get(key);
+  if (pending) return pending;
+  const request = Promise.resolve()
+    .then(() => workspaceApi.getPublicShare(kind, id))
+    .then((next) => { known.set(key, next); return next; })
+    .finally(() => { reading.delete(key); });
+  reading.set(key, request);
+  return request;
+}
+
+/** Test seam: forget every link state read. */
+export function forgetPublicShares() { known.clear(); reading.clear(); }
+
+/** Read an artifact's link state ahead of opening its Share menu. Never throws. */
+export function prefetchPublicShare(kind: PublicShareKind, id: string) {
+  if (!workspaceApi.isConfigured() || known.has(shareKey(kind, id))) return;
+  readPublicShare(kind, id).catch(() => {});
+}
+
+/** An existing link opens on the expiry it has, so updating keeps it. */
+const expiryOf = (state: PublicShareState | undefined): Expiry => (state?.link?.expires_at ? 'custom' : 'never');
+const customDateOf = (state: PublicShareState | undefined) =>
+  dateInputValue(state?.link?.expires_at ? new Date(state.link.expires_at) : new Date(Date.now() + 7 * 86_400_000));
+
 export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicShareKind; id: string; webPage?: boolean }) {
   const t = useT();
   const { formatDate, formatDateTime } = useFormatters();
-  const [state, setState] = useState<PublicShareState | null>(null);
+  const [state, setState] = useState<PublicShareState | null>(() => known.get(shareKey(kind, id)) ?? null);
   const [busy, setBusy] = useState(false);
-  const [expiry, setExpiry] = useState<Expiry>('never');
-  const [customDate, setCustomDate] = useState(() => dateInputValue(new Date(Date.now() + 7 * 86_400_000)));
+  const [expiry, setExpiry] = useState<Expiry>(() => expiryOf(known.get(shareKey(kind, id))));
+  const [customDate, setCustomDate] = useState(() => customDateOf(known.get(shareKey(kind, id))));
 
   const load = useCallback(async () => {
     try {
-      const next = await workspaceApi.getPublicShare(kind, id);
+      const next = await readPublicShare(kind, id);
       setState(next);
-      // An existing link opens on the expiry it has, so updating keeps it.
-      if (next.link?.expires_at) {
-        setExpiry('custom');
-        setCustomDate(dateInputValue(new Date(next.link.expires_at)));
-      }
+      setExpiry(expiryOf(next));
+      if (next.link?.expires_at) setCustomDate(customDateOf(next));
     } catch {
       setState({ link: null, can_manage: false });
     }
@@ -75,6 +108,7 @@ export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicS
     setBusy(true);
     try {
       const next = await action();
+      known.set(shareKey(kind, id), next);
       setState(next);
       await done(next);
     } catch (error) {
@@ -116,31 +150,31 @@ export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicS
     }
   };
 
-  const heading = <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('artifactAccess.linkTitle')}</h4>;
+  const heading = <h4 className="text-sm font-medium">{t('artifactAccess.linkTitle')}</h4>;
 
   if (state === null) {
-    return <section className="space-y-2">{heading}<p className="text-xs text-muted-foreground">{t('artifactAccess.grantsLoading')}</p></section>;
+    return <section className="flex flex-col gap-2">{heading}<p className="text-xs text-muted-foreground">{t('artifactAccess.grantsLoading')}</p></section>;
   }
   // Nothing to show someone who can't manage it and has no link to know about.
   if (!state.can_manage && !state.link) return null;
   if (!state.can_manage) {
-    return <section className="space-y-2">{heading}<p className="text-xs text-muted-foreground">{t('artifactAccess.linkActiveReadOnly')}</p></section>;
+    return <section className="flex flex-col gap-2">{heading}<p className="text-xs text-muted-foreground">{t('artifactAccess.linkActiveReadOnly')}</p></section>;
   }
 
   const link = state.link;
   const customInvalid = expiry === 'custom' && (!customDate || new Date(expiryTimestamp('custom', customDate) || 0) <= new Date());
   const expiryPicker = (
-    <div className="space-y-1.5" data-testid="public-link-expiry">
+    <div className="flex flex-col gap-1.5" data-testid="public-link-expiry">
       <div className="flex items-center gap-2">
         <span className="shrink-0 text-xs text-muted-foreground">{t('artifactAccess.linkExpiry')}</span>
         <Select value={expiry} onValueChange={(v) => setExpiry(v as Expiry)}>
           <SelectTrigger aria-label={t('artifactAccess.linkExpiry')} className="h-8 min-w-0 flex-1 text-xs"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="never">{t('artifactAccess.linkExpiryNever')}</SelectItem>
+            <SelectGroup><SelectItem value="never">{t('artifactAccess.linkExpiryNever')}</SelectItem>
             <SelectItem value="1">{t('artifactAccess.linkExpiryDay')}</SelectItem>
             <SelectItem value="7">{t('artifactAccess.linkExpiryWeek')}</SelectItem>
             <SelectItem value="30">{t('artifactAccess.linkExpiryMonth')}</SelectItem>
-            <SelectItem value="custom">{t('artifactAccess.linkExpiryCustom')}</SelectItem>
+            <SelectItem value="custom">{t('artifactAccess.linkExpiryCustom')}</SelectItem></SelectGroup>
           </SelectContent>
         </Select>
       </div>
@@ -158,7 +192,7 @@ export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicS
   );
 
   return (
-    <section className="space-y-2">
+    <section className="flex flex-col gap-2">
       {heading}
       <p className="text-xs text-muted-foreground">{t('artifactAccess.linkHint')}</p>
       {webPage && <p className="text-xs text-muted-foreground">{t('artifactAccess.linkWebPageNote')}</p>}
@@ -174,8 +208,8 @@ export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicS
               <Copy className="size-3.5" />
               {t('artifactAccess.linkCopy')}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void revoke()} disabled={busy}>
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Link2Off className="size-3.5" />}
+            <Button size="sm" variant="destructive" onClick={() => void revoke()} disabled={busy}>
+              {busy ? <Spinner className="size-3.5" /> : <Link2Off className="size-3.5" />}
               {t('artifactAccess.linkRevoke')}
             </Button>
           </div>
@@ -189,7 +223,7 @@ export function PublicLinkSection({ kind, id, webPage = false }: { kind: PublicS
         <>
           {expiryPicker}
           <Button size="sm" className="w-full" onClick={() => void publish(false)} disabled={busy || customInvalid}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Link2 className="size-3.5" />}
+            {busy ? <Spinner className="size-3.5" /> : <Link2 className="size-3.5" />}
             {t('artifactAccess.linkCreate')}
           </Button>
         </>

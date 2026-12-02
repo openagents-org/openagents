@@ -283,6 +283,10 @@ def test_web_projects_can_be_shared_and_render_on_the_share_domain(client, works
     assert info["render_url"].endswith(f"/v1/public/shares/{token}/site/index.html")
     js = client.get(f"/v1/public/shares/{token}/site/app.js", headers={"Host": "oa-share.test"})
     assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    # The sandboxed page has an opaque origin: its own fetch() of a sibling file is cross-origin.
+    assert js.headers["access-control-allow-origin"] == "*"
+    fetched = client.get(f"/v1/public/shares/{token}/site/app.js", headers={"Host": "oa-share.test", "Origin": "null"})
+    assert fetched.status_code == 200 and fetched.headers["access-control-allow-origin"] == "*"
     assert client.get(f"/v1/public/shares/{token}/site/__openagents_project__.json", headers={"Host": "oa-share.test"}).status_code == 404
 
 
@@ -537,3 +541,15 @@ def test_dead_links_show_a_page_saying_so(client, workspace, people, monkeypatch
     assert page.status_code == 404 and "此链接已失效" in page.text
     assert "This link is no longer available" in client.get(f"/{token}", headers=SHARE).text
     assert client.get("/", headers=SHARE).status_code == 404
+
+
+def test_the_viewer_shows_a_clean_name_and_a_link_preview(client, workspace, people, monkeypatch):
+    mia = _bearer("mia", workspace)
+    token, _ = _shared(client, workspace, mia, "poster.png", b"\x89PNG\r\n\x1a\n" + bytes(64), "image/png", monkeypatch)
+    page = client.get(f"/{token}", headers=SHARE).text
+    assert "<title>poster.png</title>" in page and ">poster.png</h1>" in page
+    assert '<meta property="og:title" content="poster.png">' in page
+    assert f'<meta property="og:image" content="https://oa-share.test/{token}/raw">' in page
+    # Link checkers and chat apps may ask with HEAD first.
+    assert client.head(f"/{token}", headers=SHARE).status_code == 200
+    assert client.head(f"/{token}/raw", headers=SHARE).status_code == 200

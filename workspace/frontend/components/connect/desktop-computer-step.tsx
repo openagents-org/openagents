@@ -1,20 +1,22 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Laptop, Loader2, Monitor, Server } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ArrowRight, CheckCircle2, Cloud, Laptop, Monitor, Server, type LucideIcon } from 'lucide-react';
+import { Button } from '@/components/ui/reui/button';
 import { workspaceApi } from '@/lib/api';
-import { capture } from '@/lib/analytics';
 import { useT } from '@/lib/i18n';
 import type { DesktopComputer, DesktopHost } from '@/lib/desktop-host';
+import { Spinner } from '@/components/ui/spinner';
 
 /** Only the device connection is desktop-specific. Agent setup stays shared. */
-export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnected, onOtherDevice }: {
+export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnected, onOtherDevice, onCloudAgent }: {
   host: DesktopHost;
   workspaceId: string;
   workspaceName: string;
   onConnected: (nodeId: string) => void;
   onOtherDevice: () => void;
+  /** Use a hosted or API-key agent instead of one on a device. */
+  onCloudAgent?: () => void;
 }) {
   const t = useT();
   const [computer, setComputer] = useState<DesktopComputer | null>(null);
@@ -47,7 +49,10 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
       .then(([status, me]) => {
         if (cancelled) return;
         clearTimeout(timeout);
-        const canConnect = me.effectiveRole === 'owner' || me.effectiveRole === 'admin';
+        // Any member may connect their own computer: the server mints the
+        // pairing code for members and up, and the device it connects stays
+        // theirs. Only viewers and guests are turned away.
+        const canConnect = me.effectiveRole === 'owner' || me.effectiveRole === 'admin' || me.effectiveRole === 'member';
         setComputer(status);
         setEditable(canConnect);
         setPhase(status.nodeId && canConnect ? 'waiting' : 'ready');
@@ -83,7 +88,6 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
         const reported = !!node?.fs?.home || (!!node?.lastHeartbeatAt && node.lastHeartbeatAt !== firstHeartbeat);
         if (node?.status === 'online' && reported) {
           clearTimeout(timeout);
-          capture('node_connected', { source: 'desktop_onboarding' });
           onConnected(computer.nodeId!);
           return;
         }
@@ -146,11 +150,11 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
           {status && <p role="status" data-testid="desktop-computer-status" className="text-sm font-medium">{status}</p>}
 
           {error && <p role="alert" className="text-sm text-destructive">{t(`onboarding.computerError.${error}`)}</p>}
-          {!editable && phase === 'ready' && <p className="text-sm text-muted-foreground">{t('onboarding.computerAdminRequired')}</p>}
+          {!editable && phase === 'ready' && <p className="text-sm text-muted-foreground">{t('onboarding.computerMemberRequired')}</p>}
 
           <div className="mt-auto pt-1">
             {phase === 'loading' ? (
-              <div className="flex h-11 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t('onboarding.checkingComputer')}</div>
+              <div className="flex h-11 items-center justify-center gap-2 text-sm text-muted-foreground"><Spinner aria-hidden="true" className="size-4" />{t('onboarding.checkingComputer')}</div>
             ) : error === 'load' || error === 'offline' ? (
               <div className="flex flex-wrap gap-2">
                 {/* Offline goes back through connect: the desktop app then
@@ -161,30 +165,48 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
               </div>
             ) : (
               <Button variant="primary" className="min-h-11 w-full whitespace-normal" onClick={connect} disabled={!editable || working}>
-                {working ? <Loader2 className="size-4 shrink-0 animate-spin" /> : <Laptop className="size-4 shrink-0" />}
+                {working ? <Spinner aria-hidden="true" className="size-4 shrink-0" /> : <Laptop className="size-4 shrink-0" />}
                 {t(phase === 'connecting' ? 'onboarding.connectingComputer' : phase === 'waiting' ? 'onboarding.waitingComputer' : 'onboarding.connectComputerToWorkspace')}
                 {!working && <ArrowRight className="size-4 shrink-0" />}
               </Button>
             )}
           </div>
         </div>
-        <div className="flex min-w-0 flex-col gap-5 rounded-2xl border bg-card p-6">
-          <div className="flex items-center gap-4">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-muted"><Server className="size-6" /></div>
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold">{t('onboarding.otherDevice')}</h2>
-              <p className="mt-1 text-xs text-muted-foreground">{t('onboarding.otherDeviceTypes')}</p>
-            </div>
-          </div>
-          <p className="text-sm leading-relaxed text-muted-foreground">{t('onboarding.otherDeviceBody')}</p>
-          {/* Secondary on purpose: connecting the computer in use is the main
-              path, so only that card carries a filled button. */}
-          <Button variant="outline" className="mt-auto min-h-11 w-full whitespace-normal" onClick={onOtherDevice} disabled={working}>
-            <Server className="size-4 shrink-0" />{t('onboarding.connectOtherDevice')}<ArrowRight className="size-4 shrink-0" />
-          </Button>
+        {/* The other two ways in share one row, so all three options are on
+            screen without scrolling. Both are secondary to this computer. */}
+        <div className="grid gap-5 sm:grid-cols-2">
+          <AlternativeCard icon={Server} title={t('onboarding.otherDevice')} hint={t('onboarding.otherDeviceTypes')}
+            action={t('onboarding.connectOtherDevice')} onClick={onOtherDevice} disabled={working} />
+          {onCloudAgent && <AlternativeCard icon={Cloud} title={t('onboarding.cloudAgent')} hint={t('onboarding.cloudAgentHint')}
+            action={t('onboarding.useCloudAgent')} onClick={onCloudAgent} disabled={working} />}
         </div>
       </div>
       <p className="text-center text-xs text-muted-foreground">{t('onboarding.computerNext')}</p>
+    </div>
+  );
+}
+
+/** A compact, secondary way in: icon, title, one line, an outline button. */
+function AlternativeCard({ icon: Icon, title, hint, action, onClick, disabled }: {
+  icon: LucideIcon;
+  title: string;
+  hint: string;
+  action: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5">
+      <div className="flex items-center gap-3">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted"><Icon className="size-5" /></div>
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
+        </div>
+      </div>
+      <Button variant="outline" className="mt-auto min-h-10 w-full whitespace-normal" onClick={onClick} disabled={disabled}>
+        <Icon className="size-4 shrink-0" />{action}<ArrowRight className="size-4 shrink-0" />
+      </Button>
     </div>
   );
 }

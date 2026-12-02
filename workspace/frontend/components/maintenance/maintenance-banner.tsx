@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Wrench, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useI18n, useT } from '@/lib/i18n';
 import { MAINTENANCE_WINDOW, maintenancePhase, type MaintenancePhase } from '@/lib/maintenance';
 
@@ -111,7 +112,7 @@ export function MaintenanceBanner() {
     <div
       ref={ref}
       role="status"
-      className="relative z-50 flex w-full items-start gap-2.5 border-b border-amber-300 bg-amber-50 px-4 py-2 text-[13px] leading-snug text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/60 dark:text-amber-100 pt-[calc(0.5rem+env(safe-area-inset-top))] sm:items-center"
+      className="relative z-50 flex w-full items-start gap-2.5 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm leading-snug text-warning pt-[calc(0.5rem+env(safe-area-inset-top))] sm:items-center"
     >
       <Wrench className="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden />
       <p className="min-w-0 flex-1">
@@ -119,14 +120,15 @@ export function MaintenanceBanner() {
         {text}
       </p>
       {phase === 'upcoming' && (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-sm"
           onClick={dismiss}
           aria-label={t('maintenance.dismiss')}
-          className="-m-1 shrink-0 rounded p-1 text-amber-900/70 hover:bg-amber-100 hover:text-amber-950 dark:text-amber-100/70 dark:hover:bg-amber-900/50"
+          className="-my-1 shrink-0 text-warning/70 hover:bg-warning/10 hover:text-warning"
         >
-          <X className="size-4" />
-        </button>
+          <X />
+        </Button>
       )}
     </div>
   );

@@ -21,7 +21,7 @@
  * commands only — create/wiring are approval-gated). We never read or write
  * NanoClaw's databases, and never duplicate the workspace token into NanoClaw.
  *
- * Direct port target: sdk/src/openagents/adapters/nanoclaw.py
+ * Direct port target: openagents-sdk/src/openagents/adapters/nanoclaw.py
  */
 
 'use strict';
@@ -245,8 +245,7 @@ class NanoClawAdapter extends BaseAdapter {
       return;
     }
 
-    await this._autoTitleChannel(channel, content);
-    await this.sendStatus(channel, 'thinking...');
+    await this._autoTitleAndSendStatus(channel, content);
 
     // Stopped while this turn was being prepared: inject nothing (no tokens).
     if (this._stoppedBeforeStart(channel)) {

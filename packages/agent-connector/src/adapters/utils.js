@@ -1,7 +1,7 @@
 /**
  * Shared utilities for adapter implementations.
  *
- * Direct port of Python: sdk/src/openagents/adapters/utils.py
+ * Direct port of Python: openagents-sdk/src/openagents/adapters/utils.py
  */
 
 'use strict';
@@ -251,8 +251,50 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * "[claude-code:unrecognized_model] {"model":…}", on every run against a relay
  * model; read as the failure, it turned a timed-out smoke test into "wrong
  * model" and skipped the direct API check that would have said why.
+ * CodeBuddy on a Windows machine without Git opens every run with a
+ * five-line "Note: Git Bash not detected … will use PowerShell" notice on
+ * stderr and carries on; a failed connection test quoted that notice as its
+ * reason, so the real one never showed (daily errors dashboard, 2026-11-23).
+ * Node's "Warning: Ignoring extra certs from `…`, load failed" (a
+ * NODE_EXTRA_CA_CERTS left pointing at a removed file) was quoted the same
+ * way; Node carries on without them (daily errors dashboard, 2026-11-30).
  */
-const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`/i;
+const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK/i;
+
+/**
+ * An account with nothing left to spend, in words that say only that.
+ * Relays built on new-api / one-api refuse at 403 with "Insufficient user
+ * quota, remaining quota: ＄-0.000054" or "预扣费额度失败, 用户剩余额度: ¥0.22", and
+ * others say "Forbidden: Insufficient account balance" or "403 organization
+ * balance exhausted". Checked after the
+ * status code, each of those read as a rejected key: the connection test,
+ * OpenCode and Pi all told the user to replace a key that works, and Pi
+ * marked the agent as signed out (daily errors dashboard, 2026-11-23).
+ *
+ * Adapters test this ahead of their 401/403 and rate-limit rules, so it is
+ * kept to phrases that never describe a throttle or a bad key: no bare
+ * "quota exceeded" (Gemini's per-minute limit), "billing", 额度 or 402, which
+ * also turn up in rate-limit text, paths and ids. CodeRouter's "Your free
+ * trial's $5.00 usage credit can't cover this request" reached OpenCode's
+ * "failed for an undetermined reason" (daily errors dashboard, 2026-11-25).
+ * Volcengine Ark's 403 "AccountOverdueError: The request failed because your
+ * account has an overdue balance" did too, and looped through a busy channel
+ * (2026-12-01).
+ * Match lower-cased text.
+ */
+const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credits?|funds)\b|not enough (?:quota|credits?|balance)|credits? (?:can.?t|cannot|doesn.?t|does not) cover (?:this|the) request|no credits? (?:left|remaining)|pre-?consume quota|credit balance is too low|payment required|out of (?:credits?|balance)\b|\bbalance (?:is |has been )?exhausted\b|account has an overdue balance|accountoverdue|余额不足|额度不足|预扣费额度失败|欠费|arrearage/;
+
+/**
+ * A provider turning away the device's network or region, not its
+ * credentials. Anthropic answers 403 ("Request blocked before it reached
+ * Anthropic's API (HTTP 403) · the network this request came from isn't
+ * allowed: usually an unsupported region"), and read by its status alone
+ * that sent users to replace a key nobody had looked at (daily errors
+ * dashboard, 2026-11-24). Kept to wording about where the request came from:
+ * "unsupported region us-west-9" in a cloud config is a setting, not a block.
+ * Match lower-cased text.
+ */
+const REGION_BLOCKED = /request blocked before it reached|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
 
 /**
  * What a failed socket says went wrong. Node 20+ tries every address a host
@@ -305,6 +347,8 @@ module.exports = {
   SESSION_DEFAULT_RE,
   networkErrorText,
   BENIGN_CLI_OUTPUT,
+  CREDIT_EXHAUSTED,
+  REGION_BLOCKED,
   stripCliNoise,
   stripAnsi,
   decodeConsoleOutput,

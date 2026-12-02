@@ -171,9 +171,65 @@ describe('classifyAgyFailure', () => {
     assert.match(message, /GEMINI_API_KEY/);
   });
 
+  it('reads a used-up quota as quota, with when it resets', () => {
+    // agy, verbatim (daily errors dashboard, 2026-11-25).
+    const { kind, message } = classifyAgyFailure({
+      code: 3,
+      stderr: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h31m29s.',
+    });
+    assert.equal(kind, 'quota');
+    assert.match(message, /used up its quota/);
+    assert.match(message, /Resets in 167h31m29s/);
+    assert.doesNotMatch(message, /check the sign-in/);
+  });
+
+  it('quotes the reset time from stderr when the result error is only the headline', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 3, error: 'Individual quota reached.', stderr: 'Resets in 12h3m.',
+    });
+    assert.equal(kind, 'quota');
+    assert.match(message, /Individual quota reached\.\nResets in 12h3m\./);
+  });
+
+  it('leaves the Gemini API per-minute throttle out of the quota message', () => {
+    const { kind } = classifyAgyFailure({
+      code: 1, stderr: 'RESOURCE_EXHAUSTED: You exceeded your current quota, please retry in 30s',
+    });
+    assert.notEqual(kind, 'quota');
+  });
+
   it('classifies unknown-model failures', () => {
     const { kind } = classifyAgyFailure({ code: 1, stderr: 'ERROR: unknown model "g9-ultra"' });
     assert.equal(kind, 'model');
+  });
+
+  it('says to choose a model when agy has none to run on', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 3,
+      stderr: 'failed to construct executor: plan model not specified; you must specify a valid model',
+    });
+    assert.equal(kind, 'model');
+    assert.match(message, /ANTIGRAVITY_MODEL/);
+    assert.match(message, /plan model not specified/);
+    assert.doesNotMatch(message, /check the sign-in/);
+  });
+
+  it('quotes agy\'s stderr when the result error is only a headline', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 3,
+      error: 'Agent execution terminated due to error.',
+      stderr: 'failed to construct executor: plan model not specified; you must specify a valid model',
+    });
+    assert.equal(kind, 'model');
+    assert.match(message, /terminated due to error/);
+    assert.match(message, /plan model not specified/);
+  });
+
+  it('does not take another "model not specified" log line for this failure', () => {
+    const { kind } = classifyAgyFailure({
+      code: 1, stderr: 'subagent model not specified, using default\nprint-timeout exceeded',
+    });
+    assert.equal(kind, 'timeout');
   });
 
   it('classifies the real agy 1.1.17 string-error payload with empty stderr', () => {

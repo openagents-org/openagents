@@ -10,7 +10,6 @@ const h = vi.hoisted(() => ({
   ws: {} as Record<string, unknown>,
   threads: {} as Record<string, unknown[]>,
   seen: [] as unknown[][],
-  steps: [] as boolean[],
   scrollKeys: [] as (number | undefined)[],
   generation: 0,
   openView: vi.fn(),
@@ -25,7 +24,6 @@ vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
 vi.mock('@/hooks/use-me', () => ({ useMe: () => ({ email: 'user@example.test', role: 'owner' }) }));
 vi.mock('@/hooks/use-team-roster', () => ({ useHumanNames: () => ({}), useTeamRoster: () => [] }));
 vi.mock('./work-brief', () => ({ useBrief: () => ({ brief: null }) }));
-vi.mock('@/lib/analytics', () => ({ capture: () => {} }));
 vi.mock('@/hooks/use-composing-signal', () => ({
   useComposingSignal: () => ({ notifyFocus: () => {}, notifyBlur: () => {}, notifyTyping: () => {} }),
 }));
@@ -34,6 +32,7 @@ vi.mock('@/components/layout/layout-context', () => ({
 }));
 vi.mock('@/lib/api', () => ({
   workspaceApi: {
+    isConfigured: () => false,
     listNodes: async () => [],
     sendMessage: async (sessionId: string, content: string, ...args: unknown[]) => { h.sent.push([sessionId, content, ...args]); return ({ id: 'a3', source: 'human:user-1', target: `channel/${sessionId}`, type: 'workspace.message.posted', timestamp: Date.now(), visibility: 'channel', payload: { content }, metadata: { target_agents: ['bot'] } }); },
     loadMessageHistory: async () => ({ events: [], has_more: false }),
@@ -58,12 +57,15 @@ vi.mock('@/hooks/use-polling', async () => {
   };
 });
 vi.mock('./chat-messages', () => ({
-  ChatMessages: ({ messages, showAllSteps, scrollKey, onReply }: { messages: unknown[]; showAllSteps: boolean; scrollKey?: number; onReply: (message: WorkspaceMessage) => void }) => { h.steps.push(showAllSteps); h.scrollKeys.push(scrollKey); h.seen.push(messages); h.reply = onReply; return null; },
+  ChatMessages: ({ messages, scrollKey, onReply }: { messages: unknown[]; scrollKey?: number; onReply: (message: WorkspaceMessage) => void }) => { h.scrollKeys.push(scrollKey); h.seen.push(messages); h.reply = onReply; return null; },
 }));
 vi.mock('./chat-input', () => ({
   ChatInput: ({ onSend }: { onSend: (text: string) => Promise<void> }) => { h.send = onSend; return null; },
 }));
-vi.mock('./yumi-guide', () => ({ YumiGuide: () => null }));
+vi.mock('./yumi-guide', () => ({
+  YumiGuide: ({ showSetup }: { showSetup: boolean }) =>
+    React.createElement('div', { 'data-yumi-guide': String(showSetup) }),
+}));
 vi.mock('./yumi-dm-intro', () => ({ YumiDmIntro: () => null }));
 vi.mock('./human-profile', () => ({ HumanProfile: () => null }));
 vi.mock('./thread-live-browser', () => ({ ThreadLiveBrowser: () => null }));
@@ -119,7 +121,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   resetOptimisticStoreForTests();
-  h.steps = []; h.scrollKeys = []; h.generation = 0; h.openView.mockClear();
+  h.scrollKeys = []; h.generation = 0; h.openView.mockClear();
   h.seen = []; h.sent = []; h.reply = null;
   h.threads = {
     'thread-a': [msg('a1', 'thread-a'), step('a2', 'thread-a')],
@@ -258,10 +260,9 @@ it('keeps routing attached to the sent message across thread switches until the 
 });
 
 
-it('defaults to compact steps while keeping messages readable with no connected agent', async () => {
+it('keeps messages readable with no connected agent', async () => {
   h.ws.agents = [];
   await open('thread-a');
-  expect(h.steps.at(-1)).toBe(false);
   expect(shown()).toEqual(['chat', 'status']);
   expect(container.textContent).toContain('chat.connectAgentNotice');
   const connect = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'nav.connectAgent')!;
@@ -293,4 +294,24 @@ it('shows an archived thread as active again once the server unarchives it on se
   await act(async () => { await h.send!('Back to this'); });
   expect(unarchived).toHaveBeenCalledWith('thread-a');
   spy.mockRestore();
+});
+
+it('keeps Yumi setup available after the welcome message and retires it once an agent is added', async () => {
+  h.ws.agents = [{ agentName: 'yumi', builtin: true, status: 'online' }];
+  h.ws.sessions = [{ sessionId: 'welcome', title: 'Welcome', status: 'active', participants: ['yumi'] }];
+  h.threads.welcome = [msg('welcome-greeting', 'welcome', {
+    senderName: 'yumi', senderType: 'agent', metadata: { onboarding: 'agent_location' },
+  })];
+  await open('welcome');
+  expect(container.querySelector('[data-yumi-guide]')).toBeNull();
+
+  await act(async () => deliver('welcome', msg('setup-question', 'welcome')));
+  expect(container.querySelector('[data-yumi-guide="true"]')).not.toBeNull();
+
+  h.ws.agents = [
+    { agentName: 'yumi', builtin: true, status: 'online' },
+    { agentName: 'codex', builtin: false, status: 'offline' },
+  ];
+  await open('welcome');
+  expect(container.querySelector('[data-yumi-guide="false"]')).not.toBeNull();
 });

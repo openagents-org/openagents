@@ -1,29 +1,34 @@
 'use client';
 
-import { ArrowRight, Laptop, Server } from 'lucide-react';
+import { ArrowRight, Bot, Cloud, Laptop, Server } from 'lucide-react';
 import { useLayout } from '@/components/layout/layout-context';
 import { useT } from '@/lib/i18n';
+import { Item } from '@/components/ui/item';
 
 export function YumiAgentLocation() {
   const t = useT();
   const { openConnectSetup } = useLayout();
   return (
-    <div className="mt-4">
+    <div className="@container mt-3">
       <h3 className="text-sm font-medium">{t('yumiOnboarding.question')}</h3>
-      <div role="group" aria-label={t('yumiOnboarding.question')} className="mt-2 grid gap-2 sm:grid-cols-2">
+      <div role="group" aria-label={t('yumiOnboarding.question')} className="mt-2 grid gap-2 @min-[24rem]:grid-cols-2">
         {([
-          { method: 'terminal', icon: Server, title: 'yumiOnboarding.remote', hint: 'yumiOnboarding.remoteHint' },
           { method: 'desktop', icon: Laptop, title: 'yumiOnboarding.computer', hint: 'yumiOnboarding.computerHint' },
+          { method: 'terminal', icon: Server, title: 'yumiOnboarding.remote', hint: 'yumiOnboarding.remoteHint' },
+          { method: 'agent', icon: Bot, title: 'yumiOnboarding.existingAgent', hint: 'yumiOnboarding.existingAgentHint' },
+          { method: 'cloud', icon: Cloud, title: 'yumiOnboarding.cloud', hint: 'yumiOnboarding.cloudHint' },
         ] as const).map(({ method, icon: Icon, title, hint }) => (
-          <button key={method} type="button" onClick={() => openConnectSetup(method)}
-            className="group flex items-start gap-2.5 rounded-lg border bg-background p-3 text-left transition-colors hover:border-brand/35 hover:bg-brand/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
-            <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-brand" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-[13px] font-medium">{t(title)}</span>
-              <span className="mt-1 block text-xs leading-5 text-muted-foreground">{t(hint)}</span>
-            </span>
-            <ArrowRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-hover:text-brand" />
-          </button>
+          <Item key={method} asChild variant="outline" className="items-start gap-2 p-3 text-left hover:border-foreground/20 hover:bg-muted/50">
+            <button type="button" onClick={() => openConnectSetup(method)}>
+              {/* Item parts render block elements; spans keep the button's content valid. */}
+              <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <span className="flex min-w-0 flex-1 flex-col gap-1">
+                <span className="text-sm font-medium">{t(title)}</span>
+                <span className="text-xs leading-5 text-muted-foreground">{t(hint)}</span>
+              </span>
+              <ArrowRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-hover/item:text-foreground" />
+            </button>
+          </Item>
         ))}
       </div>
     </div>
