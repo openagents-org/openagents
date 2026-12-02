@@ -77,6 +77,29 @@ describe('_joinWorkspace', () => {
     assert.doesNotMatch(calls.at(-1).message, /not installed/i);
     assert.equal(a.getExitInfo(), null, 'a join failure is non-terminal — keeps retrying');
   });
+
+  it('logs the real HTTP status, not "n/a"', async () => {
+    const { a } = makeAdapter();
+    const logs = [];
+    a._log = (m) => logs.push(m);
+    a.client.joinNetwork = async () => { throw Object.assign(new Error('agent_name is taken'), { status: 400 }); };
+    await a._joinWorkspace();
+    assert.match(logs.at(-1), /HTTP 400: agent_name is taken/);
+    assert.match(logs.at(-1), /\(status: 400\)/);
+    assert.doesNotMatch(logs.at(-1), /n\/a/);
+  });
+
+  it('masks the agent\'s own token echoed in the server message (log and status)', async () => {
+    const { a, calls } = makeAdapter();
+    a.token = 'Zq81kPw2xT';
+    const logs = [];
+    a._log = (m) => logs.push(m);
+    a.client.joinNetwork = async () => { throw Object.assign(new Error('unknown agent Zq81kPw2xT'), { status: 400 }); };
+    await a._joinWorkspace();
+    assert.doesNotMatch(logs.at(-1), /Zq81kPw2xT/);
+    assert.doesNotMatch(calls.at(-1).message, /Zq81kPw2xT/);
+    assert.match(calls.at(-1).message, /unknown agent \[redacted\]/i);
+  });
 });
 
 describe('_heartbeat', () => {
