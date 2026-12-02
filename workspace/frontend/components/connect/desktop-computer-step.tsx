@@ -49,7 +49,10 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
       .then(([status, me]) => {
         if (cancelled) return;
         clearTimeout(timeout);
-        const canConnect = me.effectiveRole === 'owner' || me.effectiveRole === 'admin';
+        // Any member may connect their own computer: the server mints the
+        // pairing code for members and up, and the device it connects stays
+        // theirs. Only viewers and guests are turned away.
+        const canConnect = me.effectiveRole === 'owner' || me.effectiveRole === 'admin' || me.effectiveRole === 'member';
         setComputer(status);
         setEditable(canConnect);
         setPhase(status.nodeId && canConnect ? 'waiting' : 'ready');
@@ -147,7 +150,7 @@ export function DesktopComputerStep({ host, workspaceId, workspaceName, onConnec
           {status && <p role="status" data-testid="desktop-computer-status" className="text-sm font-medium">{status}</p>}
 
           {error && <p role="alert" className="text-sm text-destructive">{t(`onboarding.computerError.${error}`)}</p>}
-          {!editable && phase === 'ready' && <p className="text-sm text-muted-foreground">{t('onboarding.computerAdminRequired')}</p>}
+          {!editable && phase === 'ready' && <p className="text-sm text-muted-foreground">{t('onboarding.computerMemberRequired')}</p>}
 
           <div className="mt-auto pt-1">
             {phase === 'loading' ? (

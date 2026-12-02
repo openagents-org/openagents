@@ -146,6 +146,19 @@ describe('guest turn errors', () => {
     adapter._guestChannels.delete('share-abc');
   });
 
+  it('keeps the raw error out of a guest thread when its layout differs', async () => {
+    const adapter = mkClaude();
+    const errors = [];
+    adapter.sendError = async (ch, text) => { errors.push(text); };
+    adapter._guestChannels.add('share-abc');
+    const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+    await adapter._postTurnOutcome({ lastErrorText: raw, responseModel: null }, 'share-abc', raw.replace('. ', '.\n\n'));
+    assert.deepEqual(adapter.responses, []);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(errors[0], /insufficient balance/);
+    adapter._guestChannels.delete('share-abc');
+  });
+
   it("a guest turn neither resumes nor becomes the owner's CLI session", () => {
     const adapter = mkClaude();
     adapter.toolMode = 'skills';
