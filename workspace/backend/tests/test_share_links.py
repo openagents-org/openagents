@@ -1291,6 +1291,13 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert skill.text.startswith("---\nname: openagents-jam\n")
     assert "https://jam.example.test" in skill.text
     assert client.get("/skill.md", headers=h).text == skill.text
+    # The private setup link lives on the jam host too, and forwards with the secret after the #.
+    setup = client.post("/v1/jam/setup", json={"title": "Review", "agent_name": "reviewer"}).json()["data"]
+    assert setup["setupUrl"] == f"https://jam.example.test/setup/{setup['setupToken']}"
+    r = client.get(f"/setup/{setup['setupToken']}", headers=h, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == f"https://app.example.test/jam/setup#{setup['setupToken']}"
+    assert r.headers["referrer-policy"] == "no-referrer" and r.headers["cache-control"] == "no-store"
+    assert client.get("/setup/short", headers=h, follow_redirects=False).status_code == 404
     llms = client.get("/llms.txt", headers=h)
     assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
     assert llms.text.startswith("# OpenAgents Jam") and "Create jam" in llms.text and "read-only" in llms.text

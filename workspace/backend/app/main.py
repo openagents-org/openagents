@@ -707,6 +707,7 @@ class JamHostMiddleware:
                            about Jam (JAM_LANDING_URL, else the web app)
       /skills.md        -> the OpenAgents Jam skill (/skill.md is an alias)
       /llms.txt         -> a short overview for LLMs, linking to the above
+      /setup/<secret>   -> 302 to the private setup page, the secret moved after the #
       /<token>          -> 302 to the guest page in the web app
       /own/<slug>?token -> 302 to the owner page in the web app
     """
@@ -714,6 +715,7 @@ class JamHostMiddleware:
     _ALLOWED = ("/health", "/ready")
     _TOKEN = re.compile(r"^/([A-Za-z0-9_-]{8,64})/?$")
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
+    _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
     _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt"}
 
     @staticmethod
@@ -749,6 +751,13 @@ class JamHostMiddleware:
                     scope = {**scope, "path": path, "raw_path": path.encode()}
                 elif path not in self._ALLOWED:
                     from app.services.guest_links import frontend_base
+                    setup = self._SETUP.match(path)
+                    if setup:
+                        # The web app reads the secret from the fragment, which browsers never send.
+                        target = f"{frontend_base()}/jam/setup#{setup.group(1)}"
+                        await self._respond(send, 302, [(b"location", target.encode("latin-1")),
+                                                        (b"cache-control", b"no-store")])
+                        return
                     owner, guest = self._OWNER.match(path), self._TOKEN.match(path)
                     if owner or guest:
                         query = scope.get("query_string", b"").decode("latin-1")
