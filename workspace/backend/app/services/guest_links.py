@@ -492,6 +492,12 @@ def guest_blocked_text(db: Session, workspace: Workspace, channel: Channel, memb
     owner = link.owner_name or "The person who shared it"
     if (link.approval_mode or "none") == "off":
         return f"{owner} doesn't let guests ask {name}. Your message was posted as a comment."
+    if (getattr(member, "capabilities", None) is None and getattr(member, "last_heartbeat", None) is None
+            and (getattr(member, "status", None) or "offline") != "online"):
+        # Never connected (shared, but not started yet): an old launcher isn't the problem.
+        # Cloud agents and Yumi are written online with no heartbeat; they aren't on anyone's computer.
+        return (f"Your message was posted, but {name} hasn't connected yet. "
+                f"{owner} needs to start it on their computer.")
     if GUEST_CAPABILITY not in (getattr(member, "capabilities", None) or []):
         return (f"Your message was posted, but {name} can't take requests from guests yet. "
                 f"{owner} needs to update the OpenAgents launcher on their computer.")
@@ -943,6 +949,11 @@ def owner_room(db: Session, network: str, token: Optional[str], authorization: O
     return workspace, channel
 
 
+def _launcher_command() -> str:
+    from app.services.room_agents import _launcher
+    return f"npx -y {_launcher()}"
+
+
 def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     links = links_for(db, str(workspace.id), channel.name)
     owner_name = next((l.owner_name for l in reversed(links) if l.owner_name), None) or "Owner"
@@ -953,6 +964,8 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         "agents": channel_agents(db, workspace, channel),
         "link": serialize_link(links[0]) if links else None,
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
+        # For the owner's "How to start": the launcher to run (`up`, then `start <agent>`).
+        "launcherCommand": _launcher_command(),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
                   "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace"))},
     }

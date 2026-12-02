@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { excerptAround, fileReference, groupExchanges, matchExchanges, type JamMessage } from './jam-exchanges';
+import { excerptAround, fileReference, plainPreview, groupExchanges, matchExchanges, type JamMessage } from './jam-exchanges';
 
 const messages: JamMessage[] = [
   { author: 'agent', text: 'An existing session' },
@@ -35,5 +35,28 @@ describe('jam session exchanges', () => {
     expect(excerptAround(text, 'duplicate')).toContain('duplicate replies');
     expect(excerptAround(text, 'duplicate')).toMatch(/^…/);
     expect(excerptAround('Short answer.', '')).toBe('Short answer.');
+  });
+});
+
+describe('plainPreview', () => {
+  it('reads Markdown as one plain line', () => {
+    expect(plainPreview('Done: see `support-handoff.md` and **the screenshots**.\n\n- Cursor saved\n- Replays skipped\n1. First\n## Notes\n> quoted [link](https://x.test)'))
+      .toBe('Done: see support-handoff.md and the screenshots. Cursor saved Replays skipped First Notes quoted link');
+    expect(plainPreview('```ts\nconst a = 1;\n```')).toBe('const a = 1;');
+    expect(plainPreview('2 * 3 * 4 and snake_case_name')).toBe('2 * 3 * 4 and snake_case_name');
+    expect(plainPreview('a**2 + b**2, __init__ and __main__')).toBe('a**2 + b**2, __init__ and __main__');
+    expect(plainPreview('2024. A year')).toBe('2024. A year');
+    expect(plainPreview('```py\n# comment\nx = 1\n```')).toBe('# comment x = 1');
+    expect(plainPreview('[a](b(c)) and __very bold__')).toBe('a and very bold');
+  });
+  it('stays fast on pathological input', () => {
+    const started = Date.now();
+    plainPreview('**a '.repeat(20000));
+    plainPreview('\n'.repeat(50000));
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+  it('shows a match that is only in the Markdown, as written', () => {
+    expect(excerptAround('See [the docs](https://example.com/guide)', 'example.com')).toContain('example.com');
+    expect(excerptAround('See `report.md`', 'report')).toBe('See report.md');
   });
 });

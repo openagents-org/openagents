@@ -86,6 +86,13 @@ it('opens a shared thread on its live guest link, with copy and the plain-langua
   expect(state.copy).toHaveBeenCalledWith(LIVE.url);
 });
 
+it('says only invited people can open an invite-only link, not anyone with it', async () => {
+  vi.mocked(workspaceApi.listGuestLinks).mockResolvedValue([{ ...LIVE, access: 'invited', invitedEmails: ['maya@example.com'] }]);
+  await render();
+  expect(text()).toContain('share.guestLinkHintInvited:{"agent":"PR Reviewer"}');
+  expect(text()).not.toContain('share.guestLinkHint:{');
+});
+
 it('changes the expiry with PATCH and shows the new date', async () => {
   vi.useFakeTimers({ now: Date.parse('2026-11-22T12:00:00Z'), toFake: ['Date'] });
   try {

@@ -12,7 +12,8 @@ vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters })
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => state.auth }));
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
-vi.mock('@/hooks/use-copy-to-clipboard', () => ({ useCopyToClipboard: () => ({ isCopied: false, copyToClipboard: vi.fn() }) }));
+const copyToClipboard = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-copy-to-clipboard', () => ({ useCopyToClipboard: () => ({ isCopied: false, copyToClipboard }) }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
   MarkdownContent: ({ content }: { content: string }) => React.createElement('div', { 'data-testid': 'markdown' }, content),
@@ -211,6 +212,8 @@ it('shows waiting guest requests and approves one from the held message', async 
   serve(server.handler);
   await open();
   expect(host.querySelector('[data-guest-requests="1"]')?.textContent).toContain('share.guestRequestsWaiting:{"count":1}');
+  // A background tab says someone is waiting.
+  expect(document.title.startsWith('(1) ')).toBe(true);
   expect(host.textContent).toContain('shareJam.ownerApprovalNotice');
   const card = host.querySelector('[data-guest-message="e4"] [data-share-request="pending"]')!;
   expect(card.textContent).toContain('shareJam.requestTitle:{"guest":"Maya","agent":"claude-code"}');
@@ -219,6 +222,7 @@ it('shows waiting guest requests and approves one from the held message', async 
   expect(server.decisions).toEqual([{ url: 'https://api.test/v1/guest-links/jam/requests/r1?network=alex-share', body: { decision: 'approve' } }]);
   expect(host.querySelector('[data-guest-message="e4"] [data-share-request]')?.getAttribute('data-share-request')).toBe('approved');
   expect(host.querySelector('[data-guest-requests]')).toBeNull();
+  expect(document.title.startsWith('(')).toBe(false);
   const post = fetchMock.mock.calls.find((c) => String(c[0]).includes('/jam/requests/'))!;
   expect(((post[1] as RequestInit).headers as Record<string, string>)['X-Workspace-Token']).toBe('ws-token');
 });
@@ -367,6 +371,25 @@ it('keeps the sharing block at the bottom of the sidebar: owner note, policy at 
   expect(host.querySelector('[data-guest-preview-open]')?.getAttribute('href')).toBe(`${window.location.origin}/jam/gtok?preview=1`);
 });
 
+it('shows the owner how to start an offline agent, with the command to copy', async () => {
+  copyToClipboard.mockClear();
+  const launcher = 'npx -y @openagents-org/agent-launcher@latest';
+  const command = `${launcher} up && ${launcher} start claude-code`;
+  serve(ownerServer({ ...JAM, agents: [{ ...JAM.agents[0], online: false }], launcherCommand: launcher }));
+  await open();
+  await act(async () => { (host.querySelector('[data-start-agent-help]') as HTMLElement).click(); });
+  const panel = document.querySelector('[data-start-agent-command]')!;
+  expect(panel.textContent).toContain(command);
+  await act(async () => { (panel.querySelector('button') as HTMLElement).click(); });
+  expect(copyToClipboard).toHaveBeenCalledWith(command);
+});
+
+it('offers no start command while the agent is online', async () => {
+  serve(ownerServer({ ...JAM, launcherCommand: 'npx -y launcher' }));
+  await open();
+  expect(host.querySelector('[data-start-agent-help]')).toBeNull();
+});
+
 it('opens the link settings at the part a policy line names', async () => {
   serve(ownerServer());
   await open();
@@ -488,8 +511,12 @@ it('lets the owner add an agent: name checked as typed, then the commands to con
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await setValue('my helper');
-  expect(dialog.querySelector('[data-add-agent-name-error]')?.textContent).toBe('jamAgents.name_spaces:{"max":48}');
+  expect(dialog.querySelector('[data-add-agent-name-error]')?.textContent).toContain('jamAgents.name_spaces:{"max":48}');
   expect((dialog.querySelector('[data-add-agent-submit]') as HTMLButtonElement).disabled).toBe(true);
+  // One click turns it into a valid name.
+  await act(async () => { (dialog.querySelector('[data-add-agent-suggestion="my-helper"]') as HTMLElement).click(); });
+  expect(input.value).toBe('my-helper');
+  expect(dialog.querySelector('[data-add-agent-name-error]')).toBeNull();
   await setValue('helper');
   expect(dialog.querySelector('[data-add-agent-name-error]')).toBeNull();
   await act(async () => { (dialog.querySelector('[data-add-agent-submit]') as HTMLElement).click(); });
@@ -523,18 +550,27 @@ it('lets the owner remove an added agent but not the one the jam was shared for'
   expect(deletes).toEqual(['https://api.test/v1/guest-links/jam/agents/maya-bot?network=alex-share']);
 });
 
-it('lets the owner allow guests to bring their own agents from the link settings', async () => {
+it('lets the owner change a setting right in the sharing block, without opening the settings', async () => {
   const patches: unknown[] = [];
   serve(ownerServer(JAM, (url, init) => {
     if (init?.method === 'PATCH') { patches.push(JSON.parse(String(init.body))); return ok({ link: { ...LINK, allowGuestAgents: true } }); }
     return null;
   }));
   await open();
-  await act(async () => { (host.querySelector('[data-owner-policy-row="agents"]') as HTMLElement).click(); });
-  await wait(100);
-  expect(host.querySelector('[data-guest-link-agents]')?.getAttribute('data-guest-link-agents')).toBe('off');
-  await act(async () => { (host.querySelector('[data-allow-agents-switch]') as HTMLElement).click(); });
+  const control = () => host.querySelector('[data-owner-panel-slot] [data-owner-policy-control="agents"]') as HTMLElement;
+  expect(control().getAttribute('aria-checked')).toBe('false');
+  await act(async () => { control().click(); });
   await wait(0);
   expect(patches).toEqual([{ allow_guest_agents: true }]);
-  expect(host.querySelector('[data-guest-link-agents]')?.getAttribute('data-guest-link-agents')).toBe('on');
+  expect(host.querySelector('[data-owner-guest-link]')).toBeNull();
+  expect(control().getAttribute('aria-checked')).toBe('true');
+});
+
+it('still opens every setting from "All settings"', async () => {
+  serve(ownerServer());
+  await open();
+  await act(async () => { (host.querySelector('[data-owner-panel-slot] [data-owner-all-settings]') as HTMLElement).click(); });
+  await wait(100);
+  expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
+  expect(host.querySelector('[data-allow-agents-switch]')).not.toBeNull();
 });
