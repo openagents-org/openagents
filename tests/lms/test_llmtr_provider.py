@@ -68,7 +68,7 @@ class TestLlmtrProvider:
         with patch("openai.AsyncOpenAI") as mock_client:
             provider = create_model_provider(
                 "llmtr",
-                "mistral/devstral-medium-latest",
+                "mistral/codestral-latest",
                 api_base="https://proxy.example.com/v1",
                 api_key="test-key",
             )

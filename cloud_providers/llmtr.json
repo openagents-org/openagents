@@ -18,9 +18,9 @@
       "label": "Qwen3.8 Max"
     },
     {
-      "id": "mistral/devstral-medium-latest",
+      "id": "mistral/codestral-latest",
       "category": "chat",
-      "label": "Devstral Medium"
+      "label": "Codestral"
     },
     {
       "id": "qwen/qwen3.8-27b-free",

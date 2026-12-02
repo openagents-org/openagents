@@ -223,7 +223,7 @@ MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
         "models": [
             "qwen/qwen3.8-flash",
             "qwen/qwen3.8-max",
-            "mistral/devstral-medium-latest",
+            "mistral/codestral-latest",
             "qwen/qwen3.8-27b-free",
         ],
         "API_KEY_ENV_VAR": "LLMTR_API_KEY",
