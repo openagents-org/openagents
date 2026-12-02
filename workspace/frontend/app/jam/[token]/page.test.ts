@@ -669,6 +669,55 @@ it('lets an invited, signed-in guest in with their account: bearer on every call
   }
 });
 
+it('a signed-in jam lets anyone read, then asks for a sign-in (not a name) at the first post, keeping the message', async () => {
+  const { goToCentralLogin } = await import('@/lib/auth-redirects');
+  vi.mocked(goToCentralLogin).mockClear();
+  sessionStorage.clear();
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'signed_in', guest: null })));
+  await open();
+  expect(host.textContent).toContain('Found one issue');
+  const textarea = host.querySelector('textarea')!;
+  await typeInto(textarea, 'can you review #43?');
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle();
+  expect(document.querySelector('[data-guest-sign-in]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('guestThread.nameTitle');
+  expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toBe(false);
+  await act(async () => { (document.querySelector('[data-guest-sign-in-button]') as HTMLElement).click(); });
+  expect(goToCentralLogin).toHaveBeenCalledTimes(1);
+  expect(sessionStorage.getItem('oa-jam-draft:channel-1')).toBe('can you review #43?');
+  // Back from signing in: the message is still in the composer.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await open();
+  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('can you review #43?');
+});
+
+it('a signed-in jam posts as the signed-in account, with no name prompt', async () => {
+  auth.value = { ...auth.value, user: { email: 'maya@example.com' }, idToken: 'id-tok' };
+  try {
+    serve((url, init) => {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        return ok({ id: 'e21', type: 'workspace.message', source: 'human:guest-g-8@guest.invalid', target: 'channel/channel-1', payload: { content: body.content, sender_name: 'Maya' }, metadata: { guest: { id: 'g-8', name: 'Maya' }, client_key: body.idempotency_key }, timestamp: 21, visibility: 'channel' });
+      }
+      if (url.endsWith('/resources')) return ok({ files: [], browsers: [], routines: [] });
+      return url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'signed_in', guest: null });
+    });
+    await open();
+    const textarea = host.querySelector('textarea')!;
+    await typeInto(textarea, 'hello');
+    await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await settle();
+    expect(document.querySelector('[data-guest-sign-in]')).toBeNull();
+    expect(document.body.textContent).not.toContain('guestThread.nameTitle');
+    const post = fetchMock.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')!;
+    expect(((post[1] as RequestInit).headers as Record<string, string>).Authorization).toBe('Bearer id-tok');
+  } finally {
+    auth.value = { ...auth.value, user: null, idToken: null };
+  }
+});
+
 it('never tells an open link who is signed in', async () => {
   auth.value = { ...auth.value, user: { email: 'maya@example.com' }, idToken: 'id-tok' };
   try {

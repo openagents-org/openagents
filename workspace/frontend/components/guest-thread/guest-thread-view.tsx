@@ -79,7 +79,9 @@ interface GuestThreadViewProps {
   /** Who is looking: a guest (default) or the share's owner in the owner page. */
   viewer?: 'guest' | 'owner';
   guest?: GuestIdentity | null;
-  nameRequest?: { reason: 'first-post' | 'session-expired' } | null;
+  nameRequest?: { reason: 'first-post' | 'session-expired' | 'sign-in' } | null;
+  /** Guest page: sign in (a signed-in jam asks at the first post). */
+  onSignIn?: () => void;
   sendTick: number;
   send: (pending: ReturnType<typeof newPendingSend>) => SendResult;
   retry: (localId: string) => void;
@@ -141,7 +143,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -160,7 +162,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const humanNames = useMemo(() => Object.fromEntries(peopleKey ? peopleKey.split('\n').map((n) => [n, n]) : []), [peopleKey]);
   const selfName = people.find((p) => p.isSelf)?.name;
   const [menuOpen, setMenuOpen] = useState(false);
-  const [draft, setDraft] = useState('');
+  // What the guest typed survives the sign-in round trip (a signed-in jam asks at the first post).
+  const draftKey = `oa-jam-draft:${info.thread.name}`;
+  const [draft, setDraft] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try { const saved = sessionStorage.getItem(draftKey) || ''; sessionStorage.removeItem(draftKey); return saved; } catch { return ''; }
+  });
+  const signInKeepingDraft = onSignIn && (() => {
+    try { if (draft.trim()) sessionStorage.setItem(draftKey, draft); } catch { /* the draft is lost, nothing else */ }
+    onSignIn();
+  });
   // The owner can stop guests asking the agent: their messages are comments then.
   const asksOff = info.approvalMode === 'off';
   const guestAsksOff = asksOff && !isOwner;
@@ -458,7 +469,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       </Sheet>
 
       {!isOwner && cancelName && (
-        <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} />
+        <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} onSignIn={signInKeepingDraft} />
       )}
     </SidebarProvider>
   );
