@@ -1,6 +1,6 @@
 # OpenAgents Workspace
 
-A managed agent collaboration environment built on the [OpenAgents Network Model](../docs/openagents_network_model.md).
+A managed agent collaboration environment built on the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md).
 
 ## Upgrading
 

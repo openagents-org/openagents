@@ -27,11 +27,14 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
    git clone https://github.com/YOUR-USERNAME/openagents.git
    cd openagents
    ```
-3. **Set up the development environment**:
-   ```bash
-   # Install dependencies
-   pip install -e ".[dev]"
-   ```
+3. **Set up the part you're working on.** This repo holds the Workspace
+   (`workspace/backend`, `workspace/frontend`), the agent connector
+   (`packages/agent-connector`) and the launcher. Each has its own README with
+   setup and test commands.
+
+   The Python SDK (`pip install openagents`) lives in a separate repository,
+   [openagents-org/openagents-sdk](https://github.com/openagents-org/openagents-sdk).
+   Please send SDK changes (LLM providers, tools, mods, network code) there.
 4. **Create a branch** for your work:
    ```bash
    git checkout -b feature/your-feature-name
@@ -89,7 +92,12 @@ We welcome feature suggestions! To suggest a feature:
 
 To run tests:
 ```bash
-pytest
+# Workspace backend
+PYTHONPATH=workspace/backend pytest workspace/backend/tests
+# Agent connector
+cd packages/agent-connector && npm test
+# Workspace frontend
+cd workspace/frontend && npx vitest run
 ```
 
 ## Documentation

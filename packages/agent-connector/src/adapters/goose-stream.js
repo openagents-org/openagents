@@ -4,7 +4,7 @@
  *
  * No I/O / process code lives here so it can be unit-tested in isolation and
  * kept behaviourally identical to the Python port
- * (sdk/src/openagents/adapters/goose_stream.py).
+ * (openagents-sdk/src/openagents/adapters/goose_stream.py).
  *
  * Verified against block/goose v1.38.0. The CLI emits one JSON object per line
  * (NDJSON). StreamEvent is `#[serde(tag="type", rename_all="snake_case")]`:
