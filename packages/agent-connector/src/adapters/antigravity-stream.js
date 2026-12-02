@@ -195,8 +195,20 @@ const AUTH_RE =
 // the user to sign in again is the wrong answer.
 const ELIGIBILITY_RE =
   /eligibility check failed|not (currently )?available in your (location|country|region)/i;
+// agy on a Google account that has used its allowance: "Individual quota
+// reached. Please upgrade your subscription to increase your limits. Resets in
+// 167h31m29s." It fell through to the unclassified message, which sent the
+// user to check a sign-in that works (daily errors dashboard, 2026-11-25).
+// Only agy's allowance wording: the Gemini API's 429 ("RESOURCE_EXHAUSTED: You
+// exceeded your current quota, please retry in 30s") is a per-minute throttle.
+const QUOTA_RE = /individual quota reached|\bquota reached\b/i;
 const PROVIDER_RE = /modelProvider|model provider/i;
 const MODEL_RE = /unknown model|invalid model/i;
+// agy with no model it can run on: "failed to construct executor: plan model
+// not specified; you must specify a valid model" (exit 3). It fell through to
+// the unclassified message, which sent the user to check a sign-in that works
+// (daily errors dashboard, 2026-12-01, Windows, agy on its default model).
+const MODEL_UNSET_RE = /plan model not specified|must specify a valid model/i;
 const TIMEOUT_RE = /print-timeout|timed? ?out/i;
 
 /**
@@ -224,6 +236,19 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
         'instead.',
     };
   }
+  if (QUOTA_RE.test(text)) {
+    // Its own words carry when the quota resets, which is the useful part,
+    // and that can be in stderr when the result event's error is the headline.
+    const said = redactSecrets(ownWords(errText, stderr), secrets);
+    return {
+      kind: 'quota',
+      message:
+        'Antigravity CLI refused the run because this Google account has used ' +
+        'up its quota. Wait for it to reset, or set GEMINI_API_KEY for this ' +
+        'agent to run it against the Gemini API instead.' +
+        (said ? `\n\n${said}` : ''),
+    };
+  }
   if (AUTH_RE.test(text)) {
     return {
       kind: 'auth',
@@ -240,6 +265,20 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
         'Antigravity CLI is configured for API-key auth but no key is set. ' +
         'Set GEMINI_API_KEY for this agent, or remove "modelProvider" from ' +
         '~/.gemini/antigravity-cli/settings.json to use Google sign-in.',
+    };
+  }
+  if (MODEL_UNSET_RE.test(text)) {
+    // The result event's error can be a bare headline ("Agent execution
+    // terminated due to error.") with agy's words in stderr: quote both.
+    const said = redactSecrets(ownWords(errText, stderr), secrets);
+    return {
+      kind: 'model',
+      message:
+        'Antigravity CLI could not pick a model for this run. Choose a model ' +
+        'for this agent (ANTIGRAVITY_MODEL; `agy models` lists the ones this ' +
+        'account can use), or run `agy` once in a terminal and select a ' +
+        'default model there.' +
+        (said ? `\n\n${said}` : ''),
     };
   }
   if (MODEL_RE.test(text)) {
@@ -286,6 +325,14 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
  * stripped — agy writes them even into a pipe, and they arrive as mojibake in a
  * chat message.
  */
+/** The result error and the end of stderr, each once. */
+function ownWords(errText, stderr) {
+  const tailText = stderrTail(stderr);
+  if (!errText || tailText.includes(errText)) return tailText;
+  if (!tailText || errText.includes(tailText)) return errText;
+  return `${errText}\n${tailText}`;
+}
+
 function stderrTail(stderr, { lines = 3, limit = 600 } = {}) {
   // eslint-disable-next-line no-control-regex
   const plain = String(stderr || '').replace(/\u001B\[[0-9;?]*[ -\/]*[@-~]/g, '');

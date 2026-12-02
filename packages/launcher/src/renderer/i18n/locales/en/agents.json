@@ -24,6 +24,7 @@
     "configure": "Configure",
     "disconnect": "Leave workspace",
     "openWorkspace": "Open Workspace",
+    "openInBrowser": "Open in browser",
     "enterWorkspace": "Enter workspace",
     "connect": "Join workspace",
     "remove": "Remove",
@@ -205,7 +206,10 @@
     "pairToggle": "Join with a pairing code",
     "pairToggleHint": "Have a pairing code for a workspace? Join it here.",
     "agentCount_one": "{{count}} agent from this computer",
-    "agentCount_other": "{{count}} agents from this computer"
+    "agentCount_other": "{{count}} agents from this computer",
+    "importOffer": "It's in. Bring in your past {{tool}} sessions from this computer, to read and continue them in the workspace?",
+    "importNow": "Import past sessions",
+    "importLater": "Not now"
   },
   "detail": {
     "back": "Back to Agent Marketplace",
@@ -432,7 +436,8 @@
       "cline": "Cline targets your selected provider — this provider can’t be tested directly here. Save the settings and launch the agent to verify (or run `cline auth`).",
       "codearts": "CodeArts Agent authenticates with a Huawei Cloud access key pair, which Huawei Cloud checks when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify.",
       "qoder": "Qoder checks a personal access token against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `qodercli login` (`qoderclicn login` for the China edition) instead.",
-      "kiro": "Kiro checks its API key against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `kiro-cli login` instead."
+      "kiro": "Kiro checks its API key against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `kiro-cli login` instead.",
+      "clientOnly": "This endpoint only takes requests from the coding tools it recognises, so it turned away this test, which calls it directly — that says nothing about the key. Save the settings and send the agent a message: a normal reply confirms it works."
     },
     "unprobeableTitle": "This agent isn’t tested here",
     "endpointMismatch": {

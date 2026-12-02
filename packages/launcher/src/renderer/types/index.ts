@@ -805,8 +805,8 @@ declare global {
       cancelCliLogin(type: string): Promise<void>
       onCliLoginEvent(cb: (ev: CliLoginEvent) => void): () => void
       openAgentTerminal(agentName: string): Promise<void>
-      updateCore(): Promise<{ success: boolean; version?: string; error?: string }>
-      onCoreUpdate(cb: (info: { current: string; latest: string }) => void): void
+      updateCore(): Promise<{ success: boolean; version?: string | null; error?: string; pending?: { current: string; latest: string } | null }>
+      onCoreUpdate(cb: (info: { current: string; latest: string } | null) => void): void
 
       // ── Launcher self-update ──
       getUpdaterState(): Promise<UpdaterState>
@@ -965,6 +965,8 @@ declare global {
         sessionId?: string | null,
         /** What to call a new tab until its page names the workspace. */
         title?: string | null,
+        /** Open "Import past sessions" for this agent once the workspace loads. */
+        importAgent?: string | null,
       ): Promise<void>
       setWorkspaceViewBounds(bounds: ViewBounds): Promise<void>
       /** Push the launcher's theme/language to the hosted workspace. */

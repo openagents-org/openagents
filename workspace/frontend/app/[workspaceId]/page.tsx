@@ -1,8 +1,11 @@
 'use client';
 
+import { clearWorkspaceCookie, readWorkspaceCookie, setWorkspaceCookie } from '@/lib/workspace-cookie';
+import { WorkspaceAccessGate } from '@/components/workspace-access-gate';
+import { RejectedTokenWatcher } from '@/components/rejected-token-watcher';
 import { getApiBaseUrl } from '@/lib/api-base';
 
-import { use, Suspense, useEffect, useState } from 'react';
+import { use, Suspense, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { WorkspaceProvider, useWorkspace } from '@/lib/workspace-context';
 import { LayoutProvider } from '@/components/layout/layout-context';
@@ -10,6 +13,8 @@ import { Wrapper } from '@/components/layout/wrapper';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, redirectToLogin } from '@/lib/auth-redirects';
 import { LogIn } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { useT } from '@/lib/i18n';
 import { recallWorkspaceToken, rememberWorkspaceToken } from '@/lib/workspace-snapshot';
 
@@ -45,24 +50,6 @@ function WorkspaceLoadingSplash() {
       `}</style>
     </div>
   );
-}
-
-// Share the cookie across openagents.org subdomains, but fall back to a
-// host-only cookie anywhere else. A browser silently drops a cookie whose
-// Domain attribute it is not a member of, so hardcoding the attribute means no
-// cookie at all on a self-hosted deployment.
-function workspaceCookieDomain(hostname: string): string {
-  return hostname === 'openagents.org' || hostname.endsWith('.openagents.org')
-    ? ';domain=.openagents.org'
-    : '';
-}
-
-function setWorkspaceCookie(slug: string, token: string) {
-  const maxAge = 30 * 24 * 60 * 60;
-  const domain = workspaceCookieDomain(window.location.hostname);
-  const shared = `path=/;max-age=${maxAge};secure;samesite=lax${domain}`;
-  document.cookie = `oa_workspace=${encodeURIComponent(JSON.stringify({ slug, token }))};${shared}`;
-  document.cookie = `oa_has_workspace=1;${shared}`;
 }
 
 function IdentityGate({ children }: { children: React.ReactNode }) {
@@ -109,7 +96,7 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
     (async () => {
       try {
         const { listAccountWorkspaces } = await import('@/lib/account-api');
-        const wss = await listAccountWorkspaces(idToken);
+        const wss = await listAccountWorkspaces(idToken, AbortSignal.timeout(15_000));
         if (cancelled) return;
         const match = wss.find((w) => w.slug === workspaceId || w.workspaceId === workspaceId);
         if (match) {
@@ -129,7 +116,7 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
         // workspace. Probe existence so a typo'd link and a membership gap
         // get distinct, explicit error screens instead.
         const apiUrl = getApiBaseUrl();
-        const res = await fetch(`${apiUrl}/v1/workspaces/${encodeURIComponent(workspaceId)}`, { cache: 'no-store' });
+        const res = await fetch(`${apiUrl}/v1/workspaces/${encodeURIComponent(workspaceId)}`, { cache: 'no-store', signal: AbortSignal.timeout(8_000) });
         if (cancelled) return;
         setState(res.status === 404 ? { kind: 'not_found' } : { kind: 'no_access' });
       } catch {
@@ -165,40 +152,58 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
     : t('workspaceGate.loadFailedBody');
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-8 bg-background">
-      <h1 className="text-xl font-semibold">{title}</h1>
-      <p className="text-muted-foreground text-sm text-center max-w-md">{body}</p>
-      <div className="flex items-center gap-2">
+    <Empty className="min-h-screen rounded-none bg-background">
+      <EmptyHeader>
+        <EmptyTitle className="text-xl font-semibold">{title}</EmptyTitle>
+        <EmptyDescription>{body}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent className="flex-row justify-center gap-2">
         {state.kind === 'error' && (
-          <button
-            onClick={() => setAttempt((a) => a + 1)}
-            className="px-4 py-2 rounded-lg border border-input text-sm font-medium hover:bg-accent transition-colors"
-          >
+          <Button variant="outline" onClick={() => setAttempt((a) => a + 1)}>
             {t('common.retry')}
-          </button>
+          </Button>
         )}
-        <a
-          href="/"
-          className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
-        >
-          {t('workspaceGate.goHome')}
-        </a>
-      </div>
-    </div>
+        <Button asChild>
+          <a href="/">{t('workspaceGate.goHome')}</a>
+        </Button>
+      </EmptyContent>
+    </Empty>
   );
 }
 
 function WorkspaceContent({ workspaceId }: { workspaceId: string }) {
   const t = useT();
   const searchParams = useSearchParams();
-  const token = searchParams.get('token');
+  const urlToken = searchParams.get('token');
+  const [saved, setSaved] = useState<{ slug: string; token: string } | null>(null);
+  const [cookieResolved, setCookieResolved] = useState(false);
+  const [rejected, setRejected] = useState(false);
   const { user, idToken, loading: authLoading, isOpenAgentsDomain, signIn } = useOpenAgentsAuth();
 
+  // Saved tokens are scoped to this workspace and never replace hosted identity.
+  const token = urlToken || (!isOpenAgentsDomain && saved?.slug === workspaceId ? saved.token : null);
   useEffect(() => {
-    if (token) {
-      setWorkspaceCookie(workspaceId, token);
-    }
+    if (urlToken?.trim()) setWorkspaceCookie(workspaceId, urlToken);
+    setSaved(readWorkspaceCookie(workspaceId));
+    setCookieResolved(true);
+    setRejected(false);
+  }, [workspaceId, urlToken]);
+
+  // Self-hosted: a revoked or expired token must not keep `/` redirecting
+  // here, so forget it and ask for a new one.
+  const handleRejected = useCallback(() => {
+    if (readWorkspaceCookie(workspaceId)?.token === token) clearWorkspaceCookie();
+    setSaved(null);
+    setRejected(true);
   }, [workspaceId, token]);
+
+  // The gate navigates to /{slug}; for this same workspace the route doesn't
+  // change, so pick up the newly saved token here.
+  const handleOpened = useCallback((slug: string) => {
+    if (slug !== workspaceId) return;
+    setSaved(readWorkspaceCookie(workspaceId));
+    setRejected(false);
+  }, [workspaceId]);
 
   // "Add this workspace to my account": a signed-in user who opened a shared
   // ?token= link is persisted as a member so it shows on their Membership Home.
@@ -215,12 +220,15 @@ function WorkspaceContent({ workspaceId }: { workspaceId: string }) {
   }, [authLoading, isOpenAgentsDomain, user, idToken]);
 
   // Wait for the person's identity before ever configuring a token-only client.
-  if (authLoading || (isOpenAgentsDomain && (!user || !idToken))) return <WorkspaceLoadingSplash />;
+  if (authLoading || (!isOpenAgentsDomain && !cookieResolved) || (isOpenAgentsDomain && (!user || !idToken))) return <WorkspaceLoadingSplash />;
+
+  if (rejected && !isOpenAgentsDomain) return <WorkspaceAccessGate error="expired" onOpened={handleOpened} />;
 
   // Has workspace token in URL — use it directly
   if (token) {
     return (
       <WorkspaceProvider workspaceId={workspaceId} token={token} bearerToken={idToken || undefined}>
+        {!isOpenAgentsDomain && <RejectedTokenWatcher onRejected={handleRejected} />}
         <IdentityGate>
           <LayoutProvider>
             <Wrapper />
@@ -245,38 +253,25 @@ function WorkspaceContent({ workspaceId }: { workspaceId: string }) {
 
     // Not logged in — show login prompt
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen gap-6 p-8 bg-background">
-        <div className="flex flex-col items-center gap-2">
-          <h1 className="text-xl font-semibold">{t('workspaceGate.signInTitle')}</h1>
-          <p className="text-muted-foreground text-sm text-center max-w-md">
-            {t('workspaceGate.signInBody')}
-          </p>
-        </div>
+      <Empty className="min-h-screen rounded-none bg-background">
+        <EmptyHeader>
+          <EmptyTitle className="text-xl font-semibold">{t('workspaceGate.signInTitle')}</EmptyTitle>
+          <EmptyDescription>{t('workspaceGate.signInBody')}</EmptyDescription>
+        </EmptyHeader>
         {/* Redirects to the central login page (openagents.org/login), which
             offers all supported methods — not just Google — so the label/icon
             stay method-neutral. */}
-        <button
-          onClick={() => goToCentralLogin(signIn)}
-          className="flex items-center gap-3 px-6 py-3 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 transition-colors"
-        >
-          <LogIn className="size-5" />
-          {t('workspaceGate.logIn')}
-        </button>
-      </div>
+        <EmptyContent>
+          <Button size="lg" onClick={() => goToCentralLogin(signIn)}>
+            <LogIn data-icon="inline-start" />
+            {t('workspaceGate.logIn')}
+          </Button>
+        </EmptyContent>
+      </Empty>
     );
   }
 
-  // Not on OpenAgents domain and no token — show token instructions
-  return (
-    <div className="flex flex-col items-center justify-center min-h-screen gap-4 p-8 bg-background">
-      <h1 className="text-xl font-semibold text-destructive">{t('workspaceGate.missingToken')}</h1>
-      <p className="text-muted-foreground text-sm">
-        {t('workspaceGate.missingTokenBefore')}{' '}
-        <code className="bg-muted px-2 py-0.5 rounded">?token=your_workspace_token</code>{' '}
-        {t('workspaceGate.missingTokenAfter')}
-      </p>
-    </div>
-  );
+  return <WorkspaceAccessGate onOpened={handleOpened} />;
 }
 
 export default function WorkspacePage({

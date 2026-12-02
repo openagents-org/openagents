@@ -5,7 +5,7 @@
  * - CLI mode: `openclaw agent --local --json` (preferred)
  * - Workspace context injected via SKILL.md auto-discovery
  *
- * Direct port of Python: sdk/src/openagents/adapters/openclaw.py
+ * Direct port of Python: openagents-sdk/src/openagents/adapters/openclaw.py
  * (CLI mode only — gateway WS and direct HTTP modes are not yet ported)
  */
 
@@ -354,8 +354,7 @@ class OpenClawAdapter extends BaseAdapter {
     const sender = msg.senderName || msg.senderType || 'user';
     this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
 
-    await this._autoTitleChannel(msgChannel, content);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, content);
 
     try {
       const responseText = await this._runCliAgentWithMigration(content, msgChannel);

@@ -1,11 +1,22 @@
 import React from "react"
 import { describe, it, expect, beforeEach, vi } from "vitest"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import Agents from "./index"
+// Preload the setup chunk before timing interactions with the lazy form.
+import "./local-agent-setup"
 import { useAgentsStore } from "../../store/agents"
 import { useUiStore } from "../../store/ui"
 import type { Agent } from "../../types"
+
+// The row menu (Radix) measures itself on open; jsdom ships no ResizeObserver.
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+globalThis.ResizeObserver ??=
+  ResizeObserverStub as unknown as typeof ResizeObserver
 
 // Analytics fires network calls (posthog) — stub it out for the jsdom run.
 vi.mock("../../lib/analytics", () => ({ capture: vi.fn(), group: vi.fn() }))
@@ -63,6 +74,7 @@ function installApi(overrides: Partial<Api> = {}): Api {
     }),
     signalReload: vi.fn().mockResolvedValue(undefined),
     openExternal: vi.fn(),
+    getSetting: vi.fn().mockResolvedValue(undefined),
     // NewAgentDialog prefills the working folder from the OS home dir and lets
     // the user browse for one; agent rows with a CLI can open a terminal.
     listPaths: vi.fn().mockResolvedValue({ home: "/home/test" }),
@@ -140,6 +152,127 @@ describe("Agents page — new agent connect flow", () => {
     )
   })
 
+  // Its tool keeps sessions on this computer: once it has joined, offer
+  // bringing them in — the workspace opens on its Import past sessions picker.
+  it("offers importing a new agent's past sessions once it joins", async () => {
+    const paired = {
+      connected: true, workspaceSlug: "team-a", workspaceName: "Team A",
+      workspaces: [{ nodeId: "n1", workspaceId: "id-1", workspaceSlug: "team-a" }], revoked: [],
+    }
+    let joined = false
+    const api = installApi({
+      listAgents: vi.fn(async () => joined ? [makeAgent({ name: "my-new-agent", network: "team-a", state: "online" })] : []),
+      listWorkspaces: vi.fn().mockResolvedValue([{ id: "id-1", slug: "team-a", name: "Team A", endpoint: "", token: "t" }]),
+      getNodeStatus: vi.fn().mockResolvedValue(paired),
+      refreshNodeStatus: vi.fn().mockResolvedValue(paired),
+      connectWorkspace: vi.fn(async () => { joined = true }),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+    await createAndReachConfigure(user, "my-new-agent")
+    await user.click(await screen.findByRole("radio", { name: /team a/i }))
+    await user.click(screen.getByRole("button", { name: /^connect$/i }))
+
+    expect((await screen.findByTestId("connect-ws-import-offer")).textContent).toContain("Claude Code")
+    await user.click(screen.getByTestId("connect-ws-import"))
+    await waitFor(() =>
+      expect(api.openExternal).toHaveBeenCalledWith("https://workspace.openagents.org/team-a?import=my-new-agent"),
+    )
+  })
+
+  it("does not offer it when an existing agent joins a workspace", async () => {
+    const paired = {
+      connected: true, workspaceSlug: "team-a", workspaceName: "Team A",
+      workspaces: [{ nodeId: "n1", workspaceId: "id-1", workspaceSlug: "team-a" }], revoked: [],
+    }
+    const api = installApi({
+      listAgents: vi.fn().mockResolvedValue([makeAgent({ name: "lonely", network: null })]),
+      listWorkspaces: vi.fn().mockResolvedValue([{ id: "id-1", slug: "team-a", name: "Team A", endpoint: "", token: "t" }]),
+      getNodeStatus: vi.fn().mockResolvedValue(paired),
+      refreshNodeStatus: vi.fn().mockResolvedValue(paired),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+    await user.click(await screen.findByRole("button", { name: /^join workspace$/i }))
+    await user.click(await screen.findByRole("radio", { name: /team a/i }))
+    await user.click(screen.getByRole("button", { name: /^connect$/i }))
+    await waitFor(() => expect(api.connectWorkspace).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByTestId("connect-ws")).toBeNull())
+    expect(screen.queryByTestId("connect-ws-import-offer")).toBeNull()
+  })
+
+  it("does not offer an import when a saved agent joins from the list after canceling its first join", async () => {
+    const paired = {
+      connected: true, workspaceSlug: "team-a", workspaceName: "Team A",
+      workspaces: [{ nodeId: "n1", workspaceId: "id-1", workspaceSlug: "team-a" }], revoked: [],
+    }
+    let saved = false
+    const api = installApi({
+      listAgents: vi.fn(async () => saved ? [makeAgent({ name: "my-new-agent", network: null })] : []),
+      addAgent: vi.fn(async () => { saved = true }),
+      listWorkspaces: vi.fn().mockResolvedValue([{ id: "id-1", slug: "team-a", name: "Team A", endpoint: "", token: "t" }]),
+      getNodeStatus: vi.fn().mockResolvedValue(paired),
+      refreshNodeStatus: vi.fn().mockResolvedValue(paired),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+
+    await createAndReachConfigure(user, "my-new-agent")
+    await screen.findByRole("radio", { name: /team a/i })
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }))
+    await user.click(await screen.findByRole("button", { name: /^join workspace$/i }))
+    await user.click(await screen.findByRole("radio", { name: /team a/i }))
+    await user.click(screen.getByRole("button", { name: /^connect$/i }))
+
+    expect(api.connectWorkspace).toHaveBeenCalledWith("my-new-agent", "team-a")
+    await waitFor(() => expect(screen.queryByTestId("connect-ws")).toBeNull())
+    expect(screen.queryByTestId("connect-ws-import-offer")).toBeNull()
+  })
+
+  it.each(["setup", "list"])("ignores a late %s join after the list dialog reopens", async (source) => {
+    const paired = {
+      connected: true, workspaceSlug: "team-a", workspaceName: "Team A",
+      workspaces: [
+        { nodeId: "n1", workspaceId: "id-1", workspaceSlug: "team-a" },
+        { nodeId: "n2", workspaceId: "id-2", workspaceSlug: "team-b" },
+      ], revoked: [],
+    }
+    let saved = source === "list"
+    let network: string | null = null
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const api = installApi({
+      listAgents: vi.fn(async () => saved ? [makeAgent({ name: "late-agent", network })] : []),
+      addAgent: vi.fn(async () => { saved = true }),
+      listWorkspaces: vi.fn().mockResolvedValue([
+        { id: "id-1", slug: "team-a", name: "Team A" }, { id: "id-2", slug: "team-b", name: "Team B" },
+      ]),
+      getNodeStatus: vi.fn().mockResolvedValue(paired),
+      refreshNodeStatus: vi.fn().mockResolvedValue(paired),
+      connectWorkspace: vi.fn(async () => { await pending; network = "team-a" }),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+    if (source === "setup") await createAndReachConfigure(user, "late-agent")
+    else await user.click(await screen.findByRole("button", { name: /^join workspace$/i }))
+    await user.click(await screen.findByRole("radio", { name: /team a/i }))
+    await user.click(screen.getByRole("button", { name: /^connect$/i }))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByTestId("connect-ws")).toBeNull())
+    await user.click(await screen.findByRole("button", { name: /^join workspace$/i }))
+    await user.click(await screen.findByRole("radio", { name: /team b/i }))
+    expect(screen.getByTestId("ws-connect-submit")).toBeDisabled()
+    await act(async () => finish())
+    expect(api.signalReload).toHaveBeenCalled()
+    expect(api.connectWorkspace).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("radio", { name: /team b/i })).toBeChecked()
+    expect(screen.getByTestId("ws-connect-submit")).toBeEnabled()
+    await user.dblClick(screen.getByRole("radio", { name: /team a/i }))
+    expect(screen.getByTestId("ws-connect-submit")).toBeDisabled()
+    expect(api.connectWorkspace).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId("connect-ws-import-offer")).toBeNull()
+  }, 15000)
+
   it("lets the user skip the connect step", async () => {
     installApi()
     const user = userEvent.setup()
@@ -191,6 +324,63 @@ describe("Agents page — Join workspace vs Open Workspace gating", () => {
     expect(
       screen.queryByRole("button", { name: /^join workspace$/i }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("Agents page — list order and the browser", () => {
+  // The order they were added in, as the device config keeps it: a row no
+  // longer moves when another agent posts, starts or stops.
+  it("lists agents in the order they were added", async () => {
+    installApi({
+      listAgents: vi.fn().mockResolvedValue([
+        makeAgent({ name: "zeta", network: "team-x", state: "running" }),
+        makeAgent({ name: "alpha", network: "team-x" }),
+        makeAgent({ name: "mid", network: null }),
+      ]),
+    })
+    render(<Agents showToast={showToast} />)
+
+    await screen.findByText("zeta")
+    const names = screen.getAllByRole("row").map((r) => r.textContent || "")
+      .map((text) => ["zeta", "alpha", "mid"].find((n) => text.includes(n)))
+      .filter(Boolean)
+    expect(names).toEqual(["zeta", "alpha", "mid"])
+  })
+
+  it("opens the agent's workspace in the browser without starting it", async () => {
+    const api = installApi({
+      listAgents: vi.fn().mockResolvedValue([makeAgent({ name: "joined", network: "team-x" })]),
+      listWorkspaces: vi.fn().mockResolvedValue([
+        { id: "id-x", slug: "team-x", name: "Team X", endpoint: "", token: "t" },
+      ]),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+
+    await user.click(await screen.findByTestId("agent-open-browser-joined"))
+    await waitFor(() =>
+      expect(api.openExternal).toHaveBeenCalledWith("https://workspace.openagents.org/team-x"),
+    )
+    expect(api.startAgent).not.toHaveBeenCalled()
+  })
+
+  // Self-hosted: a record without its own address opens on the configured
+  // deployment, never on openagents.org.
+  it("opens a self-hosted workspace on the configured deployment", async () => {
+    const api = installApi({
+      listAgents: vi.fn().mockResolvedValue([makeAgent({ name: "joined", network: "team-x" })]),
+      listWorkspaces: vi.fn().mockResolvedValue([
+        { id: "id-x", slug: "team-x", name: "Team X", endpoint: "", token: "t" },
+      ]),
+      getSetting: vi.fn().mockResolvedValue("https://ws.example.com"),
+    })
+    const user = userEvent.setup()
+    render(<Agents showToast={showToast} />)
+
+    await user.click(await screen.findByTestId("agent-open-browser-joined"))
+    await waitFor(() =>
+      expect(api.openExternal).toHaveBeenCalledWith("https://ws.example.com/team-x"),
+    )
   })
 })
 

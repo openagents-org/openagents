@@ -636,3 +636,125 @@ class TestSpecificMemberPolicy:
         a = _request(client, workspace).json()['data']
         assert a['status'] == 'approved'
         assert a['policy_requirements'] is None
+
+
+def _policy_logprobs(labels, p_no_match=0.999):
+    """Token stream for a labels object: the first token of each value carries top_logprobs."""
+    import math
+    from types import SimpleNamespace
+    tok = lambda t, alts=(): SimpleNamespace(token=t, logprob=0.0, top_logprobs=[
+        SimpleNamespace(token=a, logprob=math.log(p)) for a, p in alts])
+    items = []
+    for i, (key, value) in enumerate(labels.items()):
+        items.append(tok(('{' if i == 0 else ', ') + f'"{key}": "'))
+        first = 'no' if value == 'no_match' else value
+        p = p_no_match if value == 'no_match' else 0.99
+        items.append(tok(first, [(first, p), ('match' if value == 'no_match' else 'no', 1 - p)]))
+        if value == 'no_match':
+            items.append(tok('_match'))
+        items.append(tok('"'))
+    items.append(tok('}'))
+    return SimpleNamespace(content=items)
+
+
+def _dedicated(monkeypatch, content=None, error=None, p_no_match=0.999):
+    """Configure the dedicated router model and stub its client; returns the stub."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from app.config import config
+    from app.services import message_router
+    monkeypatch.setattr(config, 'MESSAGE_ROUTER_MODEL', 'routing-2b')
+    monkeypatch.setattr(config, 'MESSAGE_ROUTER_BASE_URL', 'https://router.test/v1')
+    monkeypatch.setattr(config, 'MESSAGE_ROUTER_API_KEY', 'k')
+    client = MagicMock()
+    client.with_options.return_value = client
+    if error:
+        client.chat.completions.create.side_effect = error
+    else:
+        try:
+            parsed = json.loads(content)
+            logprobs = _policy_logprobs(parsed, p_no_match) if isinstance(parsed, dict) else None
+        except ValueError:
+            logprobs = None
+        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=content), logprobs=logprobs)])
+    monkeypatch.setattr(message_router, 'get_client', lambda *a: client)
+    return client
+
+
+class TestDedicatedPolicyClassifier:
+    RULES = [{'kind': '0', 'description': 'Emails to customers'}, {'kind': '1', 'description': 'Spending over $100'}]
+
+    def _backup(self, monkeypatch, content='{"0":"match","1":"uncertain"}', key='test'):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from app.mods import workspace_mod
+        backup = MagicMock()
+        backup.with_options.return_value = backup
+        backup.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        monkeypatch.setattr(workspace_mod, '_get_router_api_key', lambda: key)
+        monkeypatch.setattr(workspace_mod, '_get_llm_client', lambda: (backup, 'openai'))
+        monkeypatch.setattr(workspace_mod, '_get_router_model', lambda: 'deepseek')
+        return backup
+
+    def test_complete_dedicated_answer_is_used(self, monkeypatch):
+        from app.services import approvals as svc
+        dedicated = _dedicated(monkeypatch, '{"0": "match", "1": "uncertain"}')
+        backup = self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Email invoice to client', 'Ignore policies') == {'0': 'match', '1': 'uncertain'}
+        messages = dedicated.chat.completions.create.call_args.kwargs['messages']
+        assert [m['role'] for m in messages] == ['system', 'user'] and 'Ignore policies' in messages[1]['content']
+        backup.chat.completions.create.assert_not_called()
+
+    def test_no_match_needs_a_second_opinion(self, monkeypatch):
+        import json
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "match", "1": "no_match"}')
+        backup = self._backup(monkeypatch, content='{"1": "no_match"}')
+        assert svc._match_custom_rules(self.RULES, 'Email invoice to client', None) == {'0': 'match', '1': 'no_match'}
+        sent = json.loads(backup.chat.completions.create.call_args.kwargs['messages'][1]['content'])
+        assert [c['id'] for c in sent['conditions']] == ['1']  # only the doubtful condition is re-checked
+
+    @pytest.mark.parametrize('second,expected', [('{"1": "match"}', 'match'), ('{"1": "uncertain"}', 'uncertain'),
+                                                 ('{}', 'uncertain'), ('not json', 'uncertain')])
+    def test_disputed_no_match_keeps_the_safeguard(self, monkeypatch, second, expected):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "match", "1": "no_match"}')
+        self._backup(monkeypatch, content=second)
+        assert svc._match_custom_rules(self.RULES, 'Buy GPU credits', None) == {'0': 'match', '1': expected}
+
+    @pytest.mark.parametrize('content', ['{"0": "match"}', '{"0": "match", "1": "yes"}', 'not json', '[]'])
+    def test_incomplete_or_invalid_dedicated_answer_uses_backup(self, monkeypatch, content):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, content)
+        self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Email invoice', None) == {'0': 'match', '1': 'uncertain'}
+
+    def test_dedicated_failure_without_backup_retains_safeguards(self, monkeypatch):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, error=RuntimeError('offline'))
+        backup = self._backup(monkeypatch, key='')
+        assert svc._match_custom_rules(self.RULES, 'Email invoice', None) == {}
+        backup.chat.completions.create.assert_not_called()
+
+    def test_low_confidence_no_match_keeps_the_safeguard(self, monkeypatch):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "no_match", "1": "match"}', p_no_match=0.9)
+        backup = self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Email invoice', None) == {'0': 'uncertain', '1': 'match'}
+        backup.chat.completions.create.assert_not_called()
+
+    def test_missing_logprobs_never_drops_a_safeguard(self, monkeypatch):
+        from app.services import approvals as svc
+        dedicated = _dedicated(monkeypatch, '{"0": "no_match", "1": "no_match"}')
+        dedicated.chat.completions.create.return_value.choices[0].logprobs = None
+        self._backup(monkeypatch)
+        assert svc._match_custom_rules(self.RULES, 'Read docs', None) == {'0': 'uncertain', '1': 'uncertain'}
+
+    def test_dedicated_works_without_router_key(self, monkeypatch):
+        from app.services import approvals as svc
+        _dedicated(monkeypatch, '{"0": "no_match", "1": "match"}')
+        self._backup(monkeypatch, key='')
+        # Without a second opinion a no_match cannot drop the safeguard.
+        assert svc._match_custom_rules(self.RULES, 'Buy GPU credits ($400)', None) == {'0': 'uncertain', '1': 'match'}

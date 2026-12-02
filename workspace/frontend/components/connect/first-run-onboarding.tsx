@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Check, Loader2, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Check } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useLayout } from '@/components/layout/layout-context';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
@@ -17,8 +18,10 @@ import { getAccountProfile, updateAccountProfile } from '@/lib/account-api';
 import type { PairingCode } from '@/lib/types';
 import dynamic from 'next/dynamic';
 import { ConnectAgentView } from './connect-agent-view';
+import { Spinner } from '@/components/ui/spinner';
+import { Separator } from '@/components/ui/separator';
 
-const WelcomeFilm = dynamic(() => import('./welcome-film'), { ssr: false });
+const WelcomePage = dynamic(() => import('./welcome-scroll').then(module => module.WelcomeScroll), { ssr: false });
 
 // ---------------------------------------------------------------------------
 // First-run onboarding — a brand-new workspace (no agents, no nodes) goes
@@ -34,18 +37,35 @@ const WelcomeFilm = dynamic(() => import('./welcome-film'), { ssr: false });
 // browser they happen to be in.
 const WELCOME_FILM_SEEN_KEY = 'oa:welcomeFilmSeen';
 
-export function FirstRunOnboarding({ onDismiss }: { onDismiss?: () => void } = {}) {
+export function FirstRunOnboarding({ onDismiss, onWelcomeChange, onWelcomeComplete, forceWelcome = false, previewWelcome = false }: {
+  onDismiss?: () => void;
+  onWelcomeChange?: (visible: boolean) => void;
+  onWelcomeComplete?: () => void;
+  /** Explicitly reopening Welcome ignores the previous completion flag. */
+  forceWelcome?: boolean;
+  /** Explicit workspace preview: replay without changing the account's completion flag. */
+  previewWelcome?: boolean;
+} = {}) {
   const t = useT();
   const isDesktop = desktopHost() !== null;
   const { idToken: welcomeIdToken } = useOpenAgentsAuth();
   const [welcomeDone, setWelcomeDone] = useState(
-    () => typeof window === 'undefined' || localStorage.getItem(WELCOME_FILM_SEEN_KEY) === '1',
+    () => {
+      if (previewWelcome || forceWelcome) return false;
+      try { return typeof window !== 'undefined' && localStorage.getItem(WELCOME_FILM_SEEN_KEY) === '1'; }
+      catch { return false; }
+    },
   );
+
+  useEffect(() => {
+    onWelcomeChange?.(!welcomeDone);
+    return () => onWelcomeChange?.(false);
+  }, [welcomeDone, onWelcomeChange]);
 
   // Account-level check: another device may already have played the intro.
   // The film starts optimistically; if the server says "seen", end it quietly.
   useEffect(() => {
-    if (welcomeDone || !welcomeIdToken) return;
+    if (previewWelcome || forceWelcome || welcomeDone || !welcomeIdToken) return;
     let cancelled = false;
     getAccountProfile(welcomeIdToken)
       .then((p) => {
@@ -56,53 +76,27 @@ export function FirstRunOnboarding({ onDismiss }: { onDismiss?: () => void } = {
       .catch(() => { /* offline/legacy backend — browser flag still applies */ });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [welcomeIdToken]);
+  }, [welcomeIdToken, previewWelcome, forceWelcome]);
 
-  const finishWelcome = useCallback((skipped: boolean) => {
-    try { localStorage.setItem(WELCOME_FILM_SEEN_KEY, '1'); } catch { /* private mode */ }
-    if (welcomeIdToken) {
+  const finishWelcome = useCallback(() => {
+    if (!previewWelcome) {
+      try { localStorage.setItem(WELCOME_FILM_SEEN_KEY, '1'); } catch { /* private mode */ }
+    }
+    if (welcomeIdToken && !previewWelcome) {
       updateAccountProfile(welcomeIdToken, { welcomeSeen: true }).catch(() => {});
     }
     setWelcomeDone(true);
-  }, [welcomeIdToken]);
+    onWelcomeComplete?.();
+  }, [welcomeIdToken, previewWelcome, onWelcomeComplete]);
 
-  // Value first: three pillar slides (hub → collaboration → humans+agents)
-  // play full screen before any ask (download, pairing). Each slide animates
-  // once and holds its closing frame; the user pages with prev/next, the last
-  // slide's CTA — or skipping at any point — drops into the pairing step.
-  // On phones the slides letterbox like any landscape video and the controls
-  // keep full-size touch targets.
+  // The introduction lives inside the shell; the navigation stays visible.
+  // Both exit actions finish the same once-per-account welcome and reveal setup.
   if (!welcomeDone) {
-    return (
-      // fixed, not h-full: the intro owns the entire viewport, covering the
-      // nav rail / header (desktop) and header / tab bar (mobile) alike.
-      <div className="fixed inset-0 z-[100] overflow-hidden bg-white">
-        <WelcomeFilm
-          embedded
-          onEnded={() => finishWelcome(false)}
-          onSkip={() => finishWelcome(true)}
-          skipLabel={t('onboarding.skipIntro')}
-          ctaLabel={t('onboarding.getStarted')}
-        />
-      </div>
-    );
+    return <WelcomePage embedded onContinue={finishWelcome} />;
   }
-
-  const footer = (
-    <div className="pt-4 text-center">
-      <button
-        onClick={() => {
-          setWelcomeDone(false);
-        }}
-        className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-      >
-        <RotateCcw className="size-3.5" />{t('onboarding.replayIntro')}
-      </button>
-    </div>
-  );
   return isDesktop
-    ? <NodeOnboardingStep onDismiss={onDismiss} footer={footer} />
-    : <ConnectAgentView autoPair onDismiss={onDismiss} footer={footer} />;
+    ? <NodeOnboardingStep onDismiss={onDismiss} />
+    : <ConnectAgentView autoPair onDismiss={onDismiss} />;
 }
 
 /** Bottom progress indicator for the onboarding flow. */
@@ -136,7 +130,7 @@ function OnboardingSteps({ current, thisComputer = false }: { current: number; t
                   {label}
                 </span>
               </div>
-              {n < steps.length && <span className="w-6 h-px bg-border" />}
+              {n < steps.length && <Separator className="data-horizontal:w-6" />}
             </div>
           );
         })}
@@ -151,6 +145,7 @@ function OnboardingSteps({ current, thisComputer = false }: { current: number; t
  * Once a device connects it advances to step 3 (add an agent).
  */
 function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; onDismiss?: () => void }) {
+  const t = useT();
   const host = desktopHost();
   const { workspace } = useWorkspace();
   const { connectSetupRequest } = useLayout();
@@ -163,6 +158,7 @@ function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; o
     }
   }, [connectSetupRequest]);
   const [connectedNodeId, setConnectedNodeId] = useState<string | null>(null);
+  const [cloud, setCloud] = useState(false);
   // Older preload versions can briefly coexist with an updated bundle in dev.
   if (!host?.getComputerStatus || !workspace) return <RemoteNodeOnboardingStep footer={footer} onBack={onDismiss} />;
   if (connectedNodeId) return (
@@ -172,12 +168,20 @@ function NodeOnboardingStep({ footer, onDismiss }: { footer?: React.ReactNode; o
     </div>
   );
   if (otherDevice) return <RemoteNodeOnboardingStep onBack={() => setOtherDevice(false)} footer={footer} requireNewNode />;
+  if (cloud) return (
+    <div className="flex h-full flex-col">
+      <div className="shrink-0 px-6 pt-4">
+        <Button variant="ghost" size="sm" onClick={() => setCloud(false)}><ArrowLeft data-icon="inline-start" />{t('common.back')}</Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden"><ConnectAgentView initialTab="cloud" /></div>
+    </div>
+  );
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-2xl space-y-6 px-6 py-10">
           <DesktopComputerStep key={workspace.workspaceId} host={host} workspaceId={workspace.workspaceId} workspaceName={workspace.name}
-            onConnected={setConnectedNodeId} onOtherDevice={() => setOtherDevice(true)} />
+            onConnected={setConnectedNodeId} onOtherDevice={() => setOtherDevice(true)} onCloudAgent={() => setCloud(true)} />
           {footer}
         </div>
       </div>
@@ -279,7 +283,7 @@ function RemoteNodeOnboardingStep({ onBack, footer, requireNewNode = false }: { 
             </div>
           ) : (
             <div className="flex items-center justify-center py-14 text-muted-foreground">
-              <Loader2 className="size-5 animate-spin" />
+              <Spinner aria-hidden="true" className="size-5" />
             </div>
           )}
 

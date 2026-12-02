@@ -1,7 +1,10 @@
 import { normalizePolicyRequirements } from './approvals';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
+import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
+import type { GuestLink, ThreadGuestRecord } from './guest-links';
+import type { ShareRequest as GuestRequestRecord } from './jam-api';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -42,6 +45,7 @@ import type {
   PairingCode,
   RoutineDraft,
   RoutineItem,
+  RoutineRun,
   ShareSummary,
   TimerItem,
   TodoItem,
@@ -56,6 +60,7 @@ import type {
   RegistryLeaderboardEntry,
   RegistrySkill,
   WorkspaceFile,
+  WorkspaceFileStorage,
   WorkspaceMe,
   WorkspaceNode,
   WorkspaceRole,
@@ -222,6 +227,8 @@ function toRoutineItem(raw: Record<string, unknown>): RoutineItem {
     name: raw.name as string,
     message: raw.message as string,
     context: (raw.context || null) as string | null,
+    sourceChannelName: (raw.source_channel_name || null) as string | null,
+    latestRun: (raw.latest_run || null) as RoutineRun | null,
     scheduleHour: (raw.schedule_hour || 0) as number,
     scheduleMinute: (raw.schedule_minute || 0) as number,
     scheduleDays: (raw.schedule_days || null) as number[] | null,
@@ -241,10 +248,14 @@ class WorkspaceApi {
   private bearerToken: string = '';
   private workspaceId: string = '';
   // Mints a fresh identity token after the server rejected ours (401). Set by
-  // the auth context for Firebase sign-ins; null where the page cannot refresh
-  // (workspace-issued sessions, the desktop host which pushes renewals itself).
+  // the auth context: Firebase sign-ins mint a new ID token, workspace-issued
+  // sessions renew. Null where the page cannot refresh (the desktop host, which
+  // pushes renewals itself).
   private bearerRefresher: (() => Promise<string | null>) | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
+  // Public registry metadata is shared across workspaces. Reuse hover preloads
+  // and reopenings briefly, but always retry failed requests.
+  private agentDetailCache = new Map<string, { expiresAt: number; promise: Promise<AgentCatalogDetail> }>();
 
   configure(workspaceId: string, token: string, bearerToken?: string) {
     this.workspaceId = workspaceId;
@@ -267,6 +278,11 @@ class WorkspaceApi {
 
   setBearerRefresher(refresher: (() => Promise<string | null>) | null) {
     this.bearerRefresher = refresher;
+  }
+
+  /** Remove `refresher` if it is still the one installed (another sign-in may have replaced it). */
+  clearBearerRefresher(refresher: () => Promise<string | null>) {
+    if (this.bearerRefresher === refresher) this.bearerRefresher = null;
   }
 
   /** One refresh at a time, shared by every request that hit a 401 together. */
@@ -294,9 +310,28 @@ class WorkspaceApi {
     return `${API_URL}/v1/events/stream?${params}`;
   }
 
+  /**
+   * The workspace-level live stream (GET /v1/events/live, beta). Read with
+   * fetch rather than EventSource so credentials travel in headers and a 404
+   * ("not enabled for this workspace") is distinguishable from a network drop.
+   * Rebuilt on every (re)connect, so a refreshed ID token is picked up.
+   */
+  getLiveStreamRequest(): { url: string; headers: Record<string, string> } {
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const params = new URLSearchParams({ network: this.workspaceId });
+    return { url: `${API_URL}/v1/events/live?${params}`, headers };
+  }
+
   /** Whether configure() has run with a non-empty workspace id. */
   isConfigured(): boolean {
     return this.workspaceId !== '';
+  }
+
+  /** The workspace requests go to; '' before configure(). */
+  currentWorkspaceId(): string {
+    return this.workspaceId;
   }
 
   /**
@@ -359,7 +394,7 @@ class WorkspaceApi {
   // ---------------------------------------------------------------------------
 
   async getWorkspace(): Promise<Workspace> {
-    return this.request<Workspace>(`/v1/workspaces/${this.workspaceId}`);
+    return this.request<Workspace>(`/v1/workspaces/${this.workspaceId}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async updateWorkspace(updates: { name?: string; settings?: Record<string, unknown>; browserfabric_api_key?: string; require_login?: boolean }): Promise<Workspace> {
@@ -456,7 +491,7 @@ class WorkspaceApi {
   /** Queue a remote agent-management command for a node (owner/admin only). */
   async enqueueNodeCommand(
     nodeId: string,
-    action: 'create_agent' | 'configure_agent' | 'start_agent' | 'stop_agent' | 'remove_agent' | 'detect_runtimes' | 'list_dir' | 'probe_agent' | 'list_models',
+    action: 'login_start' | 'login_status' | 'login_input' | 'login_cancel' | 'credential_key' | 'create_agent' | 'configure_agent' | 'start_agent' | 'stop_agent' | 'remove_agent' | 'detect_runtimes' | 'list_dir' | 'probe_agent' | 'list_models' | 'list_local_sessions' | 'import_local_session',
     args: Record<string, unknown> = {},
   ): Promise<NodeCommand> {
     return this.request<NodeCommand>(`/v1/nodes/${nodeId}/commands`, {
@@ -465,9 +500,14 @@ class WorkspaceApi {
     });
   }
 
+  /** One remote command's status (its result data only for the device's owner). */
+  async getNodeCommand(nodeId: string, commandId: string): Promise<NodeCommand> {
+    return this.request<NodeCommand>(`/v1/nodes/${nodeId}/commands/${encodeURIComponent(commandId)}`);
+  }
+
   /** Recent remote commands for a node (to show pending/done status). */
-  async listNodeCommands(nodeId: string): Promise<NodeCommand[]> {
-    return this.request<NodeCommand[]>(`/v1/nodes/${nodeId}/commands`);
+  async listNodeCommands(nodeId: string, limit?: number): Promise<NodeCommand[]> {
+    return this.request<NodeCommand[]>(`/v1/nodes/${nodeId}/commands${limit ? `?limit=${limit}` : ''}`);
   }
 
   /** Remove/forget a node from the workspace (owner/admin only). */
@@ -778,7 +818,7 @@ class WorkspaceApi {
   async discover(readAt?: Record<string, number>): Promise<NetworkDiscovery> {
     const params = new URLSearchParams({ network: this.workspaceId });
     if (readAt) params.set('read_at', JSON.stringify(Object.fromEntries(Object.entries(readAt).filter(([id]) => !id.startsWith('dm:')).slice(-100))));
-    return this.request<NetworkDiscovery>(`/v1/discover?${params}`);
+    return this.request<NetworkDiscovery>(`/v1/discover?${params}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   /** Get network profile metadata. */
@@ -1019,16 +1059,25 @@ class WorkspaceApi {
       /** Fraction uploaded, 0–1. Never fires if the browser can't measure it. */
       onProgress?: (fraction: number) => void;
       signal?: AbortSignal;
+      /** Explicit destination; empty string means workspace root. */
+      folder?: string;
     },
   ): Promise<WorkspaceFile> {
     const formData = new FormData();
-    formData.append('file', file);
+    const explicitFolder = options?.folder !== undefined;
+    if (explicitFolder) {
+      formData.append('files', file, file.name.split('/').pop() || file.name);
+      formData.append('path', options.folder!);
+      formData.append('on_conflict', 'rename');
+    } else {
+      formData.append('file', file);
+    }
     formData.append('network', this.workspaceId);
     if (channelName) formData.append('channel_name', channelName);
 
     return new Promise<WorkspaceFile>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', `${API_URL}/v1/files`);
+      xhr.open('POST', `${API_URL}/v1/files${explicitFolder ? '/upload' : ''}`);
       if (this.token) xhr.setRequestHeader('X-Workspace-Token', this.token);
       if (this.bearerToken) xhr.setRequestHeader('Authorization', `Bearer ${this.bearerToken}`);
 
@@ -1044,7 +1093,13 @@ class WorkspaceApi {
           return;
         }
         try {
-          resolve(mapFileResponse(JSON.parse(xhr.responseText).data));
+          const data = JSON.parse(xhr.responseText).data;
+          const uploaded = explicitFolder ? data.files?.[0] : data;
+          if (!uploaded) {
+            reject(new Error(data.skipped?.[0]?.detail || data.skipped?.[0]?.reason || 'Upload failed'));
+            return;
+          }
+          resolve(mapFileResponse(uploaded));
         } catch {
           reject(new Error('Upload failed: malformed response'));
         }
@@ -1072,22 +1127,35 @@ class WorkspaceApi {
    * drops folders and makes their counts shrink as new files arrive, so we
    * walk the pages until we have them all.
    */
-  async listFiles(): Promise<{ files: WorkspaceFile[]; total: number }> {
+  async listFiles(): Promise<{ files: WorkspaceFile[]; total: number; storage?: WorkspaceFileStorage }> {
     const PAGE_SIZE = 200; // the endpoint's hard ceiling
     const MAX_PAGES = 25;  // 5k files: a backstop, not an expected limit
     const files: WorkspaceFile[] = [];
     let total = 0;
+    let storage: WorkspaceFileStorage | undefined;
 
     for (let page = 0; page < MAX_PAGES; page++) {
-      const raw = await this.request<{ files: Record<string, unknown>[]; total: number }>(
+      const raw = await this.request<{
+        files: Record<string, unknown>[];
+        total: number;
+        storage?: { used_bytes: number; active_bytes: number; trash_bytes: number; limit_bytes: number | null };
+      }>(
         `/v1/files?network=${this.workspaceId}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`
       );
       total = raw.total;
+      if (page === 0 && raw.storage) {
+        storage = {
+          usedBytes: raw.storage.used_bytes,
+          activeBytes: raw.storage.active_bytes,
+          trashBytes: raw.storage.trash_bytes,
+          limitBytes: raw.storage.limit_bytes,
+        };
+      }
       files.push(...raw.files.map(mapFileResponse));
       if (raw.files.length < PAGE_SIZE || files.length >= total) break;
     }
 
-    return { files, total };
+    return { files, total, storage };
   }
 
   /** Download bytes as the signed-in viewer, including for headerless image elements. */
@@ -1481,7 +1549,8 @@ class WorkspaceApi {
     const headers: Record<string, string> = {};
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
-    const response = await fetch(this.getBrowserScreenshotUrl(tabId), { headers, signal, cache: 'no-store' });
+    // passive: thumbnails must not keep the tab awake or wake a sleeping tab.
+    const response = await fetch(`${this.getBrowserScreenshotUrl(tabId)}&passive=1`, { headers, signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`Browser screenshot failed (${response.status})`);
     return response;
   }
@@ -1558,7 +1627,17 @@ class WorkspaceApi {
 
   /** Fetch full detail for one agent type (install/uninstall + supported models). */
   async getAgentCatalogDetail(agentType: string): Promise<AgentCatalogDetail> {
-    return this.request<AgentCatalogDetail>(`/v1/agent-catalog/${encodeURIComponent(agentType)}`);
+    const cached = this.agentDetailCache.get(agentType);
+    if (cached && cached.expiresAt > Date.now()) return cached.promise;
+    const promise = this.request<AgentCatalogDetail>(`/v1/agent-catalog/${encodeURIComponent(agentType)}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    this.agentDetailCache.set(agentType, { expiresAt: Date.now() + 60_000, promise });
+    try { return await promise; }
+    catch (error) {
+      if (this.agentDetailCache.get(agentType)?.promise === promise) this.agentDetailCache.delete(agentType);
+      throw error;
+    }
   }
 
   /**
@@ -2379,6 +2458,14 @@ class WorkspaceApi {
     return toRoutineItem(raw);
   }
 
+  async routineRuns(id: string): Promise<{ runs: RoutineRun[] }> {
+    return this.request(`/v1/routines/${encodeURIComponent(id)}/runs?${new URLSearchParams({network: this.workspaceId})}`);
+  }
+
+  async runRoutine(id: string): Promise<void> {
+    await this.request(`/v1/routines/${encodeURIComponent(id)}/run?${new URLSearchParams({network: this.workspaceId})}`, {method: 'POST'});
+  }
+
   async cancelRoutine(routineId: string): Promise<void> {
     await this.request<unknown>(`/v1/routines/${routineId}`, { method: 'DELETE' });
   }
@@ -2450,6 +2537,21 @@ class WorkspaceApi {
       body: JSON.stringify({ network: this.requireWorkspace(), markers }),
     });
     return raw?.markers ?? {};
+  }
+
+  /** One of the signed-in person's own settings, shared by all their
+   *  devices. `persisted` is false for token-only callers (nothing kept). */
+  async getPersonalSetting<T>(key: string): Promise<{ value: T | null; persisted: boolean }> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    const raw = await this.request<{ value?: T | null; persisted?: boolean }>(`/v1/personal-settings/${encodeURIComponent(key)}?${params}`);
+    return { value: raw?.value ?? null, persisted: !!raw?.persisted };
+  }
+
+  async putPersonalSetting<T>(key: string, value: T): Promise<void> {
+    await this.request<unknown>(`/v1/personal-settings/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ network: this.requireWorkspace(), value }),
+    });
   }
 
   /** Mark the caller's unread DM / mention rows for one thread or DM read. */
@@ -2798,8 +2900,114 @@ class WorkspaceApi {
     return this.request('/v1/thread-links', { method: 'POST', body: JSON.stringify({ network: this.requireWorkspace(), session_id: sessionId }) });
   }
 
+  // ── OpenAgents Jam: guest links into one thread (owner/admin only) ──
+
+  async listGuestLinks(channel: string): Promise<GuestLink[]> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
+    const data = await this.request<{ links?: GuestLink[] }>(`/v1/guest-links?${params}`);
+    return data?.links || [];
+  }
+
+  /** OpenAgents Jam: guests' requests in this thread waiting for the owner (owner/admin). */
+  async listGuestRequests(channel: string): Promise<GuestRequestRecord[]> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
+    const data = await this.request<{ requests?: GuestRequestRecord[] }>(`/v1/guest-links/requests?${params}`);
+    return data?.requests || [];
+  }
+
+  async decideGuestRequest(id: string, channel: string, decision: 'approve' | 'decline'): Promise<GuestRequestRecord> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
+    const data = await this.request<{ request: GuestRequestRecord }>(`/v1/guest-links/requests/${encodeURIComponent(id)}?${params}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    });
+    return data.request;
+  }
+
+  async createGuestLink(channel: string, expiresAt: string | null): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>('/v1/guest-links', {
+      method: 'POST',
+      body: JSON.stringify({ network: this.requireWorkspace(), channel, expires_at: expiresAt }),
+    });
+    return data.link;
+  }
+
+  async updateGuestLinkExpiry(id: string, expiresAt: string | null): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expires_at: expiresAt }),
+    });
+    return data.link;
+  }
+
+  async updateGuestLinkCanPost(id: string, canPost: boolean): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ can_post: canPost }),
+    });
+    return data.link;
+  }
+
+  /** OpenAgents Jam: the thread's guests (owner/admin). */
+  async listThreadGuests(channel: string): Promise<ThreadGuestRecord[]> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
+    const data = await this.request<{ guests?: ThreadGuestRecord[] }>(`/v1/guest-links/guests?${params}`);
+    return data?.guests || [];
+  }
+
+  async removeThreadGuest(channel: string, guestId: string): Promise<ThreadGuestRecord> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
+    const data = await this.request<{ guest: ThreadGuestRecord }>(`/v1/guest-links/guests/${encodeURIComponent(guestId)}?${params}`, { method: 'DELETE' });
+    return data.guest;
+  }
+
+  async updateGuestLinkAllowGuestAgents(id: string, allow: boolean): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ allow_guest_agents: allow }),
+    });
+    return data.link;
+  }
+
+  async updateGuestLinkAccess(id: string, access: 'link' | 'signed_in' | 'invited'): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ access }),
+    });
+    return data.link;
+  }
+
+  async addGuestLinkInvites(id: string, emails: string[]): Promise<{ link: GuestLink; added: string[] }> {
+    const data = await this.request<{ link: GuestLink; added?: string[] }>(`/v1/guest-links/${encodeURIComponent(id)}/invites?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'POST',
+      body: JSON.stringify({ emails }),
+    });
+    return { link: data.link, added: data.added || [] };
+  }
+
+  async removeGuestLinkInvite(id: string, email: string): Promise<GuestLink> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), email });
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}/invites?${params}`, { method: 'DELETE' });
+    return data.link;
+  }
+
+  async updateGuestLinkApprovalMode(id: string, mode: 'none' | 'owner' | 'off'): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ approval_mode: mode }),
+    });
+    return data.link;
+  }
+
+  async revokeGuestLink(id: string): Promise<GuestLink> {
+    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'DELETE',
+    });
+    return data.link;
+  }
+
   async resolveThreadLink(id: string): Promise<{ id: string; session_id: string }> {
-    return this.request(`/v1/thread-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+    return this.request(`/v1/thread-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(8_000) });
   }
 
   async publishWebProject(body: ProjectUpload, id?: string): Promise<{id: string; revision: string}> {
@@ -2811,6 +3019,16 @@ class WorkspaceApi {
   async previewWebProject(id: string): Promise<ProjectPreview> {
     const result = await this.request<ProjectPreview>(`/v1/web-projects/${encodeURIComponent(id)}/preview?network=${encodeURIComponent(this.requireWorkspace())}`, {method:'POST'});
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
+  }
+
+  async createLivePreview(body: { url: string; title?: string; channel_name?: string; visibility: 'private' | 'inherit' }): Promise<{ id: string; title: string; url: string }> {
+    return this.request('/v1/live-previews', { method: 'POST', body: JSON.stringify({ ...body, network: this.requireWorkspace() }) });
+  }
+  async getLivePreview(id: string): Promise<LivePreview> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+  async getLivePreviewStatus(id: string): Promise<LivePreviewStatus> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}/status?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async getThreadArtifact(channel: string): Promise<ThreadArtifactSetting> {

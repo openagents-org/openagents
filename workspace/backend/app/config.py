@@ -136,6 +136,9 @@ class Config:
     # Consecutive agent-to-agent chat DMs (with no person messaging either
     # agent) after which further DMs stop waking the recipient. 0 disables.
     AGENT_DM_LOOP_LIMIT: int = int(os.environ.get("AGENT_DM_LOOP_LIMIT", "20"))
+    # The dedicated model's no_match (which drops an approval safeguard) is kept only at or above
+    # this probability; less confident answers become uncertain and keep the approval.
+    MESSAGE_ROUTER_POLICY_MIN_NO_MATCH: float = float(os.environ.get("MESSAGE_ROUTER_POLICY_MIN_NO_MATCH", "0.99"))
     ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")  # fallback for anthropic provider
 
     # Cloud agents
@@ -199,6 +202,15 @@ class Config:
     # own domain could pass for an OpenAgents sign-in form, so public links
     # render HTML only from this host; unset, they show its source instead.
     SHARE_CONTENT_HOST: str = os.environ.get("SHARE_CONTENT_HOST", "").strip().lower()
+    # Short host for OpenAgents Jam links (e.g. "jam.openagents.org"), pointed
+    # at this API: guest links become https://<host>/<token>, the owner link
+    # https://<host>/own/<slug>?token=…, and https://<host>/ is what an agent
+    # reads to start a jam. Unset: links stay on FRONTEND_BASE_URL/jam/….
+    JAM_HOST: str = os.environ.get("JAM_HOST", "").strip().lower()
+    # Where a person who opens the Jam host in a browser lands, and the "about"
+    # link in its llms.txt (e.g. "https://openagents.org/jam"). Unset: this
+    # server's own web app (FRONTEND_BASE_URL). Agents still get the instructions.
+    JAM_LANDING_URL: str = os.environ.get("JAM_LANDING_URL", "").strip()
     # Public origin of the agent hub: the MCP endpoint, its OAuth server and
     # the hub REST docs. A proxied CNAME to the same backend, so ChatGPT and
     # Claude see a stable, product-named URL (https://mcp.openagents.org/mcp).

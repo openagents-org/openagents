@@ -9,6 +9,7 @@ import { useConfirm } from '@/components/ui/dialogs-provider';
 import { HumanAvatar } from '@/components/chat/human-avatar';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { cn } from '@/lib/utils';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export const statuses: IssueStatus[] = ['open', 'in_progress', 'paused', 'closed'];
 export const statusKeys = {
@@ -17,8 +18,6 @@ export const statusKeys = {
   closed: 'issues.closed',
   paused: 'issues.paused',
 } as const;
-export const selectClass =
-  'h-9 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 export const authorName = (source: string) =>
   source.replace(/^(human:|openagents:)/, '');
 
@@ -106,18 +105,21 @@ export function IssueAvatar({
   name,
   source,
   size = 28,
+  hint = true,
 }: {
   name: string;
   source?: string;
   size?: number;
+  /** Name on hover; off where the name is already shown or a wider hint covers it. */
+  hint?: boolean;
 }) {
   if (source?.startsWith('human:'))
-    return <span title={name} className="inline-flex shrink-0" style={{ width: size, height: size }}><HumanAvatar email={source.slice(6)} className="size-full [&_svg]:size-3" /></span>;
+    return <WithTooltip label={hint ? name : undefined}><span className="inline-flex shrink-0" style={{ width: size, height: size }}><HumanAvatar email={source.slice(6)} className="size-full [&_svg]:size-3" /></span></WithTooltip>;
   if (source?.startsWith('openagents:'))
     return (
-      <span title={name} className="shrink-0">
+      <WithTooltip label={hint ? name : undefined}><span className="shrink-0">
         <AgentAvatar name={authorName(source)} size={size} />
-      </span>
+      </span></WithTooltip>
     );
   const initials =
     name

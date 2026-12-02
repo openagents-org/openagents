@@ -146,3 +146,32 @@ export interface OAuthApproval { client_id: string; redirect_uri: string; code_c
 export function approveOAuth(idToken: string, approval: OAuthApproval): Promise<{ redirect: string; client_name: string }> {
   return bearerFetch('/v1/oauth/approve', idToken, { method: 'POST', body: JSON.stringify(approval) });
 }
+
+export interface AccountPublicProfile {
+  handle: string | null;
+  bio: string;
+  isPublic: boolean;
+  /** A free handle to pre-fill when none is claimed (GitHub username or display name). */
+  suggestedHandle?: string | null;
+  /** The one allowed handle change is still available (until handleChangeDeadline). */
+  canChangeHandle?: boolean;
+  handleChangeDeadline?: string | null;
+  /** Offer the one-time "choose your handle" step (no handle yet, never answered "Not now"). */
+  promptHandle?: boolean;
+}
+
+export function getAccountPublicProfile(idToken: string, signal?: AbortSignal) {
+  return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, { signal });
+}
+
+export function saveAccountPublicProfile(idToken: string, profile: Pick<AccountPublicProfile, 'handle' | 'bio' | 'isPublic'>) {
+  return bearerFetch<AccountPublicProfile>('/v1/account/public-profile', idToken, {
+    method: 'PUT',
+    body: JSON.stringify({ handle: profile.handle, bio: profile.bio, is_public: profile.isPublic }),
+  });
+}
+
+/** "Not now" on the choose-your-handle step; remembered for the account on every device. */
+export function dismissHandlePrompt(idToken: string) {
+  return bearerFetch<{ promptHandle: boolean }>('/v1/account/public-profile/prompt-dismissed', idToken, { method: 'POST' });
+}

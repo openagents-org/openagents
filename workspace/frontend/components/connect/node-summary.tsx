@@ -3,9 +3,11 @@ import { ChevronRight, HardDrive, Laptop, Monitor, Server, Trash2 } from 'lucide
 import { AgentIcon } from '@/components/icons/agent-icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useFormatters, useT } from '@/lib/i18n';
 import type { NodeAgent, WorkspaceNode } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { destructiveIconClass } from '@/lib/destructive-icon';
 
 function DeviceIcon({ deviceType }: { deviceType: string }) {
   switch (deviceType) {
@@ -85,13 +87,13 @@ export function NodeSummary({
             <div className="flex items-center gap-2">
               <div className="flex *:not-first:-ml-1.5">
                 {previewAgents.map((a) => (
-                  <div key={a.name} className="relative flex" title={`${a.displayName ? `${a.displayName} (@${a.name})` : `@${a.name}`} · ${a.type} · ${agentStatusLabel(a.status)}`}>
+                  <WithTooltip key={a.name} label={`${a.displayName ? `${a.displayName} (@${a.name})` : `@${a.name}`} · ${a.type} · ${agentStatusLabel(a.status)}`}><div className="relative flex" role="img" aria-label={`${a.displayName ? `${a.displayName} (@${a.name})` : `@${a.name}`} · ${a.type} · ${agentStatusLabel(a.status)}`}>
                     <AgentIcon name={a.type} size={20} chip className="outline-2 outline-background" />
                     <span className={cn(
                       'absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-background',
                       online && a.status === 'running' ? 'bg-success' : 'bg-muted-foreground/60',
                     )} />
-                  </div>
+                  </div></WithTooltip>
                 ))}
                 {extraAgents > 0 && (
                   <div className="flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1 text-xs font-medium text-muted-foreground outline-2 outline-background">
@@ -127,17 +129,16 @@ export function NodeSummary({
         </div>
       </button>
       {/* Remove the device — always on offer, offline devices included. */}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onClick={onRemove}
-        disabled={busy}
-        title={t('connect.nodeRemove')}
-        aria-label={t('connect.nodeRemove')}
-        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-      >
-        <Trash2 />
-      </Button>
+      <WithTooltip label={t('connect.nodeRemove')}><Button
+            variant="ghost"
+            size="icon-sm"
+            className={destructiveIconClass}
+            onClick={onRemove}
+            disabled={busy}
+            aria-label={t('connect.nodeRemove')}
+          >
+            <Trash2 />
+          </Button></WithTooltip>
       <Button
         variant="ghost"
         size="icon-sm"

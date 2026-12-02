@@ -27,6 +27,13 @@ describe('mentions in Markdown', () => {
     );
     expect(html).not.toContain('data-mention');
   });
+  it('highlights mentions with CJK text right next to them', () => {
+    for (const content of ['你好@research请看', '@research看一下', '看一下这个@research-agent。']) {
+      expect(render(content)).toContain('data-mention="research');
+    }
+    expect(render('你好@research请看')).toContain('data-mention="research"');
+    expect(render('请看a@research 和 x.@research')).not.toContain('data-mention');
+  });
   it('renders mentions in emphasis and list items', () => {
     const html = render('**@human:guest-1**\n\n- @research-agent');
     expect(html).toContain('@Guest');
@@ -54,4 +61,17 @@ describe('self mentions', () => {
 it('highlights @all in prose, including mixed case, without highlighting code or emails', () => {
   expect(render('@All hello')).toContain('data-mention="All"');
   expect(render('`@all` test@all.com @allison')).not.toContain('data-mention');
+});
+
+describe('file references', () => {
+  it('turns inline code naming a known file into a button, and leaves other code alone', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownContent, {
+      content: 'See `report.md` and `other.md`.',
+      agentNames: [],
+      fileRefs: { 'report.md': () => {} },
+    }));
+    expect(html).toContain('<button type="button" data-file-ref="report.md"');
+    expect(html.match(/data-file-ref/g)).toHaveLength(1);
+    expect(html).toContain('<code class="text-sm px-1.5 py-0.5 rounded bg-muted font-mono">other.md</code>');
+  });
 });

@@ -13,6 +13,7 @@
 'use strict';
 
 const fs = require('fs');
+const { rememberWorkspaceSessions } = require('../session-origins');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -26,6 +27,8 @@ const https = require('https');
 
 const { whereBinary } = require('../paths');
 const BaseAdapter = require('./base');
+const { createCliEventQueue } = require('./cli-event-queue');
+const { pendingImport } = require('../session-imports');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText } = require('./utils');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
 
@@ -70,6 +73,15 @@ const CODEX_SIDE_NOTE = /^warning:/i;
 // the field they came first in stderr and were quoted as the reason a run
 // failed. Quoted only when nothing else was logged.
 const CODEX_SIDE_ERROR = /\brmcp::|failed to load skill\b/;
+// A Node exception from Codex's npm launcher (bin/codex.js), thrown before the
+// native binary ever ran: its headline ("Error: Missing optional dependency
+// @openai/codex-win32-x64. Reinstall Codex: …") and then a stack. The last
+// five lines of that were all stack frames, so the channel read "> at
+// file:///…/codex.js:113:20 at ModuleJob.run" on every message of one user's
+// agents (daily errors dashboard, 2026-11-25). With a stack present, the
+// headline is the reason.
+const NODE_STACK_FRAME = /^at\s+(?:async\s+)?(?:\S+\s+\()?(?:file:|node:|[A-Za-z]:\\|\/)\S*:\d+:\d+\)?$/;
+const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 // Codex's wording when the model service could not be reached or the stream
 // dropped. Seen in the field from devices that cannot reach OpenAI, and
 // reproduced against codex-cli 0.160 behind a dead proxy: the run then fails
@@ -183,6 +195,7 @@ class CodexAdapter extends BaseAdapter {
         const data = JSON.parse(fs.readFileSync(this._sessionsFile, 'utf-8'));
         if (data && typeof data === 'object') {
           Object.assign(this._channelThreads, data);
+          rememberWorkspaceSessions('codex', Object.values(data));
           this._log(`Loaded ${Object.keys(data).length} thread(s)`);
         }
       }
@@ -193,10 +206,49 @@ class CodexAdapter extends BaseAdapter {
 
   _saveSessions() {
     try {
+      rememberWorkspaceSessions('codex', Object.values(this._channelThreads));
       const dir = path.dirname(this._sessionsFile);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(this._sessionsFile, JSON.stringify(this._channelThreads));
     } catch {}
+  }
+
+  /**
+   * A channel that is an imported local Codex session (src/session-imports.js)
+   * continues it from its first turn. `codex exec resume <id>` appends to the
+   * rollout it resumes, so the user's own file is copied first under a new id
+   * (the id rewritten in its name and records) into the CODEX_HOME this agent
+   * runs with, and the copy is what the channel resumes. A rollout that is
+   * gone leaves the channel to start fresh with the imported thread history.
+   */
+  _adoptImportedThread(msgChannel) {
+    if (Object.prototype.hasOwnProperty.call(this._channelThreads, msgChannel)) return;
+    // Once per channel: a copy that later fails to resume is dropped like any
+    // stale thread, and the channel goes on fresh rather than re-importing.
+    this._adoptedImports = this._adoptedImports || new Set();
+    if (this._adoptedImports.has(msgChannel)) return;
+    const entry = pendingImport(this.workspaceId, this.agentName, msgChannel, 'codex');
+    if (!entry || !entry.file) return;
+    this._adoptedImports.add(msgChannel);
+    try {
+      const env = this.agentEnv || process.env;
+      const home = env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      const text = fs.readFileSync(entry.file, 'utf-8');
+      const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+      const newId = require('crypto').randomUUID();
+      const now = new Date();
+      const pad = (v) => String(v).padStart(2, '0');
+      const dir = path.join(home, 'sessions', String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      rememberWorkspaceSessions('codex', [newId]);
+      fs.writeFileSync(path.join(dir, `rollout-${stamp}-${newId}.jsonl`), complete.split(entry.session_id).join(newId), { mode: 0o600 });
+      this._channelThreads[msgChannel] = newId;
+      this._saveSessions();
+      this._log(`Channel ${msgChannel} continues imported Codex session ${entry.session_id} as ${newId}`);
+    } catch (e) {
+      this._log(`Imported session ${entry.session_id} unavailable for ${msgChannel} (${e.message}); starting fresh`);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -410,8 +462,7 @@ class CodexAdapter extends BaseAdapter {
     const summary = content || attachments.map((a) => a.filename).join(', ');
     this._log(`Processing message from ${sender} in ${msgChannel}: ${summary.slice(0, 80)}...`);
 
-    await this._autoTitleChannel(msgChannel, summary);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, summary);
 
     if (this._useCliMode) {
       // Another agent's message, not a workflow step handed on to this one.
@@ -460,6 +511,8 @@ class CodexAdapter extends BaseAdapter {
 
     const context = this._buildSystemContext(msgChannel);
     const fullPrompt = `${context}\n\n---\n\nUser message:\n${content}${this._attachmentInstructions(attachments)}`;
+
+    this._adoptImportedThread(msgChannel);
 
     // Run up to 2 attempts: first with resume, then fresh if stale
     let relocated = false;
@@ -522,6 +575,11 @@ class CodexAdapter extends BaseAdapter {
           // error left in daemon.log. Say it stopped, and why.
           if (CodexAdapter._endedEarly(result)) {
             await this._sendRunFailure(msgChannel, result, { partial: true });
+            // Failed after some text (an auto-compaction refused mid-turn):
+            // the reply is posted, so no rerun, but the next message must not
+            // resume the same thread and fail again.
+            const unusable = threadId ? CodexAdapter._unusableThread(result) : null;
+            if (unusable) await this._dropThread(msgChannel, unusable);
           }
           return;
         } else if (!planRetried && !this._effectiveModel() && !this._customProvider
@@ -549,17 +607,13 @@ class CodexAdapter extends BaseAdapter {
           } catch {}
           attempt--;
           continue;
-        } else if (threadId && attempt === 0 && CodexAdapter._threadTooLarge(result)) {
-          // The thread holds an item the API will no longer take, and codex
-          // sends the whole thread with every turn, so every later message in
-          // this channel failed the same way. Only a new thread runs again.
-          this._log(`Thread ${threadId} for ${msgChannel} exceeds an API limit; starting a new one`);
-          delete this._channelThreads[msgChannel];
-          this._saveSessions();
-          try {
-            await this.sendStatus(msgChannel, 'This Codex conversation grew past what the model API accepts, '
-              + 'so it continues in a new one. Earlier context in this thread is not carried over.');
-          } catch {}
+        } else if (threadId && attempt === 0 && CodexAdapter._unusableThread(result)) {
+          // The thread holds something the service will no longer take (an
+          // item over an API limit, or reasoning sealed for another account),
+          // and codex resends the whole thread with every turn, so every later
+          // message in this channel failed the same way. Only a new thread
+          // runs again.
+          await this._dropThread(msgChannel, CodexAdapter._unusableThread(result));
           continue;
         } else if (result.exitCode !== 0 && threadId && attempt === 0 && !result.turnStarted && !CodexAdapter._serviceRefused(result)) {
           // Stale thread — clear and retry fresh. Only when the turn never
@@ -572,13 +626,16 @@ class CodexAdapter extends BaseAdapter {
           delete this._channelThreads[msgChannel];
           this._saveSessions();
           continue;
-        } else if (fromAgent && CodexAdapter._finishedQuietly(result)) {
+        } else if (fromAgent && !result.ranTools && CodexAdapter._finishedQuietly(result)) {
           // Another agent wrote ("received", "noted") and codex ended its
           // turn with nothing to add, as the prompt tells it to. Posting
           // "Codex couldn't run" for that read as a failure: the daily errors
           // dashboard of 2026-11-17 had one agent post it 14 times in two
           // minutes while two agents acknowledged each other. A status says
-          // so and wakes nobody. A person's message still gets the error.
+          // so and wakes nobody. A person's message still gets the error, and
+          // so does a turn that ran commands or edited files and then said
+          // nothing: that was a task, and whoever asked for it has to hear
+          // that no answer came.
           this._log(`Turn from another agent in ${msgChannel} ended with no reply; not posting one`);
           try { await this.sendStatus(msgChannel, 'Nothing to add, so no reply was posted.'); } catch {}
           return;
@@ -632,13 +689,18 @@ class CodexAdapter extends BaseAdapter {
 
       const responseTexts = [];
       let hasToolUseSinceLastText = false;
-      let lineBuffer = '';
       const stderrChunks = [];
       let lastErrorMessage = '';
       let turnFailed = false;
       let turnStarted = false;
+      let ranTools = false;
       let reconnectNoted = false;
-      let _pendingLines = Promise.resolve();
+      // What a run that ends with no reply did leave behind (see
+      // _emptyRunReason): codex exits 0 then, so nothing else says why.
+      let reasoningChars = 0;
+      let usage = null;
+      const warnings = [];
+      const itemCounts = {};
 
       if (proc.stderr) {
         proc.stderr.on('data', (chunk) => { stderrChunks.push(chunk); });
@@ -649,13 +711,7 @@ class CodexAdapter extends BaseAdapter {
         proc.stdin.end();
       }
 
-      const processLine = async (line) => {
-        line = line.trim();
-        if (!line) return;
-
-        let event;
-        try { event = JSON.parse(line); } catch { return; }
-
+      const events = createCliEventQueue(async (event, next) => {
         const eventType = event.type;
 
         if (eventType === 'thread.started') {
@@ -666,18 +722,31 @@ class CodexAdapter extends BaseAdapter {
           }
         } else if (eventType === 'turn.started') {
           turnStarted = true;
+        } else if (eventType === 'turn.completed') {
+          if (event.usage && typeof event.usage === 'object') usage = event.usage;
         } else if (eventType === 'item.completed') {
           const item = event.item || {};
+          const kind = String(item.type || 'unknown');
+          itemCounts[kind] = (itemCounts[kind] || 0) + 1;
+          if (item.type === 'reasoning' && typeof item.text === 'string') {
+            reasoningChars += item.text.length;
+          } else if (item.type === 'error' && item.message) {
+            // A problem codex noted and carried on past; not a failed turn.
+            const note = String(item.message).trim();
+            if (note && !warnings.includes(note)) warnings.push(note);
+          }
           if (item.type === 'agent_message' && item.text) {
             if (hasToolUseSinceLastText) {
               responseTexts.length = 0;
               hasToolUseSinceLastText = false;
             }
             responseTexts.push(item.text);
-            // Stream as thinking (like Claude adapter)
-            try { await this.sendThinking(msgChannel, item.text); } catch {}
+            if (responseTexts.length !== 1 || turnFailed || next?.type !== 'turn.completed') {
+              try { await this.sendThinking(msgChannel, item.text); } catch {}
+            }
           } else if (item.type === 'command_execution') {
             hasToolUseSinceLastText = true;
+            ranTools = true;
             const cmdText = (item.command || '').slice(0, 200);
             const exitCode = item.exit_code;
             const output = (item.output || '').slice(0, 500);
@@ -689,6 +758,7 @@ class CodexAdapter extends BaseAdapter {
             this._log(`Command: ${cmdText} → exit ${exitCode}`);
           } else if (item.type === 'file_change') {
             hasToolUseSinceLastText = true;
+            ranTools = true;
             // codex reports the edited files in `changes`; `filename` is the
             // legacy shape and was always empty on current CLIs.
             const filename = Array.isArray(item.changes) && item.changes.length
@@ -716,44 +786,45 @@ class CodexAdapter extends BaseAdapter {
             try { await this.sendStatus(msgChannel, status); } catch {}
           }
         }
-      };
+      });
 
       proc.stdout.on('data', (chunk) => {
-        lineBuffer += chunk.toString('utf-8');
-        const lines = lineBuffer.split('\n');
-        lineBuffer = lines.pop();
-        for (const line of lines) {
-          _pendingLines = _pendingLines.then(() => processLine(line)).catch(() => {});
-        }
+        events.write(chunk);
       });
 
       proc.on('exit', async (code, signal) => {
-        // Wait for all in-flight processLine calls
-        try { await _pendingLines; } catch {}
-
-        // Process remaining buffer
-        for (const line of lineBuffer.split('\n')) {
-          try { await processLine(line); } catch {}
-        }
+        await events.finish();
 
         delete this._channelProcesses[msgChannel];
 
         const stderrBuf = CodexAdapter._decodeOutput(Buffer.concat(stderrChunks));
+        const responseText = responseTexts.join('\n').trim();
         if (code !== 0) {
           this._log(`Codex CLI exited with code ${code}${signal ? ` (${signal})` : ''}`);
           if (stderrBuf.trim()) {
             this._log(`stderr: ${stderrBuf.trim().slice(0, 500)}`);
           }
+        } else if (!responseText) {
+          // A clean exit with no reply logged nothing at all, so a run that
+          // "finished without producing a reply" left no trace of why
+          // (third-party models through a relay, daily errors 2026-12-01).
+          this._log(CodexAdapter._emptyRunSummary({
+            itemCounts, usage, reasoningChars, warnings, stderr: stderrBuf,
+          }));
         }
 
         resolve({
-          responseText: responseTexts.join('\n').trim(),
+          responseText,
           exitCode: code,
           signal,
           stderr: stderrBuf,
           errorMessage: lastErrorMessage,
           turnFailed,
           turnStarted,
+          ranTools,
+          reasoningChars,
+          usage,
+          warnings,
         });
       });
 
@@ -855,10 +926,64 @@ class CodexAdapter extends BaseAdapter {
       await this.sendError(msgChannel, `⚠️ **Codex stopped partway** — ${body}`);
       return;
     }
+    const why = detail ? '' : CodexAdapter._emptyRunReason(result, { customProvider: this._customProvider });
     const body = detail
       ? `Codex failed to complete this run.\n\n> ${detail}`
-      : 'Codex finished without producing a reply. Please try again.';
+      : why
+        ? `Codex finished without producing a reply.\n\n> ${why}`
+        : 'Codex finished without producing a reply. Please try again.';
     await this.sendError(msgChannel, `⚠️ **Codex couldn't run** — ${body}`);
+  }
+
+  /**
+   * Why a run that ended cleanly wrote no reply, from what codex did leave:
+   * reasoning with no answer, a model that returned no output at all, or
+   * commands with no summary after them, plus the last problem codex noted
+   * and carried on past. '' when none of it was there. Third-party models behind a relay end a
+   * turn like this far more often than OpenAI's own, so the advice says so.
+   */
+  static _emptyRunReason({ warnings, reasoningChars, usage, ranTools } = {}, { customProvider = null } = {}) {
+    const notes = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+    const outputTokens = usage && Number.isFinite(Number(usage.output_tokens)) ? Number(usage.output_tokens) : null;
+    let what = '';
+    if (reasoningChars > 0) {
+      what = 'The model reasoned about the task but ended its turn without writing an answer.';
+    } else if (outputTokens === 0) {
+      what = 'The model returned an empty response (0 output tokens).';
+    } else if (ranTools) {
+      what = 'Codex ran commands, then the model ended its turn without writing a reply.';
+    }
+    // Quoted beside the cause, never as it: codex also notes things that do
+    // not stop a run (a skill it skipped), and those read as the reason.
+    const note = notes.length
+      ? CodexAdapter._redact(String(notes[notes.length - 1])).slice(0, FAILURE_DETAIL_CAP).trim()
+      : '';
+    if (!what && !note) return '';
+    let host = '';
+    try { host = new URL((customProvider && customProvider.baseUrl) || '').host; } catch {}
+    const advice = host
+      ? `Some models served through a third-party endpoint (${host}) end turns this way; try again, or switch the agent to another model.`
+      : 'Please try again.';
+    const line = what ? `${what} ${advice}` : advice;
+    return note ? `${line}\n> Codex also noted: ${note}` : line;
+  }
+
+  /** One log line for a clean exit with no reply: what the run did produce. */
+  static _emptyRunSummary({ itemCounts, usage, reasoningChars, warnings, stderr } = {}) {
+    const items = Object.entries(itemCounts || {}).map(([k, v]) => `${k}×${v}`).join(', ') || 'none';
+    const tokens = usage
+      ? `in ${usage.input_tokens ?? '?'} / out ${usage.output_tokens ?? '?'}`
+      : 'no usage reported';
+    const parts = [
+      `Codex exited 0 with no reply: items [${items}]`,
+      `tokens ${tokens}`,
+      `reasoning chars ${reasoningChars || 0}`,
+    ];
+    const notes = (warnings || []).map((w) => CodexAdapter._redact(String(w)).slice(0, 200));
+    if (notes.length) parts.push(`notes: ${notes.join(' | ')}`);
+    const tail = CodexAdapter._redact(String(stderr || '').trim()).slice(-500);
+    if (tail) parts.push(`stderr: ${tail}`);
+    return parts.join('; ');
   }
 
   /**
@@ -892,6 +1017,52 @@ class CodexAdapter extends BaseAdapter {
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
     return /array_above_max_length|context_length_exceeded/i.test(reason);
+  }
+
+  /**
+   * Why the channel's thread can no longer be resumed, as `{ log, status }`
+   * (what the daemon log and the channel are told), or null when it can.
+   */
+  static _unusableThread(result) {
+    if (CodexAdapter._threadTooLarge(result)) {
+      return {
+        log: 'exceeds an API limit',
+        status: 'This Codex conversation grew past what the model API accepts, so it continues in a new one. '
+          + 'Earlier context in this thread is not carried over.',
+      };
+    }
+    if (CodexAdapter._threadUnverifiable(result)) {
+      return {
+        log: 'holds content this account cannot verify',
+        status: 'Codex could no longer read back this conversation\'s earlier turns (this happens after Codex is '
+          + 'signed in to a different account), so it continues in a new one. Earlier context in this thread is not '
+          + 'carried over.',
+      };
+    }
+    return null;
+  }
+
+  /** Forget the channel's thread, and say why in the log and the channel. */
+  async _dropThread(msgChannel, { log, status }) {
+    this._log(`Thread ${this._channelThreads[msgChannel]} for ${msgChannel} ${log}; starting a new one`);
+    delete this._channelThreads[msgChannel];
+    this._saveSessions();
+    try { await this.sendStatus(msgChannel, status); } catch {}
+  }
+
+  /**
+   * True when the service could not verify the thread's encrypted reasoning.
+   * Seen as `Error running remote compact task: {"error":{"message":"The
+   * encrypted content for item rs_… could not be verified. Reason: Encrypted
+   * content item_id did not match the target item id.", "code":
+   * "invalid_encrypted_content"}}` on every message of two agents, after their
+   * user signed Codex in to another ChatGPT account: the items were sealed for
+   * the old one, and codex resends them each turn. The run's error, else what
+   * its stderr gives as the reason (_stderrReason), as for _threadTooLarge.
+   */
+  static _threadUnverifiable({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /invalid_encrypted_content|encrypted content\b.{0,120}\bcould not be (?:verified|decrypted)/i.test(reason);
   }
 
   /**
@@ -979,7 +1150,9 @@ class CodexAdapter extends BaseAdapter {
         (CODEX_SIDE_NOTE.test(line) ? notes : said).push(line);
       }
     }
-    const picked = said.length ? said : errors.length ? errors : notes;
+    const headlines = said.some((l) => NODE_STACK_FRAME.test(l))
+      ? said.filter((l) => NODE_ERROR_HEADLINE.test(l)) : [];
+    const picked = headlines.length ? headlines : said.length ? said : errors.length ? errors : notes;
     const text = picked.slice(-5).join('\n');
     return text.length > FAILURE_DETAIL_CAP ? `…${text.slice(-(FAILURE_DETAIL_CAP - 1))}` : text;
   }

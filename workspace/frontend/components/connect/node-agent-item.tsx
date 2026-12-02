@@ -1,14 +1,16 @@
 'use client';
-import { Pencil, RotateCcw, Trash2, X } from 'lucide-react';
+import { History, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
 import { AgentIcon } from '@/components/icons/agent-icons';
 import { AgentSharingButton } from '@/components/sharing/agent-sharing-button';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useT } from '@/lib/i18n';
 import type { NodeAgent } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { destructiveIconClass } from '@/lib/destructive-icon';
 import { ExpandableError } from './expandable-error';
 import type { AgentToggle } from './use-agent-toggles';
 
@@ -25,6 +27,7 @@ export function NodeAgentItem({
   onToggle,
   onEdit,
   onRemove,
+  onImport,
 }: {
   agent: NodeAgent;
   online: boolean;
@@ -35,6 +38,8 @@ export function NodeAgentItem({
   onToggle: (action: AgentToggle['action']) => void;
   onEdit: () => void;
   onRemove: () => void;
+  /** Its tool keeps local sessions and the device is yours: bring them in. */
+  onImport?: () => void;
 }) {
   const t = useT();
   const running = a.status === 'running';
@@ -47,9 +52,9 @@ export function NodeAgentItem({
       </ItemMedia>
       <ItemContent className="min-w-0 gap-0.5">
         <ItemTitle className="max-w-full">
-          <button disabled={busy} onClick={onEdit} className="truncate text-left hover:underline">
-            {a.displayName || `@${a.name}`}
-          </button>
+          <Button variant="link" disabled={busy} onClick={onEdit} className="h-auto max-w-full justify-start p-0 text-foreground">
+            <span className="truncate">{a.displayName || `@${a.name}`}</span>
+          </Button>
         </ItemTitle>
         <ItemDescription className="truncate text-xs">
           {a.displayName ? `@${a.name} · ${a.type}` : a.type}
@@ -106,18 +111,23 @@ export function NodeAgentItem({
           <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
             <Pencil data-icon="inline-start" />{t('connect.nodeEdit')}
           </Button>
+          {onImport && (
+            <WithTooltip label={t('importSessions.action')}><Button size="icon-sm" variant="ghost" disabled={busy || !online} onClick={onImport}
+              aria-label={t('importSessions.action')} data-testid="node-agent-import">
+              <History />
+            </Button></WithTooltip>
+          )}
           <AgentSharingButton agentName={a.name} />
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={onRemove}
-            disabled={busy}
-            className="ms-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            title={t('connect.remove')}
-            aria-label={t('connect.remove')}
-          >
-            <Trash2 />
-          </Button>
+          <WithTooltip label={t('connect.remove')}><Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={onRemove}
+                disabled={busy}
+                className={cn('ms-auto', destructiveIconClass)}
+                aria-label={t('connect.remove')}
+              >
+                <Trash2 />
+              </Button></WithTooltip>
         </div>
       </ItemFooter>
     </Item>

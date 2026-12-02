@@ -162,7 +162,7 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('window:full-screen', handler)
   },
 
-  onCoreUpdate: (cb: (info: { current: string; latest: string }) => void) =>
+  onCoreUpdate: (cb: (info: { current: string; latest: string } | null) => void) =>
     ipcRenderer.on('core-update-available', (_e, info) => cb(info)),
   onAgentUpdatesChanged: (cb: (updates: Array<{ name: string; current: string | null; latest: string | null }>) => void) =>
     ipcRenderer.on('agent-updates-changed', (_e, updates) => cb(updates)),
@@ -319,7 +319,8 @@ contextBridge.exposeInMainWorld('api', {
     token?: string | null,
     sessionId?: string | null,
     title?: string | null,
-  ) => ipcRenderer.invoke('workspace-view:show', target, bounds, token, sessionId, title),
+    importAgent?: string | null,
+  ) => ipcRenderer.invoke('workspace-view:show', target, bounds, token, sessionId, title, importAgent),
   setWorkspaceViewBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke('workspace-view:set-bounds', bounds),
   hideWorkspaceView: () => ipcRenderer.invoke('workspace-view:hide'),
