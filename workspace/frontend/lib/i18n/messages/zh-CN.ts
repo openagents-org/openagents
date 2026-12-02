@@ -917,6 +917,13 @@ export const messages: Messages = {
   threadStatus: {
     inProgress: '{count} 项进行中',
     pending: '{count} 项待处理',
+    waiting: '{count} 项等待中',
+    openTasks: '未完成的事项',
+    waitingHint: '智能体这一轮已经完成。这些事项在等别人（通常是你）处理后，它才会继续。',
+    waitingOnYou: '等待你处理',
+    waitingOn: '等待 {who} 处理',
+    byAgent: '来自 {agent}，等待输入',
+    working: '进行中',
     now: '即将触发',
     cancelAllTasks: '取消所有任务',
     cancelTimer: '取消计时',
