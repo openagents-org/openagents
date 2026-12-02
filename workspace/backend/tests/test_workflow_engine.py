@@ -9,11 +9,10 @@ are explicit test inputs; unavailable judgments must leave the run waiting.
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import select
-
 from app.models import KanbanTask, WorkflowRun
 from app.services.workflow import _judge as real_judge
 from app.services.workflow import run_advance
+from sqlalchemy import select
 
 
 @pytest.fixture(autouse=True)
@@ -272,7 +271,7 @@ class TestWorkflowCompletionGuards:
         assert run.status == "running"
 
     @pytest.mark.parametrize("step", [_agent_step("Deploy"), _human_step("Approve")])
-    @pytest.mark.parametrize("verdict", [None, "", "not done", "working", "done or working"])
+    @pytest.mark.parametrize("verdict", [None, "", "not done", "working", "done or working", "changes"])
     def test_failed_or_uncertain_judgment_keeps_step_waiting(self, client, workspace, db, completion_judge, step, verdict):
         wf = _make_workflow(client, workspace, [step])
         _, channel = _run_task_with_workflow(client, workspace, wf)
@@ -472,7 +471,7 @@ class TestHumanRevisionLoop:
         assert run.current_step == wf["steps"][2]["id"]
 
         # The human asks for changes instead of approving → back to Summarize.
-        completion_judge.return_value = "working"
+        completion_judge.return_value = "changes"
         assert run_advance(db, workspace["id"], _human_msg(channel, "focus on product solutions")) is True
         # The judge judged the human feedback itself, not some other message.
         prompt = completion_judge.call_args.args[0]
@@ -495,6 +494,7 @@ class TestHumanRevisionLoop:
                 if "Workflow step" in ((e.payload or {}).get("content") or "")
                 and "Summarize" in ((e.payload or {}).get("content") or "")]
         assert redo and "focus on product solutions" in redo[-1].payload["content"]
+        assert "Reviewer feedback (please revise your previous output)" in redo[-1].payload["content"]
 
         # The revised agent output returns the run to the human step.
         completion_judge.return_value = "done"
@@ -513,14 +513,14 @@ class TestHumanRevisionLoop:
         assert run_advance(db, workspace["id"], _agent_msg(channel)) is True  # → Review
 
         # First change request consumes the single allowed iteration.
-        completion_judge.return_value = "working"
+        completion_judge.return_value = "changes"
         assert run_advance(db, workspace["id"], _human_msg(channel, "make it shorter")) is True
         assert self._run_at(db, channel).iterations == 1
 
         # The redo lands back on Review; a second request exhausts the budget.
         completion_judge.return_value = "done"
         assert run_advance(db, workspace["id"], _agent_msg(channel)) is True  # → Review
-        completion_judge.return_value = "working"
+        completion_judge.return_value = "changes"
         assert run_advance(db, workspace["id"], _human_msg(channel, "shorter still")) is True
         db.expire_all()
         run = db.execute(select(WorkflowRun).where(WorkflowRun.channel_name == channel)).scalar_one()
@@ -537,3 +537,30 @@ class TestHumanRevisionLoop:
         db.expire_all()
         run = db.execute(select(WorkflowRun).where(WorkflowRun.channel_name == channel)).scalar_one()
         assert run.status == "done"
+
+    def test_question_keeps_review_waiting(self, client, workspace, db, completion_judge):
+        wf = self._review_workflow(client, workspace, [_agent_step("Draft"), _human_step("Review", human=None)])
+        _, channel = _run_task_with_workflow(client, workspace, wf)
+        completion_judge.return_value = "done"
+        assert run_advance(db, workspace["id"], _agent_msg(channel)) is True  # → Review
+
+        # A question is not a change request: no revision, no iteration spent.
+        completion_judge.return_value = "working"
+        assert run_advance(db, workspace["id"], _human_msg(channel, "what does X mean?")) is False
+        prompt = completion_judge.call_args.args[0]
+        assert "what does X mean?" in prompt
+        assert "done | changes | working" in prompt
+        run = self._run_at(db, channel)
+        assert run.current_step == wf["steps"][1]["id"]
+        assert run.iterations == 0
+        assert run.status == "running"
+
+    def test_judged_approval_completes_review(self, client, workspace, db, completion_judge):
+        wf = self._review_workflow(client, workspace, [_agent_step("Draft"), _human_step("Review", human=None)])
+        _, channel = _run_task_with_workflow(client, workspace, wf)
+        completion_judge.return_value = "done"
+        assert run_advance(db, workspace["id"], _agent_msg(channel)) is True  # → Review
+        assert run_advance(db, workspace["id"], _human_msg(channel, "Looks great, ship it")) is True
+        run = self._run_at(db, channel)
+        assert run.status == "done"
+        assert run.iterations == 0
