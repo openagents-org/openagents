@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { probeAgentType, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
+const { probeAgentType, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, scrub, failureMessage, CODE } = require('../src/probe');
 
 // A minimal fake connector: registry entry + health + env are all injectable
 // so no real CLI or network is touched.
@@ -104,6 +104,17 @@ describe('classifyFailure', () => {
       classifyFailure('Failed to authenticate: OAuth session expired and could not be refreshed'),
       CODE.SESSION_EXPIRED,
     );
+    // Claude Code's wording for a sign-in past its maximum age: it names
+    // `claude auth login`, but it is an expired sign-in, not a missing one.
+    assert.equal(
+      classifyFailure('Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again'),
+      CODE.SESSION_EXPIRED,
+    );
+    assert.equal(classifyFailure('Invalid credential'), CODE.INVALID_API_KEY);
+    assert.equal(classifyFailure('This API key has expired. Create a new API key'), CODE.INVALID_API_KEY);
+    assert.equal(classifyFailure('{"code":"api_key_expired"}'), CODE.INVALID_API_KEY);
+    // A turn running out of time is not a sign-in running out.
+    assert.notEqual(classifyFailure('The request reached its time limit'), CODE.SESSION_EXPIRED);
     // A LiteLLM-style relay rejecting the model.
     assert.equal(
       classifyFailure('HTTP 400: {"error":{"message":"/chat/completions: Invalid model name passed in model=gpt-4o-mini"}}'),
@@ -675,6 +686,21 @@ describe('probeAgentType', () => {
     }
   });
 
+  // The adapter runs a China-pinned agent with CODEBUDDY_INTERNET_ENVIRONMENT
+  // set; a probe without it asked the other site and passed for an agent
+  // that then failed every message.
+  it('asks CodeBuddy on the site the agent runs on', async () => {
+    const entry = {
+      name: 'codebuddy', label: 'CodeBuddy',
+      probe: { args: ['-e', 'console.log("site=" + (process.env.CODEBUDDY_INTERNET_ENVIRONMENT || "default"))'], timeout_s: 30 },
+    };
+    const health = { installed: true, ready: false, auth_status: 'unknown', binary: process.execPath };
+    const china = await probeAgentType(fakeConnector({ entry, health, env: { CODEBUDDY_REGION: 'china' } }), 'codebuddy');
+    assert.equal(china.reply, 'site=internal');
+    const intl = await probeAgentType(fakeConnector({ entry, health }), 'codebuddy');
+    assert.equal(intl.reply, 'site=default');
+  });
+
   it('treats exit-0-with-no-output as empty_response', async () => {
     const entry = { name: 'claude', label: 'Claude', probe: { args: ['-e', ''], timeout_s: 30 } };
     const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
@@ -714,6 +740,60 @@ describe('probeAgentType', () => {
     assert.equal(r.ok, false);
     assert.doesNotMatch(r.message, /Reading additional input|WARN/);
     assert.match(r.message, /failed to install system skills/);
+  });
+
+  // `codex exec` prints its answer to stdout only when the turn completes;
+  // held open after answering, the answer was only in the stderr transcript
+  // and the test failed as a timeout (daily errors dashboard, 2026-11-30).
+  it('counts a Codex answer still only in the stderr transcript as a pass', async () => {
+    const stderr = ['OpenAI Codex v0.165.0', '--------', 'model: gpt-6.1-sol', '--------', 'user', 'hi', 'codex', 'Hi! What can I help you with?'].join('\n');
+    const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    // Long enough for node to start and flush stderr on a slow runner.
+    const r = await probeAgentType(c, 'codex', { timeoutMs: 3000 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.message, /did not exit within/);
+    assert.equal(r.reply, 'Hi! What can I help you with?');
+  });
+
+  it('still reports a Codex timeout when the transcript holds no answer, or an error', async () => {
+    for (const stderr of [
+      ['user', 'hi', 'codex'].join('\n'),
+      ['user', 'hi', 'codex', 'Hi!', 'ERROR: Reconnecting... 5/5'].join('\n'),
+      ['user', 'hi', 'ERROR codex_models_manager::manager: failed to refresh available models: request timed out'].join('\n'),
+    ]) {
+      const entry = { name: 'codex', label: 'Codex', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); setTimeout(()=>{}, 60000)`] } };
+      const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+      const r = await probeAgentType(c, 'codex', { timeoutMs: 500 });
+      assert.equal(r.ok, false, stderr);
+    }
+  });
+
+  it('reads the last codex message of a transcript, up to the next section', () => {
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nfirst\nexec\nls\ncodex\nHello there.\nSecond line.\ntokens used\n1,024'), 'Hello there.\nSecond line.');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me check the workspace.\nexec\nls'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nLet me look.\ntool workspace.workspace_status({})'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nSearching.\nweb search: openagents'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z ERROR codex_core::codex: stream disconnected - retrying turn (5/5)'), '');
+    assert.equal(codexTranscriptReply('user\nhi\ncodex\nHi!\n2026-11-30T01:00:00Z  WARN codex_core: slow'), 'Hi!');
+    assert.equal(codexTranscriptReply('codex is starting'), '');
+    assert.equal(codexTranscriptReply(''), '');
+  });
+
+  // NODE_EXTRA_CA_CERTS pointing at a file another app left behind: Node warns
+  // and carries on, and the warning was quoted as why CodeBuddy failed
+  // (daily errors dashboard, 2026-11-30).
+  it('drops Node\'s extra-certs warning that comes ahead of the real error', async () => {
+    const stderr = [
+      'Warning: Ignoring extra certs from `C:\\Users\\u\\AppData\\Local\\x\\server-cert.pem`, load failed: error:80000002:system library::No such file or directory',
+      'Request failed: socket hang up',
+    ].join('\n');
+    const entry = { name: 'codebuddy', label: 'CodeBuddy', probe: { args: ['-e', `console.error(${JSON.stringify(stderr)}); process.exit(1)`] } };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    const r = await probeAgentType(c, 'codebuddy', { timeoutMs: 5000 });
+    assert.equal(r.ok, false);
+    assert.doesNotMatch(r.message, /extra certs/);
+    assert.match(r.message, /socket hang up/);
   });
 
   it('drops Node process warnings that come ahead of the real error', async () => {
@@ -845,6 +925,76 @@ describe('a CLI verdict that explains nothing defers to the endpoint', () => {
       if (original) require.cache[path] = original;
       else delete require.cache[path];
     }
+  });
+});
+
+describe('a relay that only serves the coding CLIs it recognises', () => {
+  // Daily errors dashboard, 2026-11-18: one OpenCode agent was told "invalid
+  // API key" eight times in a minute for this 403.
+  const REFUSAL = 'HTTP 403: {"error":{"code":"client_not_allowed","message":"本站仅支持编程客户端使用：Codex、Claude Code、'
+    + 'OpenCode、ZCode、DeepSeek Harness、Hermes Agent、Minis、WorkBuddy、Cursor、pi"}}';
+  const OPENCODE = {
+    name: 'opencode', label: 'OpenCode',
+    resolve_env: { rules: [{ from: 'LLM_API_KEY', to: 'OPENAI_API_KEY' }, { from: 'LLM_BASE_URL', to: 'OPENAI_BASE_URL' }] },
+  };
+  const CLAUDE = { name: 'claude', label: 'Claude Code CLI', probe: { args: ['5'], timeout_s: 1 } };
+
+  function withLLM(answer, run) {
+    const path = require.resolve('../src/utils');
+    const original = require.cache[path];
+    require.cache[path] = {
+      id: path, filename: path, loaded: true,
+      exports: { testLLMConnection: async () => answer },
+    };
+    return run().finally(() => {
+      if (original) require.cache[path] = original;
+      else delete require.cache[path];
+    });
+  }
+
+  it('reports a direct test it turned away as unchecked, not as a bad key', async () => {
+    const connector = fakeConnector({ entry: OPENCODE, health: { installed: true, ready: true } });
+    const r = await withLLM({ success: false, error: REFUSAL }, () => probeAgentType(connector, 'opencode', {
+      agentEnv: { LLM_API_KEY: 'sk-oc-123456', LLM_BASE_URL: 'https://relay.example/v1', LLM_MODEL: 'glm-5' },
+    }));
+    assert.equal(r.ok, null);
+    assert.equal(r.code, CODE.CLIENT_ONLY);
+    assert.equal(r.method, 'llm_api');
+    assert.match(r.message, /client_not_allowed/);
+    assert.match(r.message, /send the agent a message/);
+    assert.deepEqual(r.guidance || [], []);
+  });
+
+  it('leaves the CLI verdict standing when the fallback test is turned away', async () => {
+    const connector = fakeConnector({
+      entry: CLAUDE,
+      health: { installed: true, ready: true, binary: 'sleep' },
+      env: { ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: 'https://relay.example' },
+    });
+    const r = await withLLM({ success: false, error: REFUSAL }, () => probeAgentType(connector, 'claude', { timeoutMs: 400 }));
+    assert.equal(r.method, 'cli');
+    assert.equal(r.code, CODE.TIMEOUT);
+  });
+
+  it('still reads any other 403 as a refused key', () => {
+    assert.equal(classifyFailure('HTTP 403: {"error":{"message":"invalid token"}}'), CODE.INVALID_API_KEY);
+  });
+
+  it('reads an English allow-list refusal as a refused key, not as unchecked', async () => {
+    const connector = fakeConnector({ entry: OPENCODE, health: { installed: true, ready: true } });
+    const r = await withLLM({ success: false, error: 'HTTP 403: This API key only allows requests from authorized clients' },
+      () => probeAgentType(connector, 'opencode', { agentEnv: { LLM_API_KEY: 'sk-oc-123456', LLM_BASE_URL: 'https://relay.example/v1' } }));
+    assert.equal(r.ok, false);
+    assert.equal(r.code, CODE.INVALID_API_KEY);
+  });
+});
+
+describe('an endpoint that names the model ids it takes', () => {
+  it('reads "model must be a model ID such as author/model" as a bad model', () => {
+    assert.equal(
+      classifyFailure('HTTP 400: {"error":{"code":400,"message":"model must be a model ID such as author/model","metadata":{"error_type":"invalid_request"}}}'),
+      CODE.BAD_MODEL,
+    );
   });
 });
 
@@ -1017,5 +1167,215 @@ describe('a direct test of a Pi agent speaks the API format Pi uses', () => {
       assert.equal(seen.length, 0);
       assert.equal(r.code, CODE.STATIC_ONLY);
     });
+  });
+});
+
+// Daily errors dashboard, 2026-11-23.
+describe('a spent relay account is out of credit, not a rejected key', () => {
+  it('reads new-api\'s "Insufficient user quota" at 403', () => {
+    assert.equal(
+      classifyFailure('HTTP 403: {"error":{"message":"Insufficient user quota, remaining quota: ＄-0.000054 (request id: 2026112302)","type":"new_api_error"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('Failed to authenticate. API Error: 403 Insufficient user quota, remaining quota: ＄-0.000054'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(classifyFailure('Forbidden: Insufficient account balance'), CODE.OUT_OF_CREDIT);
+    // Volcengine Ark and Alibaba Cloud (daily errors dashboard, 2026-12-01).
+    assert.equal(
+      classifyFailure('HTTP 403: {"error":{"code":"AccountOverdueError","message":"The request failed because your account has an overdue balance. Request id: x"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
+      CODE.OUT_OF_CREDIT,
+    );
+  });
+
+  it('still reads a bare 403 as a rejected key', () => {
+    assert.equal(classifyFailure('HTTP 403: {"error":{"message":"Forbidden"}}'), CODE.INVALID_API_KEY);
+  });
+});
+
+describe('Codex retrying its stream until the clock ran out', () => {
+  it('is a network problem, not a prompt waiting for input', () => {
+    assert.equal(classifyFailure('ERROR: Reconnecting... 5/5', { timedOut: true }), CODE.NETWORK);
+    assert.equal(classifyFailure('', { timedOut: true }), CODE.TIMEOUT);
+    // Gave up and exited before the clock: the same dropped connection.
+    assert.equal(classifyFailure('ERROR: Reconnecting... 5/5'), CODE.NETWORK);
+  });
+
+  it('lets a reason the output names win', () => {
+    assert.equal(
+      classifyFailure('ERROR: Reconnecting... 1/5\nunexpected status 401 Unauthorized: Incorrect API key provided', { timedOut: true }),
+      CODE.INVALID_API_KEY,
+    );
+  });
+});
+
+describe('CodeBuddy\'s Git Bash notice is not the reason a test failed', () => {
+  const NOTICE = [
+    '',
+    'Note: Git Bash not detected. CodeBuddy Code will use PowerShell for shell commands.',
+    'Git Bash-only features (/enter-worktree, POSIX shell snapshot) will be disabled.',
+    'To enable Git Bash features, install Git for Windows (https://git-scm.com/downloads/win)',
+    '  or set: CODEBUDDY_CODE_GIT_BASH_PATH=C:\\Program Files\\Git\\bin\\bash.exe',
+    'Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK=1',
+    '',
+  ].join('\r\n');
+
+  it('quotes what came after it', () => {
+    const msg = failureMessage({ stdout: 'Session not found, please run /login', stderr: NOTICE, code: 1 }, CODE.CLI_ERROR, 120000);
+    assert.doesNotMatch(msg, /Git Bash/);
+    assert.match(msg, /please run \/login/);
+  });
+
+  it('says only the exit code when nothing else was said', () => {
+    assert.equal(failureMessage({ stdout: '', stderr: NOTICE, code: 1 }, CODE.CLI_ERROR, 120000), 'Exited with code 1');
+  });
+});
+
+describe('an Aider direct test sends the model LiteLLM would', () => {
+  const AIDER = { name: 'aider', label: 'Aider', env_config: [{ name: 'AIDER_MODEL' }, { name: 'LLM_API_KEY', password: true }] };
+  const connector = fakeConnector({ entry: AIDER, health: { installed: true, ready: true } });
+
+  function withLLM(run) {
+    const path = require.resolve('../src/utils');
+    const original = require.cache[path];
+    const seen = [];
+    require.cache[path] = {
+      id: path, filename: path, loaded: true,
+      exports: { testLLMConnection: async (env, opts) => { seen.push({ env, opts }); return { success: true, response: 'hi' }; } },
+    };
+    return run(seen).finally(() => {
+      if (original) require.cache[path] = original;
+      else delete require.cache[path];
+    });
+  }
+
+  it('takes the provider prefix off', async () => {
+    // DeepSeek refused "deepseek/deepseek-flash", a model it serves as
+    // "deepseek-flash", and the test failed an agent that works.
+    await withLLM(async (seen) => {
+      await probeAgentType(connector, 'aider', { agentEnv: {
+        LLM_API_KEY: 'sk-test-123456', LLM_BASE_URL: 'https://api.deepseek.com', AIDER_MODEL: 'deepseek/deepseek-flash',
+      } });
+      assert.equal(seen[0].opts.model, 'deepseek-flash');
+    });
+  });
+
+  it('leaves a configuration Aider would refuse as it is', async () => {
+    // openrouter with an anthropic/ model is a conflict Aider will not start
+    // on; the test must not invent a model name for it.
+    await withLLM(async (seen) => {
+      await probeAgentType(connector, 'aider', { agentEnv: {
+        LLM_API_KEY: 'sk-test-123456', AIDER_PROVIDER: 'openrouter', AIDER_MODEL: 'anthropic/claude-x',
+      } });
+      assert.equal(seen[0].opts.model, 'anthropic/claude-x');
+    });
+  });
+
+  it('keeps a slash the endpoint itself expects', async () => {
+    // On an OpenAI-compatible endpoint Aider sends "openai/<model>" and
+    // LiteLLM passes "<model>" on whole.
+    await withLLM(async (seen) => {
+      await probeAgentType(connector, 'aider', { agentEnv: {
+        LLM_API_KEY: 'sk-test-123456', LLM_BASE_URL: 'https://relay.example/v1',
+        AIDER_PROVIDER: 'openai-compatible', AIDER_MODEL: 'meta/llama-4',
+      } });
+      assert.equal(seen[0].opts.model, 'meta/llama-4');
+    });
+  });
+});
+
+// Daily errors dashboard, 2026-11-24.
+describe('failures that used to read as an unknown CLI error or a bad key', () => {
+  it('reads Gemini CLI on a personal Google account as an ineligible account', () => {
+    const out = 'An unexpected critical error occurred:IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity CLI';
+    assert.equal(classifyFailure(out), CODE.ACCOUNT_INELIGIBLE);
+    // The account record dumped before the error mentions no billing that wins.
+    assert.equal(
+      classifyFailure("{ tierId: 'free-tier', tierName: 'Gemini Code Assist for individuals', billing: 'none' }\nError: This client is no longer supported for Gemini Code Assist for individuals."),
+      CODE.ACCOUNT_INELIGIBLE,
+    );
+    const g = buildGuidance(CODE.ACCOUNT_INELIGIBLE, { name: 'gemini', label: 'Gemini CLI' }, {}).join(' ');
+    assert.match(g, /GEMINI_API_KEY/);
+    assert.match(g, /Antigravity/);
+  });
+
+  it('reads a plan\'s own spend or usage cap as out of credit', () => {
+    assert.equal(
+      classifyFailure("You've hit your monthly spend limit. Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue"),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure("ERROR: You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Dec 14th, 2026 3:30 PM."),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('API Error: 400 Your account (2104615010) does not have a valid AgentPlan subscription, or your subscription has expired.'),
+      CODE.OUT_OF_CREDIT,
+    );
+    // Daily errors dashboard, 2026-11-26: twelve Claude Code tests.
+    assert.equal(
+      classifyFailure("You've hit your weekly limit · resets Nov 27, 2am (America/Sao_Paulo)"),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(classifyFailure("You've hit your limit · resets 5pm"), CODE.OUT_OF_CREDIT);
+    assert.equal(classifyFailure("You've hit your usage limits for this period"), CODE.OUT_OF_CREDIT);
+    assert.equal(classifyFailure("You've hit your rate limit, try again shortly"), CODE.RATE_LIMITED);
+    assert.notEqual(classifyFailure("You've hit your concurrency limit"), CODE.OUT_OF_CREDIT);
+  });
+
+  it('reads a ChatGPT sign-in Codex can no longer renew as expired, not a bad key', () => {
+    assert.equal(
+      classifyFailure('ERROR codex_login::auth::manager: Failed to refresh token: 401 Unauthorized'),
+      CODE.SESSION_EXPIRED,
+    );
+    // An outage while refreshing is not an expired sign-in.
+    assert.notEqual(classifyFailure('Failed to refresh token: 503 Service Unavailable'), CODE.SESSION_EXPIRED);
+    // Claude Code's transient one is not this.
+    assert.notEqual(
+      classifyFailure('Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh.'),
+      CODE.SESSION_EXPIRED,
+    );
+  });
+
+  it('reads "organization balance exhausted" at 403 as out of credit, not a rejected key', () => {
+    assert.equal(
+      classifyFailure('Failed to authenticate. API Error: 403 organization balance exhausted（CRE-f7e299a8f4）'),
+      CODE.OUT_OF_CREDIT,
+    );
+  });
+
+  it('reads Anthropic refusing the region as a network block, not a rejected key', () => {
+    const out = "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from isn't allowed: usually an unsupported region, or a VPN";
+    assert.equal(classifyFailure(out), CODE.REGION_BLOCKED);
+    const g = buildGuidance(CODE.REGION_BLOCKED, { name: 'claude', label: 'Claude Code' }, {}).join(' ');
+    assert.match(g, /proxy/);
+    assert.doesNotMatch(g, /key was rejected/);
+  });
+
+  it('reads a model the relay retired as a bad model', () => {
+    assert.equal(
+      classifyFailure('ERROR: unexpected status 404 Not Found: 模型 gpt-5.6-sol 已下线，请改用 gpt-6.1-sol；The model gpt-5.6-sol has been retired'),
+      CODE.BAD_MODEL,
+    );
+    assert.equal(classifyFailure('unexpected status 404 Not Found: The model gpt-5.6-sol has been retired'), CODE.BAD_MODEL);
+  });
+
+  it('keeps the retired-model and region rules to what they name', () => {
+    assert.equal(classifyFailure('HTTP 404: 该模型已下线'), CODE.BAD_MODEL);
+    assert.notEqual(classifyFailure('The model provider has been removed from config'), CODE.BAD_MODEL);
+    assert.notEqual(classifyFailure('Bedrock: unsupported region us-west-9 in config'), CODE.REGION_BLOCKED);
+    assert.equal(classifyFailure('HTTP 403: {"error":{"code":"unsupported_country_region_territory","message":"Country, region, or territory not supported"}}'), CODE.REGION_BLOCKED);
+  });
+
+  it('leaves a deprecated-setting warning alone', () => {
+    assert.equal(
+      classifyFailure('warning: model_reasoning_summary is deprecated and will be removed', { timedOut: true }),
+      CODE.TIMEOUT,
+    );
   });
 });

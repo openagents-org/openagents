@@ -130,6 +130,81 @@ describe('stream handling (fake CLI)', () => {
     }
   }
 
+  it('posts a matching final answer once, including across stdout chunks', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } });
+    await tick();
+    proc.emitLine({ type: 'result', result: 'Done.' });
+    await pp.pendingLines;
+    assert.deepEqual(progress, []);
+    assert.deepEqual(adapter.responses, ['Done.']);
+  });
+
+  it('publishes interim text on timeout and before subsequent tools', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = adapter.sendStatus = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    const text = (value) => proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: value }] } });
+    text('Starting.');
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Starting.']);
+    text('Reading.');
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } }] } });
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Starting.', 'Reading.', 'Read › README.md']);
+  });
+
+  it('keeps the preview when the following result is an error', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Partial output.' }] } });
+    proc.emitLine({ type: 'result', is_error: true, result: 'Partial output.' });
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Partial output.']);
+  });
+
+  it('drops a pending preview when the turn is stopped', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }] } });
+    await tick();
+    pp.userStopped = true;
+    proc.emitLine({ type: 'result', result: 'Cancelled', is_error: true });
+    await pp.pendingLines;
+    assert.deepEqual(progress, []);
+    assert.deepEqual(adapter.responses, []);
+  });
+
+  it('attaches the CLI-reported response model and clears it for the next turn', async () => {
+    const adapter = mkAdapter();
+    const replies = [];
+    adapter.sendResponse = async (channel, content, options) => replies.push({ channel, content, options });
+    const { pp, proc } = attach(adapter);
+    try {
+      const turn = adapter._sendToPersistentProc(pp, 'hello');
+      proc.emitLine({ type: 'assistant', message: { model: 'claude-sonnet-4-6', content: [{ type: 'text', text: 'Hello.' }] } });
+      proc.emitLine({ type: 'result', session_id: 's1' });
+      await turn;
+      await adapter._postTurnOutcome(pp, 'general', adapter._composeFinalResponse(pp));
+      assert.equal(replies[0].options.model, 'claude-sonnet-4-6');
+      const next = adapter._sendToPersistentProc(pp, 'again');
+      assert.equal(pp.responseModel, null);
+      proc.emitLine({ type: 'result', session_id: 's1' });
+      await next;
+    } finally {
+      adapter._stopWatchdog(pp);
+      if (pp.idleTimer) clearTimeout(pp.idleTimer);
+    }
+  });
+
   it('tracks background_tasks_changed and holds then resumes the plan', async () => {
     const adapter = mkAdapter();
     const remaining = [{ content: 'merge and deploy', status: 'in_progress' }];

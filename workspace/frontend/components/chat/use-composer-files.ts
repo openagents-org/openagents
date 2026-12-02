@@ -139,6 +139,7 @@ export function useComposerFiles() {
 
   return {
     pendingFiles,
+    addFiles,
     removeFile,
     clearFiles,
     isDragging,

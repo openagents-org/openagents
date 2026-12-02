@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export function IssueDueDate({ issue, busy, canEdit, update }: {
   issue: Pick<WorkspaceIssue, 'id' | 'due_date'>;
@@ -32,11 +33,11 @@ export function IssueDueDate({ issue, busy, canEdit, update }: {
     <h3 id={`issue-due-date-heading-${issue.id}`} className="shrink-0 text-xs font-medium text-muted-foreground">{t('issues.dueDate')}</h3>
     {canEdit ? <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" disabled={busy} aria-label={`${t('issues.dueDate')}: ${label}`} className="group flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-md border border-transparent px-1.5 py-1 text-left text-xs transition-colors hover:border-border hover:bg-muted/40 disabled:opacity-50">
-          <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
-          <span className={cn('flex-1', issue.due_date ? 'font-medium' : 'text-muted-foreground')}>{label}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground/60" />
-        </button>
+        <Button variant="ghost" size="sm" disabled={busy} aria-label={`${t('issues.dueDate')}: ${label}`} className="min-w-0 flex-1 justify-start gap-2.5 px-1.5 text-xs">
+          <CalendarDays data-icon="inline-start" className="size-4 text-muted-foreground" />
+          <span className={cn('flex-1 text-left', issue.due_date ? 'font-medium' : 'font-normal text-muted-foreground')}>{label}</span>
+          <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-auto p-0">
         <Calendar
@@ -53,8 +54,8 @@ export function IssueDueDate({ issue, busy, canEdit, update }: {
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => save(null)} className="w-full">{t('issues.clearDueDate')}</Button>
         </div>}
       </PopoverContent>
-    </Popover> : <div aria-labelledby={`issue-due-date-heading-${issue.id}`} title={t('issues.dueDateOwnerOnly')} className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 px-1.5 text-xs text-muted-foreground">
+    </Popover> : <WithTooltip label={t('issues.dueDateOwnerOnly')}><div aria-labelledby={`issue-due-date-heading-${issue.id}`} className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 px-1.5 text-xs text-muted-foreground">
       <CalendarDays className="size-4 shrink-0" />{issue.due_date ? <time dateTime={issue.due_date}>{label}</time> : label}
-    </div>}
+    </div></WithTooltip>}
   </section>;
 }

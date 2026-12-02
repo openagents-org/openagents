@@ -275,6 +275,20 @@ describe('OpenCode — failure classification (8.3)', () => {
     const err = (message) => ({ code: 1, stdout: `{"type":"error","error":{"message":${JSON.stringify(message)}}}`, stderr: '' });
     assert.equal(OpenCodeAdapter._classifyFailure(err('Insufficient balance')).category, 'quota_exhausted');
     assert.equal(OpenCodeAdapter._classifyFailure(err('Invalid or revoked API key.')).category, 'auth_failed');
+    // Daily errors dashboard, 2026-11-19: both read "an undetermined reason".
+    assert.equal(OpenCodeAdapter._classifyFailure(err('Invalid credential')).category, 'auth_failed');
+    assert.equal(OpenCodeAdapter._classifyFailure(err('This API key has expired. Create a new API key in OpenCode Console and replace it.')).category, 'auth_failed');
+    // Daily errors dashboard, 2026-11-23: a spent account refused at 403 read
+    // as rejected credentials.
+    assert.equal(OpenCodeAdapter._classifyFailure(err('Forbidden: Insufficient account balance')).category, 'quota_exhausted');
+    assert.equal(OpenCodeAdapter._classifyFailure(err('403 Insufficient user quota, remaining quota: $-0.000054')).category, 'quota_exhausted');
+    // Daily errors dashboard, 2026-12-01: Volcengine Ark's overdue account,
+    // with and without its 403, read as an undetermined reason.
+    assert.equal(OpenCodeAdapter._classifyFailure(err('The request failed because your account has an overdue balance. Request id: abc')).category, 'quota_exhausted');
+    assert.equal(OpenCodeAdapter._classifyFailure(err('403 AccountOverdueError: The request failed because your account has an overdue balance.')).category, 'quota_exhausted');
+    assert.equal(OpenCodeAdapter._classifyFailure(err('Forbidden')).category, 'auth_failed');
+    assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: '', stderr: '401 Unauthorized\nlog: /srv/billing-service/opencode.log' }).category, 'auth_failed');
+    assert.equal(OpenCodeAdapter._classifyFailure(err("429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'requests per minute'")).category, 'rate_limited');
     // A plan's allowance, quoted with no status code in the run's error.
     assert.equal(OpenCodeAdapter._classifyFailure(err('Your Pass allowance for this period is used up, and your account is set not to overdraw.')).category, 'quota_exhausted');
     assert.equal(OpenCodeAdapter._classifyFailure(err('Bad Request: Failed to buffer the request body: length limit exceeded')).category, 'request_too_large');
@@ -370,6 +384,60 @@ const CONFIG_SCHEMA_STDERR = '\x1b[91m\x1b[1mError: \x1b[0mConfiguration is inva
 const CONFIG_JSON_STDERR = '\x1b[91m\x1b[1mError: \x1b[0mConfig file at /workspace/.opencode/opencode.json is not valid JSON(C): \n'
   + '--- JSONC Input ---\n{"provider": {,}\n\n--- Errors ---\nValueExpected at line 1, column 15\n'
   + '   Line 1: {"provider": {,}\n                        ^\nCloseBraceExpected at line 2, column 1\n--- End ---\n';
+
+describe('OpenCode — failures the daily errors dashboard showed as undetermined (2026-11-25)', () => {
+  it('reads a trial credit that cannot cover the request as spent', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: '',
+      stdoutErr: { name: 'UnknownError', message: "Your CodeRouter free trial's $5.00 usage credit can't cover this request: it needs about $0.76 and $0.45 is left" },
+    });
+    assert.equal(cls.category, 'quota_exhausted');
+  });
+
+  it('reads a relay cutting the stream off as a provider failure, not an unreachable one', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: '',
+      stdoutErr: { name: 'UnknownError', message: '"Upstream response stream was interrupted"' },
+    });
+    assert.equal(cls.category, 'provider_server_error');
+  });
+
+  it('reads "Upstream HTTP/2 stream failed" the same way', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: '',
+      stdoutErr: { name: 'UnknownError', message: '"Upstream HTTP/2 stream failed"' },
+    });
+    assert.equal(cls.category, 'provider_server_error');
+  });
+});
+
+describe('OpenCode — a tool call the model sent without a name', () => {
+  // Daily errors dashboard, 2026-11-18: six runs in a row on GLM / DeepSeek
+  // models, each reported as "an undetermined reason".
+  it('says the model sent it, not that the reason is unknown', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: '',
+      stdoutErr: { name: 'UnknownError', message: "Expected 'function.name' to be a string." },
+    });
+    assert.equal(cls.category, 'malformed_tool_call');
+    assert.equal(cls.detail, "Expected 'function.name' to be a string.");
+  });
+
+  it('reports a refused key over a nameless tool call earlier in the output', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: "WARN retrying: Expected 'function.name' to be a string.",
+      stdoutErr: { name: 'APIError', status: 401, message: 'Unauthorized' },
+    });
+    assert.equal(cls.category, 'auth_failed');
+  });
+
+  it('still reads a refused key as a refused key', () => {
+    const cls = OpenCodeAdapter._classifyFailure({
+      code: 1, signal: null, stdout: '', stderr: '', stdoutErr: { name: 'APIError', status: 401, message: 'Unauthorized' },
+    });
+    assert.equal(cls.category, 'auth_failed');
+  });
+});
 
 describe('OpenCode — an invalid config file', () => {
   it('names the file and what is wrong with it, not "an undetermined reason"', () => {

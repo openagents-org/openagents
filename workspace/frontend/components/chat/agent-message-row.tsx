@@ -1,11 +1,10 @@
 'use client';
 
-import { useState } from 'react';
-import { Check, Copy, Reply } from 'lucide-react';
-import { toast } from 'sonner';
+import { BookmarkPlus, Reply } from 'lucide-react';
 import type { ApprovalRequest, WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import type { HandoffRecord } from '@/lib/handoff';
 import { useT } from '@/lib/i18n';
+import { AcentaStarterCards } from './acenta-starter-cards';
 import { agentLabel } from '@/lib/helpers';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { MessageArtifacts } from '@/components/artifacts/message-artifacts';
@@ -14,6 +13,7 @@ import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Message, MessageAvatar, MessageContent, MessageHeader } from '@/components/ui/message';
 import { AgentOwnershipBadge, AgentSharingAction } from './agent-message-access';
 import { ApprovalCard } from './approval-card';
+import { CopyMessageButton } from './copy-message-button';
 import { CopyMessageLink } from './copy-message-link';
 import { HandoffCard } from './handoff-card';
 import { MarkdownContent } from './markdown-content';
@@ -21,6 +21,7 @@ import { MessageAttachments, type MessageAttachment } from './message-attachment
 import { CompletionAudience } from './message-audience';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
 import { YumiAgentLocation } from './yumi-agent-location';
+import { messageModel } from './message-model';
 
 export interface AgentMessageRowProps {
   message: WorkspaceMessage;
@@ -37,29 +38,24 @@ export interface AgentMessageRowProps {
   displayContent: string;
   yumiWelcome: boolean;
   isLast: boolean;
+  fallbackLabel?: string;
   onSuggestion?: (text: string) => void;
   onReply?: (message: WorkspaceMessage) => void;
+  /** Ask this agent to rewrite the message and save it to shared knowledge. */
+  onSaveKnowledge?: (message: WorkspaceMessage) => void;
 }
 
 // Full-bleed, no bubble — ChatGPT's assistant turn. The avatar and name stay:
 // a thread can have several agents, so the author still has to be readable.
-export function AgentMessageRow({ message, agents, agent, agentNames, agentLabels, humanNames, selfMention, timestamp, attachments, approval, handoff, displayContent, yumiWelcome, isLast, onSuggestion, onReply }: AgentMessageRowProps) {
+export function AgentMessageRow({ message, agents, agent, agentNames, agentLabels, humanNames, selfMention, timestamp, attachments, approval, handoff, displayContent, yumiWelcome, isLast, fallbackLabel, onSuggestion, onReply, onSaveKnowledge }: AgentMessageRowProps) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
   const review = message.metadata?.review_handoff as { reviewers?: string[]; blocked?: string[] } | undefined;
   const attachedIds = attachments.map(item => item.fileId);
-  const suggestions = isLast && !yumiWelcome && onSuggestion && Array.isArray(message.metadata?.suggestions)
-    ? (message.metadata.suggestions as string[]).slice(0, 4) : [];
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(displayContent);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error(t('chat.copyFailed'));
-    }
-  };
+  const acentaWelcome = message.metadata?.acenta_welcome === true && /^acenta-[a-f0-9]{8}$/i.test(message.senderName);
+  const suggestions = (isLast || acentaWelcome) && !yumiWelcome && onSuggestion && Array.isArray(message.metadata?.suggestions)
+    ? message.metadata.suggestions.filter((entry): entry is string => typeof entry === 'string').slice(0, 4) : [];
+  const welcomeLabel = acentaWelcome && typeof message.metadata?.agent_display_name === 'string'
+    ? message.metadata.agent_display_name : null;
 
   return (
     <Message className="gap-3 py-2">
@@ -69,9 +65,9 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
       <MessageContent className="gap-0.5">
         <MessageHeader className="flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="truncate text-sm font-semibold text-foreground">
-            {agent ? agentLabel(agent) : message.senderName}
+            {fallbackLabel || (agent?.displayName || agent?.builtin ? agentLabel(agent) : welcomeLabel || message.senderName)}
           </span>
-          {agent && <AgentOwnershipBadge agent={agent} />}
+          {agent && <AgentOwnershipBadge agent={agent} model={messageModel(message, agent)} />}
           {timestamp && <span className="font-normal">{timestamp}</span>}
         </MessageHeader>
         <Bubble variant="ghost" className="w-full">
@@ -103,8 +99,20 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
             {/* Tap-to-ask chips (e.g. Yumi's seeded welcome), as shadcn AI
                 Elements Suggestion: one row that scrolls sideways. Only on the
                 trailing message: once the user replies, the moment is over. */}
-            {isLast && yumiWelcome && <YumiAgentLocation />}
-            {suggestions.length > 0 && (
+            {isLast && yumiWelcome && (
+              <>
+                <YumiAgentLocation />
+                {onSuggestion && (
+                  <Button variant="outline" size="sm" className="mt-2" onClick={() => onSuggestion(t('yumiOnboarding.tourPrompt'))}>
+                    {t('yumiOnboarding.tourAction')}
+                  </Button>
+                )}
+              </>
+            )}
+            {suggestions.length > 0 && acentaWelcome && onSuggestion && (
+              <AcentaStarterCards agentName={message.senderName} suggestions={suggestions} onSuggestion={onSuggestion} />
+            )}
+            {suggestions.length > 0 && !acentaWelcome && (
               <div className="mt-2.5 flex scroll-fade-x no-scrollbar gap-2 overflow-x-auto overscroll-x-contain">
                 {suggestions.map((s) => (
                   <Button key={s} variant="outline" size="sm" className="shrink-0" onClick={() => onSuggestion?.(s)}>
@@ -121,12 +129,14 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
                   <Reply data-icon="inline-start" />{t('reactions.reply')}
                 </Button>
               )}
+              {onSaveKnowledge && !approval && !handoff && displayContent.trim() && !message.messageId.startsWith('optimistic-') && (
+                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => onSaveKnowledge(message)} aria-label={t('reactions.saveKnowledge')}>
+                  <BookmarkPlus data-icon="inline-start" />{t('reactions.saveKnowledge')}
+                </Button>
+              )}
               <AgentSharingAction agentName={message.senderName} />
               <CopyMessageLink messageId={message.messageId} />
-              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={handleCopy} aria-label={t('chat.copyMessage')}>
-                {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-                {copied ? t('common.copied') : t('common.copy')}
-              </Button>
+              <CopyMessageButton text={displayContent} />
             </div>
           </BubbleContent>
         </Bubble>

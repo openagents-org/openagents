@@ -7,6 +7,7 @@ GET  /v1/events    Poll events (filter by after, target, channel, type)
 """
 
 import asyncio
+import contextvars
 import hashlib
 import json as _json
 import logging
@@ -18,8 +19,8 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, cast, func, or_, select, Text
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, cast, func, or_, select, Text, union_all
+from sqlalchemy.orm import Session, aliased
 from starlette.concurrency import run_in_threadpool
 
 from app import cache
@@ -175,6 +176,10 @@ def _invalidate_poll_cache(workspace_id: str, event_type: str = ""):
             pass
 
 
+# The limited connection (Node) a poll was served for, if any; see poll_events.
+_SCOPED_POLL: contextvars.ContextVar = contextvars.ContextVar("scoped_poll", default=None)
+
+
 def _resolve_and_auth_cached(db, network, token, authorization):
     """Resolve a workspace id and authorize the caller, serving the
     workspace-token path from Redis so the hot poll path never touches
@@ -220,7 +225,8 @@ def _resolve_and_auth_cached(db, network, token, authorization):
         device_workspace_id = db.execute(
             select(Node.workspace_id)
             .join(Workspace, Workspace.id == Node.workspace_id)
-            .where(Node.token == token, _workspace_filter(network), Workspace.status != "deleted")
+            .where(Node.token == token, _workspace_filter(network), Workspace.status != "deleted",
+                   Node.scope_channel.is_(None))
         ).scalar_one_or_none()
         if device_workspace_id is not None:
             return str(device_workspace_id), None, True, None
@@ -473,11 +479,11 @@ def send_event(
         except ValueError as exc:
             return json_response(ResponseCode.CONFLICT, str(exc))
         if receipt:
-            return success_response({
+            return _scrub_if_guest_agent(db, workspace, receipt.source, success_response({
                 "id": receipt.id, "type": receipt.type, "source": receipt.source,
                 "target": receipt.target, "payload": receipt.payload,
                 "timestamp": receipt.timestamp, "metadata": receipt.metadata_,
-            })
+            }))
 
     # Run through pipeline (fresh loop in this worker thread — pipeline is
     # async-shaped but contains only sync I/O, nothing bound to the main loop)
@@ -568,7 +574,7 @@ def send_event(
         from app.services.watches import notify_watchers
         background_tasks.add_task(notify_watchers, str(workspace.id), event_snapshot)
 
-    return success_response({
+    return _scrub_if_guest_agent(db, workspace, result.source, success_response({
         "id": result.id,
         "type": result.type,
         "source": result.source,
@@ -576,7 +582,18 @@ def send_event(
         "payload": result.payload,
         "timestamp": result.timestamp,
         "metadata": result.metadata,
-    })
+    }))
+
+
+def _scrub_if_guest_agent(db, workspace, source, response):
+    """A guest's agent in a jam never gets people's addresses back from its own post."""
+    if not str(source or "").startswith("openagents:"):
+        return response
+    from app.models import WorkspaceMember
+    from app.services.room_agents import is_guest_agent, scrub_for_scoped
+    if not is_guest_agent(db.get(WorkspaceMember, (str(workspace.id), str(source)[len("openagents:"):]))):
+        return response
+    return scrub_for_scoped(response, None)
 
 
 @router.post("/events/{event_id}/recall")
@@ -815,13 +832,60 @@ def poll_events(
     Supports filtering by target, channel, type, and cursor-based pagination
     using the `after` parameter (event ID — events are sorted by timestamp).
     """
+    token = _SCOPED_POLL.set(None)
+    try:
+        response = _poll_events_impl(network=network, after=after, before=before, target=target, channel=channel, type=type, target_agents=target_agents, conversation=conversation, search=search, member=member, exclude_message_types=exclude_message_types, sort=sort, limit=limit, db=db, x_workspace_token=x_workspace_token, authorization=authorization)
+        scoped = _SCOPED_POLL.get()
+    finally:
+        _SCOPED_POLL.reset(token)
+    if scoped is not None:
+        from app.services.room_agents import scrub_for_scoped
+        response = scrub_for_scoped(response, scoped)
+    return response
+
+
+def _poll_events_impl(
+    network: str = Query(..., description="Network (workspace) ID or slug"),
+    after: Optional[str] = Query(None, description="Return events after this event ID"),
+    before: Optional[str] = Query(None, description="Return events before this event ID"),
+    target: Optional[str] = Query(None, description="Filter by target address"),
+    channel: Optional[str] = Query(None, description="Filter by channel name"),
+    type: Optional[str] = Query(None, description="Filter by event type prefix"),
+    target_agents: Optional[str] = Query(None, description="Filter to events routed to this agent (metadata.target_agents contains it, plus untargeted events). Server-side counterpart of the adapter's client-side target filter."),
+    conversation: Optional[str] = Query(None, description="Filter to DM conversation between two agents (comma-separated addresses)"),
+    search: Optional[str] = Query(None, description="Search message content (case-insensitive)"),
+    member: Optional[str] = Query(None, description="Filter to channels where this agent is a member"),
+    exclude_message_types: Optional[str] = Query(None, description="Comma-separated payload.message_type values to exclude (e.g. 'thinking,status,todos'). Events without a message_type are always kept."),
+    sort: Optional[str] = Query(None, description="Sort order: 'asc' (default) or 'desc'"),
+    limit: int = Query(50, ge=1, le=500, description="Max events to return"),
+    db: Session = Depends(get_db),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """
+    Poll events from the network.
+
+    Supports filtering by target, channel, type, and cursor-based pagination
+    using the `after` parameter (event ID — events are sorted by timestamp).
+    """
     # Resolve workspace + authorize. Served from Redis for the workspace-token
     # path so an at-head poll (the common idle case) never checks out a Postgres
     # connection — the DB `SELECT workspace` used to run on every poll, before
     # the cache, so even a cached-empty response cost a pooled connection.
     workspace_id, err, legacy_machine, resolved_workspace = _resolve_and_auth_cached(db, network, x_workspace_token, authorization)
     if err is not None:
-        return err
+        # OpenAgents Share: an agent a guest brought into a jam holds a
+        # limited connection. It reads only its thread (and its own control
+        # events), with people's addresses hidden (the wrapper scrubs them).
+        from app.services.room_agents import scoped_poll_node
+        scoped = scoped_poll_node(db, network, x_workspace_token, authorization)
+        if scoped is None:
+            return err
+        _SCOPED_POLL.set(scoped)
+        workspace_id, legacy_machine, resolved_workspace = str(scoped.workspace_id), True, None
+        if not ((type or "").startswith("workspace.agent.control") and target == f"openagents:{scoped.scope_agent}"):
+            channel, target = scoped.scope_channel, None
+        conversation, member, search = None, None, None
 
     # v1.1 visibility: people do not read private threads they are not in.
     # Machines (token-only callers: agents, daemons) are exempt. Deny a
@@ -1024,11 +1088,25 @@ def poll_events(
         if channel:
             query = query.where(EventRecord.target == f"channel/{channel}")
 
+        split_types = None
         if type:
-            if type in POLL_PREFIXES:
-                query = query.where(event_type_filter(type))
+            matching = None if type in POLL_PREFIXES else workspace_types_matching(db, workspace_id, type)
+            if matching is not None and len(matching) <= 1:
+                # One concrete type (or none): equality lets PostgreSQL range-scan
+                # (network_id, type, ...) instead of reading every other type.
+                query = query.where(EventRecord.type.in_(matching))
+            elif matching is not None and (target or channel):
+                # Several types in one thread: an IN list makes PostgreSQL read
+                # and sort the whole thread (258k rows), and the prefix filter
+                # walks the workspace's timestamp index until it finds enough of
+                # this thread's rows (10-30 s once the thread goes quiet,
+                # 2026-11-25). Instead read each type's newest rows through
+                # (network_id, type, target, timestamp) and merge (see below).
+                split_types = sorted(matching)
             else:
-                query = query.where(EventRecord.type.in_(workspace_types_matching(db, workspace_id, type)))
+                # Workspace-wide: the prefix filter walks the timestamp index,
+                # which finds recent messages quickly.
+                query = query.where(event_type_filter(type))
 
         if exclude_message_types:
             excluded = [t.strip() for t in exclude_message_types.split(",") if t.strip()]
@@ -1100,10 +1178,20 @@ def poll_events(
         # event the main query didn't get to see (at worst a harmless re-scan).
         head_snapshot = stream_head(db, workspace_id, type, channel, target) if target_agents else None
 
-        if sort == "desc":
-            query = query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(limit + 1)
+        def ordered(q, model=EventRecord):
+            if sort == "desc":
+                return q.order_by(model.timestamp.desc(), model.id.desc()).limit(limit + 1)
+            return q.order_by(model.timestamp.asc(), model.id.asc()).limit(limit + 1)
+
+        if split_types:
+            # One ordered, limited index scan per type, then merge: the result is
+            # the same page the prefix filter would return.
+            parts = [ordered(query.where(EventRecord.type == t)).subquery() for t in split_types]
+            merged = union_all(*[select(part) for part in parts]).subquery()
+            merged_event = aliased(EventRecord, merged)
+            query = ordered(select(merged_event), merged_event)
         else:
-            query = query.order_by(EventRecord.timestamp.asc(), EventRecord.id.asc()).limit(limit + 1)
+            query = ordered(query)
         rows = db.execute(query).scalars().all()
 
         has_more = len(rows) > limit
@@ -1244,9 +1332,16 @@ def list_conversations(
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     # Totals come from one incrementally maintained, workspace-wide summary;
     # visibility depends only on each pair's participants, so filter per viewer.
-    from app.services.dm_summary import visible_pairs, workspace_pairs
+    from app.services.dm_summary import SummaryWarmingError, visible_pairs, workspace_pairs
     from app.services.poll_queries import dm_rewrite_generation
-    all_pairs = workspace_pairs(db, workspace.id, dm_generation(workspace.id), dm_rewrite_generation(workspace.id))
+    try:
+        all_pairs = workspace_pairs(db, workspace.id, dm_generation(workspace.id), dm_rewrite_generation(workspace.id))
+    except SummaryWarmingError as exc:
+        # Release authentication's transaction immediately; never queue a DB
+        # connection behind a slow history rebuild.
+        db.rollback()
+        from fastapi import HTTPException
+        raise HTTPException(503, str(exc), headers={"Retry-After": "5"}) from exc
     viewer_addresses = _dm_addresses(viewer) if _dm_viewer_scope(viewer) else None
     pairs = [SimpleNamespace(**row) for row in visible_pairs(all_pairs, viewer_addresses, agent, limit)]
 
@@ -1428,6 +1523,197 @@ class _StreamVisibility:
 
     def allows(self, event: dict) -> bool:
         return _event_visible_to(event, self.email, self.hidden)
+
+
+# ---------------------------------------------------------------------------
+# GET /v1/events/agent-stream — wake-ups for agent connectors
+# ---------------------------------------------------------------------------
+
+AGENT_STREAM_KEEPALIVE_SECONDS = 15.0
+# Streams end after a few minutes (with jitter) and the connector reconnects
+# at once. That bounds how long a draining server keeps connections during a
+# deploy and re-checks credentials and the rollout allowlist regularly.
+AGENT_STREAM_MAX_SECONDS = 300.0
+AGENT_STREAM_JITTER_SECONDS = 60.0
+
+
+def _authorize_agent_stream(network, token, authorization):
+    """Same credential check as GET /v1/events (workspace, device or bearer)."""
+    db = SessionLocal()
+    try:
+        workspace_id, error, _legacy, _workspace = _resolve_and_auth_cached(db, network, token, authorization)
+        return workspace_id, error
+    finally:
+        db.close()
+
+
+@router.get("/events/agent-stream")
+async def agent_event_stream(
+    request: Request,
+    network: str = Query(...),
+    agent: Optional[str] = Query(None, description="Agent name; defaults to the X-Agent-Name header"),
+    token: Optional[str] = Query(None),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Tell a connector when to poll, instead of it polling on a timer.
+
+    Emits ``event: wake`` with ``{"kinds": [...]}`` (``message`` and/or
+    ``control``) after a commit that may have something for this agent, plus a
+    keepalive comment every 15 s. No event content is sent: the connector runs
+    its normal ``GET /v1/events`` polls, which apply all access rules. Answers
+    404 (``agent_stream_disabled``) unless the workspace is in
+    ``AGENT_STREAM_WORKSPACES``; connectors then keep polling.
+    """
+    import random
+
+    from app.services import agent_stream
+    from app.services.access_model import get_request_agent_name
+
+    agent_name = (agent or get_request_agent_name() or "").strip()
+    if not agent_name:
+        return json_response(ResponseCode.BAD_REQUEST, "Missing agent name (X-Agent-Name header or agent query parameter)")
+    workspace_id, error = await run_in_threadpool(
+        _authorize_agent_stream, network, x_workspace_token or token, authorization,
+    )
+    if error is not None:
+        return error
+    if not await run_in_threadpool(agent_stream.workspace_stream_enabled, workspace_id):
+        return json_response(
+            ResponseCode.NOT_FOUND, "Agent stream is not enabled for this workspace",
+            data={"reason": "agent_stream_disabled"},
+        )
+
+    address = agent_name if agent_name.startswith("openagents:") else f"openagents:{agent_name}"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + AGENT_STREAM_MAX_SECONDS + random.uniform(0, AGENT_STREAM_JITTER_SECONDS)
+
+    async def wakes():
+        sub = agent_stream.hub.subscribe(workspace_id, address)
+        try:
+            # Flush headers at once; proxies may otherwise hold the response.
+            yield ": connected\n\n"
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0 or await request.is_disconnected():
+                    break
+                kinds = await sub.wait(min(AGENT_STREAM_KEEPALIVE_SECONDS, remaining))
+                if kinds:
+                    payload = _json.dumps({"kinds": sorted(kinds)}, separators=(",", ":"))
+                    yield f"event: wake\ndata: {payload}\n\n"
+                else:
+                    yield ": keepalive\n\n"
+            yield "event: reconnect\ndata: {}\n\n"
+        finally:
+            agent_stream.hub.unsubscribe(sub)
+
+    return StreamingResponse(
+        wakes(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /v1/events/live — one workspace-level stream per browser tab
+# ---------------------------------------------------------------------------
+
+LIVE_STREAM_KEEPALIVE_SECONDS = 15.0
+LIVE_STREAM_MAX_SECONDS = 300.0
+LIVE_STREAM_JITTER_SECONDS = 60.0
+
+
+@router.get("/events/live")
+async def live_event_stream(
+    request: Request,
+    network: str = Query(...),
+    token: Optional[str] = Query(None),
+    access_token: Optional[str] = Query(None, description="Bearer token for browsers (EventSource cannot set headers)"),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Everything a web-app tab needs live, on one connection (beta).
+
+    Enabled per workspace (setting ``realtime_stream``, or the
+    ``AGENT_STREAM_WORKSPACES`` allowlist); otherwise 404 and the web app keeps
+    its per-thread stream and timed panel refreshes. Sends:
+
+    * unnamed SSE events: every workspace event this viewer may see, with the
+      same visibility rules as ``/v1/events/stream`` (all threads; the tab
+      picks what it shows);
+    * ``event: wake`` ``{"topics": [...]}``: content-free "refetch this panel"
+      hints (``discover``, ``todos``, ``knowledge``, ``files``, ...);
+    * ``event: resync``: something may have been missed; poll to catch up;
+    * ``event: reconnect`` after 5-6 minutes, and a keepalive every 15 s.
+    """
+    import random
+
+    from app.services import agent_stream
+
+    effective_token = x_workspace_token or token
+    if not authorization and access_token:
+        authorization = f"Bearer {access_token}"
+    scope, error = await run_in_threadpool(
+        _authorize_event_stream, network, effective_token, authorization, None,
+    )
+    if error is not None:
+        return error
+    workspace_id, viewer, dm_scope, hidden = scope
+    if not agent_stream.live_stream_enabled():
+        return json_response(
+            ResponseCode.NOT_FOUND, "Live stream is not enabled on this server",
+            data={"reason": "live_stream_disabled"},
+        )
+    stream_filter = _StreamVisibility(workspace_id, viewer, hidden) if dm_scope else None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LIVE_STREAM_MAX_SECONDS + random.uniform(0, LIVE_STREAM_JITTER_SECONDS)
+
+    async def frames():
+        sub = agent_stream.hub.subscribe_live(workspace_id)
+        try:
+            yield ": connected\n\n"
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0 or await request.is_disconnected():
+                    break
+                events, topics, resync = await sub.wait(min(LIVE_STREAM_KEEPALIVE_SECONDS, remaining))
+                if not (events or topics or resync):
+                    yield ": keepalive\n\n"
+                    continue
+                if resync:
+                    yield "event: resync\ndata: {}\n\n"
+                for data in events:
+                    try:
+                        event = _json.loads(data)
+                        if stream_filter is not None:
+                            await stream_filter.maybe_refresh(event)
+                        if not read_state_stream_allows(event, viewer):
+                            continue
+                        if stream_filter is not None and not stream_filter.allows(event):
+                            continue
+                        yield f"id: {event.get('id', '')}\ndata: {data.decode()}\n\n"
+                    except Exception:
+                        continue
+                if topics:
+                    payload = _json.dumps({"topics": sorted(topics)}, separators=(",", ":"))
+                    yield f"event: wake\ndata: {payload}\n\n"
+            yield "event: reconnect\ndata: {}\n\n"
+        finally:
+            agent_stream.hub.unsubscribe(sub)
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
