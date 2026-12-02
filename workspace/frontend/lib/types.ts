@@ -88,6 +88,11 @@ export interface NodeProbe {
   /** null: the sign-in could not be checked ahead of a real run (not a failure). */
   ok: boolean | null;
   at: string;
+  /** A failure only: when it began. Tests that keep finding the same failure
+   * keep this and move `at`. Absent from devices too old to report it. */
+  since?: string | null;
+  /** A failure only: how many tests in a row have found it. */
+  failures?: number | null;
   code?: string | null;
   method?: string | null;
   message?: string | null;

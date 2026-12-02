@@ -49,6 +49,65 @@ const RUNTIME_DETECT_TIMEOUT_MS = 90 * 1000;
 // as soon as detection sees the type installed or signed in.
 const SETUP_INCOMPLETE = new Set(['not_ready', 'not_logged_in', 'missing_api_key', 'not_installed', 'install_failed', 'install_incomplete']);
 const SETUP_INCOMPLETE_MAX_AGE_MS = 24 * 3600 * 1000;
+// Probe results only the user can fix: sign in again, replace the key, pick
+// another model or endpoint. Waiting does not change them either, and testing
+// them hourly re-reported one expired Claude sign-in or rejected key every hour
+// for as long as the agent sat unused (daily errors dashboard, 2026-12-01).
+// Swept daily like an unfinished setup; a reply the agent then gets through in
+// chat tests it again at once (see _noteAgentReplied).
+const NEEDS_USER_ACTION = new Set([
+  'session_expired', 'invalid_api_key', 'account_ineligible', 'bad_model',
+  'region_blocked', 'endpoint_incompatible', 'version_incompatible',
+]);
+// Any other failure (no network, a timeout, a provider outage or a plan limit)
+// can clear by itself, so it is tested again sooner, but the wait doubles with
+// each time it fails the same way: 1h, 2h, 4h … up to a day. The steps are
+// approximate: the sweep runs hourly, and a result just short of its limit
+// waits for the next sweep.
+const PROBE_BACKOFF_MAX_MS = 24 * 3600 * 1000;
+// A reply in chat re-tests a failing agent no sooner than this after its last
+// test, and once per failure: see _noteAgentReplied.
+const REPLY_REPROBE_MIN_AGE_MS = 10 * 60 * 1000;
+
+/** Whether a stored probe result is a failure (not a pass, nor unconfirmed). */
+function probeFailed(p) {
+  return !!p && p.ok === false && p.code !== 'static_only';
+}
+
+/**
+ * Carry a failure's start over to the next result that fails the same way:
+ * `since` is when this failure began and `failures` how many tests in a row
+ * have found it. Anything reading the roster counts one broken agent once
+ * instead of once per test, and the sweep's backoff reads `failures`.
+ */
+function withFailureStreak(result, prev) {
+  const { since, failures, replyRetested, ...rest } = result; // eslint-disable-line no-unused-vars
+  if (!probeFailed(result)) return rest;
+  const at = result.at || new Date().toISOString();
+  if (probeFailed(prev) && prev.code === result.code) {
+    return {
+      ...rest,
+      since: prev.since || prev.at || at,
+      failures: (Number(prev.failures) || 1) + 1,
+      // A reply already re-tested this failure and the test still found it.
+      ...(prev.replyRetested ? { replyRetested: true } : {}),
+    };
+  }
+  return { ...rest, since: at, failures: 1 };
+}
+
+/**
+ * How old the last result may grow before the sweep tests the agent again.
+ */
+function probeMaxAge(last, maxAgeMs) {
+  if (!last) return maxAgeMs;
+  if (SETUP_INCOMPLETE.has(last.code) || NEEDS_USER_ACTION.has(last.code)) {
+    return Math.max(maxAgeMs, SETUP_INCOMPLETE_MAX_AGE_MS);
+  }
+  if (!probeFailed(last)) return maxAgeMs;
+  const failures = Math.max(1, Math.min(Number(last.failures) || 1, 16));
+  return Math.max(maxAgeMs, Math.min(PROBE_BACKOFF_MAX_MS, maxAgeMs * 2 ** (failures - 1)));
+}
 // Probe results a runtime reinstall fixes: tested again as soon as one succeeds.
 const REPROBE_AFTER_REPAIR = new Set(['version_incompatible', 'install_incomplete']);
 
@@ -282,6 +341,7 @@ class Daemon {
       if (parsed.code === 'not_installed' && prev && prev.code === 'install_failed') {
         parsed = { ...prev, at: parsed.at || new Date().toISOString() };
       }
+      parsed = withFailureStreak(parsed, prev);
       parsed.agent = name;
       this._probes[name] = parsed;
       this._saveProbes();
@@ -339,7 +399,7 @@ class Daemon {
       const entry = this.registry && this.registry.getEntry(type);
       install = entry ? installCommandFor(entry) : null;
     } catch {}
-    this._probes[name] = {
+    this._probes[name] = withFailureStreak({
       type, agent: name, ok: false, method: 'install', code: 'install_failed',
       message: redactDiagnostic(error, 400),
       guidance: [
@@ -347,7 +407,7 @@ class Daemon {
         ...(install ? [`Or install manually: ${install}`] : []),
       ],
       at: new Date().toISOString(),
-    };
+    }, this._probes[name]);
     this._saveProbes();
   }
 
@@ -360,11 +420,37 @@ class Daemon {
     for (const a of this.config.getAgents()) {
       const last = this._probes[a.name];
       const age = last && last.at ? Date.now() - Date.parse(last.at) : Infinity;
-      const limit = last && SETUP_INCOMPLETE.has(last.code) ? Math.max(maxAgeMs, SETUP_INCOMPLETE_MAX_AGE_MS) : maxAgeMs;
-      if (age < limit) continue;
+      if (age < probeMaxAge(last, maxAgeMs)) continue;
       try { await this._probeAgent(a.name); } catch {}
     }
     this._nodeHeartbeat();
+  }
+
+  /**
+   * An agent just delivered a finished reply in chat, so whatever its last
+   * test found no longer holds. A failing result is tested again now rather
+   * than at the next daily or backed-off sweep, so the device card and the
+   * chat banner clear once the user has fixed the sign-in or the key.
+   */
+  _noteAgentReplied(name) {
+    const last = this._probes[name];
+    if (!probeFailed(last) || this._probeInFlight.has(name)) return;
+    // Once per failure: when a test that a reply set off still fails the same
+    // way, the test disagrees with chat (a different model or route), and
+    // re-testing after every reply would re-report it every few minutes. The
+    // sweep's schedule takes over until the failure changes.
+    if (last.replyRetested) return;
+    const age = last.at ? Date.now() - Date.parse(last.at) : Infinity;
+    if (age < REPLY_REPROBE_MIN_AGE_MS) return;
+    (async () => {
+      try { await this._probeAgent(name); } catch {}
+      const now = this._probes[name];
+      if (probeFailed(now) && now.code === last.code) {
+        now.replyRetested = true;
+        this._saveProbes();
+      }
+      this._nodeHeartbeat();
+    })();
   }
 
   // ── Models a signed-in agent's account is offered ──────────────────────
@@ -2324,6 +2410,7 @@ async _runNodeCommand(n, cmd) {
 
     // Store adapter reference for stop and duplicate detection
     this._adapters[name] = adapter;
+    adapter.onReplyCompleted = () => this._noteAgentReplied(name);
 
     info.state = 'running';
     info.startedAt = new Date().toISOString();
@@ -2791,4 +2878,4 @@ Daemon.IMPORT_BATCH = 50;
 // Tools whose imported sessions the same tool's agent continues (see _importLocalSession).
 Daemon.RESUMABLE_IMPORTS = new Set(['claude', 'codex', 'opencode']);
 
-module.exports = { Daemon, filesystemRoots, probeCrashSummary, parseProbeOutput };
+module.exports = { Daemon, filesystemRoots, probeCrashSummary, parseProbeOutput, withFailureStreak, probeMaxAge };
