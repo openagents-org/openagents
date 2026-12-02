@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import app.routers.public_profiles as profile_routes
-from app.models import ProfileHandleHold, PublicProfile, User
+from app.models import ProfileHandleHold, ProfileLink, PublicProfile, User
 
 
 SETTINGS = "/v1/account/public-profile"
@@ -11,32 +11,61 @@ def _as(monkeypatch, identities):
     monkeypatch.setattr(profile_routes, "resolve_current_user", lambda session, auth: session.get(User, identities[auth]) if auth in identities else None)
 
 
-def test_profiles_are_opt_in_and_public_response_is_allowlisted(client, db, monkeypatch):
+def test_every_account_has_a_page_shown_unless_hidden_and_the_response_is_allowlisted(client, db, monkeypatch):
     user = User(email="maya@example.test", display_name="Maya Chen", avatar_url="https://example.test/private.png")
     db.add(user)
     db.commit()
     _as(monkeypatch, {"Bearer test-user": user.id})
     headers = {"Authorization": "Bearer test-user"}
     assert client.put(SETTINGS, json={"handle": "maya-chen"}).status_code == 401
-    assert client.get(SETTINGS, headers=headers).json()["data"] == {
-        "promptHandle": True, "handle": None, "bio": "", "isPublic": False, "suggestedHandle": "maya-chen",
-        "canChangeHandle": False, "handleChangeDeadline": None,
+    own = client.get(SETTINGS, headers=headers).json()["data"]
+    public_id = own.pop("publicId")
+    assert len(public_id) == 10 and public_id.isalnum()
+    assert own == {
+        "hidden": False, "promptHandle": True, "handle": None, "bio": "", "isPublic": True,
+        "suggestedHandle": "maya-chen", "canChangeHandle": False, "handleChangeDeadline": None,
     }
-    claimed = client.put(SETTINGS, headers=headers, json={"handle": " Maya-Chen "})
-    assert claimed.status_code == 200
-    assert claimed.json()["data"]["canChangeHandle"] is True
-    assert client.get("/v1/profiles/maya-chen").status_code == 404
+    # The random address works before any handle is claimed: name only, nothing private.
+    page = client.get(f"/v1/profiles/~{public_id}")
+    assert page.headers["cache-control"] == "no-store"
+    assert page.json()["data"] == {"publicId": public_id, "handle": None, "displayName": "Maya Chen", "bio": "", "avatarUrl": None}
+    assert client.get(f"/v1/profiles/~{public_id.upper()}").status_code == 200
+    assert client.get("/v1/profiles/~abcdefghjk").status_code == 404
 
-    body = {"handle": "maya-chen", "bio": "Designs developer tools", "is_public": True}
-    assert client.put(SETTINGS, headers=headers, json=body).status_code == 200
-    response = client.get("/v1/profiles/MAYA-CHEN")
-    assert response.headers["cache-control"] == "no-store"
-    assert response.json()["data"] == {
-        "handle": "maya-chen", "displayName": "Maya Chen",
-        "bio": "Designs developer tools", "avatarUrl": None,
-    }
-    assert client.put(SETTINGS, headers=headers, json={**body, "is_public": False}).status_code == 200
+    # A bio needs a handle; claiming keeps the same address, which now carries the handle.
+    assert client.put(SETTINGS, headers=headers, json={"bio": "hello"}).status_code == 400
+    body = {"handle": " Maya-Chen ", "bio": "Designs developer tools"}
+    claimed = client.put(SETTINGS, headers=headers, json=body).json()["data"]
+    assert claimed["publicId"] == public_id and claimed["canChangeHandle"] is True
+    expected = {"publicId": public_id, "handle": "maya-chen", "displayName": "Maya Chen",
+                "bio": "Designs developer tools", "avatarUrl": None}
+    assert client.get("/v1/profiles/MAYA-CHEN").json()["data"] == expected
+    assert client.get(f"/v1/profiles/~{public_id}").json()["data"] == expected
+
+    # Hiding (without resending the handle) takes both addresses down; older clients' is_public is ignored.
+    assert client.put(SETTINGS, headers=headers, json={"hidden": True}).json()["data"]["hidden"] is True
     assert client.get("/v1/profiles/maya-chen").status_code == 404
+    assert client.get(f"/v1/profiles/~{public_id}").status_code == 404
+    assert client.put(SETTINGS, headers=headers, json={"handle": "maya-chen", "is_public": True}).json()["data"]["hidden"] is True
+    assert client.put(SETTINGS, headers=headers, json={"hidden": False}).status_code == 200
+    assert client.get("/v1/profiles/maya-chen").status_code == 200
+    # Saving the bio alone keeps the handle.
+    assert client.put(SETTINGS, headers=headers, json={"bio": "New bio"}).json()["data"]["handle"] == "maya-chen"
+
+
+def test_handles_claimed_before_random_addresses_get_one_on_first_view(client, db):
+    user = User(email="early@example.test", display_name="Early Bird")
+    db.add(user)
+    db.commit()
+    db.add(PublicProfile(user_id=user.id, handle="early-bird", is_public=True))
+    db.commit()
+    data = client.get("/v1/profiles/early-bird").json()["data"]
+    assert data["handle"] == "early-bird" and len(data["publicId"]) == 10
+    assert client.get(f"/v1/profiles/~{data['publicId']}").json()["data"]["handle"] == "early-bird"
+    # Addresses created by migration 106 are hex and must resolve too.
+    db.query(ProfileLink).filter_by(user_id=user.id).update({"public_id": "8ecc215a25"})
+    db.commit()
+    assert client.get("/v1/profiles/~8ecc215a25").json()["data"]["handle"] == "early-bird"
 
 
 def test_handle_is_unique_even_for_accounts_without_workspace_membership(client, db, monkeypatch):

@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.access import resolve_current_user
 from app.database import get_db
-from app.models import ProfileHandleHold, ProfileHandlePrompt, PublicProfile, User
+from app.models import ProfileHandleHold, ProfileHandlePrompt, ProfileLink, PublicProfile, User
 from app.response import ResponseCode, json_response, success_response
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ _BUILTIN_RESERVED = frozenset("""
 """.split())
 _IMAGE_DATA = re.compile(r"data:image/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+")
 _GITHUB_AVATAR = re.compile(r"https://avatars\.githubusercontent\.com/u/(\d{1,12})(?:\?.*)?")
+# Random page addresses: /u/~<public_id>. "~" can never appear in a handle.
+_PUBLIC_ID_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"  # no 0/1/i/l/o lookalikes
+# Lookups accept any 10 lowercase letters/digits: addresses made by migration 106 are hex.
+_PUBLIC_ID = re.compile(r"[a-z0-9]{10}")
 CHANGE_WINDOW = timedelta(days=30)
 HOLD_PERIOD = timedelta(days=90)
 # One lock key for every claim or change, so the hold check and the write are
@@ -52,6 +57,28 @@ def normalize_handle(value: str) -> str | None:
     if 3 <= len(value) <= 28 and _HANDLE.fullmatch(value) and value not in _reserved():
         return value
     return None
+
+
+def _new_public_id() -> str:
+    return "".join(secrets.choice(_PUBLIC_ID_ALPHABET) for _ in range(10))
+
+
+def ensure_link(db: Session, user_id: str) -> ProfileLink:
+    """The account's page address, created on first need (no backfill)."""
+    link = db.get(ProfileLink, user_id)
+    if link is not None:
+        return link
+    for _ in range(5):
+        try:
+            with db.begin_nested():
+                link = ProfileLink(user_id=user_id, public_id=_new_public_id())
+                db.add(link)
+            return link
+        except IntegrityError:
+            existing = db.get(ProfileLink, user_id)  # created at the same moment elsewhere
+            if existing is not None:
+                return existing
+    raise RuntimeError("could not allocate a profile address")
 
 
 def _now() -> datetime:
@@ -126,12 +153,16 @@ def suggest_handle(db: Session, user: User) -> str | None:
 
 def _own_profile(db: Session, user: User, profile: PublicProfile | None) -> dict:
     deadline = _change_deadline(profile) if profile else None
+    link = ensure_link(db, user.id)
     return {
+        "publicId": link.public_id,
+        "hidden": link.hidden,
         # Show the one-time "choose your handle" step: no handle yet and no "Not now".
         "promptHandle": profile is None and db.get(ProfileHandlePrompt, user.id) is None,
         "handle": profile.handle if profile else None,
         "bio": profile.bio if profile else "",
-        "isPublic": bool(profile and profile.is_public),
+        # Kept for older clients: pages are now shown unless hidden.
+        "isPublic": not link.hidden,
         "suggestedHandle": None if profile else suggest_handle(db, user),
         "canChangeHandle": deadline is not None,
         "handleChangeDeadline": deadline.isoformat() if deadline else None,
@@ -139,9 +170,13 @@ def _own_profile(db: Session, user: User, profile: PublicProfile | None) -> dict
 
 
 class ProfileUpdate(BaseModel):
-    handle: str = Field(max_length=64)
-    bio: str = Field(default="", max_length=160)
-    is_public: bool = False
+    # Omit the handle to change only visibility (or the bio, once a handle exists).
+    handle: str | None = Field(default=None, max_length=64)
+    bio: str | None = Field(default=None, max_length=160)
+    hidden: bool | None = None
+    # Ignored: older clients sent is_public=false by default, which would hide
+    # pages that are now shown unless their owner hides them.
+    is_public: bool | None = None
 
 
 @router.get("/account/public-profile")
@@ -155,13 +190,32 @@ def get_own_profile(response: Response, db: Session = Depends(get_db), authoriza
     return success_response(payload)
 
 
+def _save_without_handle(db: Session, user: User, body: ProfileUpdate):
+    profile = db.get(PublicProfile, user.id)
+    if body.bio is not None and body.bio.strip() and profile is None:
+        return json_response(ResponseCode.BAD_REQUEST, "Claim a handle to add a bio.")
+    link = ensure_link(db, user.id)
+    if body.hidden is not None:
+        link.hidden = body.hidden
+    if profile is not None:
+        if body.bio is not None:
+            profile.bio = body.bio.strip()
+        profile.is_public = not link.hidden
+    db.flush()
+    payload = _own_profile(db, user, profile)
+    db.commit()
+    return success_response(payload)
+
+
 @router.put("/account/public-profile")
 def save_own_profile(body: ProfileUpdate, db: Session = Depends(get_db), authorization: str | None = Header(None)):
     user = resolve_current_user(db, authorization)
     if not user:
         return json_response(ResponseCode.UNAUTHORIZED, "Sign in to manage your profile.")
-    if "\x00" in body.bio:
+    if body.bio is not None and "\x00" in body.bio:
         return json_response(ResponseCode.BAD_REQUEST, "Remove invalid characters from your bio.")
+    if body.handle is None:
+        return _save_without_handle(db, user, body)
     handle = normalize_handle(body.handle)
     if not handle:
         return json_response(ResponseCode.BAD_REQUEST, "Choose 3–28 letters, numbers or hyphens. This handle may be reserved.")
@@ -187,8 +241,12 @@ def save_own_profile(body: ProfileUpdate, db: Session = Depends(get_db), authori
             profile.handle = handle
             profile.handle_changed_at = now
 
-    profile.bio = body.bio.strip()
-    profile.is_public = body.is_public
+    if body.bio is not None:
+        profile.bio = body.bio.strip()
+    link = ensure_link(db, user.id)
+    if body.hidden is not None:
+        link.hidden = body.hidden
+    profile.is_public = not link.hidden
     try:
         db.flush()
         payload = _own_profile(db, user, profile)
@@ -218,24 +276,48 @@ def dismiss_handle_prompt(db: Session = Depends(get_db), authorization: str | No
 
 @router.get("/profiles/{handle}")
 def read_public_profile(handle: str, response: Response, db: Session = Depends(get_db)):
-    handle = normalize_handle(handle)
-    row = db.execute(
-        select(PublicProfile, User.display_name, User.avatar_url)
-        .join(User, PublicProfile.user_id == User.id)
-        .where(PublicProfile.handle == handle, PublicProfile.is_public.is_(True))
-    ).one_or_none() if handle else None
-    if not row:
+    """A profile by handle, or by random address when the path is ~<public_id>.
+
+    Every account's page is shown unless its owner hid it; unknown and hidden
+    pages both return 404.
+    """
+    row = None
+    if handle.startswith("~"):
+        public_id = handle[1:].lower()
+        if _PUBLIC_ID.fullmatch(public_id):
+            row = db.execute(
+                select(ProfileLink, PublicProfile, User.display_name, User.avatar_url)
+                .select_from(ProfileLink)
+                .join(User, ProfileLink.user_id == User.id)
+                .outerjoin(PublicProfile, PublicProfile.user_id == User.id)
+                .where(ProfileLink.public_id == public_id)
+            ).one_or_none()
+    elif normalized := normalize_handle(handle):
+        row = db.execute(
+            select(ProfileLink, PublicProfile, User.display_name, User.avatar_url)
+            .select_from(PublicProfile)
+            .join(User, PublicProfile.user_id == User.id)
+            .outerjoin(ProfileLink, ProfileLink.user_id == User.id)
+            .where(PublicProfile.handle == normalized)
+        ).one_or_none()
+    if row is not None and row[0] is not None and row[0].hidden:
+        row = None
+    if row is None:
         error = json_response(ResponseCode.NOT_FOUND, "Profile unavailable.")
         error.headers["Cache-Control"] = "no-store"
         return error
-    profile, display_name, avatar = row
+    link, profile, display_name, avatar = row
+    if link is None:  # a handle claimed before random addresses existed
+        link = ensure_link(db, profile.user_id)
+        db.commit()
     # Uploaded raster photos can be published. Existing external avatars can
     # contain signed or private URLs, so use the profile initials for those.
     safe_avatar = avatar if avatar and _IMAGE_DATA.fullmatch(avatar) else None
     response.headers["Cache-Control"] = "no-store"
     return success_response({
-        "handle": profile.handle,
-        "displayName": display_name or profile.handle,
-        "bio": profile.bio,
+        "publicId": link.public_id,
+        "handle": profile.handle if profile else None,
+        "displayName": display_name or (profile.handle if profile else "") or "OpenAgents member",
+        "bio": profile.bio if profile else "",
         "avatarUrl": safe_avatar,
     })

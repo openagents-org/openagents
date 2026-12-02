@@ -1757,11 +1757,11 @@ export const messages = {
 
   handlePrompt: {
     title: 'Choose your OpenAgents handle',
-    description: 'Your handle is your name across OpenAgents: a short link to your profile, and how people outside your workspaces can find you. Teammates still see your display name.',
+    description: 'You have a profile page on OpenAgents. Claim a handle to give it a short address that people can find and remember. Teammates still see your display name.',
+    currentPage: 'Your page now:',
     label: 'Handle',
     hint: 'Use 3–28 letters, numbers or hyphens. You can change it once in the first 30 days.',
     linkPreview: 'Your profile link: {url}',
-    makePublic: 'Make my profile page public (name, uploaded photo, handle and bio)',
     use: 'Use @{handle}',
     change: 'Change',
     claim: 'Claim handle',
