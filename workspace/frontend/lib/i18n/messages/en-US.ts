@@ -927,6 +927,13 @@ export const messages = {
   threadStatus: {
     inProgress: '{count} in progress',
     pending: '{count} pending',
+    waiting: '{count} waiting',
+    openTasks: 'Open tasks',
+    waitingHint: 'The agent has finished for now. These wait for someone, often you, before it picks them up again.',
+    waitingOnYou: 'Waiting on you',
+    waitingOn: 'Waiting on {who}',
+    byAgent: 'From {agent}, waiting for input',
+    working: 'In progress',
     now: 'now',
     cancelAllTasks: 'Cancel all tasks',
     cancelTimer: 'Cancel timer',
