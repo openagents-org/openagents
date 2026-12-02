@@ -83,8 +83,10 @@ _INSTRUCTIONS = Path(__file__).resolve().parent.parent / "services" / "share_ins
 
 _SKILL = Path(__file__).resolve().parent.parent / "services" / "share_skill.md"
 
+_LLMS = Path(__file__).resolve().parent.parent / "services" / "share_llms.md"
 
-def _render_markdown(path: Path) -> PlainTextResponse:
+
+def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
     """A markdown file with this server's own URLs filled in.
 
     URLs come from this server's settings, so a self-hosted workspace hands out
@@ -99,8 +101,9 @@ def _render_markdown(path: Path) -> PlainTextResponse:
     api = (app_config.config.PUBLIC_API_BASE or "").rstrip("/")
     jam = f"https://{svc.jam_host()}" if svc.jam_host() else f"{api}/jam"
     text = (text.replace("{JAM}", jam).replace("{API}", api)
-            .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher))
-    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8",
+            .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
+            .replace("{LANDING}", svc.jam_landing()))
+    return PlainTextResponse(text, media_type=media_type,
                              headers={"Cache-Control": "public, max-age=300"})
 
 
@@ -125,10 +128,18 @@ def share_skill():
     return _render_markdown(_SKILL)
 
 
+@router.get("/share/llms.txt")
+def share_llms():
+    """llms.txt for OpenAgents Jam: a short overview (not instructions) that links to
+    the start instructions, the skill and the page about Jam, with this server's URLs."""
+    return _render_markdown(_LLMS, media_type="text/plain; charset=utf-8")
+
+
 # Short, unversioned addresses people can type: {API}/jam and {API}/jam/skill.md.
 root_router = APIRouter(tags=["share"])
 root_router.add_api_route("/jam", share_instructions, methods=["GET"])
 root_router.add_api_route("/jam/skill.md", share_skill, methods=["GET"])
+root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
 
 
 # ---------------------------------------------------------------------------

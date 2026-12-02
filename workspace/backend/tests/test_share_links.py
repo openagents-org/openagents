@@ -1221,6 +1221,19 @@ def test_short_jam_address_and_skill_name_this_server(client, monkeypatch):
         assert "https://oa.example.test/jam" in skill.text and "{API}" not in skill.text
 
 
+def test_llms_txt_uses_this_servers_urls(client, monkeypatch):
+    import app.config as app_config
+    monkeypatch.setattr(app_config.config, "PUBLIC_API_BASE", "https://api.self.test/")
+    monkeypatch.setattr(app_config.config, "FRONTEND_BASE_URL", "https://app.self.test")
+    monkeypatch.setattr(app_config.config, "JAM_HOST", "")
+    monkeypatch.setattr(app_config.config, "JAM_LANDING_URL", "")
+    text = client.get("/jam/llms.txt").text
+    assert "](https://api.self.test/jam)" in text and "](https://api.self.test/jam/skill.md)" in text
+    assert "](https://app.self.test)" in text
+    assert "{" not in text, "every placeholder is filled"
+    assert "openagents.org" not in text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
+
+
 def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     import re as _re
     import app.config as app_config
@@ -1243,8 +1256,23 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert skill.text.startswith("---\nname: openagents-jam\n")
     assert "https://jam.example.test" in skill.text
     assert client.get("/skill.md", headers=h).text == skill.text
+    llms = client.get("/llms.txt", headers=h)
+    assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
+    assert llms.text.startswith("# OpenAgents Jam") and "Create jam" in llms.text and "read-only" in llms.text
+    assert "](https://jam.example.test)" in llms.text and "](https://jam.example.test/skill.md)" in llms.text
+    assert "](https://app.example.test)" in llms.text, "no JAM_LANDING_URL: the about link is this server's web app"
+    # A person opening the jam host in a browser lands on the page about Jam; agents still get the text.
+    browser = {**h, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "accept": "text/html"}
+    r = client.get("/", headers=browser, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://app.example.test"
+    monkeypatch.setattr(app_config.config, "JAM_LANDING_URL", "https://site.example.test/jam")
+    assert client.get("/", headers=browser, follow_redirects=False).headers["location"] == "https://site.example.test/jam"
+    assert "](https://site.example.test/jam)" in client.get("/llms.txt", headers=h).text
+    assert client.get("/", headers={**h, "accept": "text/html"}).status_code == 200, "an agent's fetch isn't redirected"
+    assert client.get("/skill.md", headers=browser).status_code == 200, "only / redirects people"
     assert client.get("/v1/workspaces", headers=h).status_code == 404, "the rest of the API isn't on the jam host"
     assert client.get("/v1/share/instructions").status_code == 200, "other hosts are unaffected"
+    assert client.get("/jam/llms.txt").status_code == 200 and client.get("/v1/share/llms.txt").status_code == 200
 
 
 def test_setup_requires_review_and_only_publishes_the_selection(client, db, no_push):
