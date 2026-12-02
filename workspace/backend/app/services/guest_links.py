@@ -109,6 +109,13 @@ def jam_landing() -> str:
     return (app_config.config.JAM_LANDING_URL or "").rstrip("/") or frontend_base()
 
 
+def setup_url(secret: str) -> str:
+    """The private one-hour setup link: https://<JAM_HOST>/setup/<secret> when the short host is
+    set (it forwards to the web app with the secret moved after the #), else the web app's own."""
+    host = jam_host()
+    return f"https://{host}/setup/{secret}" if host else f"{frontend_base()}/jam/setup#{secret}"
+
+
 def guest_url(token: str) -> str:
     """The link guests open: https://<JAM_HOST>/<token> when the short host is set."""
     host = jam_host()
