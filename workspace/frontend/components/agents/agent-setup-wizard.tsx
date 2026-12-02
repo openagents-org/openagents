@@ -23,6 +23,7 @@ import { ManualSignInGuide } from './agent-setup-manual-sign-in';
 import { AgentSetupKeyLink } from './agent-setup-key-link';
 import { AgentSetupAuthChoice, type AuthChoice, type AuthOption } from './agent-setup-auth-choice';
 import { Spinner } from '@/components/ui/spinner';
+import { EndpointModelPicker } from './endpoint-model-picker';
 import { Separator } from '@/components/ui/separator';
 
 const LOGIN_METHOD_LABELS: Record<string, MessageKey> = {
@@ -49,6 +50,12 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
   const [loginMethod, setLoginMethod] = useState<string | null>(null);
   useEffect(() => { setBrowserSignedIn(false); setManualOpen(false); setLoginMethod(null); }, [entry.name, props.node.nodeId]);
   const agent = agentDisplayName(entry);
+  // Agents with their own credential variables (KIMI_API_KEY, …): the key and
+  // any endpoint the person typed into them, for the key test.
+  const typedKey = {
+    apiKey: Object.entries(form.nativeValues).find(([k, v]) => /(_API_KEY|_TOKEN|_KEY)$/.test(k) && v.trim())?.[1] || '',
+    baseUrl: Object.entries(form.nativeValues).find(([k, v]) => /_BASE_URL$/.test(k) && v.trim())?.[1] || '',
+  };
   const device = props.node.name || props.node.hostname || '';
   const runtime = form.runtimeByType[entry.name];
   // Detection sends booleans only: never request the machine's existing key.
@@ -220,7 +227,11 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                       </Field>
                     )}
                     {customEndpoint && <Field><FieldLabel htmlFor="setup-endpoint">{t('agentSetup.endpoint')}</FieldLabel><Input id="setup-endpoint" type="url" value={form.baseUrl} onChange={(event) => form.setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" /></Field>}
-                    {customEndpoint && <Field data-invalid={endpointModelInvalid || undefined}><FieldLabel htmlFor="setup-key-model">{t('agentSetup.model')}</FieldLabel><Input id="setup-key-model" value={form.model} onChange={(event) => form.setModel(event.target.value)} placeholder={t('connect.nodeModelAuto')} aria-invalid={endpointModelInvalid || undefined} />{endpointModelInvalid && <FieldError>{t('agentSetup.modelIdInvalid')}</FieldError>}</Field>}
+                    {/* Every key gets a quick test that also lists its models to pick from:
+                        on the custom endpoint when one is set, else the agent's default provider. */}
+                    <EndpointModelPicker api={props.api} nodeId={props.node.nodeId} type={entry.name} requireBaseUrl={customEndpoint}
+                      baseUrl={customEndpoint ? form.baseUrl : typedKey.baseUrl} apiKey={form.nativeCreds.length > 0 ? typedKey.apiKey : form.apiKey}
+                      value={form.model} onChange={form.setModel} invalid={customEndpoint && endpointModelInvalid} invalidMessage={t('agentSetup.modelIdInvalid')} />
                     {form.creds.customCodex && <CodexModeField form={form} />}
                   </div>
                 )}
@@ -236,6 +247,8 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
               <CollapsibleContent forceMount className="pt-5 data-[state=closed]:hidden">
               <fieldset disabled={form.busy} className="flex min-w-0 flex-col gap-5">
                   <DeviceModelField form={form} deviceModels={deviceModels} />
+                  {/* The custom endpoint lives with the key in the next step; say so here, where people look for it. */}
+                  {!form.detail?.provider_locked && <p className="-mt-2 text-xs text-muted-foreground">{t('agentSetup.customEndpointPointer')}</p>}
                 <div><WorkingDirectoryField form={form} api={props.api} node={props.node} extensions={props.extensions} /></div>
               </fieldset>
               </CollapsibleContent>

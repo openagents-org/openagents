@@ -287,3 +287,19 @@ it('opens the DM with an agent right after adding it, where its welcome arrives'
   expect(setCurrentSessionId).toHaveBeenCalledWith('dm:human:owner@example.com,openagents:acenta-a1');
   expect(layout.openView).toHaveBeenCalledWith('threads');
 });
+
+it('names the Cyber Monday offer, and any other offer by its own name', async () => {
+  const usage = { hasAccount: false, billingEnabled: true, balanceEnabled: true, balanceCents: 0, spentThisMonthCents: 0,
+    autoTopup: false, agents: [], manageUrl: null };
+  const offer = { name: 'Cyber Monday', percentOff: 40, months: 6, tiers: ['standard', 'smart'],
+    endsAt: new Date(Date.now() + 86400000).toISOString(), eligible: true, url: 'https://acenta.ai/pricing' };
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferCyberMonday');
+  expect(container.textContent).not.toContain('connect.acentaOfferBlackFriday');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, name: 'Holiday Sale' } });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferNamed');
+});

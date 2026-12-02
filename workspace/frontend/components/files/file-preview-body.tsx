@@ -2,6 +2,8 @@
 
 import { useMemo } from 'react';
 import { ProjectPreview } from '@/components/artifacts/project-preview';
+import { LivePreview } from '@/components/artifacts/live-preview';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
@@ -65,6 +67,7 @@ export function FilePreviewBody({
   }, [files, kind, filename]);
 
   if (contentType === WEB_PROJECT_TYPE) return <ProjectPreview id={file.id} />;
+  if (contentType === LIVE_PREVIEW_TYPE) return <LivePreview id={file.id} />;
   if (loading || (strategy === 'url' && !media.url && !media.failed)) {
     return (
       <div className="flex h-full items-center justify-center">

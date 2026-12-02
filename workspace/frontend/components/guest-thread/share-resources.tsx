@@ -106,8 +106,10 @@ function ShareBrowserTile({ tab, source, pressed, onOpen }: { tab: ShareBrowser;
  * Hidden while the thread has no artifacts or routines (its agents are
  * already in the header and sidebar).
  */
-export function ShareResourceShelf({ resources, agents, source, selected, onOpen }: {
+export function ShareResourceShelf({ resources, agents, source, selected, onOpen, defaultCollapsed = false }: {
   resources: ShareResources;
+  /** Start as just the tab row (phones: keep the conversation on screen). */
+  defaultCollapsed?: boolean;
   agents: GuestThreadAgent[];
   source: ShareResourceSource;
   selected: ShareSelection | null;
@@ -116,7 +118,7 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
   const t = useT();
   const { formatSchedule } = useRoutineFormat();
   const [section, setSection] = useState('artifacts');
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const artifactDrag = useDragScroll();
   const agentDrag = useDragScroll();
   const artifactRow = useRef<HTMLUListElement>(null);
@@ -136,7 +138,7 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
   ];
   return (
     <div data-share-resources="">
-      <ResourceShelf tabs={tabs} active={active} onActiveChange={setSection} collapsed={collapsed} onCollapsedChange={setCollapsed} showArrows={count > 1} onScroll={scroll}>
+      <ResourceShelf tabs={tabs} active={active} onActiveChange={setSection} collapsed={collapsed} onCollapsedChange={setCollapsed} showArrows={count > 1 && !collapsed} onScroll={scroll}>
         <TabsContent value="artifacts" className="mt-0 min-w-0">
           <ul {...artifactDrag} ref={artifactRow} aria-label={t('artifactPanel.title')} className={RESOURCE_ROW}>
             {resources.browsers.map((tab) => (

@@ -24,6 +24,8 @@ export interface ShareJam {
   /** `claimed`: saved to someone's jams; `keptAsWorkspace`: made a full workspace. */
   share: { claimed: boolean; movedTo: MovedTo | null; keptAsWorkspace?: boolean };
   pinnedArtifact?: PinnedArtifact | null;
+  /** `npx -y <launcher>`: the owner's "How to start" runs `up` then `start <agent>` with it. */
+  launcherCommand?: string;
 }
 
 /**

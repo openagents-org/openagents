@@ -1017,12 +1017,17 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
     }
     metadata = {"target_agents": ["__no_response__"], "system_notice": notice}
     try:
-        db.add(EventRecord(
+        record = EventRecord(
             id=ev_id, network_id=workspace.id, type="workspace.message.posted",
             source="system:workspace", target=target, payload=payload,
             metadata_=metadata, timestamp=ts, visibility="channel",
-        ))
+        )
+        db.add(record)
         db.flush()
+        # The message that caused this notice is saved after routing, with a
+        # later timestamp; persistence moves the notice just after it so it
+        # never shows above the message it explains (mods/persistence.py).
+        db.info.setdefault("notices_after_event", []).append(record)
     except Exception:
         logger.exception("workspace_mod: failed to persist system notice")
         return

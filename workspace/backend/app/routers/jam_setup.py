@@ -45,6 +45,7 @@ class SetupDraft(PublishRequest):
 
 
 class Selection(BaseModel):
+    intro: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS)
     expiry: Literal["keep", "never", "1", "7", "30"] = "keep"
     title: str = Field(min_length=1, max_length=120)
     excerpts: list[int] = Field(max_length=40)
@@ -122,6 +123,8 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), authorization: 
             if authorization and owner is None:
                 raise svc.LinkError(401, "Your sign-in expired. Sign in again to create this jam.")
             selected = selection.model_dump()
+            if "intro" not in selection.model_fields_set:
+                selected.pop("intro")  # Older clients keep the proposed opening message.
             expiry = selected.pop("expiry")
             if expiry != "keep":
                 selected["link_expires_at"] = None if expiry == "never" else (

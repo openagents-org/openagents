@@ -92,6 +92,18 @@ function buildToolDefs(disabledModules) {
         },
       },
       {
+        name: 'workspace_share_live_preview',
+        description: 'Show a running web server (dev server, app with a backend) in the workspace preview panel at full size, instead of opening a browser tab. The url must be https: expose a local server first, e.g. cloudflared tunnel --url http://localhost:3000. Pass preview_id to point an existing preview at a new address (a restarted tunnel) while keeping its link and pins. Static sites: use workspace_publish_project instead.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'https address of the running site' },
+            title: { type: 'string' },
+            preview_id: { type: 'string', description: 'Existing live preview to update' },
+          }, required: ['url'],
+        },
+      },
+      {
         name: 'workspace_write_file',
         description: 'Write/upload a file to shared workspace storage.',
         inputSchema: {
@@ -831,6 +843,15 @@ class McpServer {
           source:`openagents:${this.agentName}`, expected_revision:args.expected_revision,
         }, args.project_id);
         return text(`Project published (id: ${result.id}, revision: ${result.revision}). Link it in your reply: [${args.title}](/v1/files/${encodeURIComponent(result.id)})`);
+      }
+
+      case 'workspace_share_live_preview': {
+        const channel = this.channelName && !this.channelName.startsWith('dm:') ? this.channelName : undefined;
+        const result = await this.ws.shareLivePreview(this.workspaceId, this.token, {
+          url:args.url, title:args.title, channel_name:channel, visibility:channel ? 'inherit' : 'private',
+          source:`openagents:${this.agentName}`,
+        }, args.preview_id);
+        return text(`Live preview shared (id: ${result.id}). It works only while your server and tunnel keep running. Link it in your reply: [${result.title}](/v1/files/${encodeURIComponent(result.id)})`);
       }
 
       case 'workspace_write_file': {
