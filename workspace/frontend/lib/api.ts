@@ -2969,7 +2969,7 @@ class WorkspaceApi {
     return data.link;
   }
 
-  async updateGuestLinkAccess(id: string, access: 'link' | 'invited'): Promise<GuestLink> {
+  async updateGuestLinkAccess(id: string, access: 'link' | 'signed_in' | 'invited'): Promise<GuestLink> {
     const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
       method: 'PATCH',
       body: JSON.stringify({ access }),

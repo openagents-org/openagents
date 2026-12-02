@@ -264,12 +264,11 @@ def add_owner_agent(db: Session, workspace: Workspace, channel: Channel, name: s
 
 
 def _guest_of(db: Session, link: ThreadGuestLink, session: Optional[str], authorization: Optional[str]) -> ThreadGuest:
-    guest = guest_for_session(db, link, session)
-    if guest is None and (link.access or "link") == "invited":
-        email = viewer_email(db, authorization)
-        g = guest_for_user(db, link, email) if email else None
-        guest = g if g is not None and g.revoked_at is None else None
+    from app.services.guest_links import account_guest
+    guest = account_guest(db, link, session, authorization)
     if guest is None:
+        if (link.access or "link") == "signed_in":
+            raise LinkError(401, "Sign in to bring your agent to this jam.", data={"access": "signed_in"})
         raise LinkError(401, "Pick a name first")
     return guest
 

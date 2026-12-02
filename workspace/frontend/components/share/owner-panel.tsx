@@ -100,7 +100,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   const editable = !!link && !!client && !!setLinks;
 
   const requestsLabel = mode === 'owner' ? t('shareJam.policyRequestsOwner') : mode === 'off' ? t('shareJam.policyRequestsOff') : t('shareJam.policyRequestsNone');
-  const accessLabel = invited ? t('shareJam.policyAccessInvited') : t('shareJam.policyAccessLink');
+  const accessLabel = invited ? t('shareJam.policyAccessInvited') : link?.access === 'signed_in' ? t('shareJam.policyAccessSignedIn') : t('shareJam.policyAccessLink');
   const agentsOn = !!link?.allowGuestAgents && canPost;
 
   // Taller rows on touch screens (the phone Owner sheet): ~40px targets instead of 32.
@@ -150,8 +150,8 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   );
 
   const rows = [
-    menu('access', invited ? <Lock /> : <Globe />, t('shareJam.policyAccess'), invited ? 'invited' : 'link', accessLabel,
-      client?.updateAccess ? [{ value: 'link', label: t('shareJam.policyAccessLink') }, { value: 'invited', label: t('shareJam.policyAccessInvited') }] : [],
+    menu('access', invited ? <Lock /> : <Globe />, t('shareJam.policyAccess'), link?.access ?? 'link', accessLabel,
+      client?.updateAccess ? [{ value: 'link', label: t('shareJam.policyAccessLink') }, { value: 'signed_in', label: t('shareJam.policyAccessSignedIn') }, { value: 'invited', label: t('shareJam.policyAccessInvited') }] : [],
       (value) => void setAccess(value as LinkAccess), !client?.updateAccess),
     menu('requests', <Bot />, t('shareJam.policyRequests'), mode, requestsLabel,
       [{ value: 'none', label: t('shareJam.policyRequestsNone') }, { value: 'owner', label: t('shareJam.policyRequestsOwner') }, { value: 'off', label: t('shareJam.policyRequestsOff') }],

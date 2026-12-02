@@ -43,6 +43,11 @@ export interface GuestAuth {
   displayName?: string | null;
 }
 
+/** Jams where a guest is a signed-in account: invite-only, and "signed-in people". */
+function isAccountAccess(access: string | null | undefined): boolean {
+  return access === 'invited' || access === 'signed_in';
+}
+
 export function useGuestThread(token: string, options: { preview?: boolean; auth?: GuestAuth } = {}) {
   // The owner's preview reads as a stranger would: no stored guest session, no joining, no sign-in.
   const preview = !!options.preview;
@@ -51,8 +56,8 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   const authReady = preview || !auth || auth.ready;
   const authRef = useRef(auth);
   authRef.current = auth;
-  // Invite-only jams: every guest call carries the signed-in bearer. Open links never
-  // learn who is signed in: the bearer goes out only once the jam says it's invite-only.
+  // Invite-only and signed-in jams: every guest call carries the signed-in bearer. Open links
+  // never learn who is signed in: the bearer goes out only once the jam asks for accounts.
   const inviteOnlyRef = useRef(false);
   setGuestBearer(token, signedIn ? () => (inviteOnlyRef.current ? authRef.current?.idToken() ?? null : null) : null);
   const [status, setStatus] = useState<GuestThreadStatus>('loading');
@@ -60,7 +65,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   const [deniedEmail, setDeniedEmail] = useState<string | null>(null);
   const [info, setInfo] = useState<GuestThreadInfo | null>(null);
   const [guest, setGuest] = useState<GuestIdentity | null>(null);
-  const [nameRequest, setNameRequest] = useState<{ reason: 'first-post' | 'session-expired' } | null>(null);
+  const [nameRequest, setNameRequest] = useState<{ reason: 'first-post' | 'session-expired' | 'sign-in' } | null>(null);
   /** The owner removed this guest: reading still works, posting doesn't. Remembered per link in this browser. */
   const [removed, setRemoved] = useState(() => loadRemoved(token));
 
@@ -120,14 +125,20 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
         session = null;
         linkInfo = await fetchThreadLink(token, null);
       }
-      inviteOnlyRef.current = linkInfo.access === 'invited';
+      const accountJam = isAccountAccess(linkInfo.access);
+      // A signed-in jam opens for anyone; ask again as the account so it knows this guest.
+      if (accountJam && !inviteOnlyRef.current && authRef.current?.signedIn && !preview) {
+        inviteOnlyRef.current = true;
+        linkInfo = await fetchThreadLink(token, session);
+      }
+      inviteOnlyRef.current = accountJam;
       if (session && !linkInfo.guest) {
         clearGuestSession(token);
         session = null;
       }
       const page = await source.fetchMessages(null);
-      // An invite-only jam knows a signed-in invitee by their account, session or not.
-      const byAccount = linkInfo.access === 'invited' && !!authRef.current?.signedIn && !preview;
+      // An invite-only or signed-in jam knows a signed-in guest by their account, session or not.
+      const byAccount = accountJam && !!authRef.current?.signedIn && !preview;
       setIdentity(session || byAccount ? linkInfo.guest : null, session);
       setInfo(linkInfo);
       reset(page);
@@ -165,10 +176,13 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   }, [status, token, endWith]);
 
   // ── Sending ──
-  /** Invite-only and signed in: the account is the identity — no name prompt, no session needed. */
+  /** Invite-only or signed-in jam, signed in: the account is the identity — no name prompt, no session needed. */
   const infoRef = useRef(info);
   infoRef.current = info;
-  const byAccount = () => !preview && !!authRef.current?.signedIn && infoRef.current?.access === 'invited';
+  const byAccount = () => !preview && !!authRef.current?.signedIn && isAccountAccess(infoRef.current?.access);
+  /** A signed-in jam, signed out: the first post asks for a sign-in instead of a name. */
+  const needsSignIn = () => !preview && !authRef.current?.signedIn && infoRef.current?.access === 'signed_in';
+  const askIdentity = () => setNameRequest({ reason: needsSignIn() ? 'sign-in' : 'first-post' });
 
   const deliver = useCallback(async (pending: PendingSend) => {
     const accountMode = byAccount();
@@ -176,7 +190,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     const session = sessionRef.current;
     if (!currentGuest || (!session && !accountMode)) {
       queuedRef.current = pending;
-      setNameRequest({ reason: 'first-post' });
+      askIdentity();
       return;
     }
     failedRef.current.delete(pending.localId);
@@ -216,7 +230,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     if (preview) return 'sent';
     if ((!guestRef.current || !sessionRef.current) && !byAccount()) {
       queuedRef.current = pending;
-      setNameRequest({ reason: 'first-post' });
+      askIdentity();
       return 'needs-name';
     }
     void deliver(pending);
@@ -235,8 +249,8 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   const needsName = useCallback(() => !preview && !byAccount() && (!guestRef.current || !sessionRef.current), [preview]); // eslint-disable-line react-hooks/exhaustive-deps
   const requestName = useCallback((then?: () => void) => {
     afterJoinRef.current = then ?? null;
-    setNameRequest({ reason: 'first-post' });
-  }, []);
+    askIdentity();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const refreshInfo = useCallback(async () => {
     try { setInfo(await fetchThreadLink(token, sessionRef.current)); } catch (error) { endWith(error); }
   }, [token, endWith]);

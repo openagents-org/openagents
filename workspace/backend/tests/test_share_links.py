@@ -1006,7 +1006,7 @@ def test_invite_only_rooms_need_an_invited_sign_in(client, db, monkeypatch, no_p
     # Signed in, the account is the guest: no name prompt, same guest on any device.
     r = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "hi from maya"}, headers=maya)
     assert r.status_code == 200, r.text
-    assert r.json()["data"]["metadata"]["guest"]["name"] == "maya"
+    assert r.json()["data"]["metadata"]["guest"]["name"] == "Maya", "named after the account"
     again = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "second device"}, headers=maya)
     assert again.json()["data"]["metadata"]["guest"]["id"] == r.json()["data"]["metadata"]["guest"]["id"]
 
@@ -1028,6 +1028,41 @@ def test_invite_only_rooms_need_an_invited_sign_in(client, db, monkeypatch, no_p
     assert listed == {"access": "invited", "emails": ["eve@acme.test"]}
     assert client.post(url + "/invites" + q, json={"emails": ["x@acme.test"]},
                        headers={"X-Workspace-Token": token}).status_code == 403, "guests can't invite"
+
+
+def test_signed_in_jams_are_open_to_read_and_ask_for_a_sign_in_to_post(client, db, monkeypatch, no_push):
+    _people(db, monkeypatch, "maya", "alex")
+    data = _published(client, access="signed_in")
+    assert data["link"]["access"] == "signed_in"
+    token = _token(data)
+    # Anyone can read.
+    anon = client.get(f"/v1/guest-links/public/{token}")
+    assert anon.status_code == 200 and anon.json()["data"]["access"] == "signed_in"
+    assert client.get(f"/v1/guest-links/public/{token}/messages").status_code == 200
+    # Posting, joining with a name, or bringing an agent asks for a sign-in.
+    r = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "hi"})
+    assert r.status_code == 401 and r.json()["data"]["access"] == "signed_in"
+    j = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Anon"})
+    assert j.status_code == 401 and j.json()["data"]["access"] == "signed_in"
+    assert client.post(f"/v1/guest-links/public/{token}/agents", json={"name": "x-bot", "type": "claude"}).status_code == 401
+    # Signed in, the account is the guest, named after the account, the same on any device.
+    maya = {"Authorization": "Bearer maya"}
+    r = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "hi from maya"}, headers=maya)
+    assert r.status_code == 200, r.text
+    first = r.json()["data"]["metadata"]["guest"]
+    again = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "again"}, headers=maya)
+    assert again.json()["data"]["metadata"]["guest"]["id"] == first["id"]
+    assert client.get(f"/v1/guest-links/public/{token}", headers=maya).json()["data"]["guest"]["id"] == first["id"]
+    # A name-only guest from before the owner asked for sign-in can't keep posting anonymously.
+    owner = {"X-Workspace-Token": data["token"]}
+    url = f"/v1/guest-links/{data['link']['id']}?network={data['workspaceId']}"
+    assert client.patch(url, json={"access": "link"}, headers=owner).json()["data"]["link"]["access"] == "link"
+    anon_guest = _guest(client, token)
+    assert client.patch(url, json={"access": "signed_in"}, headers=owner).json()["data"]["link"]["access"] == "signed_in"
+    r = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "still me?"},
+                    headers={"X-Guest-Session": anon_guest["session"]})
+    assert r.status_code == 401
+    assert client.patch(url, json={"access": "nobody"}, headers=owner).status_code == 400
 
 
 # ---------------------------------------------------------------------------
