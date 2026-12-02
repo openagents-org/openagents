@@ -30,6 +30,7 @@ import { visibilityBadgeFor, type ArtifactKind } from '@/lib/artifact-access';
 import { ArtifactVisibilityBadge } from './artifact-access-badge';
 import { PublicLinkSection } from './public-link-section';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { destructiveIconClass } from '@/lib/destructive-icon';
 
 /** Pages that render on the separate share domain rather than as a preview. */
@@ -162,7 +163,8 @@ export function ArtifactShareContent({
   return (
     <div className="flex flex-col gap-4 text-sm">
       {/* Anyone with the link — the one way to reach people outside the workspace */}
-      <PublicLinkSection kind={kind} id={id} webPage={isWebPage(contentType, name)} />
+      {/* A live preview is the address of a server on someone's machine: no snapshot to publish. */}
+      {contentType !== LIVE_PREVIEW_TYPE && <PublicLinkSection kind={kind} id={id} webPage={isWebPage(contentType, name)} />}
       {/* Visibility */}
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">

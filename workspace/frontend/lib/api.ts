@@ -1,6 +1,7 @@
 import { normalizePolicyRequirements } from './approvals';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
+import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
 import type { GuestLink, ThreadGuestRecord } from './guest-links';
 import type { ShareRequest as GuestRequestRecord } from './jam-api';
@@ -1548,7 +1549,8 @@ class WorkspaceApi {
     const headers: Record<string, string> = {};
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
-    const response = await fetch(this.getBrowserScreenshotUrl(tabId), { headers, signal, cache: 'no-store' });
+    // passive: thumbnails must not keep the tab awake or wake a sleeping tab.
+    const response = await fetch(`${this.getBrowserScreenshotUrl(tabId)}&passive=1`, { headers, signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`Browser screenshot failed (${response.status})`);
     return response;
   }
@@ -3017,6 +3019,16 @@ class WorkspaceApi {
   async previewWebProject(id: string): Promise<ProjectPreview> {
     const result = await this.request<ProjectPreview>(`/v1/web-projects/${encodeURIComponent(id)}/preview?network=${encodeURIComponent(this.requireWorkspace())}`, {method:'POST'});
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
+  }
+
+  async createLivePreview(body: { url: string; title?: string; channel_name?: string; visibility: 'private' | 'inherit' }): Promise<{ id: string; title: string; url: string }> {
+    return this.request('/v1/live-previews', { method: 'POST', body: JSON.stringify({ ...body, network: this.requireWorkspace() }) });
+  }
+  async getLivePreview(id: string): Promise<LivePreview> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+  async getLivePreviewStatus(id: string): Promise<LivePreviewStatus> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}/status?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async getThreadArtifact(channel: string): Promise<ThreadArtifactSetting> {

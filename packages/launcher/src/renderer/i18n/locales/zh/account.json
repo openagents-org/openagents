@@ -53,8 +53,12 @@
     "back": "返回",
     "previewLabel": "OpenAgents 工作区，展示导航、话题列表，以及与 Claude 和 Codex 的对话",
     "previewCaption": "工作区预览 · 示例内容",
-    "joinWithCode": "输入配对码，直接加入工作区",
-    "signIn": "在桌面端登录 OpenAgents"
+    "continueWithBrowser": "使用 Google、GitHub 或 Apple 继续",
+    "browserHint": "在浏览器中完成；网页端已登录的话会直接进入。",
+    "emailSignIn": "邮箱登录",
+    "emailSignUp": "邮箱注册",
+    "hasCode": "已有配对码？",
+    "joinWithCode": "直接加入工作区"
   },
   "workspaceLoadFailed": "无法打开工作区，请重试。",
   "workspaceBundleMissing": "此安装包缺少工作区组件，请重新安装 OpenAgents。",

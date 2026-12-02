@@ -4,6 +4,7 @@ import { useCallback, useMemo, type ReactNode } from 'react';
 import { Download, Eye, FileIcon, Folder } from 'lucide-react';
 import { toast } from 'sonner';
 import { isWebProject, projectDisplayName } from '@/lib/web-projects';
+import { isLivePreview } from '@/lib/live-previews';
 import { openArtifactPreview } from '@/lib/thread-artifacts';
 import { AuthenticatedImage } from '@/components/files/authenticated-image';
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from '@/components/ui/attachment';
@@ -19,7 +20,7 @@ export interface MessageAttachment {
 }
 
 function isPreviewable(contentType: string, filename: string): boolean {
-  if (isWebProject(contentType, filename) || /\.docx$/i.test(filename)) return true;
+  if (isWebProject(contentType, filename) || isLivePreview(contentType, filename) || /\.docx$/i.test(filename)) return true;
   if (contentType?.startsWith('image/')) return true;
   if (contentType === 'text/html' || /\.html?$/i.test(filename)) return true;
   if (contentType === 'text/markdown' || /\.mdx?$/i.test(filename)) return true;

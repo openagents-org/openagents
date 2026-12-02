@@ -74,3 +74,58 @@ test('failed Claude output stays visible without marking a successful completion
   await adapter._postTurnOutcome({ lastErrorText: '' }, 'one', 'Successful result');
   assert.equal(sent[1].metadata.status_kind, 'completed');
 });
+
+// Daily errors dashboard, 2026-12-01: Claude Code writes an API failure as the
+// turn's only assistant text, and that bare text was posted as the answer.
+test('a Claude turn whose only text is the error gets the error guidance', async () => {
+  const ClaudeAdapter = require('../src/adapters/claude');
+  const adapter = new ClaudeAdapter({ workspaceId: 'ws', agentName: 'worker', token: 'test' });
+  const sent = [];
+  adapter.disabledModules = new Set(['files']);
+  adapter.client = { sendMessage: async (_ws, _ch, _token, content, options) => sent.push({ content, ...options }) };
+  const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+  await adapter._postTurnOutcome({ lastErrorText: raw }, 'one', `${raw}\n`);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].content, /out of credit/);
+  assert.match(sent[0].content, /insufficient balance/);
+  assert.notEqual(sent[0].metadata.status_kind, 'completed');
+  // Laid out differently, or one copy longer than the other.
+  await adapter._postTurnOutcome({ lastErrorText: raw }, 'one', raw.replace('. ', '.\n\n'));
+  await adapter._postTurnOutcome({ lastErrorText: `${raw} · Please run /login` }, 'one', raw);
+  assert.equal(sent.length, 3);
+  assert.match(sent[1].content, /out of credit/);
+  assert.match(sent[2].content, /out of credit/);
+  // A real answer that ends in the error is still posted as the answer.
+  await adapter._postTurnOutcome({ lastErrorText: raw }, 'one', `Partial answer.\n${raw}`);
+  assert.match(sent[3].content, /^Partial answer\./);
+});
+
+test('what counts as a Claude turn that said only its error', () => {
+  const ClaudeAdapter = require('../src/adapters/claude');
+  const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+  assert.equal(ClaudeAdapter._isOnlyError(raw, 'API Error: 403 insufficient balance'), true);
+  assert.equal(ClaudeAdapter._isOnlyError('403', raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError('Failed', raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError(`Partial answer.\n${raw}`, raw), false);
+  assert.equal(ClaudeAdapter._isOnlyError('Done.', ''), false);
+});
+
+test('a plan-mode turn that only failed does not attach an old plan', () => {
+  const ClaudeAdapter = require('../src/adapters/claude');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-claude-plan-'));
+  try {
+    fs.mkdirSync(path.join(dir, '.claude', 'plans'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude', 'plans', 'old.md'), 'An earlier plan');
+    const adapter = new ClaudeAdapter({ workspaceId: 'ws', agentName: 'worker', token: 'test', workingDir: dir });
+    adapter._mode = 'plan';
+    adapter.workingDir = dir;
+    const raw = 'Failed to authenticate. API Error: 403 insufficient balance';
+    assert.equal(adapter._composeFinalResponse({ lastErrorText: raw, lastResponseText: [raw] }), raw);
+    assert.match(adapter._composeFinalResponse({ lastErrorText: '', lastResponseText: ['Here is the plan.'] }), /An earlier plan/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

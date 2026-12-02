@@ -202,11 +202,12 @@ export function Wrapper() {
   // rail, list and detail line up on a single row.
   //
   // A few views take over the whole detail area, so the list collapses away:
-  // onboarding (no agents yet), monitor mode, and the split browser preview.
+  // onboarding (no agents yet) and monitor mode. The artifact preview does
+  // not: it splits the detail area, and the thread list stays where it was
+  // (its own collapse button still hides it for more room).
   const listSuppressed =
     showOnboarding ||
-    (viewMode === 'threads' && monitorMode) ||
-    (viewMode === 'threads' && splitBrowser && showBrowserPreview);
+    (viewMode === 'threads' && monitorMode);
   const sidebarOpen = isSidebarOpen && hasListPanel && !listSuppressed;
 
   // The shell sizes itself: rail width plus the list panel when it is showing.
