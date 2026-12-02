@@ -77,6 +77,7 @@ function skillsDirForAgentType(agentType, workingDir) {
 const _ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;          // no leading dash, no slashes/dots-only
 const _REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;  // owner/repo
 const _PATH_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;    // each path segment
+const _COMMIT_RE = /^[0-9a-f]{40}$/;                     // pinned commit sha
 
 function _assertSafeId(id) {
   if (typeof id !== 'string' || id === '.' || id === '..' || !_ID_RE.test(id)) {
@@ -117,6 +118,15 @@ function _normalizeRequiredFiles(raw) {
   });
 }
 
+/** A catalog entry may pin the commit to fetch; only a full sha is accepted. */
+function _normalizeRef(ref) {
+  if (ref == null || ref === '') return '';
+  if (typeof ref !== 'string' || !_COMMIT_RE.test(ref)) {
+    throw new Error(`unsafe ref "${ref}" (expected a 40-character commit sha)`);
+  }
+  return ref;
+}
+
 function normalizeSkill(skill) {
   if (!skill || typeof skill !== 'object') {
     throw new Error('skill metadata missing');
@@ -135,6 +145,7 @@ function normalizeSkill(skill) {
     sourceRepo,
     sourcePath,
     requiredFiles: _normalizeRequiredFiles(skill.required_files || skill.requiredFiles),
+    ref: _normalizeRef(skill.ref),
   };
 }
 
@@ -165,7 +176,7 @@ function _safeSkillDir(skillsDir, id) {
  * @param {{skill: object, destDir: string, log?: function}} args
  */
 function defaultFetcher({ skill, destDir, log }) {
-  const { sourceRepo, sourcePath } = skill;
+  const { sourceRepo, sourcePath, ref } = skill;
   if (!sourceRepo) {
     throw new Error(`skill "${skill.id}" has no source_repo; cannot fetch`);
   }
@@ -182,10 +193,20 @@ function defaultFetcher({ skill, destDir, log }) {
       tmp = fs.mkdtempSync(path.join(os.tmpdir(), `skill-${skill.id}-`));
       const repoUrl = `https://github.com/${sourceRepo}.git`;
       const sp = sourcePath || '.';
-      execFileSync('git', ['clone', '--depth', '1', '--filter=blob:none', '--sparse', repoUrl, tmp],
+      execFileSync('git', ['clone', '--depth', '1', '--filter=blob:none', '--sparse',
+        ...(ref ? ['--no-checkout'] : []), repoUrl, tmp],
         { stdio: 'pipe', timeout: 120000 });
+      if (ref) {
+        // Pinned: fetch just that commit instead of the default branch tip.
+        execFileSync('git', ['-C', tmp, 'fetch', '--depth', '1', '--filter=blob:none', 'origin', ref],
+          { stdio: 'pipe', timeout: 120000 });
+      }
       execFileSync('git', ['-C', tmp, 'sparse-checkout', 'set', sp],
         { stdio: 'pipe', timeout: 60000 });
+      if (ref) {
+        execFileSync('git', ['-C', tmp, 'checkout', '--detach', ref],
+          { stdio: 'pipe', timeout: 60000 });
+      }
       const srcDir = path.join(tmp, sp);
       if (!fs.existsSync(srcDir)) {
         throw new Error(`source path "${sp}" not found in ${sourceRepo}`);
@@ -217,7 +238,7 @@ function defaultFetcher({ skill, destDir, log }) {
   // ── Strategy 2: raw SKILL.md over HTTPS ──
   _log('trying raw SKILL.md');
   const sp = (sourcePath || '').replace(/^\/+|\/+$/g, '');
-  for (const branch of ['main', 'master']) {
+  for (const branch of ref ? [ref] : ['main', 'master']) {
     const rawUrl = `https://raw.githubusercontent.com/${sourceRepo}/${branch}/${sp ? sp + '/' : ''}SKILL.md`;
     try {
       const body = _httpGetSync(rawUrl);
@@ -264,10 +285,12 @@ function installSkill({ skill, agentType, workingDir, fetcher, log }) {
   let stagingDir;
   try {
     fs.mkdirSync(skillsDir, { recursive: true });
+    _recoverLeftovers(skillsDir, null, _log);
     // Fetch into a sibling staging dir and swap it in only once it checks
     // out, so a failed reinstall leaves the previous install working. The
-    // leading dot keeps listInstalledSkills from reporting it.
-    stagingDir = fs.mkdtempSync(path.join(skillsDir, `.${norm.id}.staging-`));
+    // leading dot keeps listInstalledSkills from reporting it; the pid lets
+    // a later install tell a crashed run's leftovers from a live one's.
+    stagingDir = fs.mkdtempSync(path.join(skillsDir, `.${norm.id}.staging-${process.pid}-`));
   } catch (e) {
     // e.g. a full disk: nothing was touched, so a previous install is intact.
     throw _notePreviousInstall(new Error(
@@ -358,6 +381,61 @@ function _incompleteInstallMessage(norm, missing, fetchResult) {
   return `${head} ${source}/${norm.sourcePath} does not ship these files.`;
 }
 
+// `.<id>.staging-<pid>-…` / `.<id>.previous-<pid>-…`, left behind when an
+// install is killed mid-way. Staging dirs from before the pid was added have
+// no pid and are always stale.
+const _LEFTOVER_RE = /^\.(.+)\.(staging|previous)-(?:(\d+)-)?/;
+
+function _pidAlive(pid) {
+  // installSkill is synchronous, so this process has no install in flight.
+  if (!pid || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); }
+}
+
+/**
+ * Clear what a crashed install left in `skillsDir` (only `onlyId`'s, if
+ * given). When the live dir is gone but a set-aside previous install
+ * survived, the newest previous is moved back rather than deleted, so the
+ * user keeps their last good install. Dirs owned by a still-running
+ * process (another daemon mid-install) are left alone. Best-effort.
+ */
+function _recoverLeftovers(skillsDir, onlyId, log) {
+  let names;
+  try { names = fs.readdirSync(skillsDir); } catch { return; }
+  const byId = new Map();
+  for (const name of names) {
+    const m = name.match(_LEFTOVER_RE);
+    if (!m || (onlyId && m[1] !== onlyId) || !_ID_RE.test(m[1])) continue;
+    if (_pidAlive(m[3] ? Number(m[3]) : 0)) continue;
+    if (!byId.has(m[1])) byId.set(m[1], []);
+    byId.get(m[1]).push({ name, kind: m[2] });
+  }
+  for (const [id, leftovers] of byId) {
+    let liveDir;
+    try { liveDir = _safeSkillDir(skillsDir, id); } catch { continue; }
+    if (!fs.existsSync(liveDir)) {
+      const restorable = leftovers
+        .filter((l) => l.kind === 'previous' && _findSkillMd(path.join(skillsDir, l.name)))
+        .sort((a, b) => _mtimeMs(path.join(skillsDir, b.name)) - _mtimeMs(path.join(skillsDir, a.name)));
+      if (restorable.length) {
+        try {
+          fs.renameSync(path.join(skillsDir, restorable[0].name), liveDir);
+          restorable[0].restored = true;
+          if (log) log(`Restored the previous install of "${id}" left by an interrupted install`);
+        } catch {}
+      }
+    }
+    for (const l of leftovers) {
+      if (l.restored) continue;
+      try { fs.rmSync(path.join(skillsDir, l.name), { recursive: true, force: true }); } catch {}
+    }
+  }
+}
+
+function _mtimeMs(p) {
+  try { return fs.statSync(p).mtimeMs; } catch { return 0; }
+}
+
 /**
  * Move a verified staging dir into place. The previous install is set aside
  * first and restored if the move fails, then removed once the new one is in.
@@ -430,7 +508,9 @@ function installUploadedSkill({ skill, buffer, agentType, workingDir, log }) {
 function uninstallSkill({ skill, agentType, workingDir, log }) {
   const norm = normalizeSkill(skill);
   const _log = log || (() => {});
-  const destDir = _safeSkillDir(skillsDirForAgentType(agentType, workingDir), norm.id);
+  const skillsDir = skillsDirForAgentType(agentType, workingDir);
+  const destDir = _safeSkillDir(skillsDir, norm.id);
+  _recoverLeftovers(skillsDir, norm.id, _log);
   let removed = false;
   if (fs.existsSync(destDir)) {
     fs.rmSync(destDir, { recursive: true, force: true });

@@ -1218,8 +1218,14 @@ def _status_skill_id(db: Session, skill_id: str) -> str:
     return skill_id
 
 
-def _drop_status_aliases(db: Session, skills_data: dict, skill_id: str) -> dict:
-    """Remove state stored under a built-in's other id, so one key remains."""
+def _drop_status_aliases(db: Session, skills_data: dict, skill_id: str, member: WorkspaceMember) -> dict:
+    """Remove state stored under a built-in's other id, so one key remains.
+
+    The agent's ``AgentSkillInstallation`` row follows: one under the other id
+    is re-keyed to ``skill_id``, or deleted if ``skill_id`` already has one.
+    """
+    from app.models import AgentSkillInstallation
+
     aliases, _ = _registry_status_aliases(db, skill_id)
     stale = aliases - {skill_id}
     if stale:
@@ -1227,6 +1233,16 @@ def _drop_status_aliases(db: Session, skills_data: dict, skill_id: str) -> dict:
             k: v for k, v in dict(skills_data.get("skill_status", {})).items() if k not in stale
         }
         skills_data["installed"] = [s for s in skills_data.get("installed", []) if s not in stale]
+    for stale_id in sorted(stale):
+        row = db.get(AgentSkillInstallation, (member.workspace_id, member.agent_name, stale_id))
+        if row is None:
+            continue
+        if db.get(AgentSkillInstallation, (member.workspace_id, member.agent_name, skill_id)) is None:
+            row.skill_id = skill_id
+        else:
+            db.delete(row)
+        # Flush so the callers' lookup by skill_id sees the re-keyed row.
+        db.flush()
     return skills_data
 
 
@@ -1370,7 +1386,7 @@ def install_skill(
         )
 
     status_skill_id = _status_skill_id(db, registry_skill.id if registry_skill else body.skill_id)
-    skills_data = _drop_status_aliases(db, dict(member.enabled_skills or {}), status_skill_id)
+    skills_data = _drop_status_aliases(db, dict(member.enabled_skills or {}), status_skill_id, member)
     skills_data = _set_skill_status(skills_data, status_skill_id, "installing")
     member.enabled_skills = skills_data
 
@@ -1413,6 +1429,8 @@ def install_skill(
             upstream = find_skill_by_source(registry_version.source_repo, registry_version.source_path)
             if upstream and upstream.get("required_files"):
                 event_skill["required_files"] = list(upstream["required_files"])
+            if upstream and upstream.get("ref"):
+                event_skill["ref"] = upstream["ref"]
         _emit_agent_control_event(db, workspace, agent_name, "skill.install", {"skill": event_skill})
     else:
         # Carry the catalog metadata the launcher needs to fetch the skill.
@@ -1427,6 +1445,9 @@ def install_skill(
         # less is a failed install rather than a partial one.
         if skill.get("required_files"):
             event_skill["required_files"] = list(skill["required_files"])
+        # A pinned commit the launcher fetches instead of the branch tip.
+        if skill.get("ref"):
+            event_skill["ref"] = skill["ref"]
         _emit_agent_control_event(db, workspace, agent_name, "skill.install", {"skill": event_skill})
     from app.models import AgentSkillInstallation
     selected_version_id = (
@@ -1505,7 +1526,7 @@ def report_skill_status(
     # store them under one key (the catalog slug) and drop the other alias so
     # every view reads the same state.
     body.skill_id = _status_skill_id(db, body.skill_id)
-    skills_data = _drop_status_aliases(db, dict(member.enabled_skills or {}), body.skill_id)
+    skills_data = _drop_status_aliases(db, dict(member.enabled_skills or {}), body.skill_id, member)
     incomplete = False
     if body.state == "uninstalled":
         # Drop the status entry entirely on uninstall.

@@ -512,6 +512,7 @@ def test_registry_upstream_install_carries_catalog_required_files(client, worksp
     payload = next(e for e in events if e["payload"].get("action") == "skill.install")["payload"]["skill"]
     assert payload["source_type"] == "registry_upstream"
     assert payload["required_files"] == ["SKILL.md", "references/setup.md"]
+    assert payload["ref"] == "0f5e6f23c5644b3df0bea1a78934369247cebd59"
 
 
 def test_partial_upstream_install_reported_by_registry_id_is_stored_under_the_slug(client, workspace, db):
@@ -598,6 +599,64 @@ def test_builtin_state_reported_by_either_id_lands_under_the_slug(client, worksp
     skills = report("rea-video", state="installed")
     assert pointer.id not in skills["skill_status"]
     assert skills["installed"] == ["rea-video"]
+
+
+def test_installation_rows_under_the_registry_id_move_to_the_slug(client, workspace, db):
+    from app.models import AgentSkillInstallation
+
+    sync_builtin_registry(db)
+    db.commit()
+    pointer = db.execute(select(RegistrySkill).where(RegistrySkill.slug == "rea-video")).scalar_one()
+    _join_agent(client, workspace)
+    ws_id = db.execute(select(WorkspaceMember.workspace_id).where(
+        WorkspaceMember.workspace_id == workspace["id"], WorkspaceMember.agent_name == "claude",
+    )).scalar_one()
+
+    def rows():
+        db.expire_all()
+        return {
+            r.skill_id: r.state for r in db.execute(select(AgentSkillInstallation).where(
+                AgentSkillInstallation.workspace_id == ws_id,
+                AgentSkillInstallation.agent_name == "claude",
+            )).scalars()
+        }
+
+    def report(skill_id, **extra):
+        resp = client.post(
+            f"/v1/workspaces/{workspace['id']}/members/claude/skills/status",
+            json={"skill_id": skill_id, **extra},
+            headers=_headers(workspace),
+        )
+        assert resp.status_code == 200, resp.text
+
+    # A row an earlier build left under the Registry id is re-keyed to the slug.
+    db.add(AgentSkillInstallation(
+        workspace_id=ws_id, agent_name="claude", skill_id=pointer.id, state="installed",
+    ))
+    db.commit()
+    report("rea-video", state="failed", error="boom", kept_previous=True)
+    assert rows() == {"rea-video": "failed"}
+
+    # One beside an existing slug row is dropped.
+    db.add(AgentSkillInstallation(
+        workspace_id=ws_id, agent_name="claude", skill_id=pointer.id, state="installed",
+    ))
+    db.commit()
+    installed = client.post(
+        f"/v1/workspaces/{workspace['id']}/members/claude/skills/install",
+        json={"skill_id": pointer.id},
+        headers=_headers(workspace),
+    )
+    assert installed.status_code == 200, installed.text
+    assert rows() == {"rea-video": "installing"}
+
+    # Uninstalling leaves no row under either id.
+    db.add(AgentSkillInstallation(
+        workspace_id=ws_id, agent_name="claude", skill_id=pointer.id, state="installed",
+    ))
+    db.commit()
+    report(pointer.id, state="uninstalled")
+    assert rows() == {}
 
 
 def test_mirrored_install_counter_and_slug_isolation(client, workspace, db):

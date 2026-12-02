@@ -251,6 +251,68 @@ describe('installSkill', () => {
   });
 });
 
+describe('installSkill — leftovers from an interrupted install', () => {
+  let workDir;
+  let skillsDir;
+  beforeEach(() => {
+    workDir = tmpWorkDir();
+    skillsDir = path.join(workDir, '.claude', 'skills');
+  });
+  afterEach(() => { try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {} });
+
+  // A pid no live process has, so the leftover counts as a crashed run's.
+  const DEAD_PID = 2 ** 22 + 12345;
+
+  function leftover(name, body = '---\nname: old\n---\n# old\n') {
+    const dir = path.join(skillsDir, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), body, 'utf-8');
+    return dir;
+  }
+
+  it('clears stale staging and previous dirs on the next install', () => {
+    installer.installSkill({ skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir, fetcher: fixtureFetcher });
+    leftover('.claude-api.staging-abc123');
+    leftover(`.claude-api.staging-${DEAD_PID}-xyz`);
+    leftover(`.claude-api.previous-${DEAD_PID}-1700000000000`);
+    leftover(`.other-skill.staging-${DEAD_PID}-q`);
+    installer.installSkill({ skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir, fetcher: fixtureFetcher });
+    assert.deepEqual(fs.readdirSync(skillsDir), ['claude-api']);
+  });
+
+  it('restores the previous install when the live dir is missing instead of deleting it', () => {
+    leftover(`.claude-api.previous-${DEAD_PID}-1700000000000`, '---\nname: last good\n---\n');
+    leftover(`.claude-api.staging-${DEAD_PID}-abc`);
+    const logs = [];
+    assert.throws(
+      () => installer.installSkill({
+        skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir,
+        fetcher: () => { throw new Error('network down'); }, log: (m) => logs.push(m),
+      }),
+      (e) => /network down/.test(e.message) && e.keptPrevious === true,
+    );
+    assert.deepEqual(fs.readdirSync(skillsDir), ['claude-api']);
+    assert.match(fs.readFileSync(path.join(skillsDir, 'claude-api', 'SKILL.md'), 'utf-8'), /last good/);
+    assert.ok(logs.some((l) => /Restored the previous install of "claude-api"/.test(l)));
+  });
+
+  it('leaves dirs owned by a still-running install alone', () => {
+    installer.installSkill({ skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir, fetcher: fixtureFetcher });
+    const live = `.claude-api.staging-${process.ppid}-busy`;
+    leftover(live);
+    installer.installSkill({ skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir, fetcher: fixtureFetcher });
+    assert.deepEqual(fs.readdirSync(skillsDir).sort(), [live, 'claude-api'].sort());
+  });
+
+  it('clears leftovers on uninstall too', () => {
+    leftover(`.claude-api.previous-${DEAD_PID}-1700000000000`);
+    leftover('.claude-api.staging-abc');
+    const r = installer.uninstallSkill({ skill: SAMPLE_SKILL, agentType: 'claude', workingDir: workDir });
+    assert.equal(r.removed, true);
+    assert.deepEqual(fs.readdirSync(skillsDir), []);
+  });
+});
+
 describe('installSkill — required files', () => {
   let workDir;
   beforeEach(() => { workDir = tmpWorkDir(); });
@@ -487,6 +549,63 @@ describe('installSkill — security hardening', () => {
 // ---------------------------------------------------------------------------
 // installUploadedSkill (custom / workspace_file skills)
 // ---------------------------------------------------------------------------
+
+describe('defaultFetcher with a pinned ref', () => {
+  let workDir;
+  let repoRoot;
+  const savedEnv = {};
+  const GIT_ENV = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
+  const git = (cwd, ...args) => require('node:child_process')
+    .execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' }).toString().trim();
+
+  beforeEach(() => {
+    workDir = tmpWorkDir();
+    // A local "github.com/acme/skills" with two commits; git rewrites the
+    // https URL the fetcher builds to this directory.
+    repoRoot = tmpWorkDir();
+    const repo = path.join(repoRoot, 'acme', 'skills.git');
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, 'init', '-q');
+    git(repo, 'config', 'uploadpack.allowFilter', 'true');
+    git(repo, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    for (const v of ['one', 'two']) {
+      fs.mkdirSync(path.join(repo, 'skills', 'demo'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'skills', 'demo', 'SKILL.md'), `---\nname: demo\n---\n# ${v}\n`, 'utf-8');
+      git(repo, 'add', '-A');
+      git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', v);
+    }
+    for (const k of GIT_ENV) savedEnv[k] = process.env[k];
+    process.env.GIT_CONFIG_COUNT = '1';
+    process.env.GIT_CONFIG_KEY_0 = `url.file://${repoRoot}/.insteadOf`;
+    process.env.GIT_CONFIG_VALUE_0 = 'https://github.com/';
+  });
+  afterEach(() => {
+    for (const k of GIT_ENV) {
+      if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k];
+    }
+    for (const d of [workDir, repoRoot]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
+  });
+
+  const skill = (extra) => ({ id: 'demo', source_repo: 'acme/skills', source_path: 'skills/demo', ...extra });
+  const installed = () => fs.readFileSync(path.join(workDir, '.claude', 'skills', 'demo', 'SKILL.md'), 'utf-8');
+
+  it('fetches the pinned commit rather than the branch tip', () => {
+    const first = git(path.join(repoRoot, 'acme', 'skills.git'), 'rev-parse', 'HEAD~1');
+    installer.installSkill({ skill: skill({ ref: first }), agentType: 'claude', workingDir: workDir });
+    assert.match(installed(), /# one/);
+  });
+
+  it('fetches the branch tip without a ref', () => {
+    installer.installSkill({ skill: skill(), agentType: 'claude', workingDir: workDir });
+    assert.match(installed(), /# two/);
+  });
+
+  it('rejects a ref that is not a full commit sha', () => {
+    for (const ref of ['main', '--upload-pack=x', 'abc123']) {
+      assert.throws(() => installer.normalizeSkill(skill({ ref })), /unsafe ref/);
+    }
+  });
+});
 
 describe('defaultFetcher without Git', () => {
   let workDir;

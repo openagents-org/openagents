@@ -132,6 +132,7 @@ class TestSkillInstallRequest:
         events = _control_events(client, workspace, "claude")
         payload = next(e for e in events if e["payload"].get("action") == "skill.install")["payload"]
         assert payload["skill"]["required_files"] == ["SKILL.md", "references/setup.md"]
+        assert payload["skill"]["ref"] == "0f5e6f23c5644b3df0bea1a78934369247cebd59"
 
     def test_install_event_omits_required_files_when_catalog_has_none(self, client, workspace):
         _join_agent(client, workspace, "claude")
@@ -143,6 +144,7 @@ class TestSkillInstallRequest:
         events = _control_events(client, workspace, "claude")
         payload = next(e for e in events if e["payload"].get("action") == "skill.install")["payload"]
         assert "required_files" not in payload["skill"]
+        assert "ref" not in payload["skill"]
 
     def test_install_unknown_skill_returns_404(self, client, workspace):
         _join_agent(client, workspace, "claude")

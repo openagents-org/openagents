@@ -727,6 +727,9 @@ SKILL_CATALOG: List[dict] = [
         # The CLI setup guide lives under references/; a SKILL.md-only fetch
         # leaves the agent unable to install the CLI on first use.
         "required_files": ["SKILL.md", "references/setup.md"],
+        # Pinned so launchers install the reviewed commit, not whatever main
+        # holds at install time.
+        "ref": "0f5e6f23c5644b3df0bea1a78934369247cebd59",
     },
 ]
 
