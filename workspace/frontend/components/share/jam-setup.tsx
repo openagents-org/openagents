@@ -18,6 +18,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
+import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 
 function OpeningPreview() {
@@ -349,6 +350,8 @@ type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final
 
 export function JamSetup() {
   const t = useT();
+  // Signed in: the jam is created in this account (in My jams, nothing to save).
+  const { idToken } = useOpenAgentsAuth();
   const [secret, setSecret] = useState<string | null>(null);
   const [state, setState] = useState<Review>();
   // Kept as a key where we wrote the message, so it follows a language switch.
@@ -391,7 +394,8 @@ export function JamSetup() {
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
         : <DraftForm draft={state.draft} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret! }, body: JSON.stringify(selection) });
+            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret!, ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+            body: JSON.stringify(selection) });
           if (window.location.hash.slice(1) === secret) setState(result);
         }} />}
   </JamSetupShell>;
