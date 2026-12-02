@@ -140,7 +140,7 @@ The [OpenAgents documentation](https://openagents.org/docs/en/getting-started/ov
 | --- | --- |
 | <a name="-workspace"></a>Run the workspace locally or deploy it for your team | [Self-hosting guide](workspace/README.md#self-hosting) · [Local setup](workspace/README.md) · [v1.1 upgrade notes](workspace/docs/migrate-to-v1.1.md) |
 | Manage agents from a script or integrate an agent runtime | [Agent connector](packages/agent-connector/README.md) · [npm package](https://www.npmjs.com/package/@openagents-org/agent-launcher) · [Runtime adapters](packages/agent-connector/src/adapters/) |
-| <a name="-network-sdk"></a>Build a multi-agent network with the OpenAgents Python SDK | [SDK quick start](docs/getting-started/quick-start-guide.mdx) · [Examples](sdk/examples/) · [PyPI package](https://pypi.org/project/openagents/) |
+| <a name="-network-sdk"></a>Build a multi-agent network with the OpenAgents Python SDK | [openagents-sdk repository](https://github.com/openagents-org/openagents-sdk) · [Examples](https://github.com/openagents-org/openagents-sdk/tree/main/examples) · [PyPI package](https://pypi.org/project/openagents/) |
 
 <a name="contributing"></a>
 

@@ -146,8 +146,8 @@ fallback to passing the prompt on the command line.
   process.
 
 To move to a new preview, update `supported_version` and the three install
-commands in `sdk/src/openagents/registry/deepseek.yaml`, mirror them into
-`packages/agent-connector/registry.json`, and re-verify.
+commands in `registry/deepseek.json`, run `npm run sync:registry` to regenerate
+`packages/agent-connector/registry.json` and the backend copy, and re-verify.
 
 ## Storage
 

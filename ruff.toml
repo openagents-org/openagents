@@ -1,0 +1,14 @@
+# Lint settings for the Python in this repo (the workspace backend).
+# Matches the pinned ruff in .pre-commit-config.yaml and the lint job in
+# .github/workflows/pytest.yml.
+line-length = 120
+src = ["."]
+
+[lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[lint.isort]
+known-first-party = ["openagents"]
+
+[format]
+quote-style = "double"
