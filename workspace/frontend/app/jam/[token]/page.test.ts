@@ -551,6 +551,23 @@ it('tells guests whose computer the agent runs on', async () => {
   expect(host.querySelector('[data-agent-row="claude-code"] [data-agent-place]')?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
 });
 
+it('lets a guest invite people by copying the link, but not on an invite-only jam', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const invite = host.querySelector('[data-invite-people]') as HTMLElement;
+  expect(invite.textContent).toBe('jamAgents.invitePeople');
+  await act(async () => { invite.click(); });
+  expect(writeText).toHaveBeenCalledWith(`${window.location.origin}${window.location.pathname}`);
+  expect(host.querySelector('[data-invite-people]')?.textContent).toBe('jamAgents.inviteLinkCopied');
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'invited' })));
+  await open();
+  expect(host.querySelector('[data-invite-people]')).toBeNull();
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));

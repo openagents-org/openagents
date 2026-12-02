@@ -192,6 +192,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         ownerPanel={ownerPanel}
         topBanner={topBanner}
         launcherCommand={data.launcherCommand}
+        onInvite={() => openSettings('access')}
         onPinChange={changePin}
         agentActions={{
           canAdd: true,

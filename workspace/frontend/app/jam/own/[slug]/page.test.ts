@@ -405,6 +405,17 @@ it('says where each agent runs: the owner’s own computer, a guest’s computer
   expect(place('acenta-1').textContent).toBe('jamAgents.runsInCloud');
 });
 
+it('invites people and adds agents from labelled actions, in the sidebar and the header lists', async () => {
+  serve(ownerServer());
+  await open();
+  const sidebarAdd = host.querySelector('[data-sidebar] [data-add-agent-button]');
+  expect(sidebarAdd?.textContent).toBe('jamAgents.addAnAgent');
+  await act(async () => { (host.querySelector('[data-sidebar] [data-invite-people]') as HTMLElement).click(); });
+  await wait(200);
+  expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
+  expect(host.querySelector('[data-guest-link-section="access"]')?.hasAttribute('data-focused')).toBe(true);
+});
+
 it('opens the link settings at the part a policy line names', async () => {
   serve(ownerServer());
   await open();
