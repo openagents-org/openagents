@@ -1549,7 +1549,8 @@ class WorkspaceApi {
     const headers: Record<string, string> = {};
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
-    const response = await fetch(this.getBrowserScreenshotUrl(tabId), { headers, signal, cache: 'no-store' });
+    // passive: thumbnails must not keep the tab awake or wake a sleeping tab.
+    const response = await fetch(`${this.getBrowserScreenshotUrl(tabId)}&passive=1`, { headers, signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`Browser screenshot failed (${response.status})`);
     return response;
   }
@@ -3020,6 +3021,9 @@ class WorkspaceApi {
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
   }
 
+  async createLivePreview(body: { url: string; title?: string; channel_name?: string; visibility: 'private' | 'inherit' }): Promise<{ id: string; title: string; url: string }> {
+    return this.request('/v1/live-previews', { method: 'POST', body: JSON.stringify({ ...body, network: this.requireWorkspace() }) });
+  }
   async getLivePreview(id: string): Promise<LivePreview> {
     return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
   }

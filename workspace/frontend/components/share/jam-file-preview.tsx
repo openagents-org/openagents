@@ -1,0 +1,171 @@
+'use client';
+
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Eye, File, FolderOpen } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { MarkdownContent } from '@/components/chat/markdown-content';
+import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
+
+interface FileSource { sampleBase?: string; local: Map<string, File>; remember: (file: File) => void }
+const Source = createContext<FileSource | null>(null);
+
+export function JamFileSource({ sampleBase, children }: { sampleBase?: string; children: ReactNode }) {
+  const [local, setLocal] = useState(() => new Map<string, File>());
+  function remember(file: File) { setLocal(previous => new Map(previous).set(file.name, file)); }
+  return <Source.Provider value={{ sampleBase, local, remember }}>{children}</Source.Provider>;
+}
+
+type Preview = { kind: 'text'; text: string; clipped: boolean } | { kind: 'image' | 'pdf'; url: string } | { kind: 'error'; message: string };
+const textLimit = 128 * 1024;
+const images = /^(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+const texts = /^(md|markdown|txt|json|jsonl|csv|tsv|log|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|sh|sql|rs|go|java|ini|conf|diff|patch)$/i;
+
+function Contents({ file }: { file: string }) {
+  const source = useContext(Source)!;
+  const local = source.local.get(file);
+  const [problem, setProblem] = useState('');
+  const [preview, setPreview] = useState<Preview>();
+  const ext = file.split('.').pop()?.toLowerCase() || '';
+  useEffect(() => {
+    if (!local && !source.sampleBase) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    async function read() {
+      let blob: Blob;
+      if (local) blob = local;
+      else {
+        const response = await fetch(source.sampleBase + '/' + encodeURIComponent(file), { signal: controller.signal });
+        if (!response.ok) throw new Error('This sample could not be loaded.');
+        blob = await response.blob();
+      }
+      if (controller.signal.aborted) return;
+      if (images.test(ext) || ext === 'pdf') {
+        if (ext === 'pdf' && !(await blob.slice(0, 5).text()).startsWith('%PDF-')) throw new Error('This file is not a readable PDF.');
+        if (controller.signal.aborted) return;
+        if (ext === 'svg') {
+          // An SVG can carry script. As a same-origin blob: URL it would run
+          // on this site if opened in a new tab; a data: URL can't be opened
+          // as a page, and inside <img> it never runs.
+          setPreview({ kind: 'image', url: await svgDataUrl(blob) });
+          return;
+        }
+        objectUrl = URL.createObjectURL(blob.slice(0, blob.size, ext === 'pdf' ? 'application/pdf' : blob.type));
+        setPreview({ kind: ext === 'pdf' ? 'pdf' : 'image', url: objectUrl });
+      } else if (texts.test(ext) || blob.type.startsWith('text/')) {
+        const text = await blob.slice(0, textLimit).text();
+        if (!controller.signal.aborted) setPreview({ kind: 'text', text, clipped: blob.size > textLimit });
+      } else throw new Error('This file type has no in-browser preview.');
+    }
+    read().catch(e => { if (!controller.signal.aborted) setPreview({ kind: 'error', message: e.message || 'Unable to read this file.' }); });
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [ext, file, local, source.sampleBase]);
+
+  if (!local && !source.sampleBase) return <div className="space-y-3 rounded-xl border border-dashed p-5">
+    <FolderOpen className="size-5 text-muted-foreground" /><p className="text-sm">Choose your local copy of <strong className="break-all">{file}</strong> to preview it on this device.</p>
+    <input type="file" aria-label="Choose local artifact" className="max-w-full text-xs file:mr-3 file:cursor-pointer file:rounded-md file:border file:px-3 file:py-2" onChange={e => {
+      const picked = e.target.files?.[0];
+      if (!picked) return;
+      if (picked.name !== file) { setProblem('Choose the file with the matching name.'); e.target.value = ''; return; }
+      source.remember(picked);
+    }} />{problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
+  </div>;
+  if (!preview) return <p role="status">Loading preview…</p>;
+  if (preview.kind === 'error') return <p role="alert">{preview.message}</p>;
+  if (preview.kind === 'image') return <img src={preview.url} alt={file} className="mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain" onError={() => setPreview({ kind: 'error', message: 'This image could not be decoded.' })} />;
+  if (preview.kind === 'pdf') return <iframe src={preview.url} title={file} className="h-[58dvh] w-full rounded-lg border" />;
+  if (preview.kind !== 'text') return null;
+  return <>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">Showing the first 128 KB.</p>}
+    {ext === 'csv' || ext === 'tsv' ? <div className="overflow-x-auto"><SheetStage content={preview.text} delimiter={ext === 'csv' ? ',' : '\t'} /></div>
+      : ext === 'md' || ext === 'markdown' ? <div className="break-words"><MarkdownContent content={preview.text} agentNames={[]} textOnlyImages /></div>
+      : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</>;
+}
+
+/** An SVG as a data: URL: shown by <img> (no script), never openable as a page on this origin. */
+export async function svgDataUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return 'data:image/svg+xml;base64,' + btoa(binary);
+}
+
+export function JamFileThumbnail({ file }: { file: string }) {
+  const source = useContext(Source)!;
+  const local = source.local.get(file);
+  const ext = file.split('.').pop()?.toLowerCase() || '';
+  const sample = source.sampleBase && source.sampleBase + '/' + encodeURIComponent(file);
+  const [image, setImage] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [excerpt, setExcerpt] = useState('');
+  useEffect(() => {
+    setFailed(false);
+    if (images.test(ext) && local) {
+      if (ext === 'svg') {
+        let active = true;
+        void svgDataUrl(local).then(url => { if (active) setImage(url); }).catch(() => setFailed(true));
+        return () => { active = false; };
+      }
+      const url = URL.createObjectURL(local);
+      setImage(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    if (!texts.test(ext) || (!local && !sample)) return;
+    const controller = new AbortController();
+    async function read() {
+      let blob = local as Blob | undefined;
+      if (!blob && sample) {
+        const response = await fetch(sample, { signal: controller.signal });
+        if (!response.ok) return;
+        blob = await response.blob();
+      }
+      const text = await blob?.slice(0, 2400).text();
+      if (!controller.signal.aborted) setExcerpt(text || '');
+    }
+    read().catch(() => {});
+    return () => controller.abort();
+  }, [ext, local, sample]);
+  const src = images.test(ext) ? image || sample : ext === 'pdf' && sample ? sample + '.png' : undefined;
+  if (src && !failed) return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
+    className="h-full w-full object-contain p-2 transition-transform motion-safe:group-hover:scale-[1.03]" />;
+  if (excerpt) {
+    if (ext === 'csv' || ext === 'tsv') return <span className="block w-full overflow-hidden rounded border bg-background text-[9px]">
+      {parseDelimited(excerpt, ext === 'csv' ? ',' : '\t').slice(0, 5).map((row, i) => <span key={i} className={`grid grid-cols-3 border-b last:border-0 ${i === 0 ? 'bg-muted font-semibold' : ''}`}>
+        {row.slice(0, 3).map((value, j) => <span className="truncate border-r p-1.5" key={j}>{value}</span>)}</span>)}</span>;
+    if (ext === 'md' || ext === 'markdown') {
+      const [heading, ...lines] = excerpt.trim().split('\n');
+      return <span className="block h-full w-full overflow-hidden rounded-t-md border bg-background p-3 shadow-xs"><strong className="line-clamp-2 text-xs">{heading.replace(/^#+\s*/, '')}</strong>
+        <span className="mt-2 line-clamp-4 whitespace-pre-line text-[10px] leading-relaxed text-muted-foreground">{lines.join('\n').trim()}</span></span>;
+    }
+    return <span className="block h-full w-full overflow-hidden whitespace-pre rounded-md border bg-background p-2.5 font-mono text-[10px] leading-relaxed">{excerpt}</span>;
+  }
+  return <span className="grid justify-items-center gap-1 text-muted-foreground"><File size={26} /><span className="text-[10px] font-medium uppercase">{ext}</span></span>;
+}
+
+export function JamFilePreview({ file, children, gallery }: { file: string; children?: ReactNode; gallery?: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState(file);
+  const position = gallery?.indexOf(current) ?? -1;
+  function step(delta: number) {
+    const next = gallery?.[position + delta];
+    if (next) setCurrent(next);
+  }
+  return <Dialog open={open} onOpenChange={value => { if (value) setCurrent(file); setOpen(value); }}><DialogTrigger asChild>
+    {children ? <button type="button" aria-label={`Preview ${file}`} className={gallery ? 'group block w-full text-left focus-visible:ring-2 focus-visible:ring-inset' : 'inline-flex min-w-0 items-center gap-2 text-left hover:underline'}>{children}</button>
+      : <Button type="button" size="sm" variant="outline" aria-label={`Preview ${file}`}><Eye /><span>Preview</span></Button>}
+  </DialogTrigger><DialogContent className="sm:max-w-3xl" onKeyDown={event => {
+    if (!gallery || event.target instanceof HTMLInputElement) return;
+    // Arrow keys scroll wide code and tables; only page when focus isn't in one.
+    if (event.target instanceof Element && event.target.closest('pre, table, .overflow-x-auto')) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault(); step(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+  }}>
+    <DialogHeader><DialogTitle className="break-all">{current}</DialogTitle><DialogDescription>Artifact preview</DialogDescription></DialogHeader>
+    <DialogBody>{open && <Contents key={current} file={current} />}</DialogBody>
+    {gallery && gallery.length > 1 && <div className="flex items-center justify-between border-t px-5 py-3">
+      <Button type="button" variant="outline" size="sm" disabled={position <= 0} onClick={() => step(-1)}><ChevronLeft />Previous</Button>
+      <span aria-live="polite" className="text-xs tabular-nums text-muted-foreground">{position + 1} of {gallery.length}</span>
+      <Button type="button" variant="outline" size="sm" disabled={position >= gallery.length - 1} onClick={() => step(1)}>Next<ChevronRight /></Button>
+    </div>}
+  </DialogContent></Dialog>;
+}
