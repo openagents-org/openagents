@@ -8,6 +8,7 @@ they join. Later activity in either thread never reaches the other.
 """
 
 import copy
+import time
 import uuid
 from typing import Optional
 
@@ -116,12 +117,15 @@ def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optio
             timestamp=record.timestamp,
             visibility=record.visibility,
         ))
+    # The fork is a new thread, so it sorts by when it was made, at the top of
+    # the list, not by its newest copied message next to the original.
+    now_ms = int(time.time() * 1000)
+    fork.last_event_at = max([now_ms] + [r.timestamp for r in records])
     if records:
         fork.forked_at_event_id = records[-1].id
-        fork.last_event_at = records[-1].timestamp
         # The copied history is already read by the person who forked it.
         db.add(ReadMarker(workspace_id=source.workspace_id, user_email=owner_email,
-                          session_id=fork.name, read_at=records[-1].timestamp,
-                          updated_at=records[-1].timestamp))
+                          session_id=fork.name, read_at=fork.last_event_at,
+                          updated_at=fork.last_event_at))
     db.flush()
     return fork
