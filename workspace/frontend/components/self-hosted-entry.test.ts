@@ -59,11 +59,43 @@ it('resolves an explicit root token before an old cookie, then removes it from t
 
 it('returns to a saved workspace without putting its credential in the URL', async () => {
   setWorkspaceCookie('team', 'synthetic-token');
+  const fetch = vi.fn().mockResolvedValue(success());
+  vi.stubGlobal('fetch', fetch);
+  await render();
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ token: 'synthetic-token' });
+  expect(state.router.replace).toHaveBeenCalledWith('/team');
+  expect(state.router.replace.mock.calls[0][0]).not.toContain('synthetic-token');
+});
+
+it.each([401, 403, 404])('forgets a saved token the workspace rejects (%s) and asks for a new one', async (status) => {
+  setWorkspaceCookie('team', 'revoked-synthetic');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status }));
+  await render();
+  expect(state.router.replace).not.toHaveBeenCalled();
+  expect(readWorkspaceCookie()).toBeNull();
+  expect(document.querySelector('[role=alert]')?.textContent).toBe('workspaceGate.savedTokenRejected');
+  expect(document.querySelector('#workspace-access-token')).not.toBeNull();
+});
+
+it('keeps a saved token through a passing outage and lets the workspace page retry', async () => {
+  setWorkspaceCookie('team', 'synthetic-token');
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network error')));
+  await render();
+  expect(state.router.replace).toHaveBeenCalledWith('/team');
+  expect(readWorkspaceCookie()?.token).toBe('synthetic-token');
+});
+
+it('clears the saved workspace when asked to use a different token', async () => {
+  setWorkspaceCookie('team', 'synthetic-token');
+  window.history.replaceState(null, '', '/?switch=1');
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   await render();
-  expect(state.router.replace).toHaveBeenCalledWith('/team');
   expect(fetch).not.toHaveBeenCalled();
+  expect(state.router.replace).not.toHaveBeenCalled();
+  expect(readWorkspaceCookie()).toBeNull();
+  expect(document.querySelector('[role=alert]')).toBeNull();
+  expect(document.querySelector('#workspace-access-token')).not.toBeNull();
 });
 
 it('allows recovery from an invalid root token by pasting a valid token', async () => {

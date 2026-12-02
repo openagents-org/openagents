@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readWorkspaceCookie } from './workspace-cookie';
+import { clearWorkspaceCookie, readWorkspaceCookie } from './workspace-cookie';
 
 afterEach(() => vi.unstubAllGlobals());
 function cookie(value: unknown) {
@@ -27,4 +27,15 @@ describe('saved private workspace access', () => {
     vi.stubGlobal('document', undefined);
     expect(readWorkspaceCookie()).toBeNull();
   });
+});
+
+it('clears both cookies with the same scope they were set with', () => {
+  const written: string[] = [];
+  vi.stubGlobal('window', { location: { hostname: 'workspace.openagents.org', protocol: 'https:' } });
+  vi.stubGlobal('document', { set cookie(value: string) { written.push(value); } });
+  clearWorkspaceCookie();
+  expect(written).toEqual([
+    'oa_workspace=;path=/;max-age=0;samesite=lax;secure;domain=.openagents.org',
+    'oa_has_workspace=;path=/;max-age=0;samesite=lax;secure;domain=.openagents.org',
+  ]);
 });

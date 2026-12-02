@@ -8,7 +8,7 @@ export async function resolveWorkspaceToken(token: string): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),
   });
-  if (response.status === 404 || response.status === 401) throw new Error('invalid');
+  if (response.status === 404 || response.status === 401 || response.status === 403) throw new Error('invalid');
   const result = await response.json();
   const slug = result?.data?.slug;
   if (!response.ok || result.code !== 0 || typeof slug !== 'string'

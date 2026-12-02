@@ -1,12 +1,24 @@
-/** Save the existing credential on this host; the API still authorizes requests. */
-export function setWorkspaceCookie(slug: string, token: string) {
+function cookieAttributes(maxAge: number) {
   const hostname = window.location.hostname;
   const domain = hostname === 'openagents.org' || hostname.endsWith('.openagents.org')
     ? ';domain=.openagents.org' : '';
   const secure = window.location.protocol === 'https:' ? ';secure' : '';
-  const shared = `path=/;max-age=${30 * 24 * 60 * 60};samesite=lax${secure}${domain}`;
+  return `path=/;max-age=${maxAge};samesite=lax${secure}${domain}`;
+}
+
+/** Save the existing credential on this host; the API still authorizes requests. */
+export function setWorkspaceCookie(slug: string, token: string) {
+  const shared = cookieAttributes(30 * 24 * 60 * 60);
   document.cookie = `oa_workspace=${encodeURIComponent(JSON.stringify({ slug, token }))};${shared}`;
   document.cookie = `oa_has_workspace=1;${shared}`;
+}
+
+/** Forget a saved credential, e.g. after the workspace rejected it. */
+export function clearWorkspaceCookie() {
+  if (typeof document === 'undefined') return;
+  const expired = cookieAttributes(0);
+  document.cookie = `oa_workspace=;${expired}`;
+  document.cookie = `oa_has_workspace=;${expired}`;
 }
 
 /** Existing browser credential; the API remains responsible for authorization. */
