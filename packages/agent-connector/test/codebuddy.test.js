@@ -239,6 +239,17 @@ describe('CodeBuddyAdapter — headless invocation', () => {
     await send(a);
     assert.equal(readCapture(a).args[readCapture(a).args.indexOf('--model') + 1], 'picked-model');
   });
+
+  it('refuses to run on a model id with shell metacharacters', async () => {
+    for (const bad of ['m & calc', 'm" --resume x', 'm\nnext', 'm|x']) {
+      try { fs.rmSync(capturePath, { force: true }); } catch {}
+      const a = makeAdapter();
+      a.workspaceModel = bad;
+      await send(a);
+      assert.ok(!fs.existsSync(capturePath), 'the CLI must not run at all');
+      assert.match(a._captured.error.at(-1) || '', /Invalid CodeBuddy model id/);
+    }
+  });
 });
 
 describe('CodeBuddyAdapter — shim targets handed to Node', () => {
@@ -311,7 +322,11 @@ describe('CodeBuddyAdapter — Windows npm shim', { skip: process.platform !== '
     }
   });
 
-  it('runs a preflight wrapper whole, so its CLI starts after the preflight', async () => {
+  // cmd.exe /c re-parses the quoted wrapper path, which breaks when the temp
+  // dir itself has a space in it (a profile like C:\Users\Jane Doe).
+  it('runs a preflight wrapper whole, so its CLI starts after the preflight', {
+    skip: /\s/.test(os.tmpdir()) && 'os.tmpdir() contains a space',
+  }, async () => {
     const cmd = makeWrapper('preflight-run', [
       `${node} "%~dp0preflight.cjs"`,
       `${node} "%~dp0cli.js" %*`,

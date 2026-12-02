@@ -7,6 +7,7 @@ const {
   CODEBUDDY_MIN_VERSION,
   DISALLOWED_TOOLS,
   buildCodeBuddyArgs,
+  isValidModelId,
   classifyCodeBuddyRun,
   classifyCodeBuddyVersion,
   codebuddySessionState,
@@ -74,6 +75,39 @@ describe('buildCodeBuddyArgs', () => {
     assert.equal(args[args.indexOf('--max-turns') + 1], '40');
     assert.equal(args[args.indexOf('--mcp-config') + 1], '/tmp/mcp.json');
     assert.equal(args[args.indexOf('--resume') + 1], 'sess-1');
+  });
+
+  it('puts the system prompt last, so a cmd.exe cut at its first newline loses nothing else', () => {
+    const args = buildCodeBuddyArgs({
+      appendSystemPrompt: 'line one\nline two',
+      model: 'gpt-5.6-sol',
+      effort: 'high',
+      maxTurns: 40,
+      mcpConfigPath: '/tmp/mcp.json',
+      resumeSessionId: 'sess-1',
+    });
+    assert.deepEqual(args.slice(-2), ['--append-system-prompt', 'line one\nline two']);
+    for (const flag of ['--model', '--effort', '--max-turns', '--mcp-config', '--resume', '--disallowedTools']) {
+      assert.ok(args.indexOf(flag) < args.indexOf('--append-system-prompt'), `${flag} must come before the prompt`);
+    }
+  });
+
+  it('accepts real model ids and aliases', () => {
+    for (const id of [
+      'default-model', 'fast-model', 'hunyuan-2.0-thinking', 'claude-sonnet-4.5', 'claude-sonnet-4[1m]',
+      'gpt-5.6-sol', 'deepseek-v3.2', 'deepseek/deepseek-r1', 'qwen3:32b', 'org@model', 'glm-4.6+exp', 'kimi_k2',
+    ]) {
+      assert.ok(isValidModelId(id), `${id} should be accepted`);
+      const args = buildCodeBuddyArgs({ model: id });
+      assert.equal(args[args.indexOf('--model') + 1], id);
+    }
+  });
+
+  it('refuses a model id cmd.exe could re-parse', () => {
+    for (const id of ['a&b', 'a|b', 'a"b', 'a\nb', 'a b', 'a^b', 'a%PATH%', 'a<b', 'a>b', "a'b", 'x'.repeat(201)]) {
+      assert.ok(!isValidModelId(id), `${JSON.stringify(id)} should be refused`);
+      assert.throws(() => buildCodeBuddyArgs({ model: id }), /Invalid CodeBuddy model id/);
+    }
   });
 
   it('omits every optional flag when nothing is configured', () => {

@@ -66,6 +66,7 @@ const {
   classifyCodeBuddyRun,
   classifyCodeBuddyVersion,
   interpretCodeBuddyFrame,
+  isValidModelId,
   parseCmdShimTarget,
   parseFrame,
   redactArgs,
@@ -295,7 +296,7 @@ class CodeBuddyAdapter extends BaseAdapter {
     // The package's own entry point, as its package.json declares it. Running
     // it under Node skips the shim entirely. On Windows that is the only safe
     // route: through cmd.exe the multi-line system prompt is cut at its first
-    // newline and the arguments after it (--model, --resume) never arrive. So
+    // newline (the argv puts it last so nothing else is lost with it). So
     // there it wins over the .cmd shim, as long as there is a Node to run it.
     const managedEntry = resolveManagedNpmPackageBin('codebuddy', PACKAGE_NAME, BIN_NAMES[0]);
     if (IS_WINDOWS && managedEntry && this._findNodeBin()) return managedEntry;
@@ -420,7 +421,7 @@ class CodeBuddyAdapter extends BaseAdapter {
       if (!this._warnedCmdFallback) {
         this._warnedCmdFallback = true;
         this._log(`Running ${path.basename(binPath)} through cmd.exe: no Node ${MIN_NODE_MAJOR}+ or no script found in the shim. `
-          + 'cmd.exe cuts the multi-line system prompt, so --model and --resume may not reach the CLI.', 'warn');
+          + 'cmd.exe cuts the multi-line system prompt at its first newline, so the agent may miss part of its workspace briefing.', 'warn');
       }
       return ['cmd.exe', '/c', binPath, ...args];
     }
@@ -831,6 +832,15 @@ class CodeBuddyAdapter extends BaseAdapter {
     });
 
     const model = (this.workspaceModel || this.agentEnv.CODEBUDDY_MODEL || '').trim();
+    if (model && !isValidModelId(model)) {
+      // Never hand it to the CLI: on the cmd.exe fallback a quote, `&` or
+      // newline in it would be re-parsed by cmd.exe.
+      this._log(`Refusing to start: invalid model id ${JSON.stringify(redactSecrets(truncate(model, 80)))}`, 'warn');
+      await this.sendError(channel,
+        `Invalid CodeBuddy model id "${truncate(model, 80)}". A model id may only contain letters, digits `
+        + 'and . _ - : / @ + [ ]. Pick another model in the workspace or fix CODEBUDDY_MODEL.');
+      return;
+    }
     const effort = (this.agentEnv.CODEBUDDY_EFFORT || '').trim();
     const maxTurns = parseInt(this.agentEnv.CODEBUDDY_MAX_TURNS || '', 10);
 

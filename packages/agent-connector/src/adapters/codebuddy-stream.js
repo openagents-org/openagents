@@ -328,6 +328,20 @@ const DISALLOWED_TOOLS = [
 ];
 
 /**
+ * Model ids the CLI is ever handed: plain ids (`hunyuan-2.0-thinking`,
+ * `gpt-5.6-sol`), aliases (`default-model`), provider/model and tagged forms
+ * (`deepseek/deepseek-v3.2`, `qwen3:32b`, `org@model`, `claude-sonnet-4[1m]`).
+ * Nothing with whitespace, quotes or shell metacharacters: on the cmd.exe
+ * fallback those would be re-parsed by cmd.exe.
+ */
+const MODEL_ID_RE = /^[\w.:/@+\-[\]]+$/;
+
+/** True for a model id that is safe to put on the command line. */
+function isValidModelId(model) {
+  return typeof model === 'string' && model.length <= 200 && MODEL_ID_RE.test(model);
+}
+
+/**
  * Build the argv for one headless run.
  *
  * THE PROMPT IS NOT HERE. `-p` is passed with no value and the prompt is piped
@@ -355,9 +369,6 @@ function buildCodeBuddyArgs(o = {}) {
     '--verbose',
   ];
 
-  const systemPrompt = (o.appendSystemPrompt || '').trim();
-  if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
-
   if (o.planMode) {
     // Investigate and propose; no writes, no shell.
     args.push('--permission-mode', 'plan');
@@ -370,7 +381,12 @@ function buildCodeBuddyArgs(o = {}) {
   args.push('--disallowedTools', ...DISALLOWED_TOOLS);
 
   const model = (o.model || '').trim();
-  if (model) args.push('--model', model);
+  if (model) {
+    // Callers check first (isValidModelId) so the user gets a clear error;
+    // this is the backstop that keeps a bad id out of argv entirely.
+    if (!isValidModelId(model)) throw new Error(`Invalid CodeBuddy model id: ${JSON.stringify(model)}`);
+    args.push('--model', model);
+  }
 
   const effort = (o.effort || '').trim();
   if (effort) args.push('--effort', effort);
@@ -383,6 +399,14 @@ function buildCodeBuddyArgs(o = {}) {
 
   const resume = (o.resumeSessionId || '').trim();
   if (resume) args.push('--resume', resume);
+
+  // LAST, on purpose. The briefing is multi-line, and on the cmd.exe fallback
+  // (a .cmd wrapper we could not resolve to a script) cmd.exe cuts the command
+  // line at its first newline. Anything after the prompt would be lost with it;
+  // with the prompt at the end, only the prompt can be cut, never --model,
+  // --resume or --mcp-config.
+  const systemPrompt = (o.appendSystemPrompt || '').trim();
+  if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
 
   return args;
 }
@@ -626,6 +650,7 @@ module.exports = {
   truncate,
   resolveCodeBuddyEnv,
   buildCodeBuddyArgs,
+  isValidModelId,
   parseFrame,
   toolInputPreview,
   interpretCodeBuddyFrame,
