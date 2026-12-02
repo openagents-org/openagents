@@ -131,9 +131,12 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
 
   const live = state.kind === 'live' ? state.link : null;
   // What a guest can do with this link, as set below.
-  const hint = live && !live.canPost ? t('share.guestLinkHintReadOnly')
-    : live?.approvalMode === 'off' ? t('share.guestLinkHintOff')
-    : agentName ? t('share.guestLinkHint', { agent: agentName }) : t('share.guestLinkHintNoAgent');
+  // Invite-only links say who can open them, not "anyone with this link".
+  const invitedOnly = live?.access === 'invited';
+  const hint = live && !live.canPost ? t(invitedOnly ? 'share.guestLinkHintInvitedReadOnly' : 'share.guestLinkHintReadOnly')
+    : live?.approvalMode === 'off' ? t(invitedOnly ? 'share.guestLinkHintInvitedOff' : 'share.guestLinkHintOff')
+    : agentName ? t(invitedOnly ? 'share.guestLinkHintInvited' : 'share.guestLinkHint', { agent: agentName })
+    : t(invitedOnly ? 'share.guestLinkHintInvitedNoAgent' : 'share.guestLinkHintNoAgent');
   const failure = actionError && <Alert variant="destructive"><AlertDescription>{actionError}</AlertDescription></Alert>;
 
   if (state.kind !== 'live') {

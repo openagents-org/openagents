@@ -11,15 +11,22 @@ import { Switch } from '@/components/ui/switch';
 import { JamFilePreview, JamFileSource } from './jam-file-preview';
 import { JamArtifactPicker } from './jam-artifact-picker';
 import { JamConversationPicker } from './jam-conversation-picker';
+import { plainPreview } from '@/lib/jam-exchanges';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
-import { request } from '@/lib/guest-thread-api';
+import { GuestThreadError, request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
+import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
+
+function OpeningPreview() {
+  const t = useT();
+  return <p role="status" className="py-8 text-sm text-muted-foreground">{t('jamSetup.openingPreview')}</p>;
+}
 
 const JamGuestReview = dynamic(() => import('./jam-guest-review').then(module => module.JamGuestReview), {
-  loading: () => <p role="status" className="py-8 text-sm text-muted-foreground">Opening guest preview…</p>,
+  loading: () => <OpeningPreview />,
 });
 
 export interface Draft {
@@ -51,10 +58,12 @@ const section = 'space-y-4 rounded-2xl border bg-card p-5 sm:p-6';
 const MAX_SHARED_CHARS = 60000;
 const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
-const errorText = (e: unknown) => e instanceof Error ? e.message : 'Unable to reach OpenAgents. Please try again.';
+const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
+const TAB_LABELS = { Messages: 'jamSetup.tabMessages', Artifacts: 'jamSetup.tabArtifacts', Settings: 'jamSetup.tabSettings' } as const;
 
 function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
-  const [connection, setConnection] = useState('Checking connection…');
+  const t = useT();
+  const [connection, setConnection] = useState<MessageKey>('jamSetup.checkingConnection');
   const [copied, setCopied] = useState(false);
   async function copyLink() {
     try { await navigator.clipboard.writeText(jam.guestUrl); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
@@ -66,10 +75,10 @@ function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
       try {
         const state = await fetchJam({ slug: jam.slug, token: jam.token });
         const agent = state.agents.find(a => a.name === jam.agentName);
-        if (active) setConnection(!agent?.online ? 'Waiting for the launcher on your computer' :
-          agent.acceptsGuests === false ? 'Connected · guest requests unavailable' : 'Agent connected');
+        if (active) setConnection(!agent?.online ? 'jamSetup.waitingLauncher' :
+          agent.acceptsGuests === false ? 'jamSetup.connectedNoGuests' : 'jamSetup.agentConnected');
       } catch {
-        if (active) setConnection('Connection status unavailable · retrying');
+        if (active) setConnection('jamSetup.connectionUnavailable');
       }
       if (active) timer = setTimeout(check, 5000);
     }
@@ -78,22 +87,22 @@ function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
   }, [jam]);
   return <section className={section}>
     <CheckCircle2 className="size-6 text-primary" />
-    <h1 className="text-2xl font-semibold">Your jam is created</h1>
+    <h1 className="text-2xl font-semibold">{t('jamSetup.createdTitle')}</h1>
     <p className="text-muted-foreground">{draft.title}</p>
     <div className="rounded-lg bg-muted px-4 py-3 text-sm" role="status">
-      <strong>@{jam.agentName}</strong> · {connection}
+      <strong>@{jam.agentName}</strong> · {t(connection)}
     </div>
-    <p className="text-sm">Return to your agent conversation to finish connecting the launcher and uploading any selected files.</p>
+    <p className="text-sm">{t('jamSetup.createdBody')}</p>
     <div className="space-y-2 text-sm font-medium">
-      <label htmlFor="jam-guest-link">Guest link</label>
+      <label htmlFor="jam-guest-link">{t('jamSetup.guestLink')}</label>
       <div className="flex gap-2">
         <Input id="jam-guest-link" readOnly value={jam.guestUrl} onFocus={e => e.currentTarget.select()} />
         <Button type="button" variant="outline" onClick={copyLink} aria-live="polite">
-          {copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</Button>
+          {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t('jamSetup.copy')}</Button>
       </div>
-      <p className="text-xs font-normal text-muted-foreground">Send this link to your teammates. Keep the owner view to yourself.</p>
+      <p className="text-xs font-normal text-muted-foreground">{t('jamSetup.guestLinkHint')}</p>
     </div>
-    <Button asChild><a href={jam.ownerUrl}>Open owner view <ArrowRight /></a></Button>
+    <Button asChild><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>
   </section>;
 }
 
@@ -102,6 +111,8 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
 };
 
 export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void> }) {
+  const t = useT();
+  const { formatDate, formatDateTime, formatNumber } = useFormatters();
   const formId = useId();
   const editor = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<JamSelection | null>(null);
@@ -152,7 +163,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
     try {
       await save(selection());
       setMobileReview(false);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(e, t('jamSetup.networkError'))); } finally { setBusy(false); }
   }
   const messageCount = messageIds.length;
   const fileCount = fileIds.length;
@@ -167,69 +178,76 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       editor.current?.scrollIntoView({ block: 'start' });
     });
   }
-  const inviteProblem = access !== 'invited' ? '' : !invitees.length ? 'Add an invited email address'
-    : invitees.length > 100 ? 'Use up to 100 invited email addresses'
-    : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? 'Check the invited email addresses' : '';
+  // Each problem is already phrased as "… in Settings", the place to fix it.
+  const inviteProblem = access !== 'invited' ? '' : !invitees.length ? t('jamSetup.blockerInviteEmpty')
+    : invitees.length > 100 ? t('jamSetup.blockerInviteMax')
+    : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? t('jamSetup.blockerInviteInvalid') : '';
 
   const usedChars = messageIds.reduce((n, i) => n + draft.excerpts[i].text.length, 0) + intro.trim().length;
   const overBudget = usedChars > MAX_SHARED_CHARS;
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
-  const blocker = !title.trim() ? 'Add a jam title in Settings' : inviteProblem ? inviteProblem + ' in Settings'
-    : nothingShared ? 'Select at least one message or file, or write an opening message'
-    : overBudget ? `Too long to share: ${usedChars.toLocaleString()} of ${MAX_SHARED_CHARS.toLocaleString()} characters. Choose fewer messages or shorten the opening message.` : '';
-  const owner = draft.owner_name || 'You';
+  const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
+  const blocker = !title.trim() ? t('jamSetup.blockerTitle') : inviteProblem ? inviteProblem
+    : nothingShared ? t('jamSetup.blockerEmpty')
+    : overBudget ? t('jamSetup.blockerTooLong', charParams) : '';
+  const owner = draft.owner_name || t('jamSetup.you');
   const typeName = agentTypeLabel(draft.agent_type) || draft.agent_name;
   const totalSelected = messageCount + fileCount;
   const firstDay = draft.excerpts[0]?.time?.split(' · ')[0];
   const lastDay = draft.excerpts.at(-1)?.time?.split(' · ')[0];
 
   const selectedSummary = [
-    messageCount ? `${messageCount} ${messageCount === 1 ? 'message' : 'messages'}` : '',
-    fileCount ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : '',
-  ].filter(Boolean).join(' · ') || '0 items';
-  const expires = expiry === 'keep' && draft.link_expires_at ? new Date(draft.link_expires_at).toLocaleDateString()
-    : expiry === 'never' ? '' : `${expiry} ${expiry === '1' ? 'day' : 'days'}`;
+    messageCount ? t('jamSetup.summaryMessages', { count: messageCount }) : '',
+    fileCount ? t('jamSetup.summaryFiles', { count: fileCount }) : '',
+  ].filter(Boolean).join(' · ') || t('jamSetup.summaryEmpty');
+  const expires = expiry === 'keep' && draft.link_expires_at
+    ? t('jamSetup.expiresOn', { date: formatDate(draft.link_expires_at, { year: 'numeric', month: 'short', day: 'numeric' }) })
+    : expiry === 'never' ? '' : t('jamSetup.expiresIn', { count: Number(expiry) });
 
   const proof = <>
-    <header className="relative isolate min-h-32 bg-slate-800 bg-cover bg-[center_60%] p-5 text-white"
+    <header className="relative isolate min-h-32 bg-slate-800 [@media(max-height:820px)]:min-h-20 bg-cover bg-[center_60%] p-5 text-white"
       style={{backgroundImage: 'linear-gradient(100deg,rgba(16,29,37,.55),rgba(22,37,53,.10)),url(/images/onboarding/water-lilies.webp)'}}>
-      <p className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/20 px-2.5 py-1 text-xs font-medium backdrop-blur"><Eye size={13} /> Guest view</p>
+      <p className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/20 px-2.5 py-1 text-xs font-medium backdrop-blur"><Eye size={13} /> {t('jamSetup.guestView')}</p>
     </header>
     <div className="relative space-y-4 px-5 pb-5 sm:px-6">
       <div className="-mt-5 flex items-end justify-between">
         <span className="grid size-11 place-items-center rounded-xl border bg-card shadow-sm"><AgentIcon name={draft.agent_type || 'default'} size={26} /></span>
-        <button type="button" className="inline-flex items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')}><Pencil size={12} />Edit details</button>
+        <button type="button" className="inline-flex items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')}><Pencil size={12} />{t('jamSetup.editDetails')}</button>
       </div>
       <div>
-        <h2 className="break-words text-2xl font-semibold leading-tight tracking-[-.04em]">{title.trim() || 'Untitled jam'}</h2>
+        <h2 className="break-words text-2xl font-semibold leading-tight tracking-[-.04em]">{title.trim() || t('jamSetup.untitled')}</h2>
         <p className="mt-1.5 break-all text-xs text-muted-foreground">@{draft.agent_name}</p>
         {intro.trim() && <p className="mt-3 max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">{intro.trim()}</p>}
       </div>
       <section className="space-y-2 border-t pt-4">
-        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Included in this jam</h3><span className="text-xs tabular-nums text-muted-foreground">{selectedSummary}</span></div>
-        {!totalSelected ? <p className="flex items-center gap-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed text-muted-foreground"><MessagesSquare size={16} className="shrink-0" /> Select an exchange, a message, or a file.</p> :
+        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{t('jamSetup.included')}</h3><span className="text-xs tabular-nums text-muted-foreground">{selectedSummary}</span></div>
+        {!totalSelected ? <p className="flex items-center gap-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed text-muted-foreground"><MessagesSquare size={16} className="shrink-0" /> {t('jamSetup.emptySelection')}</p> :
           <ul className="max-h-44 divide-y overflow-y-auto">
             {messageIds.map(i => <li key={i} className="flex items-start gap-2 py-1.5 text-xs">
               <MessagesSquare size={13} className="mt-1 shrink-0 text-muted-foreground" />
               <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => showEditor('Messages', i)}>
                 <span className="block font-medium">{draft.excerpts[i].author === 'owner' ? owner : draft.agent_name}</span>
-                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{draft.excerpts[i].text}</span></button>
-              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove message ${i + 1}`} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
+                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{plainPreview(draft.excerpts[i].text)}</span></button>
+              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeMessage', { index: i + 1 })} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
             {fileIds.map(i => <li key={draft.files[i]} className="flex items-center gap-2 py-1.5 text-xs"><Paperclip size={13} className="shrink-0" /><div className="min-w-0 flex-1 break-all"><JamFilePreview file={draft.files[i]}>{draft.files[i]}</JamFilePreview></div>
-              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Remove ${draft.files[i]}`} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
+              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeFile', { name: draft.files[i] })} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
           </ul>}
       </section>
-      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} aria-label="Edit guest access">
-        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1">{access === 'link' ? 'Anyone with the link' : 'Invited people only'}<span className="mt-0.5 block">{post ? 'Can post' : 'View only'}{expires ? ` · ${expiry === 'keep' ? 'Expires ' : 'Expires in '}${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
-      {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{usedChars.toLocaleString()} of {MAX_SHARED_CHARS.toLocaleString()} characters</p>}
-      {blocker && <button className="text-left text-xs text-destructive underline" type="button"
-        onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
-      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      <div className="grid gap-2">
-        {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
-          {busy ? <LoaderCircle className="animate-spin" /> : null}Create jam<ArrowRight /></Button>}
-        <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
-          disabled={busy} onClick={previewGuest}><Eye />Preview as guest</Button>
+      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} title={t('jamSetup.editAccess')}>
+        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
+      {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
+      {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
+          on screen however long the selection list gets. */}
+      <div className="sticky -bottom-px z-10 -mx-5 -mb-5 space-y-2 border-t bg-card px-5 pt-3 pb-[calc(1.25rem+1px)] sm:-mx-6 sm:px-6" data-jam-proof-actions="">
+        {blocker && <button className="text-left text-xs text-destructive underline" type="button"
+          onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
+        {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+        <div className="grid gap-2">
+          {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
+            {busy ? <LoaderCircle className="animate-spin" /> : null}{t('jamSetup.createJam')}<ArrowRight /></Button>}
+          <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
+            disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>
+        </div>
       </div>
     </div>
   </>;
@@ -240,22 +258,22 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
   }} className="grid items-start gap-x-6 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(300px,33%)] lg:pb-0">
     <header className="space-y-3 lg:col-span-2">
-      <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">Choose what to share</h1>
-      <p className="text-sm text-muted-foreground sm:text-base">Select the messages and files guests will see.</p>
+      <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">{t('jamSetup.heading')}</h1>
+      <p className="text-sm text-muted-foreground sm:text-base">{t('jamSetup.subheading')}</p>
     </header>
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
         <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-background shadow-xs">
           <AgentIcon name={draft.agent_type || 'default'} size={24} /></span>
-        <div className="min-w-0"><h2 className="text-base font-semibold tracking-tight">{typeName} session</h2>
+        <div className="min-w-0"><h2 className="text-base font-semibold tracking-tight">{t('jamSetup.sessionTitle', { agent: typeName })}</h2>
           <p className="truncate text-xs text-muted-foreground">{owner}{firstDay ? ` · ${firstDay}${lastDay && lastDay !== firstDay ? ' – ' + lastDay : ''}` : ''}</p></div>
       </div>
-      <nav aria-label="Jam setup sections" className="grid grid-cols-3 border-b px-1 sm:flex sm:items-center sm:gap-3 sm:px-5">
+      <nav aria-label={t('jamSetup.sectionsLabel')} className="grid grid-cols-3 border-b px-1 sm:flex sm:items-center sm:gap-3 sm:px-5">
         {(['Messages', 'Artifacts', 'Settings'] as const).map((name, i) => {
           const Icon = [MessagesSquare, Paperclip, SlidersHorizontal][i];
           return <button key={name} type="button" aria-pressed={pane === name} onClick={() => setPane(name)}
             className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 border-b-2 px-1 text-xs sm:min-h-12 sm:gap-1.5 sm:px-2 sm:text-sm font-medium transition-colors ${pane === name ? 'border-violet-600 text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
-            <Icon size={15} className="hidden sm:block" />{name}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{(name === 'Messages' ? draft.excerpts.length : draft.files.length).toLocaleString()}</span>}</button>;
+            <Icon size={15} className="hidden sm:block" />{t(TAB_LABELS[name])}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{formatNumber(name === 'Messages' ? draft.excerpts.length : draft.files.length)}</span>}</button>;
         })}
       </nav>
       <div hidden={pane !== 'Messages'}>
@@ -268,42 +286,42 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
           change={(ids, value) => choose('files', ids, value)} showSource={i => showEditor('Messages', i)} />
       </div>
     {pane === 'Settings' && <div className="divide-y"><section className="space-y-4 p-5">
-      <label className="grid gap-1.5 text-sm font-medium">Jam title<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} className="h-11 text-base" /></label>
-      <label className="grid gap-2 text-sm font-medium">Opening message
-        <Textarea maxLength={8000} value={intro} onChange={e => setIntro(e.target.value)} placeholder="Introduce your agent to guests (optional)" />
+      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.titleLabel')}<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} className="h-11 text-base" /></label>
+      <label className="grid gap-2 text-sm font-medium">{t('jamSetup.introLabel')}
+        <Textarea maxLength={8000} value={intro} onChange={e => setIntro(e.target.value)} placeholder={t('jamSetup.introPlaceholder')} />
       </label>
     </section>
-    <section className="space-y-4 p-5"><h2 className="font-semibold">Guest access</h2>
+    <section className="space-y-4 p-5"><h2 className="font-semibold">{t('jamSetup.guestAccess')}</h2>
       <p className="text-sm text-muted-foreground">{GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
-        ? 'Your agent can answer guests while your computer is online and its launcher is running.'
-        : 'Guests can read the jam. Answering guest requests currently requires a connected Claude Code agent.'}</p>
-      <label className="grid gap-1.5 text-sm font-medium">Who can open the jam?
-        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">Anyone with the link</option><option value="invited">Invited people only</option></select></label>
-      {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">Invited email addresses<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
-      <label className="flex items-center justify-between gap-3 text-sm">Allow guests to post<Switch checked={post} onCheckedChange={setPost} /></label>
-      {post && <><label className="grid gap-1.5 text-sm font-medium">When a guest asks the agent
-        <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open">Run the request</option><option value="approval">Ask me for approval first</option><option value="off">Allow comments only</option></select></label>
-        <label className="flex items-center justify-between gap-3 text-sm">Allow guests to bring their own agents<Switch checked={bring} onCheckedChange={setBring} /></label></>}
-      <label className="grid gap-1.5 text-sm font-medium">Guest link expires
+        ? t('jamSetup.guestAccessCapable')
+        : t('jamSetup.guestAccessReadOnly')}</p>
+      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whoCanOpen')}
+        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select></label>
+      {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
+      <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
+      {post && <><label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whenGuestAsks')}
+        <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open">{t('jamSetup.policyOpen')}</option><option value="approval">{t('jamSetup.policyApproval')}</option><option value="off">{t('jamSetup.policyOff')}</option></select></label>
+        <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowBring')}<Switch checked={bring} onCheckedChange={setBring} /></label></>}
+      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.linkExpires')}
         <select className={inputStyle} value={expiry} onChange={e => setExpiry(e.target.value)}>
-          {draft.link_expires_at && <option value="keep">{new Date(draft.link_expires_at).toLocaleString()}</option>}
-          <option value="never">Never</option><option value="1">After 1 day</option><option value="7">After 7 days</option><option value="30">After 30 days</option>
+          {draft.link_expires_at && <option value="keep">{formatDateTime(draft.link_expires_at)}</option>}
+          <option value="never">{t('jamSetup.expiryNever')}</option><option value="1">{t('jamSetup.expiry1')}</option><option value="7">{t('jamSetup.expiry7')}</option><option value="30">{t('jamSetup.expiry30')}</option>
         </select></label>
     </section></div>}
     </div>
-    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
+    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-14.5rem)] min-h-96 min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
       {proof}
     </aside>
     <Sheet open={mobileReview} onOpenChange={open => { if (open) sheetNavigated.current = false; setMobileReview(open); }}>
       <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 pt-2 pb-[max(.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
         <SheetTrigger asChild><Button id={formId + '-review'} type="button" className="h-11 w-full justify-between bg-violet-700 px-4 text-white hover:bg-violet-800">
-          <span className="inline-flex items-center gap-2"><PanelBottomOpen size={16} />Review selection</span><span>{totalSelected} {totalSelected === 1 ? 'item' : 'items'} <span aria-hidden>↑</span></span>
+          <span className="inline-flex items-center gap-2"><PanelBottomOpen size={16} />{t('jamSetup.reviewSelection')}</span><span>{t('jamSetup.itemCount', { count: totalSelected })} <span aria-hidden>↑</span></span>
         </Button></SheetTrigger>
       </div>
       <SheetContent onCloseAutoFocus={event => { if (sheetNavigated.current) event.preventDefault(); }} side="bottom" className="max-h-[90dvh] gap-0 overflow-y-auto rounded-t-2xl pb-[env(safe-area-inset-bottom)]" showCloseButton={false}>
-        <div className="flex items-center justify-between border-b px-5 py-3"><SheetTitle>Review selection</SheetTitle>
-          <Button size="icon-sm" variant="ghost" type="button" aria-label="Close selection" onClick={() => setMobileReview(false)}><X size={16} /></Button></div>
-        <SheetDescription className="sr-only">The content and permissions guests will receive.</SheetDescription>
+        <div className="flex items-center justify-between border-b px-5 py-3"><SheetTitle>{t('jamSetup.reviewSelection')}</SheetTitle>
+          <Button size="icon-sm" variant="ghost" type="button" aria-label={t('jamSetup.closeSelection')} onClick={() => setMobileReview(false)}><X size={16} /></Button></div>
+        <SheetDescription className="sr-only">{t('jamSetup.reviewDescription')}</SheetDescription>
         {proof}
       </SheetContent>
     </Sheet>
@@ -327,15 +345,19 @@ export function JamSetupShell({ children, status, wide = true }: {
   </main>;
 }
 
+type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final?: boolean };
+
 export function JamSetup() {
+  const t = useT();
   const [secret, setSecret] = useState<string | null>(null);
   const [state, setState] = useState<Review>();
-  const [error, setError] = useState('');
+  // Kept as a key where we wrote the message, so it follows a language switch.
+  const [error, setError] = useState<SetupError | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     function readLink() {
       setState(undefined);
-      setError('');
+      setError(null);
       setSecret(window.location.hash.slice(1));
     }
     readLink();
@@ -344,16 +366,28 @@ export function JamSetup() {
   }, []);
   useEffect(() => {
     if (secret === null) return;
-    if (!secret) { setError('Open the private setup link your agent gave you.'); return; }
+    if (!secret) { setError({ key: 'jamSetup.noSecret' }); return; }
     let active = true;
-    setError('');
+    setError(null);
     request<Review>(setupApi(), { headers: { 'X-Jam-Setup': secret }, cache: 'no-store' })
-      .then(s => { if (active) setState(s); }).catch(e => { if (active) setError(errorText(e)); });
+      .then(s => { if (active) setState(s); })
+      .catch(e => {
+        if (!active) return;
+        // Setup links last an hour; retrying an expired one can't help.
+        if (e instanceof GuestThreadError && e.status === 404) setError({ key: 'jamSetup.linkExpired', expired: true });
+        // 410: the jam moved or its link was turned off. The server says which; retrying can't change it.
+        else if (e instanceof GuestThreadError && e.status === 410) setError({ text: e.message, final: true });
+        else if (e instanceof GuestThreadError && e.kind === 'network') setError({ key: 'jamSetup.networkError' });
+        else setError(e instanceof Error ? { text: e.message } : { key: 'jamSetup.networkError' });
+      });
     return () => { active = false; };
   }, [secret, attempt]);
-  return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? 'Private draft' : undefined}>
-      {error ? <div className={section}><p role="alert">{error}</p>{secret && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>Try again</Button>}</div>
-        : !state ? <p role="status">Loading your draft…</p>
+  return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
+      {error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
+          {'key' in error && error.expired
+            ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
+            : secret && !('final' in error && error.final) && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
+        : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
         : <DraftForm draft={state.draft} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',

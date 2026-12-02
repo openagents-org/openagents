@@ -1,5 +1,5 @@
 'use strict';
-const { it } = require('node:test');
+const { it, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { BrowserLogin, BROWSER_LOGIN_TYPES, loginDetails, loginMethods } = require('../src/browser-login');
@@ -66,8 +66,74 @@ it('cancels processes, rejects control input and does not report late success', 
   assert.equal(manager.read('owner', session.sessionId).status, 'cancelled');
   assert.equal(proc.killed, true);
   assert.throws(() => manager.start('owner', 'other', '/bin/other', {}, 'linux'));
-  assert.throws(() => manager.start('owner', 'claude', '/bin/claude', {}, 'win32'));
+  assert.throws(() => manager.start('owner', 'claude', 'claude', {}, 'win32'), /Install this agent/);
   manager.close();
+});
+
+describe('Windows: the sign-ins that run over plain pipes', () => {
+  function fakeSpawn() {
+    const calls = [];
+    const spawnProcess = (program, args, opts) => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+      proc.stdin = Object.assign(new EventEmitter(), { written: [], write(d) { this.written.push(d); }, destroy() {} });
+      proc.kill = () => { proc.killed = true; };
+      proc.pid = 4242;
+      calls.push({ program, args, opts, proc });
+      return proc;
+    };
+    return { calls, manager: new BrowserLogin({ spawnProcess, verify: async () => true }) };
+  }
+
+  it('offers Claude, Codex and OpenCode-ChatGPT, not Cursor or Copilot', () => {
+    assert.deepEqual(loginMethods('claude', 'win32'), ['default']);
+    assert.deepEqual(loginMethods('codex', 'win32'), ['default']);
+    assert.deepEqual(loginMethods('opencode', 'win32'), ['chatgpt']);
+    assert.deepEqual(loginMethods('cursor', 'win32'), []);
+    assert.deepEqual(loginMethods('opencode', 'linux'), ['chatgpt', 'copilot']);
+  });
+
+  it('runs a native CLI directly, reads its link and code, and takes the pasted code on stdin', () => {
+    const { calls, manager } = fakeSpawn();
+    try {
+      const s = manager.start('owner', 'codex', 'C:\\Users\\u\\codex.exe', { OPENAI_API_KEY: 'sk', PATH: 'C:\\bin' }, 'win32');
+      const { program, args, opts, proc } = calls[0];
+      assert.equal(program, 'C:\\Users\\u\\codex.exe');
+      assert.deepEqual(args, ['login', '--device-auth']);
+      assert.equal(opts.windowsHide, true);
+      assert.equal(opts.detached, undefined);
+      assert.equal(opts.env.OPENAI_API_KEY, undefined);
+      proc.stdout.emit('data', '1. Open this link\r\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\r\n2. Enter this one-time code\r\n   \x1b[94mB7DQ-05VNY\x1b[0m\r\n');
+      const read = manager.read('owner', s.sessionId);
+      assert.equal(read.status, 'waiting');
+      assert.equal(read.url, 'https://auth.openai.com/codex/device');
+      assert.equal(read.code, 'B7DQ-05VNY');
+
+      const c = manager.start('owner', 'claude', 'C:\\Users\\u\\claude.exe', {}, 'win32');
+      calls[1].proc.stdout.emit('data', 'If the browser didn\'t open, visit:\r\nhttps://claude.ai/oauth/authorize?x=1\r\nPaste code here if prompted > ');
+      manager.input('owner', c.sessionId, 'abc#def');
+      assert.deepEqual(calls[1].proc.stdin.written, ['abc#def\r']);
+    } finally { manager.close(); }
+  });
+
+  it("runs an npm .cmd shim through cmd.exe with every argument quoted", () => {
+    const { calls, manager } = fakeSpawn();
+    try {
+      manager.start('owner', 'opencode', 'C:\\npm\\opencode.cmd', { ComSpec: 'C:\\Windows\\system32\\cmd.exe' }, 'win32');
+      const { program, args, opts } = calls[0];
+      assert.equal(program, 'C:\\Windows\\system32\\cmd.exe');
+      assert.deepEqual(args, ['/d', '/s', '/c', '""C:\\npm\\opencode.cmd" "auth" "login" "-p" "openai" "-m" "ChatGPT Pro/Plus (headless)""']);
+      assert.equal(opts.windowsVerbatimArguments, true);
+    } finally { manager.close(); }
+  });
+
+  it('refuses the sign-ins that need a terminal', () => {
+    const { manager } = fakeSpawn();
+    try {
+      assert.throws(() => manager.start('owner', 'opencode', 'C:\\npm\\opencode.cmd', {}, 'win32', 'copilot'), /not supported/);
+      assert.throws(() => manager.start('owner', 'cursor', 'C:\\c\\cursor-agent.exe', {}, 'win32'), /not supported/);
+    } finally { manager.close(); }
+  });
 });
 
 it('runs the sign-in bridge through a real pseudo-terminal', { skip: !['linux', 'darwin'].includes(process.platform), timeout: 8000 }, async () => {
@@ -95,7 +161,7 @@ it('runs the sign-in bridge through a real pseudo-terminal', { skip: !['linux', 
 
 it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', () => {
   assert.deepEqual(BROWSER_LOGIN_TYPES, ['claude', 'codex', 'cursor', 'opencode']);
-  assert.deepEqual(loginMethods('opencode'), ['chatgpt', 'copilot']);
+  assert.deepEqual(loginMethods('opencode', 'linux'), ['chatgpt', 'copilot']);
   assert.deepEqual(loginMethods('deepseek'), []);
   // Captured from cursor-agent 2026.11.22: a link only, the CLI polls by itself.
   const cursorOut = 'Open a browser and navigate to this link: https://cursor.com/loginDeepControl?challenge=abc&uuid=1&mode=login&redirectTarget=cli\r\n';

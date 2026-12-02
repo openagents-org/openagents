@@ -5,7 +5,8 @@ import { Plus, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Corn
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
-import { excerptAround, fileReference, groupExchanges, matchExchanges, type JamMessage } from '@/lib/jam-exchanges';
+import { excerptAround, fileReference, groupExchanges, matchExchanges, plainPreview, type JamMessage } from '@/lib/jam-exchanges';
+import { useFormatters, useT } from '@/lib/i18n';
 
 const PAGE_SIZE = 6;
 
@@ -30,6 +31,8 @@ interface Props {
 }
 
 export function JamConversationPicker({ messages, files, owner, agent, selected, selectedFiles, change, toggleFile, focusIndex, clearFocus }: Props) {
+  const t = useT();
+  const { formatNumber } = useFormatters();
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('all');
   const [day, setDay] = useState('');
@@ -46,52 +49,54 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
   const end = matches.length - current * PAGE_SIZE;
   const start = Math.max(0, end - PAGE_SIZE);
   const visible = focused ? [focused] : matches.slice(start, end);
-  const rangeLabel = matches.length ? `${(start + 1).toLocaleString()}–${end.toLocaleString()} of ${matches.length.toLocaleString()} ${matches.length === 1 ? 'exchange' : 'exchanges'}` : 'No exchanges';
+  const rangeLabel = matches.length ? t('jamSetup.rangeLabel', {
+    count: matches.length, start: formatNumber(start + 1), end: formatNumber(end), total: formatNumber(matches.length),
+  }) : t('jamSetup.noExchanges');
   function turnPage(index: number) { setPage(index); setExpanded(null); }
   const resetPage = () => { setPage(0); setExpanded(null); clearFocus(); };
   const resetFilters = () => { setQuery(''); setDay(''); setScope('all'); resetPage(); };
   const hasFilter = Boolean(query || day || scope !== 'all');
 
-  return <section aria-label="Conversation exchanges">
+  return <section aria-label={t('jamSetup.conversationLabel')}>
     <div className="space-y-3 px-4 pt-4 sm:px-5 sm:pt-5">
       <div className="relative">
         <Search size={16} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-        <Input value={query} onChange={e => { setQuery(e.target.value); resetPage(); }} aria-label="Search messages"
+        <Input value={query} onChange={e => { setQuery(e.target.value); resetPage(); }} aria-label={t('jamSetup.searchMessages')}
           onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
-          placeholder={`Search ${messages.length.toLocaleString()} messages…`} type="search" className="h-10 bg-muted/40 pl-9 shadow-none" />
+          placeholder={t('jamSetup.searchPlaceholder', { count: formatNumber(messages.length) })} type="search" className="h-10 bg-muted/40 pl-9 shadow-none" />
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <select aria-label="Filter messages" value={scope} onChange={e => { setScope(e.target.value); resetPage(); }}
+        <select aria-label={t('jamSetup.filterMessages')} value={scope} onChange={e => { setScope(e.target.value); resetPage(); }}
           className="h-8 rounded-lg border bg-background px-2 text-xs font-medium">
-          <option value="all">All authors</option><option value="owner">{owner}</option><option value="agent">@{agent}</option><option value="selected">Selected messages</option>
+          <option value="all">{t('jamSetup.allAuthors')}</option><option value="owner">{owner}</option><option value="agent">@{agent}</option><option value="selected">{t('jamSetup.selectedMessages')}</option>
         </select>
         {days.length > 1 && <label className="inline-flex h-8 items-center gap-1 rounded-lg border bg-background pl-2">
           <CalendarDays size={13} aria-hidden className="text-muted-foreground" />
-          <select aria-label="Filter by date" value={day} onChange={e => { setDay(e.target.value); resetPage(); }} className="h-full rounded-lg bg-transparent pr-1 text-xs font-medium">
-            <option value="">All dates</option>{days.map(date => <option key={date}>{date}</option>)}
+          <select aria-label={t('jamSetup.filterByDate')} value={day} onChange={e => { setDay(e.target.value); resetPage(); }} className="h-full rounded-lg bg-transparent pr-1 text-xs font-medium">
+            <option value="">{t('jamSetup.allDates')}</option>{days.map(date => <option key={date}>{date}</option>)}
           </select></label>}
-        {hasFilter && <button type="button" className="inline-flex min-h-8 items-center gap-1 text-muted-foreground hover:text-foreground" onClick={resetFilters}><X size={13} /> Reset</button>}
+        {hasFilter && <button type="button" className="inline-flex min-h-8 items-center gap-1 text-muted-foreground hover:text-foreground" onClick={resetFilters}><X size={13} /> {t('jamSetup.reset')}</button>}
       </div>
     </div>
     <div className="mt-4 flex min-h-10 items-center justify-between gap-2 border-y bg-muted/35 px-4 text-xs text-muted-foreground sm:px-5">
-      {focused || pageCount < 2 ? <span aria-live="polite">{focused ? 'Message in context' : rangeLabel}</span> :
+      {focused || pageCount < 2 ? <span aria-live="polite">{focused ? t('jamSetup.messageInContext') : rangeLabel}</span> :
         <Popover><PopoverTrigger asChild>
-          <button type="button" className="inline-flex min-h-9 items-center gap-1 text-left hover:text-foreground" aria-label={`Jump within results, ${rangeLabel}`}>
+          <button type="button" className="inline-flex min-h-9 items-center gap-1 text-left hover:text-foreground" aria-label={t('jamSetup.jumpWithin', { range: rangeLabel })}>
             <span className="hidden sm:inline">{rangeLabel}</span><span aria-hidden className="sm:hidden">{start + 1}–{end} / {matches.length}</span><ChevronDown size={12} /></button>
-        </PopoverTrigger><PopoverContent align="start" className="w-64 gap-2.5 p-4" aria-label="Jump within results">
-          <div className="flex items-center justify-between gap-2"><strong className="text-sm">Jump to an exchange</strong>
+        </PopoverTrigger><PopoverContent align="start" className="w-64 gap-2.5 p-4" aria-label={t('jamSetup.jumpWithinLabel')}>
+          <div className="flex items-center justify-between gap-2"><strong className="text-sm">{t('jamSetup.jumpTo')}</strong>
             <span className="text-xs tabular-nums text-muted-foreground">{start + 1}–{end}</span></div>
-          <input type="range" aria-label="Position in matching exchanges" aria-valuetext={rangeLabel}
+          <input type="range" aria-label={t('jamSetup.positionLabel')} aria-valuetext={rangeLabel}
             min={1} max={pageCount} value={pageCount - current} onChange={e => turnPage(pageCount - Number(e.target.value))}
             className="w-full accent-violet-700" />
           <div className="flex justify-between text-xs text-muted-foreground">
-            <button type="button" className="hover:underline" onClick={() => turnPage(pageCount - 1)}>Earliest</button>
-            <button type="button" className="hover:underline" onClick={() => turnPage(0)}>Latest</button></div>
-          <p className="line-clamp-2 border-t pt-2 text-xs leading-relaxed">{visible[0].day && <strong>{visible[0].day} · </strong>}{messages[visible[0].start].text}</p>
+            <button type="button" className="hover:underline" onClick={() => turnPage(pageCount - 1)}>{t('jamSetup.earliest')}</button>
+            <button type="button" className="hover:underline" onClick={() => turnPage(0)}>{t('jamSetup.latest')}</button></div>
+          <p className="line-clamp-2 border-t pt-2 text-xs leading-relaxed">{visible[0].day && <strong>{visible[0].day} · </strong>}{plainPreview(messages[visible[0].start].text)}</p>
         </PopoverContent></Popover>}
-      {focused ? <Button type="button" size="xs" variant="ghost" onClick={clearFocus}>Back to results</Button> : <div className="flex gap-1">
-        <Button type="button" size="xs" variant="ghost" disabled={current + 1 >= pageCount} onClick={() => turnPage(current + 1)}><ChevronLeft /> Older</Button>
-        <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => turnPage(current - 1)}>Newer <ChevronRight /></Button>
+      {focused ? <Button type="button" size="xs" variant="ghost" onClick={clearFocus}>{t('jamSetup.backToResults')}</Button> : <div className="flex gap-1">
+        <Button type="button" size="xs" variant="ghost" disabled={current + 1 >= pageCount} onClick={() => turnPage(current + 1)}><ChevronLeft /> {t('jamSetup.older')}</Button>
+        <Button type="button" size="xs" variant="ghost" disabled={!current} onClick={() => turnPage(current - 1)}>{t('jamSetup.newer')} <ChevronRight /></Button>
       </div>}
     </div>
     <div className="divide-y">
@@ -107,7 +112,7 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
         const groupTitle = first.text;
         return <article key={group.start} className={count ? 'bg-violet-500/[.045]' : ''}>
           <div className="flex items-start gap-3 px-4 py-4 sm:px-5">
-            <input type="checkbox" aria-label={`Share exchange starting at message ${group.start + 1}`}
+            <input type="checkbox" aria-label={t('jamSetup.shareExchange', { index: group.start + 1 })}
               checked={all} ref={input => { if (input) input.indeterminate = count > 0 && !all; }}
               onChange={() => change(group.indices, !all)} className="mt-1 size-4 shrink-0 cursor-pointer" />
             <button type="button" className="group min-w-0 flex-1 text-left" aria-expanded={open}
@@ -115,7 +120,7 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
               <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
                 <span className="font-medium text-foreground">{first.author === 'owner' ? owner : agent}</span>
                 {first.time && <time>{first.time}</time>}
-                <span className="ml-auto inline-flex items-center gap-1">{count ? `${count}/${group.indices.length} selected` : `${group.indices.length} msg`}
+                <span className="ml-auto inline-flex items-center gap-1">{count ? t('jamSetup.groupSelected', { count, total: group.indices.length }) : t('jamSetup.groupMessages', { count: group.indices.length })}
                   <ChevronDown size={13} className={open ? 'rotate-180' : ''} /></span>
               </span>
               <span className="mt-1 block break-words text-sm font-semibold leading-relaxed group-hover:underline decoration-muted-foreground/40 underline-offset-2">
@@ -134,7 +139,7 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
             </label>)}
           </div>}
           {filenameIds.length > 0 && <div className="-mt-1 mb-3 ml-11 mr-4 flex flex-wrap gap-1.5 sm:ml-12">
-            {filenameIds.map(i => <button type="button" key={i} aria-pressed={selectedFiles[i]} aria-label={`Include ${files[i]}`} onClick={() => toggleFile(i)}
+            {filenameIds.map(i => <button type="button" key={i} aria-pressed={selectedFiles[i]} aria-label={t('jamSetup.includeFile', { name: files[i] })} onClick={() => toggleFile(i)}
               className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${selectedFiles[i] ? 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'bg-background text-muted-foreground hover:text-foreground'}`}>
               {selectedFiles[i] ? <Check size={12} /> : <Paperclip size={12} />}<span className="truncate">{files[i]}</span>{!selectedFiles[i] && <Plus size={11} />}</button>)}
           </div>}
@@ -142,8 +147,8 @@ export function JamConversationPicker({ messages, files, owner, agent, selected,
       })}
       {!visible.length && <div className="grid justify-items-center gap-2 px-6 py-10 text-center">
         <MessagesSquare className="size-5 text-muted-foreground" />
-        <p className="text-sm font-medium">{!messages.length ? 'No messages in this draft' : scope === 'selected' && !selected.some(Boolean) ? 'No messages selected yet' : 'No matching exchanges'}</p>
-        {hasFilter && <Button type="button" variant="outline" size="sm" onClick={resetFilters}>Show all exchanges</Button>}
+        <p className="text-sm font-medium">{!messages.length ? t('jamSetup.noMessages') : scope === 'selected' && !selected.some(Boolean) ? t('jamSetup.noSelectedMessages') : t('jamSetup.noMatchingExchanges')}</p>
+        {hasFilter && <Button type="button" variant="outline" size="sm" onClick={resetFilters}>{t('jamSetup.showAllExchanges')}</Button>}
       </div>}
     </div>
   </section>;
