@@ -74,6 +74,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       removed={!preview && thread.removed}
       preview={preview}
       pinStorageKey={`oa-share-pin-closed:${token}`}
+      onSignIn={() => goToCentralLogin(() => { void signIn(); })}
       agentActions={preview ? undefined : {
         canAdd: canBring,
         onAdd: openAddAgent,

@@ -90,11 +90,19 @@ function url(path: string, options: GuestApiOptions): string {
 }
 
 /** Jam request headers: the owner token when present, and the bearer (given or from the credentials). */
-export function jamHeaders(creds: { token?: string | null; idToken?: JamCredentials['idToken'] }, idToken?: string | null, json = false): Record<string, string> {
+/**
+ * Headers for the owner's calls. The owner link's token is the jam's full credential, so
+ * with it the sign-in is left out: the server treats a presented identity as authoritative,
+ * and a signed-in person who hasn't saved this jam yet isn't a member of it, which would
+ * turn every owner call into a 403. The sign-in goes along only where a person is the point
+ * (`idToken` given: save, move; `withPerson`: keep as workspace) or when there is no token
+ * (a saved jam opened from My jams).
+ */
+export function jamHeaders(creds: { token?: string | null; idToken?: JamCredentials['idToken'] }, idToken?: string | null, json = false, withPerson = false): Record<string, string> {
   const h: Record<string, string> = {};
   if (json) h['Content-Type'] = 'application/json';
   if (creds.token) h['X-Workspace-Token'] = creds.token;
-  const bearer = idToken || bearerOf(creds);
+  const bearer = idToken || ((!creds.token || withPerson) ? bearerOf(creds) : null);
   if (bearer) h.Authorization = `Bearer ${bearer}`;
   return h;
 }
@@ -310,7 +318,7 @@ export async function listMyJams(idToken: string, options: GuestApiOptions = {})
 /** Make the jam a full workspace of the signed-in owner (claims it first if needed). */
 export function keepAsWorkspace(creds: JamCredentials, options: GuestApiOptions = {}): Promise<ImportResult> {
   return request(url(`/v1/jams/${encodeURIComponent(creds.slug)}/keep-as-workspace`, options), {
-    method: 'POST', headers: jamHeaders(creds, null, true), body: '{}',
+    method: 'POST', headers: jamHeaders(creds, null, true, true), body: '{}',
   }, options);
 }
 

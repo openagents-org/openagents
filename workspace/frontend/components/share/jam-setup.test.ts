@@ -7,6 +7,8 @@ const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:$
 const formatters = { formatDate: () => 'D', formatDateTime: () => 'DT', formatNumber: (n: number) => String(n) };
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
+const auth = vi.hoisted(() => ({ value: { idToken: null as string | null } }));
+vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.value }));
 
 import { DraftForm, JamSetup, type Draft, type JamSelection } from './jam-setup';
 import { svgDataUrl } from './jam-file-preview';
@@ -97,5 +99,37 @@ describe('setup link states', () => {
     for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('jamSetup.networkError');
     expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'jamSetup.tryAgain')).toBe(true);
+  });
+});
+
+describe('creating the jam', () => {
+  async function createJam(idToken: string | null) {
+    auth.value = { idToken };
+    window.location.hash = '#secret';
+    await new Promise((r) => setTimeout(r, 0));
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const ok = (data: unknown) => new Response(JSON.stringify({ code: 0, message: 'ok', data }), { status: 200 });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/confirm')) return ok({ status: 'published', draft: draft(), jam: { guestUrl: 'https://jam.test/g', ownerUrl: 'https://jam.test/own/s?token=t', slug: 's', token: 't', link: { url: 'https://jam.test/g' } } });
+      return ok({ status: 'draft', draft: draft() });
+    }));
+    await act(async () => root.render(React.createElement(JamSetup)));
+    for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const form = host.querySelector('form') as HTMLFormElement;
+    await act(async () => { form.requestSubmit(); });
+    for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    vi.unstubAllGlobals(); window.location.hash = '';
+    return calls.find((c) => c.url.endsWith('/confirm'))!;
+  }
+
+  it('creates it in the signed-in account, so there is nothing to save afterwards', async () => {
+    const call = await createJam('id-token');
+    expect((call.init?.headers as Record<string, string>).Authorization).toBe('Bearer id-token');
+  });
+
+  it('creates an unowned jam when nobody is signed in', async () => {
+    const call = await createJam(null);
+    expect((call.init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 });

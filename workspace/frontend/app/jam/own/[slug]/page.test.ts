@@ -390,6 +390,32 @@ it('offers no start command while the agent is online', async () => {
   expect(host.querySelector('[data-start-agent-help]')).toBeNull();
 });
 
+it('says where each agent runs: the owner’s own computer, a guest’s computer, or the cloud', async () => {
+  serve(ownerServer({ ...JAM, agents: [
+    JAM.agents[0],
+    { name: 'maya-bot', displayName: 'maya-bot', type: 'claude', online: true, acceptsGuests: true, broughtBy: 'Maya' },
+    { name: 'acenta-1', displayName: 'Acenta', type: 'cloud:acenta', online: true, acceptsGuests: false },
+  ] }));
+  await open();
+  const place = (name: string) => host.querySelector(`[data-owner-panel-slot] ~ * [data-agent-row="${name}"] [data-agent-place], [data-agent-row="${name}"] [data-agent-place]`)!;
+  expect(place('claude-code').getAttribute('data-agent-place')).toBe('computer');
+  expect(place('claude-code').textContent).toBe('jamAgents.runsOnYourComputer');
+  expect(place('maya-bot').textContent).toBe('jamAgents.broughtBy:{"name":"Maya"} · jamAgents.runsOnComputer:{"name":"Maya"}');
+  expect(place('acenta-1').getAttribute('data-agent-place')).toBe('cloud');
+  expect(place('acenta-1').textContent).toBe('jamAgents.runsInCloud');
+});
+
+it('invites people and adds agents from labelled actions, in the sidebar and the header lists', async () => {
+  serve(ownerServer());
+  await open();
+  const sidebarAdd = host.querySelector('[data-sidebar] [data-add-agent-button]');
+  expect(sidebarAdd?.textContent).toBe('jamAgents.addAnAgent');
+  await act(async () => { (host.querySelector('[data-sidebar] [data-invite-people]') as HTMLElement).click(); });
+  await wait(200);
+  expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
+  expect(host.querySelector('[data-guest-link-section="access"]')?.hasAttribute('data-focused')).toBe(true);
+});
+
 it('opens the link settings at the part a policy line names', async () => {
   serve(ownerServer());
   await open();

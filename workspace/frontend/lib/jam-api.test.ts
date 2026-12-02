@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { GuestThreadError } from '@/lib/guest-thread-api';
 import {
   claimShare,
+  jamHeaders,
   fetchJam,
   fetchJamMessages,
   importShare,
@@ -155,5 +156,17 @@ describe('owner identity', () => {
     const row = optimisticOwnerMessage(newPendingSend('hello', () => 'abcdefgh12345678'), 'Alex');
     expect(row.metadata?.share_owner).toBe(true);
     expect(senderIdentity(row, [], { guestId: null, isOwner: true, ownerName: 'Alex' }).isSelf).toBe(true);
+  });
+});
+
+describe('jamHeaders', () => {
+  it('sends only the owner token when there is one, so a signed-in person who has not saved the jam still manages it', () => {
+    expect(jamHeaders({ token: 'owner-tok', idToken: 'id' })).toEqual({ 'X-Workspace-Token': 'owner-tok' });
+    expect(jamHeaders({ token: 'owner-tok', idToken: () => 'id' }, null, true)).toEqual({ 'Content-Type': 'application/json', 'X-Workspace-Token': 'owner-tok' });
+  });
+  it('adds the sign-in where a person is the point, or when there is no token', () => {
+    expect(jamHeaders({ token: 'owner-tok' }, 'id')).toEqual({ 'X-Workspace-Token': 'owner-tok', Authorization: 'Bearer id' });
+    expect(jamHeaders({ token: 'owner-tok', idToken: 'id' }, null, false, true)).toEqual({ 'X-Workspace-Token': 'owner-tok', Authorization: 'Bearer id' });
+    expect(jamHeaders({ idToken: 'id' })).toEqual({ Authorization: 'Bearer id' });
   });
 });

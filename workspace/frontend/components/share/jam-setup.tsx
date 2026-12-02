@@ -18,6 +18,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
+import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 
 function OpeningPreview() {
@@ -38,7 +39,7 @@ export interface Draft {
   excerpts: { author: 'owner' | 'agent'; text: string; time?: string }[];
   files: string[];
   guest_agent_access: 'open' | 'approval' | 'off';
-  access: 'link' | 'invited';
+  access: 'link' | 'signed_in' | 'invited';
   invited_emails: string[];
   guests_can_post: boolean;
   guests_can_bring_agents: boolean;
@@ -234,7 +235,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
           </ul>}
       </section>
       <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} title={t('jamSetup.editAccess')}>
-        {access === 'link' ? <Link2 size={14} /> : <LockKeyhole size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
+        {access === 'invited' ? <LockKeyhole size={14} /> : <Link2 size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : access === 'signed_in' ? t('jamSetup.accessSignedIn') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
       {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
       {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
           on screen however long the selection list gets. */}
@@ -296,7 +297,8 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
         ? t('jamSetup.guestAccessCapable')
         : t('jamSetup.guestAccessReadOnly')}</p>
       <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whoCanOpen')}
-        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select></label>
+        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="signed_in">{t('jamSetup.accessSignedIn')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select>
+        {access === 'signed_in' && <span className="text-xs font-normal text-muted-foreground">{t('jamSetup.accessSignedInHint')}</span>}</label>
       {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
       <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
       {post && <><label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whenGuestAsks')}
@@ -349,6 +351,8 @@ type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final
 
 export function JamSetup() {
   const t = useT();
+  // Signed in: the jam is created in this account (in My jams, nothing to save).
+  const { idToken } = useOpenAgentsAuth();
   const [secret, setSecret] = useState<string | null>(null);
   const [state, setState] = useState<Review>();
   // Kept as a key where we wrote the message, so it follows a language switch.
@@ -391,7 +395,8 @@ export function JamSetup() {
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
         : <DraftForm draft={state.draft} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret! }, body: JSON.stringify(selection) });
+            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret!, ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+            body: JSON.stringify(selection) });
           if (window.location.hash.slice(1) === secret) setState(result);
         }} />}
   </JamSetupShell>;

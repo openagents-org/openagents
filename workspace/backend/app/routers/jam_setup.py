@@ -27,7 +27,7 @@ class SetupDraft(PublishRequest):
     guest_agent_access: Literal["open", "approval", "off"] = "open"
     guests_can_post: bool = True
     guests_can_bring_agents: bool = True
-    access: Literal["link", "invited"] = "link"
+    access: Literal["link", "signed_in", "invited"] = "link"
     files: list[FileName] = Field(default_factory=list, max_length=40)
     title: str = Field(max_length=120)
     owner_name: str | None = Field(default=None, max_length=60)
@@ -51,7 +51,7 @@ class Selection(BaseModel):
     excerpts: list[int] = Field(max_length=40)
     files: list[int] = Field(max_length=40)
     guest_agent_access: Literal["open", "approval", "off"]
-    access: Literal["link", "invited"]
+    access: Literal["link", "signed_in", "invited"]
     invited_emails: list[Email] = Field(default_factory=list, max_length=100)
     guests_can_post: bool
     guests_can_bring_agents: bool

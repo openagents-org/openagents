@@ -467,10 +467,11 @@ function GeneralAccess({ link, client, setLinks }: {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="link" data-access-option="link">{t('share.accessLink')}</SelectItem>
+              <SelectItem value="signed_in" data-access-option="signed_in">{t('share.accessSignedIn')}</SelectItem>
               <SelectItem value="invited" data-access-option="invited">{t('share.accessInvitedLong')}</SelectItem>
             </SelectContent>
           </Select>
-          <span className="px-1.5 text-xs text-muted-foreground">{access === 'invited' ? t('share.accessInvitedBody') : t('share.accessLinkBody')}</span>
+          <span className="px-1.5 text-xs text-muted-foreground">{access === 'invited' ? t('share.accessInvitedBody') : access === 'signed_in' ? t('share.accessSignedInBody') : t('share.accessLinkBody')}</span>
         </div>
       </div>
       {client.addInvites && (

@@ -545,6 +545,29 @@ it('treats the names of people in the jam as mentions, and the reader’s own na
   expect(md.getAttribute('data-self')).toBe('Maya');
 });
 
+it('tells guests whose computer the agent runs on', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  expect(host.querySelector('[data-agent-row="claude-code"] [data-agent-place]')?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
+});
+
+it('lets a guest invite people by copying the link, but not on an invite-only jam', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const invite = host.querySelector('[data-invite-people]') as HTMLElement;
+  expect(invite.textContent).toBe('jamAgents.invitePeople');
+  await act(async () => { invite.click(); });
+  expect(writeText).toHaveBeenCalledWith(`${window.location.origin}${window.location.pathname}`);
+  expect(host.querySelector('[data-invite-people]')?.textContent).toBe('jamAgents.inviteLinkCopied');
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'invited' })));
+  await open();
+  expect(host.querySelector('[data-invite-people]')).toBeNull();
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
@@ -641,6 +664,55 @@ it('lets an invited, signed-in guest in with their account: bearer on every call
       expect([String(call[0]), ((call[1] as RequestInit).headers as Record<string, string> | undefined)?.Authorization]).toEqual([String(call[0]), 'Bearer id-tok']);
     }
     expect(host.querySelector('[data-guest-message="e20"]')?.textContent).toContain('guestThread.you');
+  } finally {
+    auth.value = { ...auth.value, user: null, idToken: null };
+  }
+});
+
+it('a signed-in jam lets anyone read, then asks for a sign-in (not a name) at the first post, keeping the message', async () => {
+  const { goToCentralLogin } = await import('@/lib/auth-redirects');
+  vi.mocked(goToCentralLogin).mockClear();
+  sessionStorage.clear();
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'signed_in', guest: null })));
+  await open();
+  expect(host.textContent).toContain('Found one issue');
+  const textarea = host.querySelector('textarea')!;
+  await typeInto(textarea, 'can you review #43?');
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle();
+  expect(document.querySelector('[data-guest-sign-in]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('guestThread.nameTitle');
+  expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toBe(false);
+  await act(async () => { (document.querySelector('[data-guest-sign-in-button]') as HTMLElement).click(); });
+  expect(goToCentralLogin).toHaveBeenCalledTimes(1);
+  expect(sessionStorage.getItem('oa-jam-draft:channel-1')).toBe('can you review #43?');
+  // Back from signing in: the message is still in the composer.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await open();
+  expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('can you review #43?');
+});
+
+it('a signed-in jam posts as the signed-in account, with no name prompt', async () => {
+  auth.value = { ...auth.value, user: { email: 'maya@example.com' }, idToken: 'id-tok' };
+  try {
+    serve((url, init) => {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        return ok({ id: 'e21', type: 'workspace.message', source: 'human:guest-g-8@guest.invalid', target: 'channel/channel-1', payload: { content: body.content, sender_name: 'Maya' }, metadata: { guest: { id: 'g-8', name: 'Maya' }, client_key: body.idempotency_key }, timestamp: 21, visibility: 'channel' });
+      }
+      if (url.endsWith('/resources')) return ok({ files: [], browsers: [], routines: [] });
+      return url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'signed_in', guest: null });
+    });
+    await open();
+    const textarea = host.querySelector('textarea')!;
+    await typeInto(textarea, 'hello');
+    await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await settle();
+    expect(document.querySelector('[data-guest-sign-in]')).toBeNull();
+    expect(document.body.textContent).not.toContain('guestThread.nameTitle');
+    const post = fetchMock.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')!;
+    expect(((post[1] as RequestInit).headers as Record<string, string>).Authorization).toBe('Bearer id-tok');
   } finally {
     auth.value = { ...auth.value, user: null, idToken: null };
   }

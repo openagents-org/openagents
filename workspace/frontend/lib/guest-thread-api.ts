@@ -48,7 +48,7 @@ export interface GuestThreadInfo {
   /** Open for guests when they arrive (the owner's open artifact). */
   pinnedArtifact?: PinnedArtifact | null;
   /** `invited`: only invited, signed-in people get in (Google Docs' "Restricted"). */
-  access?: 'link' | 'invited';
+  access?: 'link' | 'signed_in' | 'invited';
   /** Guests may bring their own agents into the jam. */
   allowGuestAgents?: boolean;
   guest: GuestIdentity | null;

@@ -25,7 +25,8 @@ export interface GuestLink {
 
 /** How guests may use the agent: right away, after the owner approves, or not at all. */
 export type ApprovalMode = 'none' | 'owner' | 'off';
-export type LinkAccess = 'link' | 'invited';
+/** Who can open and post: anyone with the link; anyone can read but posting needs a sign-in; invited emails only. */
+export type LinkAccess = 'link' | 'signed_in' | 'invited';
 
 /** A guest of the thread, as the owner sees them. */
 export interface ThreadGuestRecord {
