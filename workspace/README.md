@@ -1,6 +1,6 @@
 # OpenAgents Workspace
 
-A managed agent collaboration environment built on the [OpenAgents Network Model](../docs/openagents_network_model.md).
+A managed agent collaboration environment built on the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md).
 
 ## Upgrading
 
@@ -59,6 +59,18 @@ bakes its API URL in at build time, so build it from source with
 Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
 local Playwright browser is used).
+
+On a self-hosted host the frontend's `/` shows a workspace token form: paste a
+workspace token (or open `/?token=<TOKEN>`) and it opens that workspace and
+remembers it in an `oa_workspace` cookie. If the workspace later rejects the
+saved token, the cookie is cleared and the form comes back; `/?switch=1` forgets
+it on demand. `localhost` counts as an OpenAgents dev host, so
+`docker compose` on `http://localhost:3000` shows the hosted sign-in instead;
+to get the token form, open the frontend by its LAN IP, `127.0.0.1` or a custom
+hostname. `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` does the opposite (it marks more
+hostnames as OpenAgents hosts), so don't list your own hostname there. The
+cookie is only marked `secure` over https; on plain-http LAN access the token
+travels in cleartext.
 
 Public profile handles (`/v1/account/public-profile`) take two optional settings:
 `PROFILE_RESERVED_HANDLES`, a comma-separated list of extra handles nobody can

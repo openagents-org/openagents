@@ -442,6 +442,14 @@ class PublicProfile(Base):
     )
 
 
+class ProfileHandlePrompt(Base):
+    """An account that answered "Not now" to the choose-a-handle prompt."""
+    __tablename__ = "profile_handle_prompts"
+
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dismissed_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+
+
 class ProfileHandleHold(Base):
     """A handle given up by a change, kept from other accounts until held_until."""
     __tablename__ = "profile_handle_holds"

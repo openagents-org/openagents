@@ -695,6 +695,12 @@ class CodexAdapter extends BaseAdapter {
       let turnStarted = false;
       let ranTools = false;
       let reconnectNoted = false;
+      // What a run that ends with no reply did leave behind (see
+      // _emptyRunReason): codex exits 0 then, so nothing else says why.
+      let reasoningChars = 0;
+      let usage = null;
+      const warnings = [];
+      const itemCounts = {};
 
       if (proc.stderr) {
         proc.stderr.on('data', (chunk) => { stderrChunks.push(chunk); });
@@ -716,8 +722,19 @@ class CodexAdapter extends BaseAdapter {
           }
         } else if (eventType === 'turn.started') {
           turnStarted = true;
+        } else if (eventType === 'turn.completed') {
+          if (event.usage && typeof event.usage === 'object') usage = event.usage;
         } else if (eventType === 'item.completed') {
           const item = event.item || {};
+          const kind = String(item.type || 'unknown');
+          itemCounts[kind] = (itemCounts[kind] || 0) + 1;
+          if (item.type === 'reasoning' && typeof item.text === 'string') {
+            reasoningChars += item.text.length;
+          } else if (item.type === 'error' && item.message) {
+            // A problem codex noted and carried on past; not a failed turn.
+            const note = String(item.message).trim();
+            if (note && !warnings.includes(note)) warnings.push(note);
+          }
           if (item.type === 'agent_message' && item.text) {
             if (hasToolUseSinceLastText) {
               responseTexts.length = 0;
@@ -781,15 +798,23 @@ class CodexAdapter extends BaseAdapter {
         delete this._channelProcesses[msgChannel];
 
         const stderrBuf = CodexAdapter._decodeOutput(Buffer.concat(stderrChunks));
+        const responseText = responseTexts.join('\n').trim();
         if (code !== 0) {
           this._log(`Codex CLI exited with code ${code}${signal ? ` (${signal})` : ''}`);
           if (stderrBuf.trim()) {
             this._log(`stderr: ${stderrBuf.trim().slice(0, 500)}`);
           }
+        } else if (!responseText) {
+          // A clean exit with no reply logged nothing at all, so a run that
+          // "finished without producing a reply" left no trace of why
+          // (third-party models through a relay, daily errors 2026-12-01).
+          this._log(CodexAdapter._emptyRunSummary({
+            itemCounts, usage, reasoningChars, warnings, stderr: stderrBuf,
+          }));
         }
 
         resolve({
-          responseText: responseTexts.join('\n').trim(),
+          responseText,
           exitCode: code,
           signal,
           stderr: stderrBuf,
@@ -797,6 +822,9 @@ class CodexAdapter extends BaseAdapter {
           turnFailed,
           turnStarted,
           ranTools,
+          reasoningChars,
+          usage,
+          warnings,
         });
       });
 
@@ -898,10 +926,64 @@ class CodexAdapter extends BaseAdapter {
       await this.sendError(msgChannel, `⚠️ **Codex stopped partway** — ${body}`);
       return;
     }
+    const why = detail ? '' : CodexAdapter._emptyRunReason(result, { customProvider: this._customProvider });
     const body = detail
       ? `Codex failed to complete this run.\n\n> ${detail}`
-      : 'Codex finished without producing a reply. Please try again.';
+      : why
+        ? `Codex finished without producing a reply.\n\n> ${why}`
+        : 'Codex finished without producing a reply. Please try again.';
     await this.sendError(msgChannel, `⚠️ **Codex couldn't run** — ${body}`);
+  }
+
+  /**
+   * Why a run that ended cleanly wrote no reply, from what codex did leave:
+   * reasoning with no answer, a model that returned no output at all, or
+   * commands with no summary after them, plus the last problem codex noted
+   * and carried on past. '' when none of it was there. Third-party models behind a relay end a
+   * turn like this far more often than OpenAI's own, so the advice says so.
+   */
+  static _emptyRunReason({ warnings, reasoningChars, usage, ranTools } = {}, { customProvider = null } = {}) {
+    const notes = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+    const outputTokens = usage && Number.isFinite(Number(usage.output_tokens)) ? Number(usage.output_tokens) : null;
+    let what = '';
+    if (reasoningChars > 0) {
+      what = 'The model reasoned about the task but ended its turn without writing an answer.';
+    } else if (outputTokens === 0) {
+      what = 'The model returned an empty response (0 output tokens).';
+    } else if (ranTools) {
+      what = 'Codex ran commands, then the model ended its turn without writing a reply.';
+    }
+    // Quoted beside the cause, never as it: codex also notes things that do
+    // not stop a run (a skill it skipped), and those read as the reason.
+    const note = notes.length
+      ? CodexAdapter._redact(String(notes[notes.length - 1])).slice(0, FAILURE_DETAIL_CAP).trim()
+      : '';
+    if (!what && !note) return '';
+    let host = '';
+    try { host = new URL((customProvider && customProvider.baseUrl) || '').host; } catch {}
+    const advice = host
+      ? `Some models served through a third-party endpoint (${host}) end turns this way; try again, or switch the agent to another model.`
+      : 'Please try again.';
+    const line = what ? `${what} ${advice}` : advice;
+    return note ? `${line}\n> Codex also noted: ${note}` : line;
+  }
+
+  /** One log line for a clean exit with no reply: what the run did produce. */
+  static _emptyRunSummary({ itemCounts, usage, reasoningChars, warnings, stderr } = {}) {
+    const items = Object.entries(itemCounts || {}).map(([k, v]) => `${k}×${v}`).join(', ') || 'none';
+    const tokens = usage
+      ? `in ${usage.input_tokens ?? '?'} / out ${usage.output_tokens ?? '?'}`
+      : 'no usage reported';
+    const parts = [
+      `Codex exited 0 with no reply: items [${items}]`,
+      `tokens ${tokens}`,
+      `reasoning chars ${reasoningChars || 0}`,
+    ];
+    const notes = (warnings || []).map((w) => CodexAdapter._redact(String(w)).slice(0, 200));
+    if (notes.length) parts.push(`notes: ${notes.join(' | ')}`);
+    const tail = CodexAdapter._redact(String(stderr || '').trim()).slice(-500);
+    if (tail) parts.push(`stderr: ${tail}`);
+    return parts.join('; ');
   }
 
   /**

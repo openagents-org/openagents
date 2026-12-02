@@ -2011,6 +2011,118 @@ describe('Daemon._probeAgent — the child reads daemon.yaml mid-save', () => {
   });
 });
 
+describe('Daemon._adapterLoop — a start that is stopped or restarted while preflight runs', () => {
+  const adapters = require('../src/adapters');
+  let realCreate;
+  beforeEach(() => { realCreate = adapters.createAdapter; });
+  afterEach(() => { adapters.createAdapter = realCreate; });
+
+  /** An adapter whose preflight answers only when the test says so. */
+  function pendingAdapter() {
+    let answer;
+    let fail;
+    const adapter = {
+      runs: 0,
+      preflight: () => new Promise((resolve, reject) => { answer = resolve; fail = reject; }),
+      run: async () => { adapter.runs += 1; },
+      stop() {},
+    };
+    adapters.createAdapter = () => adapter;
+    return { adapter, answer: (pf) => answer(pf), fail: (e) => fail(e) };
+  }
+
+  function start(daemon, name) {
+    const info = { state: 'starting' };
+    daemon._processes[name] = info;
+    const loop = daemon._adapterLoop(name, { name, type: 'deepseek' }, info, { slug: 'ws', token: 't' });
+    return { info, loop };
+  }
+
+  function makeDaemon() {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    daemon._writeStatus = () => {};
+    daemon._log = () => {};
+    return daemon;
+  }
+
+  it('does not run an agent stopped while its preflight was pending', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._stoppedAgents.add('ds');
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 0);
+    assert.equal(daemon._adapters.ds, undefined);
+  });
+
+  it('leaves a restart to the new start instead of running the old one too', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._processes.ds = { state: 'starting' }; // what _launchAgent does on restart
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  // Review of 455f9e769: a preflight that threw went through the catch and
+  // straight on to run().
+  it('does not run an agent stopped while its preflight was pending and then threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._stoppedAgents.add('ds');
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+    assert.equal(daemon._adapters.ds, undefined);
+  });
+
+  it('does not run the old start of a restart whose preflight threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._processes.ds = { state: 'starting' };
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  it('does not run during shutdown when preflight threw', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    daemon._shuttingDown = true;
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 0);
+  });
+
+  it('still runs a start whose preflight threw when nobody interrupted it', async () => {
+    const daemon = makeDaemon();
+    const { adapter, fail } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    fail(new Error('compose crashed'));
+    await loop;
+    assert.equal(adapter.runs, 1);
+  });
+
+  it('runs a start nobody interrupted', async () => {
+    const daemon = makeDaemon();
+    const { adapter, answer } = pendingAdapter();
+    const { loop } = start(daemon, 'ds');
+    answer({ ok: true });
+    await loop;
+    assert.equal(adapter.runs, 1);
+  });
+});
+
 describe('Daemon._repairRuntime', () => {
   const { Installer } = require('../src/installer');
   let realInstall;
@@ -2115,13 +2227,36 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
 
   it('re-runs a finished setup hourly but an unfinished one only daily', async () => {
     const { daemon, probed } = setup({
-      'claude-broken': { code: 'invalid_api_key', at: hoursAgo(2) },
-      'claude-nologin': { code: 'not_logged_in', at: hoursAgo(2) },
-      'openclaw-nokey': { code: 'not_ready', at: hoursAgo(25) },
+      'claude-fine': { ok: true, code: 'ok', at: hoursAgo(2) },
+      'claude-nologin': { ok: false, code: 'not_logged_in', at: hoursAgo(2) },
+      'openclaw-nokey': { ok: false, code: 'not_ready', at: hoursAgo(25) },
     });
     await daemon._probeConfiguredAgents(3600 * 1000);
-    assert.deepEqual(probed, ['claude-broken', 'openclaw-nokey']);
+    assert.deepEqual(probed, ['claude-fine', 'openclaw-nokey']);
   });
+
+  it('re-runs a failure only the user can fix daily, not hourly', async () => {
+    const { daemon, probed } = setup({
+      'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(2) },
+      'codex-badkey': { ok: false, code: 'invalid_api_key', at: hoursAgo(23) },
+      'claude-oldexpired': { ok: false, code: 'session_expired', at: hoursAgo(25) },
+    });
+    await daemon._probeConfiguredAgents(3600 * 1000);
+    assert.deepEqual(probed, ['claude-oldexpired']);
+  });
+
+  it('backs off a failure that repeats: 1h, 2h, 4h, … up to a day', async () => {
+    const { daemon, probed } = setup({
+      'codex-first': { ok: false, code: 'network', failures: 1, at: hoursAgo(1.5) },
+      'codex-second': { ok: false, code: 'network', failures: 2, at: hoursAgo(1.5) },
+      'codex-third': { ok: false, code: 'timeout', failures: 3, at: hoursAgo(4.5) },
+      'codex-many': { ok: false, code: 'timeout', failures: 12, at: hoursAgo(23) },
+      'codex-manyold': { ok: false, code: 'timeout', failures: 12, at: hoursAgo(25) },
+    });
+    await daemon._probeConfiguredAgents(3600 * 1000);
+    assert.deepEqual(probed, ['codex-first', 'codex-third', 'codex-manyold']);
+  });
+
 
   it('re-runs an unfinished agent as soon as its type is detected signed in', async () => {
     const { daemon, probed } = setup({
@@ -2139,6 +2274,99 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
     ]));
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(probed, ['claude-nologin']);
+  });
+
+  it('re-tests a failing agent once it gets a reply through in chat', async () => {
+    const { daemon, probed } = setup({
+      'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(3) },
+      'claude-justtested': { ok: false, code: 'session_expired', at: new Date().toISOString() },
+      'claude-fine': { ok: true, code: 'ok', at: hoursAgo(3) },
+      'claude-unconfirmed': { ok: false, code: 'static_only', at: hoursAgo(3) },
+    });
+    for (const name of Object.keys(daemon._probes)) daemon._noteAgentReplied(name);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['claude-expired']);
+  });
+
+  it('re-tests once per failure when the test keeps disagreeing with chat', async () => {
+    const { daemon } = setup({ 'claude-badmodel': { ok: false, code: 'bad_model', at: hoursAgo(3) } });
+    const probed = [];
+    daemon._probeAgent = async (name) => {
+      probed.push(name);
+      daemon._probes[name] = { ok: false, code: 'bad_model', at: hoursAgo(1) };
+      return daemon._probes[name];
+    };
+    daemon._saveProbes = () => {};
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(daemon._probes['claude-badmodel'].replyRetested, true);
+    daemon._noteAgentReplied('claude-badmodel');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['claude-badmodel']);
+  });
+
+  it('re-tests from a finished reply the adapter posts', async () => {
+    const { daemon, probed } = setup({ 'claude-expired': { ok: false, code: 'session_expired', at: hoursAgo(3) } });
+    const BaseAdapter = require('../src/adapters/base');
+    const sent = [];
+    const adapter = {
+      _isMuted: () => false, modelLabel: () => null, _channelTriggerId: {},
+      _replyOutbox: () => ({ enqueue: async (e) => { sent.push(e); } }),
+      onReplyCompleted: () => daemon._noteAgentReplied('claude-expired'),
+    };
+    // A run that ended in an error is no sign the agent works.
+    await BaseAdapter.prototype.sendResponse.call(adapter, 'general', 'partial', { statusKind: 'error' });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, []);
+    await BaseAdapter.prototype.sendResponse.call(adapter, 'general', 'hello');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sent.length, 2);
+    assert.deepEqual(probed, ['claude-expired']);
+  });
+});
+
+describe('Daemon — failure streak on probe results', () => {
+  const { withFailureStreak, probeMaxAge } = require('../src/daemon');
+  const HOUR = 3600 * 1000;
+
+  it('keeps when a failure began while it repeats the same way', () => {
+    const first = withFailureStreak({ ok: false, code: 'session_expired', at: '2026-12-01T01:00:00Z' }, null);
+    assert.equal(first.since, '2026-12-01T01:00:00Z');
+    assert.equal(first.failures, 1);
+    const second = withFailureStreak({ ok: false, code: 'session_expired', at: '2026-12-02T01:00:00Z' }, first);
+    assert.equal(second.since, '2026-12-01T01:00:00Z');
+    assert.equal(second.failures, 2);
+    const other = withFailureStreak({ ok: false, code: 'network', at: '2026-12-02T03:00:00Z' }, second);
+    assert.equal(other.since, '2026-12-02T03:00:00Z');
+    assert.equal(other.failures, 1);
+  });
+
+  it('keeps the reply re-test mark only while the failure stays the same', () => {
+    const marked = { ok: false, code: 'bad_model', since: 'a', failures: 2, replyRetested: true };
+    assert.equal(withFailureStreak({ ok: false, code: 'bad_model', at: 'b' }, marked).replyRetested, true);
+    assert.equal(withFailureStreak({ ok: false, code: 'network', at: 'b' }, marked).replyRetested, undefined);
+    assert.equal(withFailureStreak({ ok: true, code: 'ok', at: 'b' }, marked).replyRetested, undefined);
+  });
+
+  it('drops the streak once the agent passes', () => {
+    const passed = withFailureStreak({ ok: true, code: 'ok', at: 'x' }, { ok: false, code: 'network', since: 'y', failures: 4 });
+    assert.equal(passed.since, undefined);
+    assert.equal(passed.failures, undefined);
+    assert.equal(passed.ok, true);
+  });
+
+  it('starts the streak from a result saved before streaks existed', () => {
+    const next = withFailureStreak({ ok: false, code: 'network', at: 'b' }, { ok: false, code: 'network', at: 'a' });
+    assert.equal(next.since, 'a');
+    assert.equal(next.failures, 2);
+  });
+
+  it('never waits longer than a day, nor less than the sweep', () => {
+    assert.equal(probeMaxAge(null, HOUR), HOUR);
+    assert.equal(probeMaxAge({ ok: true, code: 'ok' }, HOUR), HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 3 }, HOUR), 4 * HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 99 }, HOUR), 24 * HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'bad_model', failures: 1 }, HOUR), 24 * HOUR);
   });
 });
 

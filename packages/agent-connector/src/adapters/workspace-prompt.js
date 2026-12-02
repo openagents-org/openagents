@@ -6,7 +6,7 @@
  * - Multi-agent collaboration (@mention delegation)
  * - Workspace REST API skills (files, browser, tunnels)
  *
- * Direct port of Python: sdk/src/openagents/adapters/workspace_prompt.py
+ * Direct port of Python: openagents-sdk/src/openagents/adapters/workspace_prompt.py
  */
 
 'use strict';
@@ -24,7 +24,7 @@ const { renderPinnedDecisions } = require('./decision-log');
  * concatenate the result.
  *
  * Mirrors `build_browser_directive` in
- * sdk/src/openagents/adapters/workspace_prompt.py.
+ * openagents-sdk/src/openagents/adapters/workspace_prompt.py.
  */
 function buildBrowserDirective(browserEnabled) {
   if (!browserEnabled) return '';

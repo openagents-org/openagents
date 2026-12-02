@@ -844,24 +844,25 @@ def _is_failure_report(event: Event) -> bool:
 
 
 def _extract_mentions(content: str, known_agents: List[str]) -> List[str]:
-    """Parse @agent-name mentions from message text, validated against known agents."""
+    """Parse @agent-name mentions from message text, validated against known agents.
+
+    Matches known handles directly, so CJK text right after a mention
+    ("@codex看一下") still counts: a generic ``@[\\w-]+`` would swallow the CJK
+    characters (``\\w`` matches them) and miss the agent.
+    """
     if not content or not known_agents:
         return []
-    # Match @word patterns (agent names are alphanumeric + hyphens)
-    raw_mentions = re.findall(r"@([\w-]+)", content)
-    # Only return mentions that match actual workspace members
-    known_set = set(known_agents)
-    return [m for m in raw_mentions if m in known_set]
+    return _explicit_human_mentions(content, known_agents)
 
 
 def _extract_leading_mention(content: str, known_agents: List[str]) -> Optional[str]:
     """Return the agent name if the message starts with @agent-name, else None."""
     if not content or not known_agents:
         return None
-    m = re.match(r"^\s*@([\w-]+)(?![\w@.+-])", content)
-    if m and m.group(1) in set(known_agents):
-        return m.group(1)
-    return None
+    # Known handles, longest first, so "@codex看一下" (CJK right after) still matches.
+    handles = "|".join(re.escape(name) for name in sorted(known_agents, key=len, reverse=True))
+    m = re.match(rf"^\s*@({handles})(?![a-zA-Z0-9_@+-]|\.[a-zA-Z0-9_])", content)
+    return m.group(1) if m else None
 
 
 def _member_is_online(m) -> bool:
@@ -1477,6 +1478,12 @@ def _anthropic_text(resp) -> str:
     )
 
 
+def _routing_model_configured() -> bool:
+    """The dedicated classifier or the general router can answer routing questions."""
+    from app.config import config
+    return bool((config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY) or _get_router_api_key())
+
+
 async def _route_with_llm(
     channel, new_event: Event, db, workspace, workflow_instruction: Optional[str] = None,
     allow_human_stop: bool = False, allowed_agents: Optional[List[str]] = None,
@@ -1495,7 +1502,9 @@ async def _route_with_llm(
     from app.models import EventRecord
 
     from app.config import config
-    dedicated_classifier = allow_human_stop and bool(config.MESSAGE_ROUTER_MODEL)
+    # Human and agent messages both go to the dedicated classifier first,
+    # with ROUTER_LLM as the backup when it fails or answers invalidly.
+    dedicated_classifier = bool(config.MESSAGE_ROUTER_MODEL)
 
     if allow_human_stop:
         new_event.metadata["routing_decision"] = "ask"
@@ -1665,7 +1674,8 @@ async def _route_with_llm(
                 # DeepSeek otherwise spends the output budget on reasoning.
                 **({"extra_body": {"thinking": {"type": "disabled"}}}
                    if model.lower().startswith("deepseek") else {}),
-                **({"temperature": 0} if allow_human_stop else {}),
+                # Greedy for human turns and for the dedicated classifier (trained greedy).
+                **({"temperature": 0} if allow_human_stop or model == config.MESSAGE_ROUTER_MODEL else {}),
                 messages=[{"role": "user", "content": prompt}],
             )
             return (response.choices[0].message.content or "").strip()
@@ -1685,7 +1695,9 @@ async def _route_with_llm(
                 provider, model = "openai", config.MESSAGE_ROUTER_MODEL
                 raw_result = router_health.timed("message", lambda: classify(client, provider, model, 500))
                 valid_targets = {f"next:{name.lower()}" for name in candidate_names}
-                if raw_result.lower() not in {"stop", "ask"} | valid_targets:
+                # Agent turns have no recipient chooser, so "ask" is not a valid answer there.
+                valid = ({"stop", "ask"} if allow_human_stop else {"stop"}) | valid_targets
+                if raw_result.lower() not in valid:
                     raise ValueError("Classifier returned an invalid routing decision")
             except Exception as primary_error:
                 # Never send the general router's credentials to the dedicated
@@ -1846,6 +1858,14 @@ def _next_task_position(db, workspace, status: str) -> int:
     return (max(rows) + 1) if rows else 0
 
 
+def _head_tail(text: str, limit: int) -> str:
+    """Keep the start and the end of long text: a closing question decides need_input."""
+    if len(text) <= limit:
+        return text
+    half = (limit - 7) // 2
+    return text[:half] + "\n[...]\n" + text[-half:]
+
+
 def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     """Classify a task's column from the assigned agent's latest message.
 
@@ -1856,7 +1876,7 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
     from app.config import config
     from app.models import EventRecord
 
-    if not (config.ROUTER_LLM_ENABLED and _get_router_api_key()):
+    if not (config.ROUTER_LLM_ENABLED and _routing_model_configured()):
         return "in_progress"
 
     channel_target = f"channel/{task.channel_name}"
@@ -1892,24 +1912,44 @@ def _classify_task_progress(task, latest_content: str, db, workspace) -> str:
         title=task.title,
         description=(task.description or "(none)")[:1000],
         history=history,
-        content=(latest_content or "")[:1000],
+        content=_head_tail(latest_content or "", 2000),
     )
 
+    def parse(raw):
+        result = (raw or "").strip().lower()
+        if result.startswith("status:"):
+            result = result[len("status:"):].strip()
+        return result if result in ("done", "need_input", "in_progress") else None
+
     try:
-        client, provider = _get_llm_client()
-        model = _get_router_model()
-        if provider == "openai":
-            resp = client.chat.completions.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = resp.choices[0].message.content.strip()
-        else:
-            resp = client.messages.create(
-                model=model, max_tokens=15,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = _anthropic_text(resp).strip()
+        raw = None
+        if config.MESSAGE_ROUTER_MODEL and config.MESSAGE_ROUTER_API_KEY:
+            try:
+                from app.services.message_router import dedicated_text
+                raw = dedicated_text([{"role": "user", "content": prompt}], max_tokens=15)
+                if parse(raw) is None:
+                    raise ValueError("invalid task status")
+            except Exception:
+                # Never log the prompt or provider errors: they contain thread content.
+                logger.warning("Dedicated task classifier unavailable or invalid; trying ROUTER_LLM backup")
+                raw = None
+                if not _get_router_api_key():
+                    return "in_progress"
+        if raw is None:
+            client, provider = _get_llm_client()
+            model = _get_router_model()
+            if provider == "openai":
+                resp = client.chat.completions.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = resp.choices[0].message.content.strip()
+            else:
+                resp = client.messages.create(
+                    model=model, max_tokens=15,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = _anthropic_text(resp).strip()
         result = raw.lower()
         logger.info("Task classifier: %s (task=%s)", raw, task.id)
         if "need_input" in result:
@@ -2097,13 +2137,14 @@ def _join_channel_as_human(channel, payload: dict, db, metadata: dict | None = N
     db.flush()
 
 
-def _auto_title_channel(channel, content: str, db) -> None:
+def _auto_title_channel(channel, content: str, db) -> Optional[str]:
     """Set channel title from message content if still using a default title
-    that nobody chose: a title set by hand stays, whatever it reads."""
+    that nobody chose: a title set by hand stays, whatever it reads.
+    Returns the new title, or None when the title was left alone."""
     if channel.title_manually_set or channel.title not in _DEFAULT_TITLES:
-        return
+        return None
     if not content or not content.strip():
-        return
+        return None
     # Use first line, truncated to 60 chars
     first_line = content.strip().split("\n")[0]
     title = first_line[:60].rstrip()
@@ -2111,6 +2152,7 @@ def _auto_title_channel(channel, content: str, db) -> None:
         title += "..."
     channel.title = title
     db.flush()
+    return title
 
 
 def _director_rule(event, channel, mentions: List[str], sender_email: Optional[str]) -> Optional[str]:
@@ -2375,7 +2417,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         # people: they hold a link to this thread, not a membership.
         pass
     elif event.source.startswith("human:") and channel:
-        _auto_title_channel(channel, content, db)
+        if _auto_title_channel(channel, content, db):
+            # A better title from the dedicated model replaces the first line shortly.
+            from app.services import thread_titles
+            thread_titles.schedule(channel.id, channel.title, content)
         # First post from a human → make sure they're in the workspace
         # roster so @-mention pushes can find their device tokens later.
         _upsert_human_collaborator(workspace, event.payload or {}, db, event.metadata)
@@ -2549,13 +2594,13 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         # router below, which weighs the conversation when picking the next hop.
         if mentions and event.source.startswith("human:"):
             targets = list(mentions)
-        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # LLM router steered by the user's natural-language plan.
             targets = await _route_with_llm(
                 channel, event, db, workspace,
                 workflow_instruction=getattr(channel, "orchestration_instruction", None),
             )
-        elif config.ROUTER_LLM_ENABLED and _get_router_api_key():
+        elif config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # "dynamic" (default) — generic LLM router, unless the sending
             # agent addressed someone explicitly (see _explicit_agent_targets).
             if explicit is not None:

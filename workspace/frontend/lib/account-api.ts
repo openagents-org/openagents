@@ -227,6 +227,8 @@ export interface AccountPublicProfile {
   /** The one allowed handle change is still available (until handleChangeDeadline). */
   canChangeHandle?: boolean;
   handleChangeDeadline?: string | null;
+  /** Offer the one-time "choose your handle" step (no handle yet, never answered "Not now"). */
+  promptHandle?: boolean;
 }
 
 export function getAccountPublicProfile(idToken: string, signal?: AbortSignal) {
@@ -238,4 +240,9 @@ export function saveAccountPublicProfile(idToken: string, profile: Pick<AccountP
     method: 'PUT',
     body: JSON.stringify({ handle: profile.handle, bio: profile.bio, is_public: profile.isPublic }),
   });
+}
+
+/** "Not now" on the choose-your-handle step; remembered for the account on every device. */
+export function dismissHandlePrompt(idToken: string) {
+  return bearerFetch<{ promptHandle: boolean }>('/v1/account/public-profile/prompt-dismissed', idToken, { method: 'POST' });
 }

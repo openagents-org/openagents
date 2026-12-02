@@ -5,7 +5,7 @@
  * to an OpenAgents workspace by spawning `hermes chat -q <prompt> -Q` per
  * incoming message and posting the response back to the workspace channel.
  *
- * Mirrors the Python adapter at sdk/src/openagents/adapters/hermes.py:
+ * Mirrors the Python adapter at openagents-sdk/src/openagents/adapters/hermes.py:
  * - per-channel Hermes session IDs persisted to ~/.openagents/sessions/
  * - profile auto-detection from the agent name (falls back to 'default')
  * - workspace context injection (identity + recent history + agent roster)
