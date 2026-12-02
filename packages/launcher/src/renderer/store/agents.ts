@@ -19,9 +19,19 @@ interface AgentsState {
 
   coreUpdateInfo: { current: string; latest: string } | null
   setCoreUpdateInfo: (info: { current: string; latest: string } | null) => void
+  /** A core update the user asked for is running. */
+  coreUpdating: boolean
+  /** The core version whose update banner was put off with "Later". */
+  coreUpdateDismissed: string | null
+  dismissCoreUpdate: (version: string) => void
+  /**
+   * Update the core and restart the agents on it (main's `core:update`).
+   * Resolves with what main said; the offer is cleared once it succeeds.
+   */
+  runCoreUpdate: () => Promise<{ success: boolean; version?: string; error?: string }>
 }
 
-export const useAgentsStore = create<AgentsState>((set) => ({
+export const useAgentsStore = create<AgentsState>((set, get) => ({
   agents: [],
   setAgents: (agents) => set({ agents }),
 
@@ -42,6 +52,24 @@ export const useAgentsStore = create<AgentsState>((set) => ({
 
   coreUpdateInfo: null,
   setCoreUpdateInfo: (info) => set({ coreUpdateInfo: info }),
+  coreUpdating: false,
+  coreUpdateDismissed: null,
+  dismissCoreUpdate: (version) => set({ coreUpdateDismissed: version }),
+  runCoreUpdate: async () => {
+    if (get().coreUpdating) return { success: false, error: 'already updating' }
+    set({ coreUpdating: true })
+    try {
+      const result = await window.api.updateCore()
+      if (result.success) {
+        set({ coreUpdateInfo: null, ...(result.version ? { coreVersion: result.version } : {}) })
+      }
+      return result
+    } catch (e) {
+      return { success: false, error: e instanceof Error ? e.message : String(e) }
+    } finally {
+      set({ coreUpdating: false })
+    }
+  },
 }))
 
 /**

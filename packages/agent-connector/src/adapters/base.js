@@ -2177,6 +2177,11 @@ class BaseAdapter {
       this._log('Could not save or deliver the final reply; check the local response outbox and disk permissions.', 'error');
       throw e;
     }
+    // The daemon re-tests an agent whose connection test is failing once it
+    // gets a reply through (Daemon._noteAgentReplied).
+    if (statusKind === 'completed' && typeof this.onReplyCompleted === 'function') {
+      try { this.onReplyCompleted(); } catch {}
+    }
   }
 
   _replyOutbox() {

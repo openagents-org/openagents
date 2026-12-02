@@ -571,15 +571,33 @@ async function checkCoreUpdate(): Promise<void> {
       },
     )
 
-    if (coreVersion && latest && latest !== coreVersion) {
-      if (mainWindow) {
-        mainWindow.webContents.send("core-update-available", {
-          current: coreVersion,
-          latest,
-        })
-      }
+    const latestVersion = String(latest || "").trim()
+    // Only a newer core is an offer. A plain "differs" also offered the npm
+    // `latest` when it trailed the core packaged with the app — a downgrade the
+    // loader would not even run (see coreTiers).
+    if (coreVersion && latestVersion && isUpgradeAvailable(coreVersion, latestVersion)) {
+      _coreUpdateOffer = { current: coreVersion, latest: latestVersion }
+      sendCoreUpdateOffer()
+    } else {
+      _coreUpdateOffer = null
     }
   } catch {}
+}
+
+/**
+ * The core update found by the last check, until it is applied. The core only
+ * updated itself when the app started, and this offer reached a renderer that
+ * never showed it — so a computer that kept the app open for weeks kept
+ * reporting errors the core had long since fixed (daily errors 2026-12-01:
+ * about a third of the Claude/Codex connection errors came from cores older
+ * than 0.2.240).
+ */
+let _coreUpdateOffer: { current: string; latest: string } | null = null
+
+/** Tell the window about the pending core update, if there is one. */
+function sendCoreUpdateOffer(): void {
+  if (!_coreUpdateOffer || !mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send("core-update-available", _coreUpdateOffer)
 }
 
 function createWindow(): void {
@@ -671,9 +689,13 @@ function createWindow(): void {
   // Repaint the overlay once the page is up, for a window created before the
   // stored theme took effect: its buttons wear a colour nothing on screen
   // explains. Whatever the renderer has since said about a dialog is kept.
-  mainWindow.webContents.on("did-finish-load", () =>
-    refreshTitleBarOverlay(mainWindow),
-  )
+  mainWindow.webContents.on("did-finish-load", () => {
+    refreshTitleBarOverlay(mainWindow)
+    // A window reopened from the tray is a new renderer: it has not heard
+    // about an update found while it was closed, and the next check is hours
+    // away.
+    sendCoreUpdateOffer()
+  })
 
   // Full screen hides the window buttons on every platform, which leaves the
   // strip the app reserves for them holding nothing. Tell the renderer so it
@@ -2286,6 +2308,16 @@ function setupIPC(): void {
     // non-ASCII home path survives on Windows — the `.cmd` shim does not.
     const npm = resolveNpmInvocation()
     if (!npm) return { success: false, error: "npm runtime not found" }
+    // The daemon stops BEFORE npm replaces its files: a running daemon loads
+    // modules lazily and spawns `agn` children from the same directory, so
+    // mid-install it would mix the old core with the new one.
+    let stopped = false
+    if (agentManager) {
+      try {
+        await agentManager.stopAll()
+        stopped = true
+      } catch {}
+    }
     try {
       await execFileAsync(
         npm.node,
@@ -2296,6 +2328,10 @@ function setupIPC(): void {
           PORTABLE_NODE_DIR,
           `${CORE_PKG}@latest`,
           "--ignore-scripts",
+          // The registry startup picked for this network (a mirror where the
+          // default is slow); without it the update went to npmjs.org.
+          "--registry",
+          npmRegistryBase(),
         ],
         {
           timeout: 120000,
@@ -2311,15 +2347,17 @@ function setupIPC(): void {
       // the published core trails the one packaged with the app, the app's copy
       // is still the one that runs. See coreTiers.
       coreVersion = readCoreVersion()
-      if (agentManager) {
-        try {
-          await agentManager.stopAll()
-        } catch {}
-        agentManager._ensureDaemon().catch(() => {})
+      if (agentManager) agentManager.reloadCore()
+      if (_coreUpdateOffer && coreVersion && !isUpgradeAvailable(coreVersion, _coreUpdateOffer.latest)) {
+        _coreUpdateOffer = null
       }
       return { success: true, version: coreVersion }
     } catch (e: unknown) {
       return { success: false, error: (e as Error).message }
+    } finally {
+      // Back up on whichever core is there now, updated or not: a failed
+      // update must not leave every agent offline.
+      if (stopped && agentManager) agentManager._ensureDaemon().catch(() => {})
     }
   })
 

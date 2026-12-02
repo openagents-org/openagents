@@ -1024,3 +1024,99 @@ describe('Codex — an endpoint with a long list of models', () => {
     assert.match(detail, /This endpoint serves vendor-model-0, .*…\./);
   });
 });
+
+/**
+ * Daily errors 2026-12-01: codex agents on third-party models behind a local
+ * LiteLLM relay posted "Codex finished without producing a reply" 16 times,
+ * and the daemon log held nothing about those runs. A clean exit with no
+ * reply now logs what the run produced, and the channel is told which of the
+ * known shapes it was.
+ */
+describe('Codex — a clean exit with no reply', () => {
+  const run = async (events, stderr = '') => {
+    const logs = [];
+    const a = Object.assign(new CodexAdapter({
+      workspaceId: 'ws-empty-test', channelName: 'general', agentName: 'codex', token: 'test',
+      workingDir: os.tmpdir(), agentEnv: {},
+    }), {
+      _log(line) { logs.push(line); },
+      sendThinking: async () => {},
+      sendStatus: async () => {},
+    });
+    const output = events.map((event) => JSON.stringify(event)).join('\n') + '\n';
+    const script = `process.stdout.write(${JSON.stringify(output)}); process.stderr.write(${JSON.stringify(stderr)})`;
+    const result = await a._spawnCodex([process.execPath, '-e', script], process.env, 'general', 'hello');
+    return { result, logs };
+  };
+  const failure = async (result, customProvider = null) => {
+    const sent = [];
+    await CodexAdapter.prototype._sendRunFailure.call(
+      { _customProvider: customProvider, sendError: async (c, content) => { sent.push(content); } },
+      'chan', { stderr: '', exitCode: 0, ...result },
+    );
+    return sent[0];
+  };
+
+  it('keeps the reasoning, the token usage and the notes codex left', async () => {
+    const { result, logs } = await run([
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'reasoning', text: 'Thinking about it' } },
+      { type: 'item.completed', item: { type: 'error', message: 'skills scan reached its traversal limit' } },
+      { type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 40 } },
+    ], 'Reading prompt from stdin...\n');
+    assert.strictEqual(result.responseText, '');
+    assert.strictEqual(result.reasoningChars, 'Thinking about it'.length);
+    assert.deepStrictEqual(result.usage, { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 40 });
+    assert.deepStrictEqual(result.warnings, ['skills scan reached its traversal limit']);
+    const line = logs.find((l) => l.startsWith('Codex exited 0 with no reply'));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /reasoning×1/);
+    assert.match(line, /out 40/);
+    assert.match(line, /skills scan/);
+    assert.match(line, /Reading prompt from stdin/);
+  });
+
+  it('logs nothing extra for a run that replied', async () => {
+    const { logs } = await run([
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Hi' } },
+      { type: 'turn.completed', usage: { output_tokens: 3 } },
+    ]);
+    assert.ok(!logs.some((l) => l.startsWith('Codex exited 0 with no reply')));
+  });
+
+  it('says the model reasoned but wrote no answer', async () => {
+    const msg = await failure({ reasoningChars: 300, usage: { output_tokens: 90 } });
+    assert.match(msg, /finished without producing a reply/);
+    assert.match(msg, /reasoned about the task but ended its turn without writing an answer/);
+  });
+
+  it('says the model returned nothing at all', async () => {
+    const msg = await failure({ usage: { output_tokens: 0 } });
+    assert.match(msg, /empty response \(0 output tokens\)/);
+  });
+
+  it('says commands ran with no reply after them', async () => {
+    const msg = await failure({ ranTools: true, usage: { output_tokens: 500 } });
+    assert.match(msg, /ran commands, then the model ended its turn/);
+  });
+
+  it('names a third-party endpoint, and quotes a note beside the cause', async () => {
+    const msg = await failure(
+      { usage: { output_tokens: 0 }, warnings: ['model sent an empty message'] },
+      { baseUrl: 'http://127.0.0.1:4000/v1' },
+    );
+    assert.match(msg, /third-party endpoint \(127\.0\.0\.1:4000\)/);
+    assert.match(msg, /> Codex also noted: model sent an empty message/);
+  });
+
+  it('keeps the plain wording when the run left nothing to go on', async () => {
+    const msg = await failure({ usage: { output_tokens: 12 } });
+    assert.match(msg, /Codex finished without producing a reply\. Please try again\./);
+  });
+
+  it('a failed run still quotes its own reason, not these', async () => {
+    const msg = await failure({ exitCode: 1, errorMessage: 'stream disconnected before completion', reasoningChars: 10 });
+    assert.match(msg, /failed to complete this run/);
+    assert.doesNotMatch(msg, /reasoned about the task/);
+  });
+});

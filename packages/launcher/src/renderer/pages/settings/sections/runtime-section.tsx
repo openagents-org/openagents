@@ -1,8 +1,9 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { ClipboardCopy, FolderOpen, RefreshCw } from "lucide-react"
+import { ClipboardCopy, FolderOpen, Loader2, RefreshCw } from "lucide-react"
 
 import { Button } from "@renderer/components/ui/button"
+import { useAgentsStore } from "@renderer/store/agents"
 import { formatBytes } from "@renderer/lib/format"
 import { SettingsCard, Row, InfoRow } from "../components/settings-card"
 import type { RuntimeInfo, SystemInfo } from "@renderer/types"
@@ -35,6 +36,19 @@ export function RuntimeSection({
   const coreUpToDate =
     !!runtimeInfo?.latestVersion &&
     runtimeInfo.coreVersion === runtimeInfo.latestVersion
+  // The button follows main's own offer, which only names a NEWER core: the
+  // "available" line above also shows when npm trails the core in the app.
+  const coreUpdateOffered = useAgentsStore((s) => !!s.coreUpdateInfo)
+  const coreUpdating = useAgentsStore((s) => s.coreUpdating)
+  const runCoreUpdate = useAgentsStore((s) => s.runCoreUpdate)
+  const updateCore = async (): Promise<void> => {
+    const result = await runCoreUpdate()
+    if (result.success) {
+      showToast(t("settings.updates.coreUpdated", { version: result.version || "" }), "success")
+    } else if (result.error !== "already updating") {
+      showToast(t("settings.updates.coreUpdateFailed", { error: result.error || "" }), "error")
+    }
+  }
 
   const memUsed = systemInfo ? systemInfo.totalMemory - systemInfo.freeMemory : 0
   const memPercent = systemInfo
@@ -100,9 +114,19 @@ export function RuntimeSection({
           mono
           trailing={
             runtimeInfo?.coreVersion && runtimeInfo.latestVersion && !coreUpToDate ? (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className="size-1.5 rounded-full bg-warning" />
-                {t("settings.runtime.updateTo", { version: runtimeInfo.latestVersion })}
+              <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-1.5 rounded-full bg-warning" />
+                  {t("settings.runtime.updateTo", { version: runtimeInfo.latestVersion })}
+                </span>
+                {/* Said and not offered, the newer core waited for the next
+                    app start, however far off that was. */}
+                {coreUpdateOffered && (
+                  <Button size="xs" variant="outline" disabled={coreUpdating} onClick={() => void updateCore()}>
+                    {coreUpdating && <Loader2 className="size-3 animate-spin" />}
+                    {t("settings.runtime.updateNow")}
+                  </Button>
+                )}
               </span>
             ) : undefined
           }

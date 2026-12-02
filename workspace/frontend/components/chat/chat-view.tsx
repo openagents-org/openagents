@@ -144,7 +144,10 @@ export function ChatView() {
   const failingProbes: FailingProbe[] = participants.flatMap((name) => {
     const entry = agentProbes.get(name);
     if (!entry || entry.probe.ok !== false || entry.probe.code === 'static_only') return [];
-    const dismissKey = JSON.stringify([workspaceKey, currentSessionId, entry.nodeId, name, entry.probe.at]);
+    // Keyed by when the failure began, not by the last test: the device tests
+    // a failing agent again on its own, and a banner closed for one expired
+    // sign-in came back with every test that found it still expired.
+    const dismissKey = JSON.stringify([workspaceKey, currentSessionId, entry.nodeId, name, entry.probe.since || entry.probe.at]);
     return dismissedProbes.has(dismissKey) ? [] : [{ name, entry, dismissKey }];
   });
   const yumi = agents.find((agent) => agent.builtin && agent.agentName === 'yumi');
