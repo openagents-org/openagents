@@ -101,6 +101,7 @@ MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "provider": "gemini",
         "models": [
+            "gemini-3.7-flash",
             "gemini-3-flash",
             "gemini-3-pro",
             "gemini-2.5-flash",
