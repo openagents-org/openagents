@@ -12,13 +12,15 @@ import { GuestThreadError } from '@/lib/guest-thread-api';
 
 interface GuestNameDialogProps {
   open: boolean;
-  reason: 'first-post' | 'session-expired' | null;
+  reason: 'first-post' | 'session-expired' | 'sign-in' | null;
   onJoin: (name: string) => Promise<unknown>;
   onCancel: () => void;
+  /** A signed-in jam: the first post asks for a sign-in instead of a name. */
+  onSignIn?: () => void;
 }
 
 /** Asked only when the guest first posts — reading never needs a name. */
-export function GuestNameDialog({ open, reason, onJoin, onCancel }: GuestNameDialogProps) {
+export function GuestNameDialog({ open, reason, onJoin, onCancel, onSignIn }: GuestNameDialogProps) {
   const t = useT();
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +43,23 @@ export function GuestNameDialog({ open, reason, onJoin, onCancel }: GuestNameDia
       setBusy(false);
     }
   };
+
+  if (reason === 'sign-in') {
+    return (
+      <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
+        <DialogContent className="sm:max-w-md" data-guest-sign-in="">
+          <DialogHeader>
+            <DialogTitle>{t('guestThread.signInTitle')}</DialogTitle>
+            <DialogDescription>{t('guestThread.signInDescription')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onCancel}>{t('guestThread.nameCancel')}</Button>
+            <Button type="button" onClick={onSignIn} data-guest-sign-in-button="">{t('guestThread.signInButton')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
