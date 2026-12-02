@@ -136,6 +136,9 @@ class Config:
     # Consecutive agent-to-agent chat DMs (with no person messaging either
     # agent) after which further DMs stop waking the recipient. 0 disables.
     AGENT_DM_LOOP_LIMIT: int = int(os.environ.get("AGENT_DM_LOOP_LIMIT", "20"))
+    # The dedicated model's no_match (which drops an approval safeguard) is kept only at or above
+    # this probability; less confident answers become uncertain and keep the approval.
+    MESSAGE_ROUTER_POLICY_MIN_NO_MATCH: float = float(os.environ.get("MESSAGE_ROUTER_POLICY_MIN_NO_MATCH", "0.99"))
     ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")  # fallback for anthropic provider
 
     # Cloud agents
