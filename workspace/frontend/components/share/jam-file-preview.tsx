@@ -1,11 +1,13 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Eye, File, FolderOpen } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, FolderOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { MarkdownContent } from '@/components/chat/markdown-content';
+import { FileTypeTile } from '@/components/files/file-tiles';
 import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
+import { useT } from '@/lib/i18n';
 
 interface FileSource { sampleBase?: string; local: Map<string, File>; remember: (file: File) => void }
 const Source = createContext<FileSource | null>(null);
@@ -22,6 +24,7 @@ const images = /^(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 const texts = /^(md|markdown|txt|json|jsonl|csv|tsv|log|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|sh|sql|rs|go|java|ini|conf|diff|patch)$/i;
 
 function Contents({ file }: { file: string }) {
+  const t = useT();
   const source = useContext(Source)!;
   const local = source.local.get(file);
   const [problem, setProblem] = useState('');
@@ -36,12 +39,12 @@ function Contents({ file }: { file: string }) {
       if (local) blob = local;
       else {
         const response = await fetch(source.sampleBase + '/' + encodeURIComponent(file), { signal: controller.signal });
-        if (!response.ok) throw new Error('This sample could not be loaded.');
+        if (!response.ok) throw new Error(t('jamSetup.sampleFailed'));
         blob = await response.blob();
       }
       if (controller.signal.aborted) return;
       if (images.test(ext) || ext === 'pdf') {
-        if (ext === 'pdf' && !(await blob.slice(0, 5).text()).startsWith('%PDF-')) throw new Error('This file is not a readable PDF.');
+        if (ext === 'pdf' && !(await blob.slice(0, 5).text()).startsWith('%PDF-')) throw new Error(t('jamSetup.notPdf'));
         if (controller.signal.aborted) return;
         if (ext === 'svg') {
           // An SVG can carry script. As a same-origin blob: URL it would run
@@ -55,27 +58,31 @@ function Contents({ file }: { file: string }) {
       } else if (texts.test(ext) || blob.type.startsWith('text/')) {
         const text = await blob.slice(0, textLimit).text();
         if (!controller.signal.aborted) setPreview({ kind: 'text', text, clipped: blob.size > textLimit });
-      } else throw new Error('This file type has no in-browser preview.');
+      } else throw new Error(t('jamSetup.noPreview'));
     }
-    read().catch(e => { if (!controller.signal.aborted) setPreview({ kind: 'error', message: e.message || 'Unable to read this file.' }); });
+    read().catch(e => { if (!controller.signal.aborted) setPreview({ kind: 'error', message: e.message || t('jamSetup.readFailed') }); });
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [ext, file, local, source.sampleBase]);
+  }, [ext, file, local, source.sampleBase, t]);
 
-  if (!local && !source.sampleBase) return <div className="space-y-3 rounded-xl border border-dashed p-5">
-    <FolderOpen className="size-5 text-muted-foreground" /><p className="text-sm">Choose your local copy of <strong className="break-all">{file}</strong> to preview it on this device.</p>
-    <input type="file" aria-label="Choose local artifact" className="max-w-full text-xs file:mr-3 file:cursor-pointer file:rounded-md file:border file:px-3 file:py-2" onChange={e => {
+  if (!local && !source.sampleBase) {
+    // The file name is bold inside the sentence, wherever the language puts it.
+    const [before, after = ''] = t('jamSetup.chooseLocalCopy').split('{file}');
+    return <div className="space-y-3 rounded-xl border border-dashed p-5">
+    <FolderOpen className="size-5 text-muted-foreground" /><p className="text-sm">{before}<strong className="break-all">{file}</strong>{after}</p>
+    <input type="file" aria-label={t('jamSetup.chooseLocalLabel')} className="max-w-full text-xs file:mr-3 file:cursor-pointer file:rounded-md file:border file:px-3 file:py-2" onChange={e => {
       const picked = e.target.files?.[0];
       if (!picked) return;
-      if (picked.name !== file) { setProblem('Choose the file with the matching name.'); e.target.value = ''; return; }
+      if (picked.name !== file) { setProblem(t('jamSetup.wrongFile')); e.target.value = ''; return; }
       source.remember(picked);
     }} />{problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
   </div>;
-  if (!preview) return <p role="status">Loading preview…</p>;
+  }
+  if (!preview) return <p role="status">{t('jamSetup.loadingPreview')}</p>;
   if (preview.kind === 'error') return <p role="alert">{preview.message}</p>;
-  if (preview.kind === 'image') return <img src={preview.url} alt={file} className="mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain" onError={() => setPreview({ kind: 'error', message: 'This image could not be decoded.' })} />;
+  if (preview.kind === 'image') return <img src={preview.url} alt={file} className="mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain" onError={() => setPreview({ kind: 'error', message: t('jamSetup.imageFailed') })} />;
   if (preview.kind === 'pdf') return <iframe src={preview.url} title={file} className="h-[58dvh] w-full rounded-lg border" />;
   if (preview.kind !== 'text') return null;
-  return <>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">Showing the first 128 KB.</p>}
+  return <>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">{t('jamSetup.clipped')}</p>}
     {ext === 'csv' || ext === 'tsv' ? <div className="overflow-x-auto"><SheetStage content={preview.text} delimiter={ext === 'csv' ? ',' : '\t'} /></div>
       : ext === 'md' || ext === 'markdown' ? <div className="break-words"><MarkdownContent content={preview.text} agentNames={[]} textOnlyImages /></div>
       : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</>;
@@ -138,10 +145,13 @@ export function JamFileThumbnail({ file }: { file: string }) {
     }
     return <span className="block h-full w-full overflow-hidden whitespace-pre rounded-md border bg-background p-2.5 font-mono text-[10px] leading-relaxed">{excerpt}</span>;
   }
-  return <span className="grid justify-items-center gap-1 text-muted-foreground"><File size={26} /><span className="text-[10px] font-medium uppercase">{ext}</span></span>;
+  // No bytes to show yet (they're uploaded after the jam is created): the same
+  // type tile the jam's artifact shelf uses.
+  return <FileTypeTile contentType={undefined} filename={file} className="h-full max-h-24 w-full max-w-36 rounded-md shadow-none" />;
 }
 
 export function JamFilePreview({ file, children, gallery }: { file: string; children?: ReactNode; gallery?: string[] }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState(file);
   const position = gallery?.indexOf(current) ?? -1;
@@ -150,8 +160,8 @@ export function JamFilePreview({ file, children, gallery }: { file: string; chil
     if (next) setCurrent(next);
   }
   return <Dialog open={open} onOpenChange={value => { if (value) setCurrent(file); setOpen(value); }}><DialogTrigger asChild>
-    {children ? <button type="button" aria-label={`Preview ${file}`} className={gallery ? 'group block w-full text-left focus-visible:ring-2 focus-visible:ring-inset' : 'inline-flex min-w-0 items-center gap-2 text-left hover:underline'}>{children}</button>
-      : <Button type="button" size="sm" variant="outline" aria-label={`Preview ${file}`}><Eye /><span>Preview</span></Button>}
+    {children ? <button type="button" aria-label={t('jamSetup.previewFile', { name: file })} className={gallery ? 'group block w-full text-left focus-visible:ring-2 focus-visible:ring-inset' : 'inline-flex min-w-0 items-center gap-2 text-left hover:underline'}>{children}</button>
+      : <Button type="button" size="sm" variant="outline" aria-label={t('jamSetup.previewFile', { name: file })}><Eye /><span>{t('jamSetup.preview')}</span></Button>}
   </DialogTrigger><DialogContent className="sm:max-w-3xl" onKeyDown={event => {
     if (!gallery || event.target instanceof HTMLInputElement) return;
     // Arrow keys scroll wide code and tables; only page when focus isn't in one.
@@ -160,12 +170,12 @@ export function JamFilePreview({ file, children, gallery }: { file: string; chil
       event.preventDefault(); step(event.key === 'ArrowLeft' ? -1 : 1);
     }
   }}>
-    <DialogHeader><DialogTitle className="break-all">{current}</DialogTitle><DialogDescription>Artifact preview</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle className="break-all">{current}</DialogTitle><DialogDescription>{t('jamSetup.artifactPreview')}</DialogDescription></DialogHeader>
     <DialogBody>{open && <Contents key={current} file={current} />}</DialogBody>
     {gallery && gallery.length > 1 && <div className="flex items-center justify-between border-t px-5 py-3">
-      <Button type="button" variant="outline" size="sm" disabled={position <= 0} onClick={() => step(-1)}><ChevronLeft />Previous</Button>
-      <span aria-live="polite" className="text-xs tabular-nums text-muted-foreground">{position + 1} of {gallery.length}</span>
-      <Button type="button" variant="outline" size="sm" disabled={position >= gallery.length - 1} onClick={() => step(1)}>Next<ChevronRight /></Button>
+      <Button type="button" variant="outline" size="sm" disabled={position <= 0} onClick={() => step(-1)}><ChevronLeft />{t('jamSetup.previous')}</Button>
+      <span aria-live="polite" className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.position', { index: position + 1, total: gallery.length })}</span>
+      <Button type="button" variant="outline" size="sm" disabled={position >= gallery.length - 1} onClick={() => step(1)}>{t('jamSetup.next')}<ChevronRight /></Button>
     </div>}
   </DialogContent></Dialog>;
 }

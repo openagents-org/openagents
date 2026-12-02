@@ -282,6 +282,10 @@ describe('OpenCode — failure classification (8.3)', () => {
     // as rejected credentials.
     assert.equal(OpenCodeAdapter._classifyFailure(err('Forbidden: Insufficient account balance')).category, 'quota_exhausted');
     assert.equal(OpenCodeAdapter._classifyFailure(err('403 Insufficient user quota, remaining quota: $-0.000054')).category, 'quota_exhausted');
+    // Daily errors dashboard, 2026-12-01: Volcengine Ark's overdue account,
+    // with and without its 403, read as an undetermined reason.
+    assert.equal(OpenCodeAdapter._classifyFailure(err('The request failed because your account has an overdue balance. Request id: abc')).category, 'quota_exhausted');
+    assert.equal(OpenCodeAdapter._classifyFailure(err('403 AccountOverdueError: The request failed because your account has an overdue balance.')).category, 'quota_exhausted');
     assert.equal(OpenCodeAdapter._classifyFailure(err('Forbidden')).category, 'auth_failed');
     assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: '', stderr: '401 Unauthorized\nlog: /srv/billing-service/opencode.log' }).category, 'auth_failed');
     assert.equal(OpenCodeAdapter._classifyFailure(err("429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'requests per minute'")).category, 'rate_limited');

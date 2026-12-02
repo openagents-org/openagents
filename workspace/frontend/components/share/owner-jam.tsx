@@ -114,9 +114,11 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   };
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
+      client={linksClient} setLinks={guestLinks.setLinks}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
   );
-  // Phone: a one-time warning that this is the owner's link; then the save nudge (desktop shows both cards in the sidebar).
+  // Phone: a one-time warning that this is the owner's link; then the save nudge. Desktop has the
+  // save card in the sidebar (and Keep in the header), so a third save prompt up top is only noise.
   const topBanner = (
     <>
       {!phoneWarned && (
@@ -125,7 +127,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         </DismissibleStrip>
       )}
       {!claimed && !kept && !saveNudged && (
-        <DismissibleStrip icon={<BookmarkPlus />} onDismiss={dismissSaveNudge} className={cn(!phoneWarned && 'max-lg:hidden')} data-owner-save-strip=""
+        <DismissibleStrip icon={<BookmarkPlus />} onDismiss={dismissSaveNudge} className={phoneWarned ? 'lg:hidden' : 'hidden'} data-owner-save-strip=""
           action={<Button size="xs" variant="outline" className="bg-background" onClick={() => void save()}>{signedIn ? t('shareJam.saveToJamsShort') : t('shareJam.signInToSave')}</Button>}>
           <strong className="font-medium">{t('shareJam.notSaved')}.</strong> {t('shareJam.notSavedBody')}
         </DismissibleStrip>
@@ -189,6 +191,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onDecide={jam.decide}
         ownerPanel={ownerPanel}
         topBanner={topBanner}
+        launcherCommand={data.launcherCommand}
         onPinChange={changePin}
         agentActions={{
           canAdd: true,
