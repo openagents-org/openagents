@@ -269,6 +269,10 @@ class TestNodeCommands:
             assert client.post(url, json=body).status_code in (401, 403)
             assert client.post(url, json=body, headers=_tok(ws["device_token"])).status_code == 200
         assert client.post(url, json={"action": "login_start", "args": {"type": "shell"}}, headers=_tok(ws["device_token"])).status_code == 400
+        for args in ({"type": "cursor"}, {"type": "opencode", "method": "chatgpt"}, {"type": "opencode", "method": "copilot"}):
+            assert client.post(url, json={"action": "login_start", "args": args}, headers=_tok(ws["device_token"])).status_code == 200
+        for args in ({"type": "opencode"}, {"type": "opencode", "method": "anthropic"}, {"type": "claude", "method": "copilot"}, {"type": "deepseek"}):
+            assert client.post(url, json={"action": "login_start", "args": args}, headers=_tok(ws["device_token"])).status_code == 400
         assert client.post(url, json={"action": "login_input", "args": {"sessionId": "session", "config": {"code": "plaintext"}}}, headers=_tok(ws["device_token"])).status_code == 400
         encrypted = {"sessionId": "session", "encryptedCredentials": {"algorithm": "RSA-OAEP-256+A256GCM", "ciphertext": "opaque"}}
         assert client.post(url, json={"action": "login_input", "args": encrypted}, headers=_tok(ws["device_token"])).status_code == 200
@@ -322,6 +326,16 @@ class TestNodeCommands:
         assert client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {}}, headers=hdr).status_code == 400
         r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {"name": "coder"}}, headers=hdr)
         assert r.status_code == 200 and r.json()["data"]["action"] == "list_models"
+        # Before the agent exists: a typed endpoint, with the key sealed for the device.
+        sealed = {"algorithm": "RSA-OAEP-256+A256GCM", "keyId": "k", "expiresAt": 1, "iv": "a", "wrappedKey": "b", "ciphertext": "c"}
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {
+            "type": "codex", "baseUrl": "https://relay.example.com/v1", "encryptedCredentials": sealed}}, headers=hdr)
+        assert r.status_code == 200
+        assert client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {"type": "codex"}}, headers=hdr).status_code == 400
+        # A plain key (no endpoint) is tested against the type's default provider.
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_models", "args": {
+            "type": "claude", "encryptedCredentials": sealed}}, headers=hdr)
+        assert r.status_code == 200
 
 
 class TestNodeRuntimes:
@@ -355,6 +369,35 @@ class TestNodeRuntimes:
         assert res.status_code == 200
         hist = client.get(f"/v1/nodes/{node_id}/commands", headers=_tok(ws["device_token"])).json()["data"]
         assert hist[0]["result"]["data"]["dirs"] == ["ubuntu"]
+
+
+class TestListLocalSessions:
+    """The device owner's own past CLI sessions are private: only that person,
+    signed in, may ask the device to list them."""
+
+    def test_owner_lists_sessions_and_reads_the_result(self, client):
+        ws = _make_workspace(client)
+        node_id = _connect_node(client, ws)
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_local_sessions", "args": {"type": "codex"}}, headers=_owner())
+        assert r.status_code == 200, r.text
+        cmd_id = r.json()["data"]["commandId"]
+        sessions = [{"id": "s1", "type": "codex", "title": "Add pagination", "cwd": "/work/api", "updatedAt": "2026-11-02T09:00:00Z", "messageCount": 2}]
+        assert client.post(f"/v1/nodes/commands/{cmd_id}/result", json={"ok": True, "data": {"type": "codex", "sessions": sessions}},
+                           headers=_tok(ws["device_token"])).status_code == 200
+        hist = client.get(f"/v1/nodes/{node_id}/commands", headers=_owner()).json()["data"]
+        assert hist[0]["result"]["data"]["sessions"] == sessions
+
+    def test_machine_credentials_cannot_list_sessions(self, client):
+        ws = _make_workspace(client)
+        node_id = _connect_node(client, ws)
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_local_sessions", "args": {"type": "claude"}}, headers=_tok(ws["device_token"]))
+        assert r.status_code == 403
+
+    def test_only_supported_types(self, client):
+        ws = _make_workspace(client)
+        node_id = _connect_node(client, ws)
+        r = client.post(f"/v1/nodes/{node_id}/commands", json={"action": "list_local_sessions", "args": {"type": "aider"}}, headers=_owner())
+        assert r.status_code == 400
 
 
 def _soft_delete(db, workspace_id):

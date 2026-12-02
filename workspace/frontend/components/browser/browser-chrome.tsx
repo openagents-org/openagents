@@ -5,10 +5,12 @@ import { Globe, Hand, Moon, Play, Plus, RefreshCw, Users, X } from 'lucide-react
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { BrowserTab } from '@/lib/types';
+import type { StreamQuality } from '@/lib/browser-stream-quality';
 import { whoLabel, type PermanentEntry } from './tab-model';
 
 export type LiveState = 'live' | 'connecting' | 'unavailable' | 'asleep' | 'none';
@@ -67,15 +69,14 @@ export function BrowserToolbar({ tab, urlInputRef, editingUrl, urlDraft, onUrlDr
       </InputGroup>
 
       {tab.sharedWith.length > 0 && (
-        <div className="hidden shrink-0 items-center gap-1 lg:flex" title={tab.sharedWith.join(', ')}>
+        <WithTooltip label={tab.sharedWith.join(', ')}><div className="hidden shrink-0 items-center gap-1 lg:flex">
           <Users className="size-3.5 text-muted-foreground" />
           <span className="text-xs text-muted-foreground">{tab.sharedWith.length}</span>
-        </div>
+        </div></WithTooltip>
       )}
 
       <Button
         variant={controlling ? "default" : "outline"}
-        size="sm"
         onClick={onToggleControl}
         disabled={controlDisabled}
         className="shrink-0"
@@ -100,7 +101,14 @@ export function BrowserToolbar({ tab, urlInputRef, editingUrl, urlDraft, onUrlDr
 }
 
 /** Whether the page is live, who is driving, who opened it and when. */
-export function BrowserStatusBar({ tab, liveState, controlling }: { tab: BrowserTab; liveState: LiveState; controlling: boolean }) {
+export function BrowserStatusBar({ tab, liveState, controlling, quality, onQuality }: {
+  tab: BrowserTab;
+  liveState: LiveState;
+  controlling: boolean;
+  /** Shown as a choice only where the person may pick (not in small previews). */
+  quality?: StreamQuality;
+  onQuality?: (quality: StreamQuality) => void;
+}) {
   const t = useT();
   const { timeAgoShort: timeAgo } = useFormatters();
   return (
@@ -118,9 +126,21 @@ export function BrowserStatusBar({ tab, liveState, controlling }: { tab: Browser
         {liveState === 'live' ? t('browser.live') : liveState === 'unavailable' ? t('browser.unavailableTitle') : liveState === 'asleep' ? t('browser.sleepingTitle') : t('browser.opening')}
         <span className="hidden text-muted-foreground/60 sm:inline">· {t('browser.cloudBrowser')}</span>
       </span>
-      {liveState === 'live' && <span className="min-w-0 truncate" title={controlling ? t('browser.controlInstructions') : undefined}>
+      {liveState === 'live' && <WithTooltip label={controlling ? t('browser.controlInstructions') : undefined}><span className="min-w-0 truncate">
         {controlling ? t('browser.youAreInControl') : t('browser.watching')}
-      </span>}
+      </span></WithTooltip>}
+      {quality && onQuality && (
+        <ToggleGroup type="single" variant="outline" size="sm" value={quality} aria-label={t('browser.streamQuality')} className="ml-auto shrink-0 md:ml-0"
+          onValueChange={(next) => { if (next) onQuality(next as StreamQuality); }}>
+          {(['high', 'low'] as const).map((option) => (
+            <WithTooltip key={option} label={t(option === 'high' ? 'browser.streamHighHint' : 'browser.streamLowHint')}>
+              <ToggleGroupItem value={option} className="h-6 px-1.5 text-xs">
+                {t(option === 'high' ? 'browser.streamHigh' : 'browser.streamLow')}
+              </ToggleGroupItem>
+            </WithTooltip>
+          ))}
+        </ToggleGroup>
+      )}
       <span className="ml-auto hidden min-w-0 items-center gap-1.5 md:inline-flex">
         <span className="truncate">
           {t('browser.openedBy', { who: tab.createdBy?.startsWith('human:') ? t('browser.you') : whoLabel(tab.createdBy) })}

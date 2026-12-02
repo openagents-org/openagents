@@ -344,6 +344,9 @@ def public_share_site(token: str, asset_path: str, request: Request, db: Session
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Resource-Policy": "cross-origin",
+        # The sandbox gives the page an opaque origin, so its own fetch() of a
+        # file next to it (data.json) is cross-origin and needs this to load.
+        "Access-Control-Allow-Origin": "*",
         **_NO_REFERRER,
     })
 

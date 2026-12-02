@@ -338,7 +338,8 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       'Use workspace_publish_project when available, or POST /v1/web-projects with network, title, entrypoint, source, channel_name, visibility: \"inherit\", ' +
       'and files: [{path: \"index.html\", content_base64: \"...\"}, ...]. Use relative asset paths, include all required assets, and exclude secrets, hidden files, and node_modules. ' +
       'Build frontend apps first and upload the static output folder; server-side apps are not supported. Limit: 500 files / 25 MB. ' +
-      'Link the returned project id using /v1/files/ID. To update, PUT /v1/web-projects/ID with the complete bundle and expected_revision from the previous publish; this preserves sharing and pins.\n\n';
+      'Link the returned project id using /v1/files/ID. To update, PUT /v1/web-projects/ID with the complete bundle and expected_revision from the previous publish; this preserves sharing and pins.\n' +
+      'To show a running server, give it an https address (e.g. cloudflared tunnel --url http://localhost:PORT) and use workspace_share_live_preview, or POST /v1/live-previews with network, url, title, source, channel_name; link /v1/files/ID. Do not open a browser tab for it.\n\n';
 
     if (!isPlan) {
       if (isWindows) {
@@ -425,6 +426,8 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
   // Browser
   if (!disabled.has('browser')) {
     let s = '\n### Shared Browser\n\n';
+    // Reads name the thread too: only attributed activity opens its live preview.
+    const browserQuery = `source=openagents:${agentName}&channel=${channelName}`;
 
     s += (
       'The shared browser is a real cloud browser (backed by BrowserFabric) ' +
@@ -450,15 +453,7 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
         `"source":"openagents:${agentName}"}'\n` +
         'If it returns error_code AUTH_REQUIRED or BOT_CHALLENGE, open the URL ' +
         'in a shared tab (below) and share its `live_url` so a human can log in.\n\n' +
-        `**To browse interactively** (click/type/login), run these steps (use \`${execTool}\` for each):\n` +
-        `Step 1 — open tab: ` +
-        `${curl} -s -X POST ${baseUrl}/v1/browser/tabs ` +
-        `-H "${h}" -H "Content-Type: application/json" ` +
-        `-d '{"url":"https://example.com","network":"${workspaceId}",` +
-        `"source":"openagents:${agentName}","channel":"${channelName}"}'\n` +
-        `Step 2 — read content: ` +
-        `${curl} -s -H "${h}" ${baseUrl}/v1/browser/tabs/TAB_ID/snapshot\n` +
-        '(Replace TAB_ID with the `id` from the step 1 response)\n\n'
+        'To browse interactively, open a tab below, then use its returned ID to get page content.\n\n'
       );
     }
 
@@ -466,9 +461,9 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       '**List open tabs:**\n' +
       `\`${curl} -s -H "${h}" ${baseUrl}/v1/browser/tabs?network=${workspaceId}\`\n\n` +
       '**Get page content (text):**\n' +
-      `\`${curl} -s -H "${h}" ${baseUrl}/v1/browser/tabs/{tab_id}/snapshot\`\n\n` +
+      `\`${curl} -s -H "${h}" "${baseUrl}/v1/browser/tabs/{tab_id}/snapshot?${browserQuery}"\`\n\n` +
       '**Get screenshot (PNG):**\n' +
-      `\`${curl} -s -H "${h}" ${baseUrl}/v1/browser/tabs/{tab_id}/screenshot\`\n`
+      `\`${curl} -s -H "${h}" "${baseUrl}/v1/browser/tabs/{tab_id}/screenshot?${browserQuery}"\`\n`
     );
 
     if (!isPlan) {
@@ -1037,7 +1032,7 @@ function buildOpenCodeSystemPrompt({ agentName, workspaceId, channelName, endpoi
     .map((s) => '\n' + s).join('');
   const tools = workspaceMcp
     ? buildClaudeMcpToolBlock() +
-      'Use workspace_publish_project to share HTML pages or reports, workspace_write_file for other files, and the workspace_browser_* tools for the shared browser.\n' +
+      'Use workspace_publish_project to share HTML pages or reports, workspace_share_live_preview for a running local server (not a browser tab), workspace_write_file for other files, and the workspace_browser_* tools for the shared browser.\n' +
       `If a workspace tool is missing or fails, the ${skillName} skill documents the same operations as bash + curl.\n`
     : buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode, execTool: 'bash' });
   return identity + directive + '\n' + collab + '\n' + modePrompt + pinned + '\n' + tools + '\n' + buildGuardrails();

@@ -12,6 +12,7 @@ import { humanMentionDisplay, editHumanMentionDraft, updateHumanMentionDraft } f
 import { ComposerAddMenu } from './composer-add-menu';
 import { ComposerAttachments } from './composer-attachments';
 import { ComposerMentionMenu } from './composer-mention-menu';
+import { subscribeComposerAttach } from './composer-prefill';
 import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-files';
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
 
@@ -46,6 +47,11 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const [isFocused, setIsFocused] = React.useState(false);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const files = useComposerFiles();
+  const { addFiles } = files;
+  // Annotations from the preview panel arrive here as screenshots to attach.
+  React.useEffect(() => subscribeComposerAttach((target, added) => {
+    if (target === conversationId) addFiles(added);
+  }), [conversationId, addFiles]);
   const mentions = useComposerMentions({ conversationId, agents, knowledge, mentionFilter, showMentions });
   const { mentionPeople, mentionItems } = mentions;
   const displayMessage = humanMentionDisplay(message, mentionPeople).text;
@@ -205,7 +211,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const canMention = agents.length > 1 || knowledge.length > 0 || mentions.team.length > 0;
 
   return (
-    <div className={cn('relative', className)} {...files.dragHandlers}>
+    <div className={cn('relative', className)} data-tour="composer" {...files.dragHandlers}>
       {showMentions && mentionItems.length > 0 && (
         <ComposerMentionMenu
           offerAll={mentions.offerAll}

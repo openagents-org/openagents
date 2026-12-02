@@ -16,6 +16,8 @@ import { ArtifactSplitView } from './artifact-split-view';
 import { AppHeader } from './app-header';
 import { OnboardingSurfaceContext } from './onboarding-surface';
 import { MobileShell } from './mobile-shell';
+import { ImportSessionsHost } from '@/components/agents/import-sessions-host';
+import { WorkspaceTour } from '@/components/tours/workspace-tour';
 import { useLayout, RAIL_WIDTH_COLLAPSED, RAIL_WIDTH_EXPANDED } from './layout-context';
 import { cn } from '@/lib/utils';
 import { hasAddedWorkspaceAgent, shouldOpenFirstRunOnboarding } from '@/lib/first-run-entry';
@@ -185,10 +187,13 @@ export function Wrapper() {
   }
 
   if (isMobile) {
-    return <MobileShell showOnboarding={showOnboarding} dismissOnboarding={dismissOnboarding}
-      welcomeActive={welcomeActive} onWelcomeChange={setWelcomeActive} previewWelcome={previewWelcome}
-      welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
-      forceWelcome={forceWelcome} onWelcomeComplete={finishWelcome} />;
+    return <>
+      <MobileShell showOnboarding={showOnboarding} dismissOnboarding={dismissOnboarding}
+        welcomeActive={welcomeActive} onWelcomeChange={setWelcomeActive} previewWelcome={previewWelcome}
+        welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
+        forceWelcome={forceWelcome} onWelcomeComplete={finishWelcome} />
+      <ImportSessionsHost />
+    </>;
   }
 
   // ── Desktop layout (app-shell-4) ──
@@ -197,11 +202,12 @@ export function Wrapper() {
   // rail, list and detail line up on a single row.
   //
   // A few views take over the whole detail area, so the list collapses away:
-  // onboarding (no agents yet), monitor mode, and the split browser preview.
+  // onboarding (no agents yet) and monitor mode. The artifact preview does
+  // not: it splits the detail area, and the thread list stays where it was
+  // (its own collapse button still hides it for more room).
   const listSuppressed =
     showOnboarding ||
-    (viewMode === 'threads' && monitorMode) ||
-    (viewMode === 'threads' && splitBrowser && showBrowserPreview);
+    (viewMode === 'threads' && monitorMode);
   const sidebarOpen = isSidebarOpen && hasListPanel && !listSuppressed;
 
   // The shell sizes itself: rail width plus the list panel when it is showing.
@@ -305,6 +311,10 @@ export function Wrapper() {
       </SidebarInset>
 
       <NewThreadDialogHost />
+      <ImportSessionsHost />
+      {/* Runs once by itself, on a workspace that is set up: an agent added
+          and no first-run setup on screen. The user menu reopens it. */}
+      <WorkspaceTour autoStart={hasAgents && !showOnboarding && viewMode === 'threads'} />
     </SidebarProvider>
     </div>
     </OnboardingSurfaceContext.Provider>

@@ -9,7 +9,9 @@ import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { ARTIFACT_PIN_EVENT, isDocumentFile, sameArtifact, type ArtifactReference, type ThreadArtifactSetting } from '@/lib/thread-artifacts';
 import { WEB_PROJECT_TYPE, projectDisplayName } from '@/lib/web-projects';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { ProjectUpload } from './project-upload';
+import { OpenWebPage } from './open-web-page';
 import { ArtifactContent } from './artifact-content';
 import { ArtifactFileActions } from './artifact-file-actions';
 import { ArtifactShareButton, type ShareableArtifact } from './artifact-share-button';
@@ -33,7 +35,7 @@ export function ArtifactPanel() {
     return () => { active = false; };
   }, [currentSessionId]);
   const entries = useMemo<Entry[]>(() => [
-    ...files.filter(isDocumentFile).map(file => ({ ref: {kind:'file' as const,id:file.id}, title:projectDisplayName(basename(file.filename),file.contentType), detail:file.filename.includes('/') ? file.filename.slice(0,file.filename.lastIndexOf('/')) : undefined, kind: (file.contentType === WEB_PROJECT_TYPE ? 'project' : /html/.test(file.contentType) || /\.html?$/i.test(file.filename) ? 'html' : 'document') as Entry['kind'], here:file.channelName === currentSessionId })),
+    ...files.filter(isDocumentFile).map(file => ({ ref: {kind:'file' as const,id:file.id}, title:projectDisplayName(basename(file.filename),file.contentType), detail:file.filename.includes('/') ? file.filename.slice(0,file.filename.lastIndexOf('/')) : undefined, kind: (file.contentType === LIVE_PREVIEW_TYPE ? 'live' : file.contentType === WEB_PROJECT_TYPE ? 'project' : /html/.test(file.contentType) || /\.html?$/i.test(file.filename) ? 'html' : 'document') as Entry['kind'], here:file.channelName === currentSessionId })),
     ...knowledge.map(entry => ({ref:{kind:'knowledge' as const,id:entry.id},title:entry.title,kind:'document' as const,here:false,detail:entry.path})),
     ...browserTabs.map(tab => ({ref:{kind:'browser' as const,id:tab.id},title:tab.title || tab.url,kind:'browser' as const,here:!!tab.artifactChannels?.includes(currentSessionId || ''),detail:tab.activity ? `${tab.activity.actor.replace(/^(openagents:|human:)/,'')} · ${tab.url}` : tab.url})),
   ], [files, knowledge, browserTabs, currentSessionId]);
@@ -70,6 +72,7 @@ export function ArtifactPanel() {
     {selectedArtifact ? <div className="min-h-0 flex-1"><ArtifactContent artifact={selectedArtifact} revision={revision} /></div> : <div className="min-h-0 flex-1 overflow-auto p-4">
       {setting?.unavailable && <p className="mb-4 rounded-md border p-3 text-xs text-muted-foreground">{t('artifactPanel.unavailable')}</p>}
       <p className="mb-4 text-sm text-muted-foreground">{t('artifactPanel.intro')}</p>
+      <div className="mb-3"><OpenWebPage /></div>
       <div className="mb-4"><ProjectUpload /></div>
       <ArtifactBrowseList entries={filtered} pinned={setting?.artifact || null} query={query} onQueryChange={setQuery} all={all} onAllChange={setAll} />
       {setting?.can_pin && <p className="mt-6 text-xs leading-5 text-muted-foreground">{t('artifactPanel.ownerHint')}</p>}
