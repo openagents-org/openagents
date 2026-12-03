@@ -69,6 +69,18 @@ export type UpdateTarget =
       command: string
     }
 
+/** The core's verifyCli(): whether the CLI an agent would run starts. */
+export interface CliCheck {
+  /** null: it did not answer in time, which says nothing about the install. */
+  ok: boolean | null
+  /** false: the core does not check this agent (it has no native build). */
+  checked: boolean
+  binary: string | null
+  version: string | null
+  code: "not_installed" | "install_incomplete" | "cli_error" | null
+  detail: string
+}
+
 export interface InstallServiceDeps {
   /** The loaded connector; install calls assume the core is present. */
   connector: () => Record<string, unknown> | null
@@ -171,6 +183,56 @@ export class InstallService {
     this.recordInstall(agentType)
     this.deps.clearCatalogCache()
     return result
+  }
+
+  /**
+   * Whether the CLI an agent would run starts: the core's verifyCli(), which
+   * runs its version command now. Null on a core too old to have the check,
+   * and when asking failed; either reads as fine, as before the check.
+   */
+  async verifyAgentCli(agentType: string): Promise<CliCheck | null> {
+    const installer = this._connector.installer as {
+      verifyCli?: (type: string) => Promise<CliCheck>
+    }
+    if (typeof installer?.verifyCli !== "function") return null
+    try {
+      return await installer.verifyCli(agentType)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * A fresh copy of an agent whose CLI does not start, in its managed runtime
+   * prefix: the core's repairStreaming(). Not the install IPC, which turns an
+   * install into an in-place update of the user's own copy once it reads a
+   * version off disk — running npm in a directory we do not manage, behind an
+   * admin prompt for /usr/local, without the user having asked.
+   */
+  async repairAgentTypeStreaming(
+    agentType: string,
+    onData: (data: string) => void,
+  ): Promise<{ success: boolean; version: string | null; error?: string }> {
+    const installer = this._connector.installer as {
+      repairStreaming?: (
+        type: string,
+        onData: (data: string) => void,
+      ) => Promise<{ version?: string | null }>
+    }
+    if (typeof installer?.repairStreaming !== "function") {
+      const error = `This OpenAgents core cannot reinstall ${agentType}. Update OpenAgents, then try again.`
+      onData(`${error}\n`)
+      return { success: false, version: null, error }
+    }
+    try {
+      const result = await installer.repairStreaming(agentType, onData)
+      this.recordInstall(agentType)
+      return { success: true, version: result?.version ?? null }
+    } catch (e) {
+      return { success: false, version: null, error: (e as Error)?.message || String(e) }
+    } finally {
+      this.deps.clearCatalogCache()
+    }
   }
 
   /** This platform's install command from the registry, if the entry has one. */

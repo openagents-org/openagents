@@ -1009,6 +1009,26 @@ function notifyAgentUpdates(
   } catch {}
 }
 
+/**
+ * A fresh managed copy of an agent whose CLI does not start, with the install
+ * banner showing it, then its agents restarted onto it. A failure is thrown,
+ * not returned, so the progress block ends in an error.
+ */
+async function repairAgentCli(
+  manager: AgentManager,
+  agentType: string,
+  verb: "install" | "update",
+): Promise<{ success: boolean; version: string | null; error?: string }> {
+  const result = await installProgress.run(agentType, verb, async (cb) => {
+    const r = await manager.repairAgentTypeStreaming(agentType, cb)
+    if (!r.success) throw new Error(r.error || "The installer stopped before it could finish.")
+    return r
+  })
+  manager.restartAgentInstances(agentType)
+  void refreshAgentUpdates()
+  return result
+}
+
 async function refreshAgentUpdates(): Promise<void> {
   if (!agentManager) return
   try {
@@ -1282,6 +1302,13 @@ function setupIPC(): void {
       ? "update"
       : "install"
     try {
+      // A copy on disk that does not start (an old codex of the user's own,
+      // its program gone): Update and Reinstall would run npm over it where it
+      // is, and npm leaves a package of the version it wants alone, missing
+      // program and all. A fresh managed copy is what fixes it — and what the
+      // agent's own "couldn't run" message sends the user here for.
+      if (verb === "update" && (await requireManager().verifyAgentCli(agentType))?.ok === false)
+        return await repairAgentCli(requireManager(), agentType, verb)
       const result = await installProgress.run(agentType, verb, (cb) =>
         // Updating and installing are not the same npm operation — a bare
         // `npm install <pkg>` no-ops ("up to date") once package.json holds a
@@ -1309,6 +1336,23 @@ function setupIPC(): void {
       // `agent-updates-changed` is pushed when it lands.
       void refreshAgentUpdates()
       return result
+    } catch (e: unknown) {
+      return { success: false, error: (e as Error).message }
+    }
+  })
+  // Whether the CLI an agent would run starts, asked before an agent is
+  // created on it: found is not the same as working (see the core's verifyCli).
+  ipcMain.handle("agents:verify-cli", (_e, agentType) => {
+    ensureBundledRuntimeFirstOnPath()
+    return requireManager().verifyAgentCli(agentType)
+  })
+  // A fresh managed copy of a CLI that does not start. Its own channel, not
+  // install-type-streaming: that one updates the user's own copy in place once
+  // it finds a version on disk, and a broken copy still has one.
+  ipcMain.handle("agents:repair-type-streaming", async (_e, agentType) => {
+    ensureBundledRuntimeFirstOnPath()
+    try {
+      return await repairAgentCli(requireManager(), agentType, "install")
     } catch (e: unknown) {
       return { success: false, error: (e as Error).message }
     }

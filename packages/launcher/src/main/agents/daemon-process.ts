@@ -182,24 +182,12 @@ export function readDaemonState(livePid: number | null): {
 }
 
 /**
- * Stop whatever daemon is around and spawn a fresh one, detached, logging into
- * daemon.log. Returns the failure as a message rather than throwing: every
- * caller treats "no daemon" as a state to report, not an exception.
+ * The PATH the daemon, and so every agent, runs with: the bundled Node first,
+ * then the runtimes' bins and the core's extra dirs, then the launcher's own.
+ * An npm CLI finds its Node on it (`#!/usr/bin/env node`), so a check of an
+ * agent's CLI has to run on this PATH, not the launcher's — see daemonEnv.
  */
-export function startDaemon(
-  connector: Record<string, unknown> | null,
-  /** The core's extra bin dirs (paths.getExtraBinDirs), when it is loaded. */
-  coreBinDirs: string[] = [],
-): {
-  success: boolean
-  pid?: number
-  message: string
-} {
-  try {
-    const stopDaemon = connector?.stopDaemon as (() => void) | undefined
-    stopDaemon?.call(connector)
-  } catch {}
-
+export function daemonPath(coreBinDirs: string[] = []): string {
   const portableNodeDir = PORTABLE_NODE_DIR
   const openagentsDir = CONFIG_DIR
 
@@ -222,9 +210,52 @@ export function startDaemon(
   for (const d of coreBinDirs) {
     if (d && !extraDirs.includes(d)) extraDirs.push(d)
   }
-  const enhancedPath = [...extraDirs, process.env.PATH || ""].join(
-    path.delimiter,
-  )
+  return [...extraDirs, process.env.PATH || ""].join(path.delimiter)
+}
+
+/**
+ * The Node the daemon runs on and the environment it is started with. The
+ * core's installer runs its check of an agent's CLI in a child started the
+ * same way (installer.cliRuntime), so the CLI is found and started as the
+ * daemon's agent would find and start it.
+ *
+ * The bundled Node is preferred when usable, but on some Windows machines it's
+ * blocked by Defender / SmartScreen and CreateProcess fails. When neither a
+ * portable nor a system node is usable, this Electron binary runs as a plain
+ * Node process (ELECTRON_RUN_AS_NODE=1) — Electron is always present, so the
+ * daemon can start without depending on a separately-installed node runtime.
+ */
+export function daemonRuntime(coreBinDirs: string[] = []): {
+  node: string
+  env: NodeJS.ProcessEnv
+  viaElectron: boolean
+} {
+  const enhancedPath = daemonPath(coreBinDirs)
+  const env = withPathEnv(enhancedPath, { ...process.env })
+  const node = resolveWorkingNode(PORTABLE_NODE_DIR, enhancedPath)
+  if (node) return { node, env, viaElectron: false }
+  return { node: process.execPath, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, viaElectron: true }
+}
+
+/**
+ * Stop whatever daemon is around and spawn a fresh one, detached, logging into
+ * daemon.log. Returns the failure as a message rather than throwing: every
+ * caller treats "no daemon" as a state to report, not an exception.
+ */
+export function startDaemon(
+  connector: Record<string, unknown> | null,
+  /** The core's extra bin dirs (paths.getExtraBinDirs), when it is loaded. */
+  coreBinDirs: string[] = [],
+): {
+  success: boolean
+  pid?: number
+  message: string
+} {
+  try {
+    const stopDaemon = connector?.stopDaemon as (() => void) | undefined
+    stopDaemon?.call(connector)
+  } catch {}
+
 
   // The daemon runs the same core the app does — newest first, see coreTiers.
   // That ordering matters as much here as in-process: the daemon is what
@@ -263,18 +294,9 @@ export function startDaemon(
     }
   }
 
-  // Pick a node binary that actually launches. The bundled portable
-  // node.exe is preferred when usable, but on some Windows machines it's
-  // blocked by Defender / SmartScreen and CreateProcess fails. When neither
-  // a portable nor a system node is usable, fall back to running THIS
-  // Electron binary as a plain Node process (ELECTRON_RUN_AS_NODE=1) —
-  // Electron is always present, so the daemon can start without depending on
-  // a separately-installed node runtime.
-  let nodeBin = resolveWorkingNode(portableNodeDir, enhancedPath)
-  const daemonEnv: NodeJS.ProcessEnv = { ...process.env }
-  if (!nodeBin) {
-    nodeBin = process.execPath
-    daemonEnv.ELECTRON_RUN_AS_NODE = "1"
+  const runtime = daemonRuntime(coreBinDirs)
+  const nodeBin = runtime.node
+  if (runtime.viaElectron) {
     appendDaemonLog(
       `no portable/system node usable; running daemon via Electron-as-node (${nodeBin})`,
     )
@@ -295,7 +317,7 @@ export function startDaemon(
     const proc = spawn(nodeBin, [cliPath, "up", "--foreground"], {
       detached: true,
       stdio: ["ignore", logFd, logFd],
-      env: withPathEnv(enhancedPath, daemonEnv),
+      env: runtime.env,
       windowsHide: true,
     })
     const spawnedAt = Date.now()

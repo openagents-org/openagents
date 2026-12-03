@@ -25,11 +25,12 @@ const { spawn, resolveWslBinary } = require('../wsl');
 const http = require('http');
 const https = require('https');
 
-const { whereBinary } = require('../paths');
+const { whereBinary, resolveManagedNpmBinary } = require('../paths');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { pendingImport } = require('../session-imports');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
+const { NATIVE_BUILD_MISSING } = require('../native-build');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -313,39 +314,81 @@ class CodexAdapter extends BaseAdapter {
   // ------------------------------------------------------------------
 
   _findCodexBinary() {
+    for (const candidate of this._codexBinaryCandidates()) return candidate;
+    return null;
+  }
+
+  * _codexBinaryCandidates() {
+    yield* CodexAdapter.binaryCandidates();
+  }
+
+  /**
+   * The Codex CLI this adapter runs, or null. Also what the installer's
+   * verifyCli() starts before an agent is created on it: a check that found
+   * its own copy said "fine" while the agent then ran another one.
+   */
+  static findBinary() {
+    for (const candidate of CodexAdapter.binaryCandidates()) return candidate;
+    return null;
+  }
+
+  /**
+   * How a run starts `bin` with `args`: { file, argv, shell,
+   * windowsVerbatimArguments } for spawn/execFile. The installer's verifyCli()
+   * starts the CLI this way, so the check runs it as a turn would — on Windows
+   * an npm shim is resolved to node and its entry, not handed to cmd.exe.
+   * `node`: the Node to run a JS entry with, for a caller that is not running
+   * on one (the launcher's main process is Electron).
+   */
+  static startCommand(bin, args = [], { node = null } = {}) {
+    const self = Object.create(CodexAdapter.prototype);
+    if (node) self._findNodeBin = () => node;
+    const exec = self._resolveExec(bin);
+    const { argv, windowsVerbatimArguments } = self._spawnArgv(exec, args);
+    return { file: exec.file, argv, shell: exec.shell, windowsVerbatimArguments };
+  }
+
+  /**
+   * Every Codex CLI on this device, in the order findBinary() takes them —
+   * lazily, so the first answer costs no more than it did. The rest are where
+   * a run looks when the first turns out to be broken (see
+   * _workingCodexBinary).
+   */
+  static * binaryCandidates() {
     const home = os.homedir();
     const ext = IS_WINDOWS ? '.cmd' : '';
 
-    // Tier 0: Isolated runtime prefix (~/.openagents/runtimes/codex/)
-    const runtimeCandidate = path.join(home, '.openagents', 'runtimes', 'codex', 'node_modules', '.bin', `codex${ext}`);
-    if (fs.existsSync(runtimeCandidate)) return runtimeCandidate;
-
-    // Tier 0b: Legacy portable install
-    const portableCandidate = path.join(home, '.openagents', 'nodejs', 'node_modules', '.bin', `codex${ext}`);
-    if (fs.existsSync(portableCandidate)) return portableCandidate;
+    // Tier 0: the copy OpenAgents installed — the isolated runtime prefix
+    // (~/.openagents/runtimes/codex/), then the legacy portable one. Looked up
+    // as the launcher looks it up: with no node_modules/.bin/codex link, the
+    // package's own bin. Checking only the link sent the run on to PATH, to
+    // whatever copy was there, while the launcher had verified this one.
+    const managed = resolveManagedNpmBinary('codex', '@openai/codex', ['codex']);
+    if (managed) yield managed;
 
     // Tier 1: PATH search via a codepage-safe lookup (whereBinary forces UTF-8
     // output + verifies existence so a non-ASCII/Chinese username isn't mangled
     // into an ENOENT; it also no longer returns an empty string on a miss, which
     // used to short-circuit the Node-derived fallback tiers below).
     const viaWhere = whereBinary('codex');
-    if (viaWhere) return viaWhere;
+    if (viaWhere) yield viaWhere;
 
     // Tier 2: Next to current Node.js interpreter (npm global)
     const nodeBinDir = path.dirname(process.execPath);
     const nearNode = path.join(nodeBinDir, `codex${ext}`);
-    if (fs.existsSync(nearNode)) return nearNode;
+    if (fs.existsSync(nearNode)) yield nearNode;
 
     // Tier 3: npm global prefix (handles custom npm prefix like D:\node\node_global)
+    let npmPrefix = '';
     try {
-      const npmPrefix = execSync('npm config get prefix', {
+      npmPrefix = execSync('npm config get prefix', {
         encoding: 'utf-8', timeout: 5000, windowsHide: true,
       }).trim();
-      if (npmPrefix) {
-        const prefixCandidate = path.join(npmPrefix, `codex${ext}`);
-        if (fs.existsSync(prefixCandidate)) return prefixCandidate;
-      }
     } catch {}
+    if (npmPrefix) {
+      const prefixCandidate = path.join(npmPrefix, `codex${ext}`);
+      if (fs.existsSync(prefixCandidate)) yield prefixCandidate;
+    }
 
     // Tier 4: Common install locations
     const candidates = IS_WINDOWS ? [
@@ -357,13 +400,59 @@ class CodexAdapter extends BaseAdapter {
       '/usr/local/bin/codex',
     ];
     for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+      if (fs.existsSync(c)) yield c;
     }
 
     // Nothing native anywhere. Last of all, look inside WSL: a CLI the user
     // installed in their distro is a real install, and the marked path it comes
     // back as is what the spawn bridge in ../wsl turns into a wsl.exe run.
-    return resolveWslBinary('codex');
+    const inWsl = resolveWslBinary('codex');
+    if (inWsl) yield inWsl;
+  }
+
+  /**
+   * Another Codex CLI on this device that starts, for a run whose CLI turned
+   * out to be only its npm launcher (see _nativeBuildMissing), or null. The
+   * same install reached by two paths (an npm link and its target) is
+   * tried once.
+   */
+  async _workingCodexBinary(broken) {
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+    const seen = new Set([real(broken)]);
+    for (const candidate of this._codexBinaryCandidates()) {
+      const key = real(candidate);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (await this._codexStarts(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * Whether `codex --version` exits 0 for this CLI. A program macOS has not
+   * seen before is scanned on its first start, so the wait is generous.
+   */
+  _codexStarts(bin, timeoutMs = 30000) {
+    return new Promise((resolve) => {
+      let proc;
+      try {
+        const exec = this._resolveExec(bin);
+        const { argv, windowsVerbatimArguments } = this._spawnArgv(exec, ['--version']);
+        proc = spawn(exec.file, argv, {
+          stdio: 'ignore',
+          env: this.agentEnv || process.env,
+          windowsHide: true,
+          shell: exec.shell,
+          windowsVerbatimArguments,
+        });
+      } catch {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => { try { proc.kill(); } catch {} resolve(false); }, timeoutMs);
+      proc.on('error', () => { clearTimeout(timer); resolve(false); });
+      proc.on('exit', (code) => { clearTimeout(timer); resolve(code === 0); });
+    });
   }
 
   /**
@@ -686,6 +775,25 @@ class CodexAdapter extends BaseAdapter {
             const unusable = threadId ? CodexAdapter._unusableThread(result) : null;
             if (unusable) await this._dropThread(msgChannel, unusable);
           }
+          return;
+        } else if (CodexAdapter._nativeBuildMissing(result)) {
+          // The CLI found is only Codex's npm launcher: the program it starts
+          // is not on disk (see NATIVE_BUILD_MISSING). Ahead of the stale-
+          // thread rule, which read this instant failure as a thread codex
+          // could not resume and dropped the channel's conversation for it.
+          // Another Codex on this device that starts runs the turn instead;
+          // otherwise every message fails the same way until it is reinstalled.
+          if (!relocated) {
+            relocated = true;
+            const other = await this._workingCodexBinary(this._codexBin);
+            if (other) {
+              this._log(`Codex CLI at ${this._codexBin} is missing its program; running ${other}`);
+              this._codexBin = other;
+              attempt--;
+              continue;
+            }
+          }
+          await this._sendBrokenInstall(msgChannel, result);
           return;
         } else if (!planRetried && !this._effectiveModel() && !this._customProvider
           && codexPlanRefusedModel(`${result.errorMessage || ''}\n${result.stderr || ''}`)) {
@@ -1049,6 +1157,26 @@ class CodexAdapter extends BaseAdapter {
         ? `Codex finished without producing a reply.\n\n> ${why}`
         : 'Codex finished without producing a reply. Please try again.';
     await this.sendError(msgChannel, `⚠️ **Codex couldn't run** — ${body}`);
+  }
+
+  /**
+   * A run that failed because the Codex CLI cannot start its own program: its
+   * npm launcher ran, and the per-platform build it starts was not there.
+   * Nothing the user retries changes that, so the post says how to fix it.
+   */
+  static _nativeBuildMissing({ exitCode, turnStarted, stderr, errorMessage } = {}) {
+    if (turnStarted || exitCode === 0) return false;
+    return NATIVE_BUILD_MISSING.test(stripAnsi(`${errorMessage || ''}\n${stderr || ''}`));
+  }
+
+  async _sendBrokenInstall(msgChannel, result) {
+    const detail = CodexAdapter._failureDetail(result);
+    await this.sendError(msgChannel, "⚠️ **Codex couldn't run** — the Codex CLI on this device is incomplete: "
+      + 'the program it starts is missing, so every message will fail the same way.'
+      + (detail ? `\n\n> ${detail}` : '')
+      + '\n\nIn OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), '
+      + 'or in a terminal run `npm uninstall -g @openai/codex && npm install -g @openai/codex@latest`, '
+      + 'then try again.');
   }
 
   /**

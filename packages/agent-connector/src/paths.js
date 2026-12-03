@@ -1242,10 +1242,10 @@ function managedNpmModuleDirs(agentType) {
  * prefix. This covers packages such as Cline whose root package is installed
  * successfully but npm does not create a node_modules/.bin shim for it.
  */
-function resolveManagedNpmPackageBin(agentType, packageName, binaryName) {
+function resolveManagedNpmPackageBin(agentType, packageName, binaryName, dirs = managedNpmModuleDirs(agentType)) {
   if (!agentType || !packageName || !binaryName) return null;
 
-  for (const modules of managedNpmModuleDirs(agentType)) {
+  for (const modules of dirs) {
     const pkgDir = path.join(modules, packageName);
     const pkgJsonPath = path.join(pkgDir, 'package.json');
     try {
@@ -1271,11 +1271,11 @@ function resolveManagedNpmPackageBin(agentType, packageName, binaryName) {
  * Package presence gates the lookup so an orphaned shim cannot shadow a
  * working global install. The package's own bin is the final managed fallback.
  */
-function resolveManagedNpmBinary(agentType, packageName, names) {
+function resolveManagedNpmBinary(agentType, packageName, names, dirs = managedNpmModuleDirs(agentType)) {
   const list = (Array.isArray(names) ? names : [names]).filter(Boolean);
   if (!agentType || !packageName || !list.length) return null;
 
-  for (const modules of managedNpmModuleDirs(agentType)) {
+  for (const modules of dirs) {
     try {
       if (!fs.existsSync(path.join(modules, packageName, 'package.json'))) continue;
     } catch {
@@ -1291,7 +1291,7 @@ function resolveManagedNpmBinary(agentType, packageName, names) {
         }
       }
     }
-    const own = resolveManagedNpmPackageBin(agentType, packageName, list[0]);
+    const own = resolveManagedNpmPackageBin(agentType, packageName, list[0], [modules]);
     if (own) return own;
   }
   return null;

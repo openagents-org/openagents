@@ -41,6 +41,7 @@ const { formatAuthGuidance } = require('./auth-guidance');
 const { isCliLogin, stripForCliLogin, typeEnvFor } = require('./env');
 const { configuredModel } = require('./agent-model');
 const { codexPlanRefusedModel, codexAccountModels, codexPlanFallback } = require('./cli-models');
+const { NATIVE_BUILD_MISSING } = require('./native-build');
 
 const PROBE_PROMPT = 'hi';
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -143,9 +144,10 @@ function authFlavor(entry, agentEnv) {
 function classifyOutputText(text) {
   // npm left out the per-platform package holding the native build (codex:
   // "Missing optional dependency @openai/codex-win32-x64"), or the package's
-  // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
-  // was a stack trace with no next step.
-  if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // placeholder is what ran, or an old codex spawned a program that is not
+  // there (see NATIVE_BUILD_MISSING). Reinstalling fixes it; read as a CLI
+  // error it was a stack trace with no next step.
+  if (NATIVE_BUILD_MISSING.test(text)) return CODE.INSTALL_INCOMPLETE;
   // Gemini CLI signed in with a personal Google account: Google ended that
   // free Code Assist tier, and the CLI says "IneligibleTierError: This client
   // is no longer supported for Gemini Code Assist for individuals". Read as a
