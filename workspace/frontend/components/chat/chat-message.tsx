@@ -23,7 +23,7 @@ interface ChatMessageProps {
   /** True only for the trailing message — gates the suggestion chips. */
   isLast?: boolean;
   /** Send a suggested prompt as the user's message (tap-to-ask chips). */
-  onSuggestion?: (text: string) => void;
+  onSuggestion?: (text: string, metadata?: Record<string, unknown>) => void;
   onMentionPerson?: (email: string) => void;
   onReply?: (message: WorkspaceMessage) => void;
   onSaveKnowledge?: (message: WorkspaceMessage) => void;

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useLayout } from '@/components/layout/layout-context';
 import { useT } from '@/lib/i18n';
-import { YumiAgentLocation } from './yumi-agent-location';
+import { YumiAgentLocation, type YumiSetupChoice } from './yumi-agent-location';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 
@@ -17,7 +17,12 @@ const STORAGE_KEY = 'oa_yumi_guide_collapsed';
  * assistant. Explains what Yumi can do; collapsible to a one-line strip the
  * user can reopen anytime (so the guidance stays reviewable after dismissal).
  */
-export function YumiGuide({ showSetup, canStartThread }: { showSetup: boolean; canStartThread: boolean }) {
+export function YumiGuide({ showSetup, canStartThread, onSetupChoice }: {
+  showSetup: boolean;
+  canStartThread: boolean;
+  /** Ask Yumi to start this setup in the conversation. Without it the choice opens Connect Agent. */
+  onSetupChoice?: (method: YumiSetupChoice, label: string) => void;
+}) {
   const t = useT();
   const { openNewThread } = useLayout();
   // Render nothing until mounted — the collapsed state lives in localStorage,
@@ -67,7 +72,7 @@ export function YumiGuide({ showSetup, canStartThread }: { showSetup: boolean; c
             </CollapsibleTrigger>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('yumiGuide.hint')}</p>
-          {showSetup && <YumiAgentLocation />}
+          {showSetup && <YumiAgentLocation onChoose={onSetupChoice} />}
           {canStartThread && (
             <Button variant="outline" size="sm" className="mt-2" onClick={openNewThread}>
               {t('chat.newThread')}
