@@ -1483,14 +1483,28 @@ async _runNodeCommand(n, cmd) {
             const result = await this._runAgn(['runtimes', '--json', '--types', type], { timeoutMs: 30_000 });
             return result.code === 0 && JSON.parse(result.stdout).some(rt => rt.type === type && rt.signedIn === true);
           },
-          onDone: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
+          // However a sign-in ends, report the type again at once: the page must
+          // not keep a "signed in" read from before the login touched its files.
+          onEnd: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
         });
         const owner = `${n.workspace_id}:${n.node_id}`;
         if (action === 'login_start') {
           const type = args.type;
           const binary = await this._prepareBrowserLogin(type);
           const method = typeof args.method === 'string' ? args.method : undefined;
-          data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          // Never run a CLI's login over a sign-in already in place: `codex
+          // login --device-auth` deletes ~/.codex/auth.json as it starts, so a
+          // device with an existing Codex login was signed out by the very
+          // sign-in meant to confirm it — and the page, shown "signed in" by the
+          // detection that ran just before, then created an agent with no login.
+          // Only for a type with one way to sign in (counted on every platform):
+          // OpenCode's ChatGPT and Copilot logins are separate accounts.
+          if (loginMethods(type, 'linux').length <= 1 && await this._browserLogins.verify(type).catch(() => false)) {
+            data = this._browserLogins.alreadySignedIn(owner, type, method);
+            this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {});
+          } else {
+            data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          }
         } else if (action === 'login_input') {
           if (!cmd.args?.encryptedCredentials) throw new Error('Authorization codes must be encrypted for this device.');
           data = this._browserLogins.input(owner, args.sessionId, args.config?.code);

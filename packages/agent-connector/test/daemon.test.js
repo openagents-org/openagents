@@ -2514,6 +2514,41 @@ describe('Daemon — failure streak on probe results', () => {
 
 
 describe('browser sign-in preparation', () => {
+  it('never starts a login over a sign-in already on the device (codex login deletes it)', async () => {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    const reports = [];
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (_id, _tok, res) => reports.push(res) });
+    daemon._nodeHeartbeat = async () => {};
+    daemon._refreshRuntimes = async () => {};
+    daemon._prepareBrowserLogin = async () => '/opt/codex/bin/codex';
+    let signedIn = true;
+    daemon._runAgn = async (args) => {
+      assert.deepEqual(args.slice(0, 2), ['runtimes', '--json']);
+      return { code: 0, stdout: JSON.stringify([{ type: args[3], signedIn }]), stderr: '' };
+    };
+    const node = { node_id: 'n1', workspace_id: 'w1', workspace_slug: 'ws', token: 'tok' };
+    await daemon._runNodeCommand(node, { commandId: 'c1', action: 'login_start', args: { type: 'codex' } });
+    assert.equal(reports[0].ok, true);
+    assert.equal(reports[0].data.status, 'done');
+    assert.equal([...daemon._browserLogins.sessions.values()].some((s) => s.proc), false);
+    // Signed out: the login runs as before.
+    signedIn = false;
+    let spawned = null;
+    daemon._browserLogins.spawnProcess = (program, args) => {
+      spawned = { program, args };
+      const { EventEmitter } = require('node:events');
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+      proc.stdin = Object.assign(new EventEmitter(), { write() {}, destroy() {} });
+      proc.kill = () => {}; proc.pid = 999998;
+      return proc;
+    };
+    await daemon._runNodeCommand(node, { commandId: 'c2', action: 'login_start', args: { type: 'codex' } });
+    assert.equal(reports[1].data.status, 'starting');
+    assert.ok(spawned);
+    daemon._browserLogins.close();
+  });
+
   it('advertises browser sign-in before a supported CLI is installed', () => {
     const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
     daemon._browserLoginSupported = true;
