@@ -664,7 +664,9 @@ def channel_messages(db: Session, workspace: Workspace, channel: Channel, after:
 # fingerprints, who an agent acted for) stays inside the workspace.
 _PUBLIC_METADATA = ("share_seed", "share_seed_kind", "share_owner", "share_request", "share_request_update",
                     "share_released_from", "guest", "client_key", "reply_to", "in_reply_to",
-                    "message_kind", "attachments", "task_id", "run_id")
+                    "message_kind", "attachments", "task_id", "run_id",
+                    # The launcher's queue reports, so a jam shows a message waiting for a busy agent as queued.
+                    "queue_id", "queued_message", "queue_status")
 _PUBLIC_PAYLOAD = ("content", "message_type", "sender_name", "sender_display_name", "sender_type", "attachments",
                    "reply_to", "quote", "status", "progress", "title")
 

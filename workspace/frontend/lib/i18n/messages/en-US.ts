@@ -2451,6 +2451,8 @@ export const messages = {
     seedDivider: 'Shared from {owner}’s {agent} session',
     seedDividerNoAgent: 'Shared from {owner}’s session',
     jamStarts: 'The jam starts here',
+    queueTitle: { one: '{count} message queued', other: '{count} messages queued' },
+    queueHint: '{agent} answers these after its current task',
     agentBadge: 'Agent',
     guestBadge: 'Guest',
     ownerBadge: 'Owner',

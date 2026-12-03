@@ -1399,6 +1399,20 @@ def test_a_blocked_request_notice_comes_after_the_message(client, db, no_push):
     assert notice > i, contents[-3:]
 
 
+def test_guests_see_the_agents_queue_reports(client, db, no_push):
+    data = _published(client)
+    token = _token(data)
+    r = client.post("/v1/events", headers={"X-Workspace-Token": data["token"]}, json={
+        "network": data["workspaceId"], "type": "workspace.message.posted", "source": "openagents:pr-reviewer",
+        "target": f"channel/{data['channel']['name']}",
+        "payload": {"content": "message queued — will process after current task", "message_type": "status"},
+        "metadata": {"queue_id": "q-1", "queued_message": "@pr-reviewer next", "secret_internal": "x"}})
+    assert r.status_code == 200, r.text
+    report = next(m for m in _messages(client, token) if m["payload"].get("message_type") == "status")
+    assert report["metadata"]["queue_id"] == "q-1" and report["metadata"]["queued_message"] == "@pr-reviewer next"
+    assert "secret_internal" not in report["metadata"], "only the listed metadata reaches guests"
+
+
 def test_a_jam_is_named_for_the_person_who_shared_it(client, db, no_push):
     named = _published(client)
     assert db.get(Workspace, named["workspaceId"]).name == "Alex's jam"

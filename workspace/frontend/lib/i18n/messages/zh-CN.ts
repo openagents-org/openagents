@@ -2422,6 +2422,8 @@ export const messages: Messages = {
     seedDivider: '分享自 {owner} 的 {agent} 会话',
     seedDividerNoAgent: '分享自 {owner} 的会话',
     jamStarts: 'Jam 从这里开始',
+    queueTitle: { one: '{count} 条消息排队中', other: '{count} 条消息排队中' },
+    queueHint: '{agent} 完成当前任务后依次处理',
     agentBadge: '智能体',
     guestBadge: '访客',
     ownerBadge: '所有者',

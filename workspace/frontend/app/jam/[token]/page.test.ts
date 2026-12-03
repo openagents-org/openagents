@@ -568,6 +568,31 @@ it('lets a guest invite people by copying the link, but not on an invite-only ja
   expect(host.querySelector('[data-invite-people]')).toBeNull();
 });
 
+it('keeps a message sent to a busy agent out of the thread, in the queue, until the agent starts on it', async () => {
+  const ev = (id: string, source: string, content: string, extra: Record<string, unknown> = {}, ts = 10) => ({ id, type: 'workspace.message', source, target: 'channel/channel-1', payload: { content, message_type: 'chat', ...((extra.payload as object) || {}) }, metadata: (extra.metadata as object) || {}, timestamp: ts, visibility: 'channel' });
+  const owner = ev('a1', 'human:owner', '@claude-code restyle the tabs', { metadata: { share_owner: true } }, 10);
+  const step = ev('a2', 'openagents:claude-code', 'Reading the page', { payload: { message_type: 'status' } }, 11);
+  const cherie = ev('a3', 'guest:g-2', '@claude-code sync the groups to the sheet', { payload: { sender_name: 'Cherie' }, metadata: { guest: { id: 'g-2', name: 'Cherie' } } }, 12);
+  const queued = ev('a4', 'openagents:claude-code', 'message queued — will process after current task', { payload: { message_type: 'status' }, metadata: { queue_id: 'q-1', queued_message: '@claude-code sync the groups to the sheet' } }, 13);
+  const reply = ev('a5', 'openagents:claude-code', 'The tabs are restyled.', {}, 14);
+  let thread = [...MESSAGES, owner, step, cherie, queued, reply];
+  serve((url) => (url.includes('/messages') ? ok({ messages: thread, hasMore: false }) : ok(INFO)));
+  await open();
+  // Waiting: not in the thread, listed in the queue above the composer.
+  expect(host.querySelector('[data-guest-message="a3"]')).toBeNull();
+  expect(host.querySelector('[data-jam-queued="a3"]')?.textContent).toContain('Cherie');
+  expect(host.querySelector('[data-jam-queue]')?.textContent).toContain('guestThread.queueHint:{"agent":"claude-code"}');
+  // The agent starts on it: it leaves the queue and shows after the reply to the first task.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const started = ev('a6', 'openagents:claude-code', 'processing queued message', { payload: { message_type: 'status' }, metadata: { queue_id: 'q-1', queue_status: 'processed' } }, 15);
+  thread = [...MESSAGES, owner, step, cherie, queued, reply, started];
+  await open();
+  expect(host.querySelector('[data-jam-queue]')).toBeNull();
+  const shown = host.querySelector('[data-guest-message="a3"]')!;
+  expect(host.querySelector('[data-guest-message="a5"]')!.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
