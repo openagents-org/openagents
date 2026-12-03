@@ -130,6 +130,7 @@ function PairDeviceCard({ card }: { card: Extract<YumiSetupCard, { type: 'pair_d
   // code, or the status can't be read, so the card stops asking.
   const [status, setStatus] = useState<'unknown' | 'waiting' | 'redeemed' | 'gone'>('unknown');
   const [nodeId, setNodeId] = useState<string | null>(null);
+  const [redeemedAt, setRedeemedAt] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [now, setNow] = useState(Date.now);
   const expired = new Date(pairing.expiresAt).getTime() <= now;
@@ -141,7 +142,7 @@ function PairDeviceCard({ card }: { card: Extract<YumiSetupCard, { type: 'pair_d
       setNow(Date.now());
       workspaceApi.getPairingCodeStatus(pairing.code).then((res) => {
         if (cancelled) return;
-        if (res.redeemed) { setNodeId(res.nodeId); setStatus('redeemed'); return; }
+        if (res.redeemed) { setNodeId(res.nodeId); setRedeemedAt(res.redeemedAt ?? null); setStatus('redeemed'); return; }
         setStatus('waiting');
       }).catch(() => { if (!cancelled) setStatus('gone'); });
     };
@@ -170,7 +171,7 @@ function PairDeviceCard({ card }: { card: Extract<YumiSetupCard, { type: 'pair_d
     return <p className="text-xs text-muted-foreground">{t('yumiCards.codeUnavailable')}</p>;
   }
   if (status === 'redeemed' && nodeId) {
-    return card.method === 'agent' ? <AgentJoinProgress nodeId={nodeId} /> : <PairedDevice nodeId={nodeId} />;
+    return card.method === 'agent' ? <AgentJoinProgress nodeId={nodeId} redeemedAt={redeemedAt} /> : <PairedDevice nodeId={nodeId} />;
   }
   // An expired code stays one line, so old cards don't crowd the conversation.
   if (expired) {
@@ -211,8 +212,13 @@ function PairedDevice({ nodeId }: { nodeId: string }) {
   );
 }
 
-/** "From your agent": the agent pairs its machine and joins by itself. */
-function AgentJoinProgress({ nodeId }: { nodeId: string }) {
+/**
+ * "From your agent": the agent pairs its machine and joins by itself. The
+ * device may already run other agents, so the one this join added is the one
+ * that first joined the workspace after the code was redeemed (`joinedAt` is
+ * set once, when an agent first joins, and a reconnect keeps it).
+ */
+function AgentJoinProgress({ nodeId, redeemedAt }: { nodeId: string; redeemedAt: string | null }) {
   const t = useT();
   const { agents } = useWorkspace();
   const [joined, setJoined] = useState<string | null>(null);
@@ -220,9 +226,15 @@ function AgentJoinProgress({ nodeId }: { nodeId: string }) {
   const node = nodes?.find((n) => n.nodeId === nodeId);
   useEffect(() => {
     if (joined || !node) return;
-    const online = node.agents.find((a) => agents.some((w) => w.agentName === a.name && w.status === 'online'));
-    if (online) setJoined(online.name);
-  }, [node, agents, joined]);
+    const since = redeemedAt ? Date.parse(redeemedAt) : NaN;
+    const online = agents
+      .filter((w) => w.status === 'online' && node.agents.some((a) => a.name === w.agentName))
+      // A backend that doesn't say when the code was redeemed can't tell the
+      // new agent apart; any online one on the device is the best guess.
+      .filter((w) => Number.isNaN(since) || (w.joinedAt != null && Date.parse(w.joinedAt) >= since))
+      .sort((a, b) => Date.parse(a.joinedAt ?? '') - Date.parse(b.joinedAt ?? ''))[0];
+    if (online) setJoined(online.agentName);
+  }, [node, agents, joined, redeemedAt]);
   return (
     <CardFrame>
       <Done>{t('yumiCards.deviceConnected', { device: node?.name || node?.hostname || t('yumiCards.yourDevice') })}</Done>
