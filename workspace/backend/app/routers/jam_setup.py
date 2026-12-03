@@ -1,4 +1,10 @@
-"""Private review links. Only the confirmation POST creates a shared thread."""
+"""Private review links. Only the confirmation POST creates a shared thread.
+
+A draft is opened either with its setup secret (X-Jam-Setup: what a local agent
+hands the person) or, for drafts made through the Jam MCP server, with its
+draft id (X-Jam-Draft) plus the signed-in account that made it: the model only
+ever sees the id, which is useless without that person's sign-in.
+"""
 from datetime import timedelta
 import secrets
 from typing import Annotated, Literal
@@ -64,25 +70,59 @@ def _subset(items, indices):
     return [v for i, v in enumerate(items) if i in selected]
 
 
-@router.post("")
-def create(body: SetupDraft, db: Session = Depends(get_db)):
+DRAFT_TTL = timedelta(hours=1)
+MCP_FIELD = "_mcp"  # {"draft_id", "user_id", "retry"}: a draft made through the Jam MCP server
+
+
+def new_draft(db, body: SetupDraft, mcp: dict | None = None) -> tuple[str, JamSetupDraft]:
+    """Validate and store a private draft; (secret, row). Raises svc.LinkError."""
     secret = secrets.token_urlsafe(32)
     body.idempotency_key = secrets.token_urlsafe(32)
-    try:
-        svc._validate_publish(body)
-        svc._parse_expiry(body.link_expires_at)
-        svc.normalize_emails(body.invited_emails)
-    except svc.LinkError as e:
-        return _fail(e)
+    svc._validate_publish(body)
+    svc._parse_expiry(body.link_expires_at)
+    svc.normalize_emails(body.invited_emails)
     now = svc._now()
     db.execute(delete(JamSetupDraft).where(JamSetupDraft.expires_at <= now))
     draft = body.model_dump(exclude={"workspace_name", "agent_display_name"})
-    db.add(JamSetupDraft(key_hash=svc._sha(secret), draft=draft, expires_at=now + timedelta(hours=1)))
+    if mcp:
+        draft[MCP_FIELD] = mcp
+    row = JamSetupDraft(key_hash=svc._sha(secret), draft=draft, expires_at=now + DRAFT_TTL)
+    db.add(row)
     db.commit()
+    return secret, row
+
+
+@router.post("")
+def create(body: SetupDraft, db: Session = Depends(get_db)):
+    try:
+        secret, _ = new_draft(db, body)
+    except svc.LinkError as e:
+        return _fail(e)
     return _ok({"setupUrl": svc.setup_url(secret), "setupToken": secret})
 
 
-def _lookup(db, secret, lock=False):
+def mcp_drafts(db, user_id: str, lock=False):
+    """This person's unexpired MCP drafts (few: drafts last an hour and are purged)."""
+    query = select(JamSetupDraft).where(JamSetupDraft.expires_at > svc._now())
+    rows = db.execute(query.with_for_update() if lock else query).scalars().all()
+    return [r for r in rows if (r.draft or {}).get(MCP_FIELD, {}).get("user_id") == str(user_id)]
+
+
+def draft_by_id(db, draft_id: str, user, lock=False):
+    """An MCP draft, only for the account that made it (404 for anyone else)."""
+    if user is not None and draft_id:
+        for row in mcp_drafts(db, user.id, lock=lock):
+            if secrets.compare_digest(str(row.draft[MCP_FIELD].get("draft_id", "")), str(draft_id)):
+                return row
+    raise svc.LinkError(404, "This draft doesn't exist, has expired, or belongs to another account.")
+
+
+def _lookup(db, secret, lock=False, draft_id: str = "", authorization: str | None = None):
+    if draft_id:
+        user = resolve_current_user(db, authorization) if authorization else None
+        if user is None:
+            raise svc.LinkError(401, "Sign in with the account that asked for this jam.")
+        return draft_by_id(db, draft_id, user, lock=lock)
     query = select(JamSetupDraft).where(JamSetupDraft.key_hash == svc._sha(secret))
     row = db.execute(query.with_for_update() if lock else query).scalar_one_or_none()
     if not row or svc._aware(row.expires_at) <= svc._now():
@@ -90,8 +130,13 @@ def _lookup(db, secret, lock=False):
     return row
 
 
+def _publish_fields(draft: dict) -> dict:
+    return {k: v for k, v in draft.items() if k != MCP_FIELD}
+
+
 def _state(db, row):
     draft = dict(row.draft)
+    draft.pop(MCP_FIELD, None)
     key = draft.pop("idempotency_key")
     data = {"status": "draft", "draft": draft}
     if row.published_workspace:
@@ -106,18 +151,19 @@ def _state(db, row):
 
 
 @router.get("")
-def status(x_jam_setup: str = Header(""), db: Session = Depends(get_db)):
+def status(x_jam_setup: str = Header(""), x_jam_draft: str = Header(""), authorization: str | None = Header(None),
+           db: Session = Depends(get_db)):
     try:
-        return _ok(_state(db, _lookup(db, x_jam_setup)))
+        return _ok(_state(db, _lookup(db, x_jam_setup, draft_id=x_jam_draft, authorization=authorization)))
     except svc.LinkError as e:
         return _fail(e)
 
 
 @router.post("/confirm")
-def confirm(selection: Selection, x_jam_setup: str = Header(""), authorization: str | None = Header(None),
-            db: Session = Depends(get_db)):
+def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: str = Header(""),
+            authorization: str | None = Header(None), db: Session = Depends(get_db)):
     try:
-        row = _lookup(db, x_jam_setup, lock=True)
+        row = _lookup(db, x_jam_setup, lock=True, draft_id=x_jam_draft, authorization=authorization)
         if not row.published_workspace:
             owner = resolve_current_user(db, authorization) if authorization else None
             if authorization and owner is None:
@@ -138,7 +184,14 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), authorization: 
             if selection.access == "invited" and not selected["invited_emails"]:
                 raise svc.LinkError(400, "Enter at least one invited email address.")
             row.draft = {**row.draft, **selected}
-            svc.publish(db, PublishRequest(**row.draft), owner, setup_draft=row)
+            svc.publish(db, PublishRequest(**_publish_fields(row.draft)), owner, setup_draft=row)
+            if MCP_FIELD in row.draft and row.published_workspace:
+                # A remote client adds the chosen files' contents afterwards (add_jam_file): only these.
+                from app.models import Workspace
+                published = db.get(Workspace, row.published_workspace)
+                if published is not None:
+                    svc._set_share_flag(db, published, mcp_files=list(row.draft.get("files") or []))
+                    db.commit()
         return _ok(_state(db, row))
     except svc.LinkError as e:
         db.rollback()

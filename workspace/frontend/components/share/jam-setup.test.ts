@@ -9,6 +9,8 @@ vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters })
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 const auth = vi.hoisted(() => ({ value: { idToken: null as string | null } }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.value }));
+const login = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: login }));
 
 import { DraftForm, JamSetup, type Draft, type JamSelection } from './jam-setup';
 import { svgDataUrl } from './jam-file-preview';
@@ -103,9 +105,9 @@ describe('setup link states', () => {
 });
 
 describe('creating the jam', () => {
-  async function createJam(idToken: string | null) {
+  async function createJam(idToken: string | null, hash = '#secret') {
     auth.value = { idToken };
-    window.location.hash = '#secret';
+    window.location.hash = hash;
     await new Promise((r) => setTimeout(r, 0));
     const calls: { url: string; init?: RequestInit }[] = [];
     const ok = (data: unknown) => new Response(JSON.stringify({ code: 0, message: 'ok', data }), { status: 200 });
@@ -132,4 +134,32 @@ describe('creating the jam', () => {
     const call = await createJam(null);
     expect((call.init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
+
+  it('an app’s draft (#draft:) opens and is created with the draft id and the sign-in, never a setup secret', async () => {
+    const call = await createJam('id-token', '#draft:d1');
+    const headers = call.init?.headers as Record<string, string>;
+    expect(headers['X-Jam-Draft']).toBe('d1');
+    expect(headers['X-Jam-Setup']).toBeUndefined();
+    expect(headers.Authorization).toBe('Bearer id-token');
+  });
+});
+
+
+describe('a draft an app made through the Jam MCP server', () => {
+  afterEach(() => { vi.unstubAllGlobals(); window.location.hash = ''; auth.value = { idToken: null }; });
+
+  it('asks for a sign-in instead of loading it, and loads nothing meanwhile', async () => {
+    auth.value = { idToken: null };
+    window.location.hash = '#draft:d1';
+    await new Promise((r) => setTimeout(r, 0));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => root.render(React.createElement(JamSetup)));
+    for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(host.querySelector('[data-setup-sign-in]')).not.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => { (host.querySelector('[data-setup-sign-in] button') as HTMLElement).click(); });
+    expect(login).toHaveBeenCalled();
+  });
+
 });
