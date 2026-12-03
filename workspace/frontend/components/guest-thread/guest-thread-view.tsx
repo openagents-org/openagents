@@ -198,10 +198,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (!askTouched.current && !askAgent && askByDefault(info.agents)) setAskAgentState(info.agents[0].name);
   }, [info.agents]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The chip can't point at an agent that left the thread.
-  useEffect(() => {
-    if (askAgent && !info.agents.some((a) => a.name === askAgent)) setAskAgentState(null);
-  }, [askAgent, info.agents]);
+  // The chip can't point at an agent that isn't in the thread. Derived, not cleared: a
+  // refresh that briefly lists no agents must not silently turn Ask off for the next message.
+  const askTarget = askAgent && info.agents.some((a) => a.name === askAgent) ? askAgent : null;
 
   // Owner: guests' requests waiting for approval show in the tab title, "(2) Title · Jam",
   // so a jam left open in a background tab still says someone is waiting.
@@ -210,7 +209,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     document.title = `${waitingCount ? `(${waitingCount}) ` : ''}${title} · ${info.workspace.name}`;
   }, [title, info.workspace.name, waitingCount]);
 
-  const statusAgent = info.agents.find((a) => a.name === askAgent) ?? info.agents[0] ?? null;
+  const statusAgent = info.agents.find((a) => a.name === askTarget) ?? info.agents[0] ?? null;
   const needsApproval = info.approvalMode === 'owner';
   const guestsCanPost = info.guestsCanPost ?? info.canPost;
   // On a phone the waiting-requests strip carries the agent's state too, so
@@ -279,10 +278,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const guestsSeeOpen = isOwner && !!openSelection && selectionKey(openSelection) === pinKey;
 
   const handleSubmit = () => {
-    const content = composeOutgoing(draft, !!askAgent, askAgent);
+    const content = composeOutgoing(draft, !!askTarget, askTarget);
     if (!content) return;
     const result = send(newPendingSend(content));
     if (result === 'sent') setDraft('');
+    // Turning Ask off is for one message: the next one asks the agent again by default.
+    if (askByDefault(info.agents)) { askTouched.current = false; setAskAgentState(info.agents[0].name); }
   };
 
   const handleJoin = async (name: string) => {
@@ -436,7 +437,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   <AlertDescription className="text-foreground">{t('guestThread.previewBar')}</AlertDescription>
                 </Alert>
                 <div className="pointer-events-none opacity-50" aria-hidden="true">
-                  <GuestComposer agents={info.agents} askAgent={askAgent} onAskAgentChange={() => {}} draft="" onDraftChange={() => {}} onSubmit={() => {}}
+                  <GuestComposer agents={info.agents} askAgent={askTarget} onAskAgentChange={() => {}} draft="" onDraftChange={() => {}} onSubmit={() => {}}
                     askBlocked={guestAsksOff && statusAgent ? t('guestThread.askDisabled', { owner: info.owner.name, agent: agentDisplayName(statusAgent) }) : null} />
                 </div>
               </div>
@@ -447,7 +448,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             ) : info.canPost ? (
               <GuestComposer
                 agents={info.agents}
-                askAgent={askAgent}
+                askAgent={askTarget}
                 onAskAgentChange={setAskAgent}
                 draft={draft}
                 onDraftChange={setDraft}

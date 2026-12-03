@@ -593,6 +593,32 @@ it('keeps a message sent to a busy agent out of the thread, in the queue, until 
   expect(host.querySelector('[data-guest-message="a5"]')!.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it('turning Ask off is for one message: the next one asks the only agent again', async () => {
+  localStorage.setItem('oa-guest-session:tok', 'secret');
+  const posts: string[] = [];
+  serve((url, init) => {
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)); posts.push(body.content);
+      return ok({ id: `p${posts.length}`, type: 'workspace.message', source: 'guest:g-1', target: 'channel/channel-1', payload: { content: body.content, sender_name: 'Maya' }, metadata: { guest: { id: 'g-1', name: 'Maya' }, client_key: body.idempotency_key }, timestamp: 50 + posts.length, visibility: 'channel' });
+    }
+    return url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, guest: { id: 'g-1', name: 'Maya' } });
+  });
+  await open();
+  const textarea = host.querySelector('textarea')!;
+  const chip = () => host.querySelector('button[aria-pressed]') as HTMLButtonElement;
+  expect(chip().getAttribute('aria-pressed')).toBe('true');
+  await act(async () => { chip().click(); });
+  expect(chip().getAttribute('aria-pressed')).toBe('false');
+  await typeInto(textarea, 'just a comment');
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle();
+  expect(chip().getAttribute('aria-pressed')).toBe('true');
+  await typeInto(textarea, 'please change the title');
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle();
+  expect(posts).toEqual(['just a comment', '@claude-code please change the title']);
+});
+
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
