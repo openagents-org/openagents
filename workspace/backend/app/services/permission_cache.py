@@ -103,11 +103,26 @@ def _mark(session, scope):
 
 @event.listens_for(Session, "before_flush")
 def _remember_permission_writes(session, flush_context, instances):
-    for objs, is_dirty in ((session.new, False), (session.deleted, False), (session.dirty, True)):
+    for objs, is_dirty, is_new in ((session.new, False, True), (session.deleted, False, False),
+                                   (session.dirty, True, False)):
         for obj in list(objs):
             if type(obj) not in _TABLES.values() or not _changes_permissions(obj, is_dirty):
                 continue
-            _mark(session, _workspace_of(session, obj) or GLOBAL)
+            scope = _workspace_of(session, obj)
+            if scope is None and is_new:
+                # A new row's keys (a new workspace's id, a member's channel_id)
+                # are often assigned by the flush itself. Resolve it after the
+                # flush instead of bumping the global generation: a burst of
+                # workspace creation would otherwise wipe every workspace's cache.
+                session.info.setdefault("permission_new_rows", []).append(obj)
+                continue
+            _mark(session, scope or GLOBAL)
+
+
+@event.listens_for(Session, "after_flush")
+def _resolve_new_permission_rows(session, flush_context):
+    for obj in session.info.pop("permission_new_rows", []):
+        _mark(session, _workspace_of(session, obj) or GLOBAL)
 
 
 @event.listens_for(Session, "do_orm_execute")
@@ -145,6 +160,7 @@ def _bump_committed(session):
 def _discard_rolled_back(session):
     if not session.in_nested_transaction():
         session.info.pop("permission_scopes", None)
+        session.info.pop("permission_new_rows", None)
 
 
 def _pending(db):
