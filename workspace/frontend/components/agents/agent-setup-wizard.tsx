@@ -48,7 +48,12 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
   // The terminal sign-in, folded under the browser link until the link fails.
   const [manualOpen, setManualOpen] = useState(false);
   const [loginMethod, setLoginMethod] = useState<string | null>(null);
-  useEffect(() => { setBrowserSignedIn(false); setManualOpen(false); setLoginMethod(null); }, [entry.name, props.node.nodeId]);
+  // Set once the person starts a browser sign-in here. From then on only that
+  // sign-in can say "signed in": detection reading an old credentials file
+  // mid-login swapped the sign-in box for "Already signed in", which cancelled
+  // the login and added the agent on a sign-in that did not work.
+  const [loginStarted, setLoginStarted] = useState(false);
+  useEffect(() => { setBrowserSignedIn(false); setManualOpen(false); setLoginMethod(null); setLoginStarted(false); }, [entry.name, props.node.nodeId]);
   const agent = agentDisplayName(entry);
   // Agents with their own credential variables (KIMI_API_KEY, …): the key and
   // any endpoint the person typed into them, for the key test.
@@ -59,7 +64,10 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
   const device = props.node.name || props.node.hostname || '';
   const runtime = form.runtimeByType[entry.name];
   // Detection sends booleans only: never request the machine's existing key.
-  const signedIn = browserSignedIn || (!!runtime?.installed && (runtime.signedIn === true || runtime.auth?.mode === 'subscription'));
+  // A sign-in the device is still checking is not trusted yet.
+  const signInChecking = runtime?.signInChecking === true;
+  const detectedSignedIn = !!runtime?.installed && !signInChecking && (runtime.signedIn === true || runtime.auth?.mode === 'subscription');
+  const signedIn = browserSignedIn || (!loginStarted && detectedSignedIn);
   // An agent with several accounts to sign in to (OpenCode: ChatGPT or Copilot)
   // names them; the user picks one before the link is made. One this page
   // doesn't know is left to the terminal.
@@ -165,9 +173,9 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
             <div hidden={step !== 2}><section data-testid="agent-setup-auth-step" className="flex flex-col gap-5">
               <p className="text-sm leading-relaxed text-muted-foreground">{t('agentSetup.authHint')}</p>
               <div role="status" className="flex items-start gap-2.5 text-sm">
-                {form.detecting ? <Spinner aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" /> : signedIn ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
+                {form.detecting || (signInChecking && !signedIn) ? <Spinner aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" /> : signedIn ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" /> : <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
                 <div className="flex-1 leading-relaxed">
-                  {t(form.detecting ? 'agentSetup.checking' : signedIn ? 'agentSetup.signedIn' : form.detectTimedOut ? 'agentSetup.checkingFailed' : runtime?.signedIn === false ? 'agentSetup.notSignedIn' : 'agentSetup.unknown', { device })}
+                  {t(form.detecting || (signInChecking && !signedIn) ? 'agentSetup.checking' : signedIn ? 'agentSetup.signedIn' : form.detectTimedOut ? 'agentSetup.checkingFailed' : runtime?.signedIn === false ? 'agentSetup.notSignedIn' : 'agentSetup.unknown', { device })}
                 </div>
                 <Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0" onClick={() => void form.reDetect()} disabled={form.detecting}>{t('agentSetup.checkAgain')}</Button>
               </div>
@@ -186,7 +194,7 @@ export function AgentSetupWizard({ form, props, entry, onSubmit }: {
                           {loginMethods.map((m) => <ToggleGroupItem key={m} value={m} data-testid={`agent-login-method-${m}`}>{t(LOGIN_METHOD_LABELS[m])}</ToggleGroupItem>)}
                         </ToggleGroup>
                       </div>}
-                      <BrowserAgentLogin key={`${props.node.nodeId}:${entry.name}:${method || ''}`} api={props.api} nodeId={props.node.nodeId} type={entry.name} method={method} agent={agent} needsInstall={installLater} onSignedIn={() => { setBrowserSignedIn(true); void form.reDetect(); }} onFailed={() => setManualOpen(true)} />
+                      <BrowserAgentLogin key={`${props.node.nodeId}:${entry.name}:${method || ''}`} api={props.api} nodeId={props.node.nodeId} type={entry.name} method={method} agent={agent} needsInstall={installLater} onStarted={() => setLoginStarted(true)} onSignedIn={() => { setBrowserSignedIn(true); void form.reDetect(); }} onFailed={() => { setManualOpen(true); setLoginStarted(false); }} />
                       <Collapsible data-testid="agent-setup-manual-toggle" open={manualOpen} onOpenChange={setManualOpen} className="group/manual mt-1">
                         <CollapsibleTrigger className="flex items-center gap-1.5 rounded-md text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
                           <TerminalSquare className="size-4 shrink-0" />{t('agentSetup.manualToggle')}<ChevronDown className="size-4 shrink-0 transition-transform group-data-[state=open]/manual:rotate-180" />
