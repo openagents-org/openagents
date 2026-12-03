@@ -106,27 +106,30 @@ def _is_person(address: Optional[str]) -> bool:
     return bool(address) and address.startswith("human:") and "@" in address
 
 
-def _dm_peer(record: FileRecord, parties, sender: Optional[str]) -> Optional[str]:
-    """The DM party that is neither the file's owner nor the sender."""
-    me = {(sender or "").lower(), (record.owner or record.uploaded_by or "").lower()}
-    return next((p for p in sorted(parties) if p not in me), None)
-
-
-def _file_event_route(record: FileRecord, source: Optional[str], default_target: Optional[str] = None) -> dict:
-    """Source, target and visibility for an event about a file. A file sent in
-    a direct message must not announce itself to the whole workspace: the
-    event is direct, from a person in the DM (the web client uploads as
-    `human:user`, which DM privacy cannot attribute, so the owner stands in)
-    to the other person, or to no one else when the other side is an agent."""
+def _dm_route(record: FileRecord, actor: Optional[str]) -> Optional[tuple]:
+    """(actor, other party) for a file in a private DM, else None. The other
+    party prefers a person; it is None when the actor is alone in the DM."""
     parties = dm_file_parties(record.channel_name, record.owner or record.uploaded_by)
     if parties is None:
+        return None
+    others = sorted(p for p in parties if p != (actor or "").lower())
+    return actor, next((p for p in others if _is_person(p)), others[0] if others else None)
+
+
+def _file_event_route(record: FileRecord, source: Optional[str], actor: Optional[str],
+                      default_target: Optional[str] = None) -> dict:
+    """Source, target and visibility for an event about a file. A file sent in
+    a direct message must not announce itself to the whole workspace: the
+    event is direct, from whoever acted (`actor`, the signed-in caller; the
+    web client's own `source` is just `human:user`) to the other person in
+    the DM, or to no one else when the other side is an agent (no connector
+    consumes file events)."""
+    route = _dm_route(record, actor)
+    if route is None:
         target = default_target or (f"channel/{record.channel_name}" if record.channel_name else "core")
         return {"source": source, "target": target}
-    owner = record.owner or record.uploaded_by
-    if not _is_person(source) and _is_person(owner):
-        source = owner
-    peer = _dm_peer(record, parties, source)
-    return {"source": source, "target": peer if _is_person(peer) else "core", "visibility": "direct"}
+    actor, peer = route
+    return {"source": actor or source, "target": peer if _is_person(peer) else "core", "visibility": "direct"}
 
 
 def _access_meta(db, workspace_id, viewer, record: FileRecord) -> dict:
@@ -515,7 +518,7 @@ async def upload_file(
     # Emit event
     event = Event(
         type="workspace.file.uploaded",
-        **_file_event_route(record, uploaded_by),
+        **_file_event_route(record, uploaded_by, record.owner),
         payload={
             "file_id": file_id,
             "filename": filename,
@@ -552,20 +555,16 @@ async def _post_attachment_message(
     """
     if not record.channel_name:
         return False
-    route = {"target": f"channel/{record.channel_name}"}
-    if record.channel_name.lower().startswith("dm:"):
+    route = {"source": record.uploaded_by, "target": f"channel/{record.channel_name}"}
+    dm = _dm_route(record, record.owner)
+    if dm is not None:
         # A DM has no channel: the message goes direct to the other side.
-        pair = record.channel_name[3:].lower()
-        parties = {p for p in pair.split(",") if p}
-        if "," not in pair and record.owner:
-            parties.add(record.owner.lower())
-        peer = _dm_peer(record, parties, record.uploaded_by)
+        actor, peer = dm
         if not peer:
             return False
-        route = {"target": peer, "visibility": "direct"}
+        route = {"source": actor or record.uploaded_by, "target": peer, "visibility": "direct"}
     event = Event(
         type="workspace.message.posted",
-        source=record.uploaded_by,
         **route,
         payload={
             "content": caption or record.filename.rsplit("/", 1)[-1],
@@ -643,7 +642,7 @@ async def upload_file_base64(
 
     event = Event(
         type="workspace.file.uploaded",
-        **_file_event_route(record, body.source or "human:user"),
+        **_file_event_route(record, body.source or "human:user", record.owner),
         payload={
             "file_id": file_id,
             "filename": organized_filename,
@@ -773,7 +772,7 @@ async def upload_file_from_url(
 
     event = Event(
         type="workspace.file.uploaded",
-        **_file_event_route(record, body.source or "human:user"),
+        **_file_event_route(record, body.source or "human:user", record.owner),
         payload={
             "file_id": file_id,
             "filename": organized_filename,
@@ -984,7 +983,7 @@ async def upload_files_to_folder(
         # below: a rejected event must not cost the user their upload.
         pending_events.append(Event(
             type="workspace.file.uploaded",
-            **_file_event_route(record, uploaded_by),
+            **_file_event_route(record, uploaded_by, record.owner),
             payload={
                 "file_id": file_id,
                 "filename": target,
@@ -1137,6 +1136,7 @@ async def move_to_trash(
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
 
     source = request.source or "human:user"
+    actor = _owner_for(_viewer_for(db, workspace, x_workspace_token, authorization, request.source), source)
     now = datetime.now(timezone.utc)
     entries: list[dict] = []
     not_found: list[str] = []
@@ -1173,7 +1173,7 @@ async def move_to_trash(
         _trash([record], record.filename, "file")
         pending_events.append(Event(
             type="workspace.file.deleted",
-            **_file_event_route(record, source, default_target="core"),
+            **_file_event_route(record, source, actor, default_target="core"),
             payload={"file_id": record.id, "filename": record.filename},
         ))
 
@@ -1823,7 +1823,7 @@ async def update_file_content(
 
     event = Event(
         type="workspace.file.updated",
-        **_file_event_route(record, _viewer.label),
+        **_file_event_route(record, _viewer.label, _owner_for(_viewer, None)),
         payload={
             "file_id": record.id,
             "filename": record.filename,
@@ -2003,7 +2003,7 @@ async def delete_file(
 
     event = Event(
         type="workspace.file.deleted",
-        **_file_event_route(record, "human:user", default_target="core"),
+        **_file_event_route(record, "human:user", _owner_for(_viewer, None), default_target="core"),
         payload={
             "file_id": file_id,
             "filename": record.filename,

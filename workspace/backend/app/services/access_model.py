@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from sqlalchemy import and_, event, false, func, or_, select, true
+from sqlalchemy import String, and_, event, false, func, literal, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -637,11 +637,13 @@ def dm_file_parties(channel_name: Optional[str], owner: Optional[str]) -> Option
         return None
     if not _DM_WITH_PERSON.match(name) and not (who.startswith("human:") and "@" in who[6:]):
         return None
-    # Read exactly as _dm_file_clause matches in SQL: the parts before the
-    # first and after the last comma, untrimmed.
+    # Read exactly as _dm_file_clause matches in SQL. The file's owner must be
+    # one side of the DM; a file filed under someone else's DM (or a name that
+    # is not a pair) belongs to its owner alone.
     pair = name[3:]
     if "," in pair:
-        parties = {pair.split(",", 1)[0], pair.rsplit(",", 1)[1]}
+        a, _, b = pair.partition(",")
+        parties = {a, b} if "," not in b and who in (a, b) else {who}
     else:
         parties = {pair, who}
     parties.discard("")
@@ -654,12 +656,14 @@ def _dm_file_clause(addresses: Set[str]):
     owner = func.lower(func.coalesce(func.nullif(FileRecord.owner, ""), FileRecord.uploaded_by))
     clauses = []
     for address in addresses:
-        escaped = address.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         clauses += [
-            name.like(f"dm:{escaped},%", escape="\\"),
-            name.like(f"dm:%,{escaped}", escape="\\"),
+            # `dm:<a>,<b>`: the owner is one side and this address the other.
+            name == literal(f"dm:{address},", String) + owner,
+            name == literal("dm:", String) + owner + literal(f",{address}", String),
+            # `dm:<peer>` (connector naming): the peer.
             name == f"dm:{address}",
-            and_(name.like("dm:%"), name.not_like("dm:%,%"), owner == address),
+            # The owner is always a party.
+            and_(name.like("dm:%"), owner == address),
         ]
     return or_(*clauses) if clauses else false()
 

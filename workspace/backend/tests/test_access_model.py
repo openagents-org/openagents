@@ -334,6 +334,11 @@ class TestFilesKnowledge:
         assert _ex(db, w["vic"], reply).reason == "participant"
         assert _ex(db, w["orphan_bot"], reply).reason == "owner"
         assert _ex(db, w["mia"], reply).allowed is False
+        # Filed under someone else's DM: the two people in it get nothing.
+        planted = am.resource_for_file(_file(db, w["wid"], "planted.png", owner="human:gus@acme.test", visibility=None,
+                                             channel="dm:human:mia@acme.test,human:vic@acme.test"))
+        assert _ex(db, w["gus"], planted).reason == "owner"
+        assert _ex(db, w["vic"], planted).allowed is False
         # Like DM messages, a DM without a signed-in person is not private.
         bots = am.resource_for_file(_file(db, w["wid"], "bots.png", owner="openagents:orphan-bot", visibility=None,
                                           channel="dm:openagents:deploy-bot,openagents:orphan-bot"))

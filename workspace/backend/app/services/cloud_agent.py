@@ -943,10 +943,10 @@ async def _upload_image(
 
     channel_name = channel_target.replace("channel/", "") if channel_target.startswith("channel/") else None
     if channel_name is None and trigger_source:
-        # A DM reply (see _reply_route): file the image under the DM
-        # (`dm:<peer>`, the agent being the owner) so it stays with the two
-        # sides instead of being public to the whole workspace.
-        channel_name = f"dm:{trigger_source}"
+        # A DM reply (see _reply_route): file the output under the DM's
+        # canonical `dm:<a>,<b>` name, the one the web shows the conversation
+        # under, so it stays with the two sides instead of being public.
+        channel_name = "dm:" + ",".join(sorted([trigger_source, f"openagents:{agent_name}"]))
 
     record = FileRecord(
         id=file_id,
