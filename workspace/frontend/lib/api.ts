@@ -925,6 +925,8 @@ class WorkspaceApi {
     /** Emails of people @mentioned — the backend notifies each of them. */
     mentionedHumans?: string[],
     replyTo?: string,
+    /** Extra event metadata, e.g. `yumi_setup` for a setup choice tapped in a Yumi message. */
+    metadata?: Record<string, unknown>,
   ): Promise<ONMEvent> {
     return this.sendEvent({
       type: 'workspace.message.posted',
@@ -941,6 +943,7 @@ class WorkspaceApi {
         ...(mentionedHumans && mentionedHumans.length > 0 ? { mentioned_humans: mentionedHumans } : {}),
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       },
+      ...(metadata ? { metadata } : {}),
       visibility: 'channel',
     });
   }
@@ -965,6 +968,7 @@ class WorkspaceApi {
     senderId?: string,
     source = 'human:user',
     replyTo?: string,
+    metadata?: Record<string, unknown>,
   ): Promise<ONMEvent> {
     const isAgent = counterpart.startsWith('openagents:');
     return this.sendEvent({
@@ -980,6 +984,7 @@ class WorkspaceApi {
         sender_name: senderName,
       },
       metadata: {
+        ...metadata,
         target_agents: isAgent
           ? [counterpart.replace(/^openagents:/, '')]
           : ['__no_response__'],

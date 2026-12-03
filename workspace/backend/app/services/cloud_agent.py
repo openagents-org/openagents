@@ -420,6 +420,31 @@ async def _invoke_assistant_agent(
     )
 
     final_text = ""
+    # Setup cards the tools asked for, shown under the reply.
+    setup_cards: list = []
+
+    def _take_card(result: dict) -> dict:
+        card = result.pop("_card", None) if isinstance(result, dict) else None
+        if isinstance(card, dict):
+            setup_cards[:] = [c for c in setup_cards if c.get("type") != card.get("type")]
+            setup_cards.append(card)
+        return result
+
+    # A setup choice tapped in the chat (the Welcome message's buttons) runs its
+    # first step before the model answers, so the card always appears; the
+    # model sees the result and only has to explain it.
+    setup_call = yumi.setup_choice_tool_call(event_data.get("metadata"))
+    if setup_call and trigger_is_human:
+        call_id = "setup_choice"
+        result = _take_card(await yumi.execute_tool(
+            api, agent_name, setup_call[0], setup_call[1], channel_name=channel_name,
+        ))
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{
+            "id": call_id, "type": "function",
+            "function": {"name": setup_call[0], "arguments": _json.dumps(setup_call[1])},
+        }]})
+        messages.append({"role": "tool", "tool_call_id": call_id, "content": _json.dumps(result, default=str)})
+
     for i in range(max_iters):
         # On the last allowed iteration, drop tools so the model must answer.
         use_tools = tools if i < max_iters - 1 else None
@@ -455,14 +480,14 @@ async def _invoke_assistant_agent(
                 args = _json.loads(fn.get("arguments") or "{}")
             except Exception:
                 args = {}
-            result = await yumi.execute_tool(
+            result = _take_card(await yumi.execute_tool(
                 api,
                 agent_name,
                 fn.get("name", ""),
                 args,
                 channel_name=channel_name,
                 allow_delegation=trigger_is_human,
-            )
+            ))
             messages.append(
                 {
                     "role": "tool",
@@ -489,6 +514,7 @@ async def _invoke_assistant_agent(
         db, workspace_id, channel_target, agent_name, final_text, depth,
         explicit_targets=explicit_targets, in_reply_to=event_data.get("id"),
         trigger_source=event_data.get("source"),
+        extra_metadata={"yumi_cards": setup_cards} if setup_cards else None,
     )
 
 
@@ -944,6 +970,7 @@ async def _post_response(
     status_kind: str = "completed",
     in_reply_to: Optional[str] = None,
     trigger_source: Optional[str] = None,
+    extra_metadata: Optional[dict] = None,
 ) -> None:
     """Post the cloud agent's response back through the event pipeline.
 
@@ -977,7 +1004,7 @@ async def _post_response(
     if attachments:
         payload["attachments"] = attachments
 
-    metadata: dict = {"cloud_agent_depth": depth + 1, "status_kind": status_kind}
+    metadata: dict = {**(extra_metadata or {}), "cloud_agent_depth": depth + 1, "status_kind": status_kind}
     if in_reply_to:
         metadata["in_reply_to"] = in_reply_to
     if explicit_targets is not None:
