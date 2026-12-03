@@ -281,10 +281,11 @@ export interface AgentCliCheck {
  * Where "Update" puts the new version. `original`: the user's own npm install,
  * updated in its own prefix — `elevation` says whether that needs the macOS
  * admin prompt or a command the user runs themselves. `managed`: a copy under
- * ~/.openagents/.
+ * ~/.openagents/. `reason: "broken"`: the user's own copy does not start, so a
+ * fresh copy goes there instead and theirs is left alone.
  */
 export type AgentUpdateTarget =
-  | { kind: "managed" }
+  | { kind: "managed"; reason?: "broken" }
   | {
       kind: "original"
       prefix: string

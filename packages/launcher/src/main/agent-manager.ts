@@ -2644,6 +2644,11 @@ export class AgentManager extends EventEmitter {
     return this._install.updateTarget(agentType)
   }
 
+  /** getUpdateTarget(), corrected for a copy that does not start. */
+  getCheckedUpdateTarget(agentType: string): Promise<UpdateTarget> {
+    return this._install.checkedUpdateTarget(agentType)
+  }
+
   private _getRegistryEntry(agentType: string): Record<string, unknown> | null {
     return this._install.getRegistryEntry(agentType)
   }

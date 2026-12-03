@@ -1381,12 +1381,14 @@ function setupIPC(): void {
   })
 
   // Where "Update" will put the new version — the user's own install, or a
-  // managed copy — so the detail page can say so before it runs.
-  ipcMain.handle("agents:update-target", (_e, agentType: string) =>
-    agentManager
-      ? agentManager.getUpdateTarget(String(agentType))
-      : { kind: "managed" },
-  )
+  // managed copy — so the detail page can say so before it runs. Checked
+  // against whether the user's copy starts: one that does not is replaced by a
+  // fresh managed copy, not updated in its own prefix.
+  ipcMain.handle("agents:update-target", (_e, agentType: string) => {
+    if (!agentManager) return { kind: "managed" }
+    ensureBundledRuntimeFirstOnPath()
+    return agentManager.getCheckedUpdateTarget(String(agentType))
+  })
   ipcMain.handle("agents:installed-list", () =>
     agentManager ? agentManager.listInstalledAgents() : [],
   )
@@ -2701,8 +2703,21 @@ function setupIPC(): void {
 
   ipcMain.handle(
     "cli-login:start",
-    (_e, type: string, opts?: { terminal?: boolean }) => {
+    async (_e, type: string, opts?: { terminal?: boolean }) => {
       if (!cliLogin) throw new Error("Login manager not ready")
+      // A CLI that does not start cannot sign in either. Mac test, 2026-12-03:
+      // choosing the account sign-in for a new Codex agent ran `codex login`
+      // on the broken copy ("codex exited immediately: Error: spawn … ENOENT"),
+      // before the form ever reached the repair that creating the agent runs.
+      // The same repair runs first here, and the sign-in uses the fresh copy.
+      // Only for a copy whose program is missing: a CLI that is not installed
+      // at all is not installed behind the user's back.
+      if (agentManager) {
+        ensureBundledRuntimeFirstOnPath()
+        const check = await agentManager.verifyAgentCli(type)
+        if (check?.code === "install_incomplete")
+          await repairAgentCli(agentManager, type, "install")
+      }
       return cliLogin.start(type, opts)
     },
   )

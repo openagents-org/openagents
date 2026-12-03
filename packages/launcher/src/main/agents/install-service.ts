@@ -57,9 +57,13 @@ export interface AgentUpdateInfo {
   latest: string | null
 }
 
-/** Where an update of an agent goes: see InstallService.updateTarget. */
+/**
+ * Where an update of an agent goes: see InstallService.updateTarget. A managed
+ * target with `reason: "broken"` replaces the user's own copy, which does not
+ * start, with a fresh one under ~/.openagents/ (see checkedUpdateTarget).
+ */
 export type UpdateTarget =
-  | { kind: "managed" }
+  | { kind: "managed"; reason?: "broken" }
   | {
       kind: "original"
       /** The npm prefix the user's own copy lives in. */
@@ -773,6 +777,22 @@ export class InstallService {
       elevation: install.elevation,
       command: originalUpdateCommand(install, npmPkg, spec),
     }
+  }
+
+  /**
+   * updateTarget(), corrected for a copy that does not start. When the user's
+   * own copy does not start, Update installs a fresh managed copy instead of
+   * running npm over it (the agents:install-type-streaming handler checks this
+   * on click), so the confirmation has to say that too. Mac test, 2026-12-03:
+   * the dialog showed `npm install -g --prefix <the user's prefix>`, then the
+   * install went to ~/.openagents/runtimes. Only the user's own copy is checked.
+   * A managed copy is updated where it is either way.
+   */
+  async checkedUpdateTarget(agentType: string): Promise<UpdateTarget> {
+    const target = this.updateTarget(agentType)
+    if (target.kind !== "original") return target
+    const check = await this.verifyAgentCli(agentType)
+    return check?.ok === false ? { kind: "managed", reason: "broken" } : target
   }
 
   private _hasManagedCopy(agentType: string, npmPkg: string): boolean {

@@ -531,6 +531,47 @@ describe.skipIf(process.platform === "win32")("updating the user's own npm insta
     expect(log.join("")).not.toContain("placeholder")
   })
 
+  /**
+   * Mac test, 2026-12-03: with the user's own codex broken, the Update dialog
+   * showed `npm install -g --prefix <their prefix>`, and clicking it installed
+   * a fresh copy into ~/.openagents/runtimes instead. The target the dialog is
+   * built from has to say where the update really goes.
+   */
+  describe("when the user's own copy does not start", () => {
+    function checked(verify: () => Promise<unknown>) {
+      return new InstallService({
+        connector: () => ({
+          registry: { getEntry: (t: string) => REGISTRY[t] || null },
+          installer: { hasNodejs: () => true, verifyCli: vi.fn(verify) },
+        }),
+        clearCatalogCache: () => undefined,
+        getCatalog: async () => [],
+        resolveBinary: (t) => (t === "codex" ? globalBin : null),
+        nodeVersion: async () => "22.22.3",
+      })
+    }
+
+    it("says Update installs a fresh managed copy", async () => {
+      const svc = checked(async () => ({ ok: false, checked: true, code: "install_incomplete" }))
+      expect(await svc.checkedUpdateTarget("codex")).toEqual({ kind: "managed", reason: "broken" })
+    })
+
+    it("keeps the update in the user's prefix when the copy starts, or did not answer", async () => {
+      for (const ok of [true, null]) {
+        const svc = checked(async () => ({ ok, checked: ok !== null }))
+        expect(await svc.checkedUpdateTarget("codex")).toMatchObject({ kind: "original", prefix })
+      }
+    })
+
+    it("runs no check for a managed copy, which is updated where it is either way", async () => {
+      files.set(pkgJson("codex", "@openai/codex"), JSON.stringify({ version: "0.160.0" }))
+      const verify = vi.fn(async () => ({ ok: false }))
+      const svc = checked(verify)
+      expect(await svc.checkedUpdateTarget("codex")).toEqual({ kind: "managed" })
+      expect(verify).not.toHaveBeenCalled()
+    })
+  })
+
   it("leaves a Homebrew install to Homebrew", () => {
     const cellar = "/opt/homebrew/Cellar/codex/1.0/libexec"
     const brewBin = "/opt/homebrew/bin/codex"

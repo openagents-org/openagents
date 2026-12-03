@@ -341,6 +341,91 @@ describe('Codex — a CLI whose program is missing', () => {
   });
 });
 
+/**
+ * Mac test, 2026-12-03. OpenAgents' own copy was broken and a working codex
+ * sat under nvm, yet no other Codex was found. The daemon's PATH lists the
+ * runtimes ahead of nvm, and the PATH step stopped at its first hit, which was
+ * the broken copy itself.
+ */
+describe('CodexAdapter.binaryCandidates — every Codex on PATH, for a run whose own is broken', () => {
+  const unixOnly = process.platform === 'win32' ? { skip: 'nvm keeps a Unix layout' } : {};
+
+  function exe(file) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(file, 0o755);
+  }
+
+  it('lists a copy under nvm after the broken managed one ahead of it on PATH', unixOnly, () => {
+    const pkg = path.join(tmp, '.openagents', 'runtimes', 'codex', 'node_modules', '@openai', 'codex');
+    fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@openai/codex', version: '0.130.0', bin: { codex: 'bin/codex.js' } }));
+    exe(path.join(pkg, 'bin', 'codex.js'));
+    const managedBin = path.join(tmp, '.openagents', 'runtimes', 'codex', 'node_modules', '.bin');
+    fs.mkdirSync(managedBin, { recursive: true });
+    fs.symlinkSync(path.join('..', '@openai', 'codex', 'bin', 'codex.js'), path.join(managedBin, 'codex'));
+    const nvmBin = path.join(tmp, '.nvm', 'versions', 'node', 'v24.20.0', 'bin');
+    exe(path.join(nvmBin, 'codex'));
+
+    const script = `process.stdout.write(JSON.stringify([...require(${JSON.stringify(path.join(__dirname, '..', 'src', 'adapters', 'codex.js'))}).binaryCandidates()]));`;
+    const found = JSON.parse(execFileSync(process.execPath, ['-e', script], {
+      encoding: 'utf-8',
+      env: {
+        ...process.env,
+        HOME: tmp,
+        NVM_DIR: path.join(tmp, '.nvm'),
+        // As the Launcher starts the daemon: its runtimes first.
+        PATH: [managedBin, nvmBin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+      },
+    }));
+    const nvmCodex = path.join(nvmBin, 'codex');
+    assert.ok(found.includes(nvmCodex), `nvm's codex is a candidate: ${JSON.stringify(found)}`);
+    assert.ok(found.indexOf(path.join(managedBin, 'codex')) < found.indexOf(nvmCodex)
+      || found.indexOf(path.join(pkg, 'bin', 'codex.js')) === 0, 'the managed copy still comes first');
+    assert.equal(fs.realpathSync(found[0]), fs.realpathSync(path.join(pkg, 'bin', 'codex.js')),
+      'findBinary() still takes the managed copy');
+  });
+
+  it('runs a turn on that nvm copy, skipping the broken one reached by two paths', unixOnly, async () => {
+    const broken = path.join(tmp, '.openagents', 'runtimes', 'codex', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    exe(broken);
+    const link = path.join(tmp, '.openagents', 'runtimes', 'codex', 'node_modules', '.bin', 'codex');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(broken, link);
+    const nvmCodex = path.join(tmp, '.nvm', 'versions', 'node', 'v24.20.0', 'bin', 'codex');
+    exe(nvmCodex);
+    const fake = Object.create(CodexAdapter.prototype);
+    fake._codexBinaryCandidates = function* () { yield broken; yield link; yield nvmCodex; };
+    const tried = [];
+    fake._codexStarts = async (bin) => { tried.push(bin); return bin === nvmCodex; };
+    assert.equal(await fake._workingCodexBinary(broken), nvmCodex);
+    assert.deepEqual(tried, [nvmCodex]);
+  });
+});
+
+describe('Codex — how to fix a broken copy depends on whose copy it is', () => {
+  it('sends the user to the Launcher alone for the copy OpenAgents installed', async () => {
+    const sent = [];
+    const fake = Object.assign(Object.create(CodexAdapter.prototype), {
+      _codexBin: path.join(os.homedir(), '.openagents', 'runtimes', 'codex', 'node_modules', '.bin', 'codex'),
+      sendError: async (channel, content) => { sent.push(content); },
+    });
+    await fake._sendBrokenInstall('general', { exitCode: 1, stderr: MAC_ENOENT });
+    assert.match(sent[0], /Agents → Codex and click Update \(or Reinstall\), then try again/);
+    assert.doesNotMatch(sent[0], /npm uninstall -g/, 'a global reinstall does not fix this copy');
+  });
+
+  it('also offers the npm commands for the user\'s own copy', async () => {
+    const sent = [];
+    const fake = Object.assign(Object.create(CodexAdapter.prototype), {
+      _codexBin: '/u/.nvm/versions/node/v24.15.0/bin/codex',
+      sendError: async (channel, content) => { sent.push(content); },
+    });
+    await fake._sendBrokenInstall('general', { exitCode: 1, stderr: MAC_ENOENT });
+    assert.match(sent[0], /npm uninstall -g @openai\/codex && npm install -g @openai\/codex@latest/);
+  });
+});
+
 describe('CodexAdapter.findBinary — the copy OpenAgents installed comes first', () => {
   it('finds it through its package\'s bin when npm made no node_modules/.bin link', () => {
     const script = `

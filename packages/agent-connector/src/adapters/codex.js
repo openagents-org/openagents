@@ -25,7 +25,7 @@ const { spawn, resolveWslBinary } = require('../wsl');
 const http = require('http');
 const https = require('https');
 
-const { whereBinary, resolveManagedNpmBinary } = require('../paths');
+const { whereBinary, whereEvery, resolveManagedNpmBinary } = require('../paths');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { pendingImport } = require('../session-imports');
@@ -372,6 +372,13 @@ class CodexAdapter extends BaseAdapter {
     // used to short-circuit the Node-derived fallback tiers below).
     const viaWhere = whereBinary('codex');
     if (viaWhere) yield viaWhere;
+    // Every other copy on PATH. findBinary() never gets this far; the search
+    // for a working copy does. whereBinary stops at the first copy, and the
+    // enhanced PATH lists OpenAgents' runtimes before nvm, fnm and Volta, so
+    // that first copy is often the broken one this search started from.
+    for (const hit of whereEvery('codex')) {
+      if (hit !== viaWhere) yield hit;
+    }
 
     // Tier 2: Next to current Node.js interpreter (npm global)
     const nodeBinDir = path.dirname(process.execPath);
@@ -386,7 +393,11 @@ class CodexAdapter extends BaseAdapter {
       }).trim();
     } catch {}
     if (npmPrefix) {
-      const prefixCandidate = path.join(npmPrefix, `codex${ext}`);
+      // Windows puts global commands in the prefix itself, everywhere else in
+      // its bin/.
+      const prefixCandidate = IS_WINDOWS
+        ? path.join(npmPrefix, `codex${ext}`)
+        : path.join(npmPrefix, 'bin', 'codex');
       if (fs.existsSync(prefixCandidate)) yield prefixCandidate;
     }
 
@@ -1171,12 +1182,26 @@ class CodexAdapter extends BaseAdapter {
 
   async _sendBrokenInstall(msgChannel, result) {
     const detail = CodexAdapter._failureDetail(result);
+    // A global npm reinstall does not touch the copy OpenAgents installed, and
+    // the agent keeps running that copy first. So for that copy the Launcher
+    // is the only fix offered.
+    const fix = CodexAdapter._isOpenAgentsCopy(this._codexBin)
+      ? 'In OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), then try again.'
+      : 'In OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), '
+        + 'or in a terminal run `npm uninstall -g @openai/codex && npm install -g @openai/codex@latest`, '
+        + 'then try again.';
     await this.sendError(msgChannel, "⚠️ **Codex couldn't run** — the Codex CLI on this device is incomplete: "
       + 'the program it starts is missing, so every message will fail the same way.'
       + (detail ? `\n\n> ${detail}` : '')
-      + '\n\nIn OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), '
-      + 'or in a terminal run `npm uninstall -g @openai/codex && npm install -g @openai/codex@latest`, '
-      + 'then try again.');
+      + `\n\n${fix}`);
+  }
+
+  /** Whether `bin` is a copy OpenAgents installed, under ~/.openagents/. */
+  static _isOpenAgentsCopy(bin) {
+    if (!bin) return false;
+    const fold = (p) => (IS_WINDOWS ? p.toLowerCase() : p);
+    const root = path.join(os.homedir(), '.openagents') + path.sep;
+    return fold(path.resolve(bin)).startsWith(fold(root));
   }
 
   /**
