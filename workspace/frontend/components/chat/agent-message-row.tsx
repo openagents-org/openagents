@@ -21,6 +21,7 @@ import { MessageAttachments, type MessageAttachment } from './message-attachment
 import { CompletionAudience } from './message-audience';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
 import { YumiAgentLocation } from './yumi-agent-location';
+import { YumiSetupCards, yumiSetupCards } from './yumi-setup-cards';
 import { messageModel } from './message-model';
 
 export interface AgentMessageRowProps {
@@ -39,7 +40,7 @@ export interface AgentMessageRowProps {
   yumiWelcome: boolean;
   isLast: boolean;
   fallbackLabel?: string;
-  onSuggestion?: (text: string) => void;
+  onSuggestion?: (text: string, metadata?: Record<string, unknown>) => void;
   onReply?: (message: WorkspaceMessage) => void;
   /** Ask this agent to rewrite the message and save it to shared knowledge. */
   onSaveKnowledge?: (message: WorkspaceMessage) => void;
@@ -86,6 +87,8 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
                 <MarkdownContent content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
                 <MessageAttachments items={attachments} senderAgentName={message.senderName} />
                 <MessageArtifacts content={message.content} attachedIds={attachedIds} />
+                {/* Setup steps Yumi attached; only the built-in may draw them. */}
+                {agent?.builtin && <YumiSetupCards cards={yumiSetupCards(message.metadata)} />}
               </>
             )}
 
@@ -101,7 +104,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
                 trailing message: once the user replies, the moment is over. */}
             {isLast && yumiWelcome && (
               <>
-                <YumiAgentLocation />
+                <YumiAgentLocation onChoose={onSuggestion ? (method, label) => onSuggestion(label, { yumi_setup: method }) : undefined} />
                 {onSuggestion && (
                   <Button variant="outline" size="sm" className="mt-2" onClick={() => onSuggestion(t('yumiOnboarding.tourPrompt'))}>
                     {t('yumiOnboarding.tourAction')}

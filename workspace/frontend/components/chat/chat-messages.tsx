@@ -37,7 +37,7 @@ interface ChatMessagesProps {
   /** Whether older messages are currently being loaded. */
   loadingOlder?: boolean;
   /** Send a suggested prompt as the user's message (tap-to-ask chips). */
-  onSuggestion?: (text: string) => void;
+  onSuggestion?: (text: string, metadata?: Record<string, unknown>) => void;
   onMentionPerson?: (email: string) => void;
   onReply?: (message: WorkspaceMessage) => void;
   /** Ask an agent to save one of its messages to the knowledge base. */

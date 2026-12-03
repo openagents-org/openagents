@@ -176,10 +176,15 @@ class TestYumiTools:
         data = _create_workspace(client)
         api = self._api(data)
 
-        # 1. Mint a pairing code.
-        pairing = asyncio.run(execute_tool(api, "yumi", "create_pairing_code", {}))
+        # 1. Mint a pairing code; the setup card carries it too.
+        pairing = asyncio.run(execute_tool(api, "yumi", "create_pairing_code", {"method": "terminal"}))
         assert pairing["ok"], pairing
         assert "-" in pairing["code"] and len(pairing["code"]) == 9
+        assert pairing["_card"]["type"] == "pair_device"
+        assert pairing["_card"]["method"] == "terminal"
+        assert pairing["_card"]["code"] == pairing["code"]
+        assert pairing["_card"]["expires_at"]
+        assert f"agn device connect {pairing['code']}" in pairing["note"]
 
         # 2. A device redeems it (no auth — the code is the credential).
         resp = client.post("/v1/nodes/redeem", json={
@@ -209,6 +214,32 @@ class TestYumiTools:
         cmds = asyncio.run(execute_tool(api, "yumi", "get_node_commands",
                                         {"node_id": node_id}))
         assert cmds["ok"] and cmds["commands"][0]["action"] == "create_agent"
+
+        # 6. Adding an agent on that device is a card, for a node that exists.
+        card = asyncio.run(execute_tool(api, "yumi", "show_setup_card",
+                                        {"card": "add_agent", "node_id": node_id}))
+        assert card["ok"] and card["_card"] == {
+            "type": "add_agent", "node_id": node_id, "node_name": card["_card"]["node_name"],
+        }
+        bad = asyncio.run(execute_tool(api, "yumi", "show_setup_card",
+                                       {"card": "add_agent", "node_id": "nope"}))
+        assert not bad["ok"] and "_card" not in bad
+
+    def test_setup_cards_validate_their_target(self, client, yumi_enabled):
+        from app.services.yumi import execute_tool
+
+        data = _create_workspace(client)
+        api = self._api(data)
+        cloud = asyncio.run(execute_tool(api, "yumi", "show_setup_card", {"card": "cloud_agent"}))
+        assert cloud["ok"] and cloud["_card"] == {"type": "cloud_agent"}
+        sign_in = asyncio.run(execute_tool(api, "yumi", "show_setup_card",
+                                           {"card": "agent_sign_in", "agent_name": "agent-alpha"}))
+        assert sign_in["ok"] and sign_in["_card"] == {"type": "agent_sign_in", "agent_name": "agent-alpha"}
+        missing = asyncio.run(execute_tool(api, "yumi", "show_setup_card",
+                                           {"card": "agent_sign_in", "agent_name": "ghost"}))
+        assert not missing["ok"]
+        unknown = asyncio.run(execute_tool(api, "yumi", "show_setup_card", {"card": "delete_everything"}))
+        assert not unknown["ok"]
 
     def test_remove_agent_action_is_blocked(self, client, yumi_enabled):
         from app.services.yumi import execute_tool
@@ -310,6 +341,47 @@ class TestAssistantLoop:
             EventRecord.type == "workspace.message.posted",
         )).scalars().all()
         assert any((p.payload or {}).get("content", "").startswith("Hi! I'm Yumi") for p in posts)
+
+    def test_setup_choice_attaches_a_pairing_card(self, client, yumi_enabled, db, monkeypatch):
+        """A tapped setup choice mints the code before the model answers, and
+        the reply carries it as a card; the model only explains it."""
+        from app.services import cloud_agent
+
+        from tests.conftest import acting_api
+
+        data = _create_workspace(client)
+        ws_id = data["workspaceId"]
+        acting_api(ws_id)  # the person Yumi works for is a signed-in member
+        seen = []
+
+        async def fake_chat_completion_tools(**kwargs):
+            seen.append(kwargs["messages"])
+            return {"role": "assistant", "content": "Here's your code."}
+
+        monkeypatch.setattr(cloud_agent, "chat_completion_tools", fake_chat_completion_tools)
+        cfg = db.execute(select(CloudAgentConfig).where(
+            CloudAgentConfig.workspace_id == ws_id,
+            CloudAgentConfig.agent_name == "yumi",
+        )).scalar_one()
+        event_data = {
+            "target": "openagents:yumi",
+            "source": "human:test@example.com",
+            "payload": {"content": "On my computer", "message_type": "chat"},
+            "metadata": {"target_agents": ["yumi"], "acting_for": "test@example.com", "yumi_setup": "desktop"},
+        }
+        asyncio.run(cloud_agent._invoke_assistant_agent(db, ws_id, event_data, cfg, 0))
+
+        tool_turns = [m for m in seen[0] if m.get("role") == "tool"]
+        assert len(tool_turns) == 1 and "_card" not in tool_turns[0]["content"]
+        reply = db.execute(select(EventRecord).where(
+            EventRecord.network_id == ws_id,
+            EventRecord.source == "openagents:yumi",
+            EventRecord.type == "workspace.message.posted",
+        ).order_by(EventRecord.timestamp.desc())).scalars().first()
+        assert reply.payload["content"] == "Here's your code."
+        cards = reply.metadata_["yumi_cards"]
+        assert len(cards) == 1 and cards[0]["type"] == "pair_device" and cards[0]["method"] == "desktop"
+        assert cards[0]["code"] in tool_turns[0]["content"]
 
 
 class TestNamespaceGuard:
@@ -826,11 +898,26 @@ def test_identity_welcome_includes_the_new_user(db, yumi_enabled):
     assert db.get(ChannelHumanMember, (channel.id, user.email)) is not None
 
 
-def test_yumi_does_not_advertise_identity_only_device_pairing():
+def test_yumi_offers_in_chat_setup_tools():
+    """Yumi acts as the signed-in person (#1084), so it can mint their pairing
+    code and show setup steps as cards in the conversation."""
     from app.services.yumi import build_tools
     names = {tool['function']['name'] for tool in build_tools()}
-    assert 'create_pairing_code' not in names
-    assert 'list_nodes' in names
+    assert {'create_pairing_code', 'show_setup_card', 'list_nodes'} <= names
+
+
+@pytest.mark.parametrize("metadata,expected", [
+    ({"yumi_setup": "desktop"}, ("create_pairing_code", {"method": "desktop"})),
+    ({"yumi_setup": "terminal"}, ("create_pairing_code", {"method": "terminal"})),
+    ({"yumi_setup": "agent"}, ("create_pairing_code", {"method": "agent"})),
+    ({"yumi_setup": "cloud"}, ("show_setup_card", {"card": "cloud_agent"})),
+    ({"yumi_setup": "rm -rf"}, None),
+    ({}, None),
+    (None, None),
+])
+def test_setup_choice_maps_to_its_first_step(metadata, expected):
+    from app.services.yumi import setup_choice_tool_call
+    assert setup_choice_tool_call(metadata) == expected
 
 
 def test_seeded_welcome_offers_all_four_connection_paths(db, yumi_enabled):

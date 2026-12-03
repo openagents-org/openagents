@@ -24,6 +24,9 @@ const { redactDiagnostic } = require('./adapters/health-status');
 const { installCommandFor } = require('./probe');
 const { deviceCredentialKey, decryptCredentials } = require('./credential-envelope');
 const { BrowserLogin, BROWSER_LOGIN_TYPES, loginMethods } = require('./browser-login');
+const {
+  PROVABLE_SIGN_INS, SIGN_IN_PROOF_TIMEOUT_MS, signInFingerprint, signInVerdict, proofIsCurrent, withSignInProof, needsSignInProof,
+} = require('./sign-in-proof');
 
 /** Types whose endpoint is one device-wide config file of their own. None
  *  left: OpenClaw gives each keyed agent a private store (adapters/openclaw.js)
@@ -253,6 +256,8 @@ class Daemon {
     this._nodeClients = new Map();       // node_id -> WorkspaceClient, one per private connection
     this._runningCommands = new Set();   // node-command ids currently executing
     this._runtimes = [];                 // detected agent runtimes for the node view
+    this._signInProofs = new Map();      // type -> { fingerprint, verdict, at }: does the CLI's sign-in really work (sign-in-proof.js)
+    this._signInChecks = new Map();      // type -> in-flight proof
     this._runtimesInterval = null;
     this._probes = this._loadProbes();   // type → last smoke-test result (persisted)
     this._probeInterval = null;
@@ -660,8 +665,12 @@ class Daemon {
   }
 
   _heartbeatRuntimes() {
-    return (this._runtimes || []).map((rt) => {
-      if (!rt) return rt;
+    return (this._runtimes || []).map((detected) => {
+      if (!detected) return detected;
+      // A credentials file is not a working sign-in: say what the check found.
+      const rt = PROVABLE_SIGN_INS.includes(detected.type)
+        ? withSignInProof(detected, this._signInProofs.get(detected.type), signInFingerprint(detected.type), this._signInChecks.has(detected.type))
+        : detected;
       // Whatever `agn login` can sign in, which is wider than _hasCliSignIn:
       // OpenCode signs in without the registry marking it a sign-in agent.
       const out = this._agnLoginFor(rt.type) ? { ...rt, loginCommand: agnLoginCommand(rt.type) } : rt;
@@ -1279,6 +1288,58 @@ class Daemon {
     this._runtimes = order.map((type) => found.get(type) || previous.get(type)).filter(Boolean);
     this._cliModelsAfterDetection(previous);
     this._probeNewlyReady(previous);
+    this._proveSignIns();
+  }
+
+  /**
+   * Whether `type`'s sign-in on this device really works: a tiny prompt on the
+   * CLI's own login (`agn probe <type> --sign-in`). 'valid', 'invalid' or
+   * 'unknown' (no network, rate limit: nothing said against it). Kept per
+   * credentials file, so it runs again only for a new sign-in or on a recheck.
+   */
+  async _proveSignIn(type, { retryUnknown = false } = {}) {
+    if (!PROVABLE_SIGN_INS.includes(type)) return 'unknown';
+    const known = this._signInProofs.get(type);
+    if (proofIsCurrent(known, signInFingerprint(type)) && !(retryUnknown && known.verdict === 'unknown')) return known.verdict;
+    if (this._signInChecks.has(type)) return this._signInChecks.get(type);
+    const check = (async () => {
+      let verdict = 'unknown';
+      try {
+        const r = await this._runAgn(['probe', type, '--sign-in', '--json'], { timeoutMs: SIGN_IN_PROOF_TIMEOUT_MS });
+        verdict = signInVerdict(parseProbeOutput(r.stdout));
+      } catch {}
+      // The file as the check left it: Claude Code rewrites its credentials
+      // while it tries to renew a dead sign-in, and a verdict filed under the
+      // file from before matched nothing, so the dead sign-in read signed in.
+      this._signInProofs.set(type, { fingerprint: signInFingerprint(type), verdict, at: Date.now() });
+      return verdict;
+    })().finally(() => this._signInChecks.delete(type));
+    this._signInChecks.set(type, check);
+    return check;
+  }
+
+  /**
+   * Check, in the background, each sign-in detection calls
+   * signed in that has no current proof. The workspace hears "checking" while
+   * it runs and "not signed in" if the sign-in turns out dead.
+   */
+  _proveSignIns() {
+    const due = (this._runtimes || []).filter((rt) => needsSignInProof(rt)
+      && !proofIsCurrent(this._signInProofs.get(rt.type), signInFingerprint(rt.type)))
+      .map((rt) => rt.type);
+    if (!due.length || this._provingSignIns) return;
+    this._provingSignIns = (async () => {
+      // All at once (two types at most), so each reads "checking" until it answers.
+      const checks = due.map((type) => {
+        const before = this._signInProofs.get(type);
+        return this._proveSignIn(type).catch(() => 'unknown').then((verdict) => {
+          if (!before || before.verdict !== verdict) this._log(`Sign-in check for ${type}: ${verdict}`);
+        });
+      });
+      this._nodeHeartbeat().catch(() => {});
+      await Promise.all(checks);
+      await this._nodeHeartbeat();
+    })().catch(() => {}).finally(() => { this._provingSignIns = null; });
   }
 
   /**
@@ -1483,14 +1544,34 @@ async _runNodeCommand(n, cmd) {
             const result = await this._runAgn(['runtimes', '--json', '--types', type], { timeoutMs: 30_000 });
             return result.code === 0 && JSON.parse(result.stdout).some(rt => rt.type === type && rt.signedIn === true);
           },
-          onDone: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
+          // However a sign-in ends, report the type again at once: the page must
+          // not keep a "signed in" read from before the login touched its files.
+          onEnd: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
+          // A new sign-in: whatever was proven about the old one no longer applies.
+          onDone: (type) => { this._signInProofs.delete(type); },
         });
         const owner = `${n.workspace_id}:${n.node_id}`;
         if (action === 'login_start') {
           const type = args.type;
           const binary = await this._prepareBrowserLogin(type);
           const method = typeof args.method === 'string' ? args.method : undefined;
-          data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          // Never run a CLI's login over a sign-in already in place: `codex
+          // login --device-auth` deletes ~/.codex/auth.json as it starts, so a
+          // device with an existing Codex login was signed out by the very
+          // sign-in meant to confirm it — and the page, shown "signed in" by the
+          // detection that ran just before, then created an agent with no login.
+          // Only for a type with one way to sign in (counted on every platform):
+          // OpenCode's ChatGPT and Copilot logins are separate accounts.
+          // "Signed in" on disk is checked for real first (sign-in-proof.js): a
+          // sign-in that can no longer be renewed is still a file, and both CLIs
+          // call it logged in. Only one proven dead gets the login.
+          if (loginMethods(type, 'linux').length <= 1 && await this._browserLogins.verify(type).catch(() => false)
+            && await this._proveSignIn(type, { retryUnknown: true }).catch(() => 'unknown') !== 'invalid') {
+            data = this._browserLogins.alreadySignedIn(owner, type, method);
+            this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {});
+          } else {
+            data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          }
         } else if (action === 'login_input') {
           if (!cmd.args?.encryptedCredentials) throw new Error('Authorization codes must be encrypted for this device.');
           data = this._browserLogins.input(owner, args.sessionId, args.config?.code);
