@@ -90,6 +90,9 @@ const CODEX_HARMLESS_RECORD = new RegExp([
 // What codex says when it cannot resume a thread: it fails at once, before
 // any request to the model.
 const CODEX_THREAD_GONE = /no rollout found for thread id/i;
+// How long to wait before resuming a thread another codex process holds once
+// more: long enough for a run of ours that is still exiting to let it go.
+const THREAD_BUSY_RETRY_MS = 5000;
 
 /**
  * codex's stderr as trimmed, non-empty lines, without colour. With colour on
@@ -548,6 +551,10 @@ class CodexAdapter extends BaseAdapter {
 
     // Run up to 2 attempts: first with resume, then fresh if stale
     let relocated = false;
+    let busyWaited = false;
+    // A thread set aside for the fresh attempt: its id, and what the channel
+    // is told if that attempt replies. Until then the drop is not final.
+    let dropped = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const cmd = [this._codexBin, 'exec'];
 
@@ -595,7 +602,27 @@ class CodexAdapter extends BaseAdapter {
 
       try {
         const result = await this._spawnCodex(cmd, env, msgChannel, fullPrompt);
+
+        if (dropped) {
+          const { id, unusable } = dropped;
+          dropped = null;
+          if (result.responseText) {
+            try { await this.sendStatus(msgChannel, unusable.status); } catch {}
+          } else {
+            // Stopped, or failed in the new thread too (no network, a quota,
+            // or a message that is itself over the limit): nothing shows the
+            // new thread helped, so the conversation is kept. The next
+            // message tries it first again.
+            this._log(`The new thread for ${msgChannel} did not reply either; keeping ${id}`);
+            this._channelThreads[msgChannel] = id;
+            this._saveSessions();
+          }
+        }
+
         if (result.stopped) return;
+
+        const unusable = threadId && attempt === 0 && !result.responseText
+          ? CodexAdapter._unusableThread(result) : null;
 
         if (result.responseText) {
           await this.sendResponse(msgChannel, result.responseText, {
@@ -639,13 +666,24 @@ class CodexAdapter extends BaseAdapter {
           } catch {}
           attempt--;
           continue;
-        } else if (threadId && attempt === 0 && CodexAdapter._unusableThread(result)) {
+        } else if (unusable && unusable.busy && !busyWaited) {
+          // The writer may be our own previous run of this channel, still
+          // shutting down. Give it a moment before giving the thread up.
+          busyWaited = true;
+          const wait = this._busyRetryMs ?? THREAD_BUSY_RETRY_MS;
+          this._log(`Thread ${threadId} for ${msgChannel} is held by another Codex process; resuming again in ${wait}ms`);
+          await new Promise((r) => setTimeout(r, wait));
+          attempt--;
+          continue;
+        } else if (unusable) {
           // The thread holds something the service will no longer take (an
-          // item over an API limit, or reasoning sealed for another account),
-          // and codex resends the whole thread with every turn, so every later
-          // message in this channel failed the same way. Only a new thread
-          // runs again.
-          await this._dropThread(msgChannel, CodexAdapter._unusableThread(result));
+          // item over an API limit, compacted state the endpoint cannot
+          // replay, reasoning sealed for another account), which codex
+          // resends with every turn, or another process holds it: every later
+          // message in this channel failed the same way. Run this turn in a
+          // new thread; the channel hears why if that one replies.
+          dropped = { id: threadId, unusable };
+          await this._dropThread(msgChannel, unusable, { announce: false });
           continue;
         } else if (result.exitCode !== 0 && threadId && attempt === 0 && !result.turnStarted && !CodexAdapter._serviceRefused(result)) {
           // Stale thread — clear and retry fresh. Only when the turn never
@@ -1045,10 +1083,41 @@ class CodexAdapter extends BaseAdapter {
    * item in the history has more content parts than the API allows, and codex
    * resends it each turn. The run's error, else what its stderr gives as the
    * reason (_stderrReason), never a line of its log further up.
+   *
+   * A LiteLLM proxy says the same as `litellm.ContextWindowExceededError`
+   * (daily errors 2026-12-01: a MiniMax model on NVIDIA NIM, every run of a
+   * half-hourly routine). Codex does not know a custom model's window, so it
+   * never compacts the thread for it.
    */
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
-    return /array_above_max_length|context_length_exceeded/i.test(reason);
+    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded/i.test(reason);
+  }
+
+  /**
+   * True when the endpoint cannot replay what codex compacted the thread
+   * into. Seen through Responses bridges in front of other models (daily
+   * errors 2026-12-02/03) as `Error running remote compact task: {"error":
+   * {"message":"This compaction checkpoint cannot be converted to a text
+   * summary…` and `Persisted response contains hosted-tool, compaction, or
+   * unverifiable hidden reasoning state that Rustponses cannot…`, on every
+   * message of one channel: codex resends that state each turn.
+   */
+  static _threadUnreplayable({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /compaction checkpoint cannot be converted|Persisted response contains hosted-tool, compaction/i.test(reason);
+  }
+
+  /**
+   * True when another codex process holds the thread: `thread/resume failed:
+   * thread … already has an active writer` (daily errors 2026-12-02, four
+   * messages in a row over eight minutes). The run that still holds it (the
+   * Codex app with the conversation open, or a run of ours that never exited)
+   * is not ours to end, so the channel goes on in a new thread.
+   */
+  static _threadBusy({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /already has an active writer/i.test(reason);
   }
 
   /**
@@ -1063,6 +1132,21 @@ class CodexAdapter extends BaseAdapter {
           + 'Earlier context in this thread is not carried over.',
       };
     }
+    if (CodexAdapter._threadUnreplayable(result)) {
+      return {
+        log: 'holds compacted state this endpoint cannot replay',
+        status: 'This model endpoint could not read back Codex\'s compacted summary of this conversation, so it '
+          + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
+    if (CodexAdapter._threadBusy(result)) {
+      return {
+        busy: true,
+        log: 'is held by another Codex process',
+        status: 'Another Codex process is still using this conversation (the Codex app may have it open), so it '
+          + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
     if (CodexAdapter._threadUnverifiable(result)) {
       return {
         log: 'holds content this account cannot verify',
@@ -1075,10 +1159,11 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /** Forget the channel's thread, and say why in the log and the channel. */
-  async _dropThread(msgChannel, { log, status }) {
+  async _dropThread(msgChannel, { log, status }, { announce = true } = {}) {
     this._log(`Thread ${this._channelThreads[msgChannel]} for ${msgChannel} ${log}; starting a new one`);
     delete this._channelThreads[msgChannel];
     this._saveSessions();
+    if (!announce) return;
     try { await this.sendStatus(msgChannel, status); } catch {}
   }
 
