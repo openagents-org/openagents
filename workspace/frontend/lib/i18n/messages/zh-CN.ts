@@ -2245,7 +2245,7 @@ export const messages: Messages = {
     agentConnected: '智能体已连接',
     connectionUnavailable: '无法获取连接状态 · 正在重试',
     createdTitle: '你的 Jam 已创建',
-    createdBody: '回到与智能体的对话，完成启动器的连接并上传所选文件。',
+    createdBody: '你的智能体正在连接并上传你选的文件，不需要回到对话里。连上后这个页面会自动更新。',
     guestLink: '访客链接',
     copy: '复制',
     copied: '已复制',
