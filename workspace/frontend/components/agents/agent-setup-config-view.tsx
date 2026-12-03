@@ -73,7 +73,7 @@ export function AgentSetupConfigView({ form, props, entry, onSubmit }: { form: A
               </nav>
               <div className="mt-2 flex items-center gap-2">
                 <h1 className="truncate font-heading text-2xl font-semibold tracking-tight">{title}</h1>
-                <RuntimeStatusBadge status={selectedStatus} />
+                <RuntimeStatusBadge status={selectedStatus} signIn={creds.signInOffered} />
                 {signInLink}
               </div>
               <p className="text-sm text-muted-foreground">
@@ -132,7 +132,7 @@ export function AgentSetupConfigView({ form, props, entry, onSubmit }: { form: A
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex items-center gap-2">
                 <h3 className="truncate text-base font-semibold">{isEdit ? t('connect.agentConfigure', { name: editAgent!.displayName || editAgent!.name }) : agentDisplayName(entry)}</h3>
-                <RuntimeStatusBadge status={selectedStatus} />
+                <RuntimeStatusBadge status={selectedStatus} signIn={creds.signInOffered} />
                 {/* Beside "Needs login" the link is the sign-in itself where the
                     host can run it; otherwise it is labelled as docs, because a
                     bare arrow there reads as "sign in here". */}

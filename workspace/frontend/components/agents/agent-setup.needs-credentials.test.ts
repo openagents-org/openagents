@@ -13,6 +13,7 @@ import { messages } from '@/lib/i18n/messages/en-US';
 import { translate } from '@/lib/i18n/translate';
 import type { AgentCatalogDetail, AgentCatalogEntry, NodeRuntime, WorkspaceNode } from '@/lib/types';
 import { AgentSetup, type AgentSetupApi } from './agent-setup';
+import codebuddyEntry from '../../../backend/registry/codebuddy.json';
 import codexEntry from '../../../backend/registry/codex.json';
 import openclawEntry from '../../../backend/registry/openclaw.json';
 import opencodeEntry from '../../../backend/registry/opencode.json';
@@ -29,7 +30,7 @@ afterEach(async () => {
   delete (window as { __oaHost__?: unknown }).__oaHost__;
 });
 
-const ENTRIES: Record<string, { label: string }> = { codex: codexEntry, openclaw: openclawEntry, opencode: opencodeEntry };
+const ENTRIES: Record<string, { label: string }> = { codebuddy: codebuddyEntry, codex: codexEntry, openclaw: openclawEntry, opencode: opencodeEntry };
 
 async function open(type: string, runtime: Partial<NodeRuntime> = {}, os: string | null = null) {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
@@ -184,4 +185,44 @@ it('lets an agent that installs on add through, since it cannot be signed in yet
 it('does not warn when the device is already signed in', async () => {
   await open('codex', { ready: true });
   expect(notSignedIn()).toBeNull();
+});
+
+const signInNote = () => host.querySelector('[data-testid="agent-setup-sign-in-note"]');
+
+it('says a sign-in could not be confirmed rather than that there is none', async () => {
+  // Detection can miss a real sign-in (codex and codebuddy are `unverifiable`),
+  // so neither the hint at the top nor the warning may claim the device is
+  // signed out.
+  await open('codex');
+  expect(hint().textContent).toContain('a sign-in on the device could not be confirmed');
+  expect(hint().textContent).not.toContain('has no login');
+  expect(notSignedIn()!.textContent).toContain('Could not confirm a sign-in on this device');
+  expect(notSignedIn()!.textContent).not.toContain('is not signed in yet');
+  expect(signInNote()).toBeNull();
+});
+
+it('tells a WorkBuddy user that the desktop app sign-in does not carry over', async () => {
+  await open('codebuddy');
+  expect(notSignedIn()).not.toBeNull();
+  // Scoped to signing in, so someone adding a key does not read it as a step for them.
+  expect(signInNote()!.textContent).toBe(`${t('connect.nodeNeedsLoginSubTitle')} ${t('connect.nodeNeedsLoginCodebuddyNote')}`);
+  expect(hint().textContent).toContain(t('connect.nodeNeedsLoginCodebuddyNote'));
+});
+
+it('labels the status as an unconfirmed sign-in, not as missing credentials', async () => {
+  // The badge beside the title said "No credentials" right above "Could not
+  // confirm a sign-in": a type with a sign-in says what is actually known.
+  await open('codebuddy');
+  expect(host.textContent).toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+  expect(host.textContent).not.toContain(t('connect.nodeRuntimeNeedsLogin'));
+  // A key-only type has no sign-in to be unsure of: no key is no credentials.
+  await open('openclaw');
+  expect(host.textContent).toContain(t('connect.nodeRuntimeNeedsLogin'));
+  expect(host.textContent).not.toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+});
+
+it('keeps the WorkBuddy note out of the way once the device is signed in', async () => {
+  await open('codebuddy', { ready: true, signedIn: true });
+  expect(notSignedIn()).toBeNull();
+  expect(signInNote()).toBeNull();
 });
