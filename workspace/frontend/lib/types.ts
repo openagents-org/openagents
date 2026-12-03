@@ -116,6 +116,10 @@ export interface NodeRuntime {
    * account signed in on the device" runs on. Null for a type with no
    * sign-in; absent from devices too old to report it. */
   signedIn?: boolean | null;
+  /** The device is checking, with a real request, that a sign-in found on
+   * disk still works (an expired one is still a file). Until it answers the
+   * sign-in is not trusted. Absent from devices too old to check. */
+  signInChecking?: boolean;
   /** How the type authenticates on the device: `subscription` is the CLI's
    * sign-in, but a type with a key as well reads `api_key`. */
   auth?: { mode: 'subscription' | 'api_key' | 'none'; keyMasked: string | null } | null;

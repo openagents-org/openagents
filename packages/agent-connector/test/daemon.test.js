@@ -2514,6 +2514,84 @@ describe('Daemon — failure streak on probe results', () => {
 
 
 describe('browser sign-in preparation', () => {
+  for (const [type, code] of [['codex', 'session_expired'], ['claude', 'session_expired'], ['claude', 'not_logged_in']]) {
+    it(`runs the ${type} login when the sign-in on disk is dead (${code})`, async () => {
+      const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+      const reports = [];
+      daemon._nodeClients.set('n1', { nodeCommandResult: async (_id, _tok, res) => reports.push(res) });
+      daemon._nodeHeartbeat = async () => {};
+      daemon._refreshRuntimes = async () => {};
+      daemon._prepareBrowserLogin = async () => `/opt/${type}/bin/${type}`;
+      // `claude auth status` / `codex login status` call a dead file signed in.
+      daemon._runAgn = async (args) => args[0] === 'probe'
+        ? { code: 1, stdout: JSON.stringify({ type, ok: false, code }), stderr: '' }
+        : { code: 0, stdout: JSON.stringify([{ type, signedIn: true }]), stderr: '' };
+      let spawned = false;
+      const { EventEmitter } = require('node:events');
+      const node = { node_id: 'n1', workspace_id: 'w1', workspace_slug: 'ws', token: 'tok' };
+      await daemon._runNodeCommand(node, { commandId: 'k', action: 'login_status', args: { sessionId: 'none' } });
+      daemon._browserLogins.spawnProcess = () => {
+        spawned = true;
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+        proc.stdin = Object.assign(new EventEmitter(), { write() {}, destroy() {} });
+        proc.kill = () => {}; proc.pid = 999997;
+        return proc;
+      };
+      await daemon._runNodeCommand(node, { commandId: 'c1', action: 'login_start', args: { type } });
+      const last = reports[reports.length - 1];
+      assert.equal(last.ok, true);
+      assert.equal(last.data.status, 'starting');
+      assert.equal(spawned, true);
+      daemon._browserLogins.close();
+    });
+  }
+
+  it('files a verdict under the credentials as the check left them (claude rewrites them while renewing)', async () => {
+    const fs = require('node:fs');
+    const home = fs.mkdtempSync(path.join(tmpDir, 'codexhome-'));
+    const prev = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      fs.writeFileSync(path.join(home, 'auth.json'), '{"tokens":{}}');
+      const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+      daemon._runtimes = [{ type: 'codex', installed: true, signedIn: true, ready: true, auth: { mode: 'subscription', keyMasked: null } }];
+      daemon._runAgn = async () => {
+        fs.writeFileSync(path.join(home, 'auth.json'), '{"tokens":{"tried":"renewing"}}');
+        return { code: 1, stdout: JSON.stringify({ type: 'codex', ok: false, code: 'session_expired' }), stderr: '' };
+      };
+      assert.equal(await daemon._proveSignIn('codex'), 'invalid');
+      assert.equal(daemon._heartbeatRuntimes().find((r) => r.type === 'codex').signedIn, false);
+    } finally {
+      if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev;
+    }
+  });
+
+  it('reports a dead sign-in as not signed in, and a new sign-in clears it', () => {
+    const fs = require('node:fs');
+    const home = fs.mkdtempSync(path.join(tmpDir, 'codexhome-'));
+    const prev = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      fs.writeFileSync(path.join(home, 'auth.json'), '{"tokens":{}}');
+      const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+      daemon._runtimes = [{ type: 'codex', installed: true, signedIn: true, ready: true, auth: { mode: 'subscription', keyMasked: null } }];
+      const { signInFingerprint } = require('../src/sign-in-proof');
+      daemon._signInProofs.set('codex', { fingerprint: signInFingerprint('codex'), verdict: 'invalid', at: Date.now() });
+      let rt = daemon._heartbeatRuntimes().find((r) => r.type === 'codex');
+      assert.equal(rt.signedIn, false);
+      assert.equal(rt.auth.mode, 'none');
+      assert.equal(rt.authStatus, 'expired');
+      // A new sign-in rewrites the file: the old verdict no longer applies.
+      fs.writeFileSync(path.join(home, 'auth.json'), '{"tokens":{"access_token":"new"}}');
+      rt = daemon._heartbeatRuntimes().find((r) => r.type === 'codex');
+      assert.equal(rt.signedIn, true);
+      assert.equal(rt.auth.mode, 'subscription');
+    } finally {
+      if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev;
+    }
+  });
+
   it('never starts a login over a sign-in already on the device (codex login deletes it)', async () => {
     const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
     const reports = [];
@@ -2522,7 +2600,12 @@ describe('browser sign-in preparation', () => {
     daemon._refreshRuntimes = async () => {};
     daemon._prepareBrowserLogin = async () => '/opt/codex/bin/codex';
     let signedIn = true;
+    const probes = [];
     daemon._runAgn = async (args) => {
+      if (args[0] === 'probe') {
+        probes.push(args);
+        return { code: 0, stdout: JSON.stringify({ type: args[1], ok: true, code: 'ok' }), stderr: '' };
+      }
       assert.deepEqual(args.slice(0, 2), ['runtimes', '--json']);
       return { code: 0, stdout: JSON.stringify([{ type: args[3], signedIn }]), stderr: '' };
     };
@@ -2531,6 +2614,8 @@ describe('browser sign-in preparation', () => {
     assert.equal(reports[0].ok, true);
     assert.equal(reports[0].data.status, 'done');
     assert.equal([...daemon._browserLogins.sessions.values()].some((s) => s.proc), false);
+    // Proven with a real request on the CLI's own sign-in, not the file alone.
+    assert.deepEqual(probes[0], ['probe', 'codex', '--sign-in', '--json']);
     // Signed out: the login runs as before.
     signedIn = false;
     let spawned = null;

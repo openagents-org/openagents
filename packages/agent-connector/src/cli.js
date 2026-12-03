@@ -1059,16 +1059,24 @@ async function cmdTestLLM(connector, _flags, positional) {
 
 async function cmdProbe(connector, flags, positional) {
   const target = positional[0];
-  if (!target) { print('Usage: agn probe <type|agent> [--json]'); return; }
+  if (!target) { print('Usage: agn probe <type|agent> [--json] [--sign-in]'); return; }
 
   // Accept an agent name — probe its type on that agent's own env, so a
   // signed-in agent is tested on its sign-in rather than the type's key.
+  // --sign-in (as for `agn models`): the target is a type, tested on the
+  // device's own CLI sign-in with no key at all. A credentials file on disk
+  // is not a working sign-in: `claude auth status` and `codex login status`
+  // both say "logged in" for one that can no longer be renewed.
   let type = target;
   let agentEnv;
-  try {
-    const agent = connector.config.getAgent(target);
-    if (agent) { type = agent.type || 'openclaw'; agentEnv = agent.env || {}; }
-  } catch {}
+  if (flags && flags['sign-in']) {
+    agentEnv = { [AUTH_MODE_KEY]: CLI_LOGIN };
+  } else {
+    try {
+      const agent = connector.config.getAgent(target);
+      if (agent) { type = agent.type || 'openclaw'; agentEnv = agent.env || {}; }
+    } catch {}
+  }
 
   const result = await connector.probeAgentType(type, { agentEnv });
   // The daemon probes by agent name: a name that is neither an agent here nor
@@ -1326,7 +1334,7 @@ Commands:
   tool-mode [agent] [mode]    View/set tool mode (mcp or skills)
   autostart [--disable]       Enable/disable auto-start on login
   test-llm <type>             Test LLM connection
-  probe <type|agent> [--json] Smoke-test an agent (tiny end-to-end prompt)
+  probe <type|agent> [--json] [--sign-in] Smoke-test an agent (tiny end-to-end prompt)
   models <type|agent> [--json] List the models the agent's CLI offers its signed-in account
                               (--sign-in: a type, on the device's own sign-in)
   logs [agent] [--lines N]    View daemon logs
