@@ -306,6 +306,11 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     assert "/v1/share/publish" not in r.text
     assert "up --endpoint https://api.example.test" in r.text, "the launcher talks to this server"
     assert "{API}" not in r.text and "{APP}" not in r.text
+    # The agent keeps checking the draft and connects on its own once Create jam is clicked:
+    # people often never come back to say so.
+    assert "seq 1 108" in r.text and '"status":"published"' in r.text
+    assert "you don't need to come back here" in r.text
+    assert "come back here so I can connect" not in r.text
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
 
 

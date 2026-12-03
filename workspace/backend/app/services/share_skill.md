@@ -8,7 +8,7 @@ description: Share this agent with teammates through an OpenAgents jam, a link w
 When the person asks to start a jam or to share you with their team:
 
 1. Fetch the current instructions from `{JAM}` (with your web fetch tool, or `curl -sS {JAM}`).
-2. Follow them step by step. Give the person their private setup page to choose excerpts and guest access. Wait for them to click Create jam there, then connect the shared agent using their confirmed selection.
+2. Follow them step by step. Give the person their private setup page to choose excerpts and guest access. Keep checking the draft while they choose (don't wait for them to come back and tell you), and as soon as they click Create jam, connect the shared agent using their confirmed selection.
 
 Rules:
 - Never publish anything before the person clearly approves the draft.
