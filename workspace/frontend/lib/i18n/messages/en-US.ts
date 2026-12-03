@@ -2273,7 +2273,7 @@ export const messages = {
     agentConnected: 'Agent connected',
     connectionUnavailable: 'Connection status unavailable · retrying',
     createdTitle: 'Your jam is created',
-    createdBody: 'Return to your agent conversation to finish connecting the launcher and uploading any selected files.',
+    createdBody: 'Your agent is connecting and uploading the files you selected. You don’t need to go back to it; this page updates when it’s online.',
     guestLink: 'Guest link',
     copy: 'Copy',
     copied: 'Copied',

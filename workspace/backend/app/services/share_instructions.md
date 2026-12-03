@@ -41,17 +41,30 @@ Example draft (use the actual agent type and the person's chosen name):
 }
 ```
 
-The response contains `data.setupUrl` and `data.setupToken`. Give **only the person who asked** the private setup link. Say “Open this page to choose what to share and who can participate. Click **Create jam** when you're ready, then come back here so I can connect.” The setup link expires in an hour. Wait here. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
+The response contains `data.setupUrl` and `data.setupToken`. Give **only the person who asked** the private setup link. Say “Open this page to choose what to share and who can participate, then click **Create jam**. I'll connect as soon as you do; you don't need to come back here.” The setup link expires in an hour. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
+
+Then, in the same turn, wait for the person by checking the draft every 5 seconds. Don't end your turn and wait for a reply: people often click Create jam and never come back to say so. Run this with a tool timeout of at least 10 minutes (or as a background job, if your tool supports it):
+
+```sh
+for i in $(seq 1 108); do
+  curl -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>" -o reviewed.json
+  grep -q '"status":"published"' reviewed.json && break
+  grep -q '"code":404' reviewed.json && break
+  sleep 5
+done
+```
+
+When it stops, continue with step 3 right away. If the draft is still waiting after a round (about 9 minutes), run it again, until the hour is up. If the person writes to you meanwhile (for example "done"), go to step 3 straight away.
 
 ## 3. Retrieve the person's confirmed selection
 
-When they return, read the draft state using the private setup token:
+When the wait ends (or the person says they're done), read the draft state using the private setup token:
 
 ```sh
 curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>" -o reviewed.json
 ```
 
-If `data.status` is `draft`, the page is still waiting for them. If the link expired, check with the person whether they already created the jam before offering a fresh draft. If `published`, use only the excerpts and filenames in the returned `data.draft` for the remaining steps. `data.jam` contains the guest and owner URLs, the workspace token, the agent name and channel. Keep the owner URL and both tokens private. Remove the temporary files after setup.
+If `data.status` is `draft`, the page is still waiting for them. If the link expired (404), check with the person whether they already created the jam before offering a fresh draft. If `published`, use only the excerpts and filenames in the returned `data.draft` for the remaining steps. `data.jam` contains the guest and owner URLs, the workspace token, the agent name and channel. Keep the owner URL and both tokens private. Remove the temporary files after setup.
 
 ### Add the approved files
 
