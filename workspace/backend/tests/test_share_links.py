@@ -306,6 +306,11 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     assert "/v1/share/publish" not in r.text
     assert "up --endpoint https://api.example.test" in r.text, "the launcher talks to this server"
     assert "{API}" not in r.text and "{APP}" not in r.text
+    # The agent keeps checking the draft and connects on its own once Create jam is clicked:
+    # people often never come back to say so.
+    assert "seq 1 108" in r.text and '"status":"published"' in r.text
+    assert "you don't need to come back here" in r.text
+    assert "come back here so I can connect" not in r.text
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
 
 
@@ -1397,6 +1402,20 @@ def test_a_blocked_request_notice_comes_after_the_message(client, db, no_push):
     i = next(k for k, c in enumerate(contents) if c == "@pr-reviewer quick question?")
     notice = next(k for k, c in enumerate(contents) if "doesn't let guests ask" in c)
     assert notice > i, contents[-3:]
+
+
+def test_guests_see_the_agents_queue_reports(client, db, no_push):
+    data = _published(client)
+    token = _token(data)
+    r = client.post("/v1/events", headers={"X-Workspace-Token": data["token"]}, json={
+        "network": data["workspaceId"], "type": "workspace.message.posted", "source": "openagents:pr-reviewer",
+        "target": f"channel/{data['channel']['name']}",
+        "payload": {"content": "message queued — will process after current task", "message_type": "status"},
+        "metadata": {"queue_id": "q-1", "queued_message": "@pr-reviewer next", "secret_internal": "x"}})
+    assert r.status_code == 200, r.text
+    report = next(m for m in _messages(client, token) if m["payload"].get("message_type") == "status")
+    assert report["metadata"]["queue_id"] == "q-1" and report["metadata"]["queued_message"] == "@pr-reviewer next"
+    assert "secret_internal" not in report["metadata"], "only the listed metadata reaches guests"
 
 
 def test_a_jam_is_named_for_the_person_who_shared_it(client, db, no_push):

@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
-import { AlertTriangle, Bot, Check, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -56,6 +56,7 @@ import {
   type ThreadViewer,
 } from '@/lib/guest-thread';
 import { GuestComposer } from './guest-composer';
+import { arrangeQueuedMessages } from '@/components/chat/use-queued-messages';
 import { GuestMessageRow, PersonAvatar } from './guest-message-row';
 import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
@@ -155,6 +156,17 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const agentNames = useMemo(() => agents.map((a) => a.agentName), [agents]);
   const agentLabels = useMemo(() => Object.fromEntries(info.agents.map((a) => [a.name, agentDisplayName(a)])), [info.agents]);
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
+  // A message sent while an agent is busy waits in the agent's queue: it's left out of the
+  // thread (so the running task's steps and reply stay together) and listed above the
+  // composer, then shown where the agent starts on it — as in a workspace thread.
+  const { threadMessages, queuedMessages, queueAgent } = useMemo(() => {
+    const arranged = arrangeQueuedMessages(messages);
+    if (arranged === messages) return { threadMessages: messages, queuedMessages: [] as WorkspaceMessage[], queueAgent: null as string | null };
+    const shown = new Set(arranged.map((m) => m.messageId));
+    const queued = messages.filter((m) => !shown.has(m.messageId) && m.messageType === 'chat' && (m.senderType === 'human' || m.senderType === 'user'));
+    const report = [...messages].reverse().find((m) => m.messageType === 'status' && typeof (m.metadata as Record<string, unknown> | undefined)?.queued_message === 'string');
+    return { threadMessages: arranged, queuedMessages: queued, queueAgent: report?.senderType === 'agent' ? report.senderName : null };
+  }, [messages]);
   // "@Maya" in a message is a mention of someone in the jam; the reader's own name stands out.
   // Keyed on the sorted names, so rows don't re-render on every message. Empty names and
   // names that are also an agent's stay out (the agent mention wins).
@@ -384,7 +396,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             humanNames={humanNames}
             selfName={selfName}
             info={info}
-            messages={messages}
+            messages={threadMessages}
             hasOlder={hasOlder}
             olderState={olderState}
             onLoadOlder={onLoadOlder}
@@ -400,6 +412,23 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           {/* Same reading width as the workspace's composer at its widest. */}
           <div className="mx-auto w-full max-w-6xl shrink-0 px-3 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:px-5 lg:pb-3">
+            {queuedMessages.length > 0 && (
+              <section className="mb-2 rounded-xl border bg-muted/30 px-3 py-2" aria-label={t('guestThread.queueTitle', { count: queuedMessages.length })} data-jam-queue="">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Clock className="size-3.5" aria-hidden="true" />
+                  {t('guestThread.queueTitle', { count: queuedMessages.length })}
+                  {queueAgent && <span className="font-normal">· {t('guestThread.queueHint', { agent: (() => { const found = info.agents.find((x) => x.name === queueAgent); return found ? agentDisplayName(found) : queueAgent; })() })}</span>}
+                </p>
+                <ul className="mt-1.5 flex flex-col gap-1">
+                  {queuedMessages.map((m) => (
+                    <li key={m.messageId} className="flex min-w-0 items-baseline gap-2 text-xs" data-jam-queued={m.messageId}>
+                      <span className="shrink-0 font-medium">{guestOf(m)?.id && guestOf(m)?.id === guest?.id ? t('guestThread.you') : m.senderName}</span>
+                      <span className="min-w-0 truncate text-muted-foreground" title={m.content}>{m.content}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {preview ? (
               <div className="flex flex-col gap-2" data-guest-preview="">
                 <Alert role="note" className="border-primary/30 bg-primary/5">
