@@ -137,7 +137,9 @@ describe('Installer.verifyCli — does the CLI start', () => {
     const { inst, calls } = installer((cb) => cb(null, 'codex-cli 0.173.0', ''));
     inst.env.getForAgent = (type) => (type === 'codex' ? { CODEX_MODEL: 'gpt-5.5' } : {});
     await inst.verifyCli('codex');
-    assert.equal(calls[0].env.PATH, process.env.PATH);
+    // A copy of process.env keeps Windows' own spelling of the key, `Path`.
+    const pathKey = Object.keys(calls[0].env).find((k) => k.toUpperCase() === 'PATH');
+    assert.equal(calls[0].env[pathKey], process.env.PATH);
     assert.equal(calls[0].env.CODEX_MODEL, 'gpt-5.5');
   });
 
@@ -320,10 +322,16 @@ describe('Codex — a CLI whose program is missing', () => {
   });
 
   it('tries one install reached by two paths once', async () => {
-    const real = path.join(tmp, 'codex.js');
+    const realDir = path.join(tmp, 'real');
+    fs.mkdirSync(realDir);
+    const real = path.join(realDir, 'codex.js');
     fs.writeFileSync(real, '');
-    const link = path.join(tmp, 'codex');
-    fs.symlinkSync(real, link);
+    // A directory junction, not a file symlink: Windows makes one without
+    // admin rights or developer mode (a file symlink there fails with EPERM).
+    // Elsewhere the type is ignored and it is a plain directory symlink.
+    const linkDir = path.join(tmp, 'link');
+    fs.symlinkSync(realDir, linkDir, 'junction');
+    const link = path.join(linkDir, 'codex.js');
     const fake = Object.create(CodexAdapter.prototype);
     fake._codexBinaryCandidates = function* () { yield link; yield real; };
     const tried = [];
