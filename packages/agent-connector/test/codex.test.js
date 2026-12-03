@@ -1010,6 +1010,30 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(sent[1].m, 'fresh answer');
   });
 
+  it('a new thread that fails for another reason keeps the old one, and says nothing about moving on', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: This compaction checkpoint cannot be converted to a text summary' },
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: 'stream disconnected before completion' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent.map((s) => s.kind), ['error'], JSON.stringify(sent));
+  });
+
+  it('a stop during the new thread keeps the old one', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: "Invalid 'input[3].content': array too long [array_above_max_length]" },
+      { stopped: true, responseText: '', exitCode: null },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, []);
+  });
+
   it('a LiteLLM context-window refusal counts as a too-large thread', () => {
     assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'litellm.ContextWindowExceededError: litellm.BadRequestError: '
       + 'ContextWindowExceededError: Nvidia_nimException - This model\'s maximum context length is 196608 tokens' }), true);

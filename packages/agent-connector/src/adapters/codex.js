@@ -552,8 +552,8 @@ class CodexAdapter extends BaseAdapter {
     // Run up to 2 attempts: first with resume, then fresh if stale
     let relocated = false;
     let busyWaited = false;
-    // A thread dropped before the fresh attempt: its id, and what the channel
-    // is told once that attempt shows the drop helped.
+    // A thread set aside for the fresh attempt: its id, and what the channel
+    // is told if that attempt replies. Until then the drop is not final.
     let dropped = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const cmd = [this._codexBin, 'exec'];
@@ -602,22 +602,24 @@ class CodexAdapter extends BaseAdapter {
 
       try {
         const result = await this._spawnCodex(cmd, env, msgChannel, fullPrompt);
-        if (result.stopped) return;
 
         if (dropped) {
           const { id, unusable } = dropped;
           dropped = null;
-          if (unusable.tooLarge && !result.responseText && CodexAdapter._threadTooLarge(result)) {
-            // A new thread is refused as too large as well: the message itself
-            // is over the limit, not the conversation. Keep the conversation,
-            // and the error below says what was refused.
-            this._log(`A new thread for ${msgChannel} is too large as well; keeping ${id}`);
+          if (result.responseText) {
+            try { await this.sendStatus(msgChannel, unusable.status); } catch {}
+          } else {
+            // Stopped, or failed in the new thread too (no network, a quota,
+            // or a message that is itself over the limit): nothing shows the
+            // new thread helped, so the conversation is kept. The next
+            // message tries it first again.
+            this._log(`The new thread for ${msgChannel} did not reply either; keeping ${id}`);
             this._channelThreads[msgChannel] = id;
             this._saveSessions();
-          } else {
-            try { await this.sendStatus(msgChannel, unusable.status); } catch {}
           }
         }
+
+        if (result.stopped) return;
 
         const unusable = threadId && attempt === 0 && !result.responseText
           ? CodexAdapter._unusableThread(result) : null;
@@ -675,11 +677,11 @@ class CodexAdapter extends BaseAdapter {
           continue;
         } else if (unusable) {
           // The thread holds something the service will no longer take (an
-          // item over an API limit, or reasoning sealed for another account),
-          // or another process holds it, and codex resends the whole thread
-          // with every turn, so every later message in this channel failed
-          // the same way. Only a new thread runs again. The channel hears why
-          // once the new thread has run.
+          // item over an API limit, compacted state the endpoint cannot
+          // replay, reasoning sealed for another account), which codex
+          // resends with every turn, or another process holds it: every later
+          // message in this channel failed the same way. Run this turn in a
+          // new thread; the channel hears why if that one replies.
           dropped = { id: threadId, unusable };
           await this._dropThread(msgChannel, unusable, { announce: false });
           continue;
@@ -1125,7 +1127,6 @@ class CodexAdapter extends BaseAdapter {
   static _unusableThread(result) {
     if (CodexAdapter._threadTooLarge(result)) {
       return {
-        tooLarge: true,
         log: 'exceeds an API limit',
         status: 'This Codex conversation grew past what the model API accepts, so it continues in a new one. '
           + 'Earlier context in this thread is not carried over.',
