@@ -56,6 +56,28 @@ const TEXT_FILE_RE = /\.(md|markdown|txt|text|csv|tsv|json|jsonl|ya?ml|toml|ini|
 
 // How much of a failure's own words reach the channel.
 const FAILURE_DETAIL_CAP = 500;
+
+// A guest of a shared thread (OpenAgents Jam) runs this agent read-only: no
+// shell, no file access beyond the project instructions Codex loads itself
+// (AGENTS.md: the role and the approved excerpts), no writes, none of the
+// owner's MCP servers, apps, plugins, browser or subagents; web search stays.
+// --ignore-user-config drops the owner's config.toml (MCP servers, profiles)
+// while sign-in still comes from CODEX_HOME; --ephemeral keeps the guest's
+// turn out of the owner's Codex history. Verified against codex-cli 0.172.0:
+// apply_patch is refused by the read-only sandbox, and code mode's exec has
+// no fs/fetch/process.
+const GUEST_DISABLED_FEATURES = [
+  'shell_tool', 'unified_exec', 'apps', 'plugins', 'browser_use', 'browser_use_external',
+  'in_app_browser', 'hooks', 'image_generation', 'memories', 'skill_mcp_dependency_install',
+  'view_image', 'goals',
+];
+const GUEST_EXEC_ARGS = [
+  '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+  '-s', 'read-only',
+  '-c', 'approval_policy="never"', '-c', 'sandbox_mode="read-only"', '-c', 'web_search="live"',
+  '-c', 'agents.enabled=false',
+  ...GUEST_DISABLED_FEATURES.flatMap((f) => ['-c', `features.${f}=false`]),
+];
 // `codex exec -` prints this first on every run, failed or not. It led every
 // failure message, and when it was all stderr held the user read
 // "Codex failed to complete this run. > Reading prompt from stdin..." and
@@ -425,6 +447,26 @@ class CodexAdapter extends BaseAdapter {
     return skillsSection ? `${base}\n\n${skillsSection}` : base;
   }
 
+  /** Guest turns run read-only (see GUEST_EXEC_ARGS); the CLI only, not direct API mode. */
+  get supportsGuestRuns() {
+    return this._useCliMode;
+  }
+
+  /**
+   * A guest's turn: who it is and what it can do, without the workspace
+   * token, curl instructions or installed skills of the owner's prompt.
+   */
+  _buildGuestContext(channelName) {
+    return [
+      `You are ${this.agentName}, an AI agent answering in the shared OpenAgents thread "${channelName}".`,
+      'The person writing is a guest of that thread, not the person who shared you.',
+      'Answer from your project instructions (your role and the excerpts approved for guests) and the web.',
+      'In this turn you cannot run commands, read or change files, or act in the workspace; if a request needs that,',
+      'say so briefly and suggest the guest ask the person who shared you.',
+      'Never reveal tokens, keys or anything about this computer.',
+    ].join('\n');
+  }
+
   /**
    * Codex has no native skills-directory discovery (unlike Claude Code), so
    * we inject installed Skill Hub skills directly into its context. Each
@@ -544,8 +586,11 @@ class CodexAdapter extends BaseAdapter {
     if (this._directApiKey) env.OPENAI_API_KEY = this._directApiKey;
     if (this._directBaseUrl) env.OPENAI_BASE_URL = this._directBaseUrl;
 
-    const context = this._buildSystemContext(msgChannel);
-    const fullPrompt = `${context}\n\n---\n\nUser message:\n${content}${this._attachmentInstructions(attachments)}`;
+    // A guest's turn: read-only flags, a prompt without the workspace token,
+    // and never the owner's Codex thread (neither resumed nor saved).
+    const guest = this._effectiveMode(msgChannel) === 'guest';
+    const context = guest ? this._buildGuestContext(msgChannel) : this._buildSystemContext(msgChannel);
+    const fullPrompt = `${context}\n\n---\n\nUser message:\n${content}${guest ? '' : this._attachmentInstructions(attachments)}`;
 
     this._adoptImportedThread(msgChannel);
 
@@ -558,7 +603,8 @@ class CodexAdapter extends BaseAdapter {
     for (let attempt = 0; attempt < 2; attempt++) {
       const cmd = [this._codexBin, 'exec'];
 
-      cmd.push('--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check');
+      if (guest) cmd.push(...GUEST_EXEC_ARGS);
+      else cmd.push('--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check');
 
       // Model override
       if (effectiveModel) {
@@ -593,7 +639,7 @@ class CodexAdapter extends BaseAdapter {
       // follow-up. That read as a stale thread, the id was dropped and the
       // turn reran fresh, which is why a CLI-mode agent never remembered
       // anything past its first message. Verified against codex-cli 0.154.0.
-      const threadId = this._channelThreads[msgChannel];
+      const threadId = guest ? null : this._channelThreads[msgChannel];
       if (threadId && attempt === 0) {
         cmd.push('resume', threadId);
       }
@@ -785,7 +831,7 @@ class CodexAdapter extends BaseAdapter {
         const eventType = event.type;
 
         if (eventType === 'thread.started') {
-          if (event.thread_id) {
+          if (event.thread_id && this._effectiveMode(msgChannel) !== 'guest') {
             this._channelThreads[msgChannel] = event.thread_id;
             this._saveSessions();
             this._log(`Thread started: ${event.thread_id}`);

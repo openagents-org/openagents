@@ -3,7 +3,7 @@
 /**
  * OpenAgents Share: a guest of a shared thread posts as
  * guest-<id>@guest.invalid. Their turn runs read-only on adapters that can
- * enforce it (Claude), and is declined everywhere else.
+ * enforce it (Claude, Codex), and is declined everywhere else.
  */
 
 const { describe, it } = require('node:test');
@@ -14,6 +14,7 @@ const path = require('path');
 
 const BaseAdapter = require('../src/adapters/base');
 const ClaudeAdapter = require('../src/adapters/claude');
+const CodexAdapter = require('../src/adapters/codex');
 
 const { isGuestMessage } = BaseAdapter;
 
@@ -196,5 +197,61 @@ describe('an agent a guest brought into someone else\'s room', () => {
     await adapter._channelWorker('share-abc', { ...ownerMsg(), senderType: 'agent',
       senderName: 'pr-reviewer', senderEmail: undefined });                       // another agent
     assert.deepEqual(modes, ['execute', 'guest', 'guest', 'guest']);
+  });
+});
+
+
+describe('Codex guest turns', () => {
+  function mkCodex() {
+    const runs = [];
+    const adapter = hermetic(new CodexAdapter({ workspaceId: 'ws', channelName: 'general', token: 'owner-secret-token',
+      agentName: 'reviewer', workingDir: os.tmpdir(), agentEnv: {} }));
+    Object.assign(adapter, {
+      _useCliMode: true, _directMode: false, _codexBin: 'codex', _log() {},
+      _autoTitleAndSendStatus: async () => {},
+      _spawnCodex: async (cmd, env, ch, prompt) => { runs.push({ cmd, prompt }); return { responseText: 'ok', exitCode: 0 }; },
+    });
+    adapter._channelThreads = { 'share-abc': 'owner-thread' };
+    return { adapter, runs };
+  }
+
+  it('says it can take guest turns in CLI mode, not in tool-less direct API mode', () => {
+    const { adapter } = mkCodex();
+    assert.equal(adapter.supportsGuestRuns, true);
+    adapter._useCliMode = false; adapter._directMode = true;
+    assert.equal(adapter.supportsGuestRuns, false);
+  });
+
+  it('runs a guest turn read-only: no bypass, no shell, no owner config, thread or token', async () => {
+    const { adapter, runs } = mkCodex();
+    await adapter._channelWorker('share-abc', guestMsg());
+    assert.equal(runs.length, 1);
+    const { cmd, prompt } = runs[0];
+    assert.ok(!cmd.includes('--dangerously-bypass-approvals-and-sandbox'));
+    for (const flag of ['--ignore-user-config', '--ephemeral', 'features.shell_tool=false', 'features.unified_exec=false',
+      'features.apps=false', 'features.plugins=false', 'agents.enabled=false', 'sandbox_mode="read-only"']) {
+      assert.ok(cmd.includes(flag), flag);
+    }
+    assert.equal(cmd[cmd.indexOf('-s') + 1], 'read-only');
+    assert.ok(!cmd.includes('resume'), "never resumes the owner's thread");
+    assert.ok(!prompt.includes('owner-secret-token'), 'the workspace token stays out of a guest prompt');
+    assert.equal(adapter._channelThreads['share-abc'], 'owner-thread');
+
+    await adapter._channelWorker('share-abc', ownerMsg());
+    const owner = runs[1].cmd;
+    assert.ok(owner.includes('--dangerously-bypass-approvals-and-sandbox'), "the owner's turn keeps its mode");
+    assert.equal(owner[owner.indexOf('resume') + 1], 'owner-thread');
+  });
+
+  it("a guest turn's new Codex thread is not saved as the channel's", async () => {
+    const { adapter } = mkCodex();
+    delete adapter._spawnCodex;
+    adapter._channelThreads = {};
+    adapter._guestChannels.add('share-abc');
+    const out = JSON.stringify({ type: 'thread.started', thread_id: 'guest-thread' }) + '\n'
+      + JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'hi' } }) + '\n'
+      + JSON.stringify({ type: 'turn.completed' }) + '\n';
+    await adapter._spawnCodex([process.execPath, '-e', `process.stdout.write(${JSON.stringify(out)})`], process.env, 'share-abc', 'x');
+    assert.equal(adapter._channelThreads['share-abc'], undefined);
   });
 });
