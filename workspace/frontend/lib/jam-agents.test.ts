@@ -12,10 +12,10 @@ describe('jam agents', () => {
     expect(agentNameProblem('a'.repeat(48))).toBeNull();
   });
 
-  it('knows the runtimes and that only Claude Code takes others’ requests', () => {
+  it('knows the runtimes and that only Claude Code and Codex take others’ requests', () => {
     expect(JAM_AGENT_TYPES[0]).toBe('claude');
     expect(JAM_AGENT_TYPES).toContain('goose');
-    expect(GUEST_CAPABLE_TYPES).toEqual(['claude']);
+    expect(GUEST_CAPABLE_TYPES).toEqual(['claude', 'codex']);
   });
 
   it('builds one paragraph to paste into a coding agent', () => {
