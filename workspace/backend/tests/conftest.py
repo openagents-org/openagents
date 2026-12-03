@@ -154,3 +154,13 @@ def _restore_session_secret():
     saved = config.WORKSPACE_SESSION_SECRET
     yield
     config.WORKSPACE_SESSION_SECRET = saved
+
+
+@pytest.fixture(autouse=True)
+def _no_workspace_creation_limits(monkeypatch):
+    """Suites create many workspaces from one test client; tests of the limits
+    turn them back on explicitly (tests/test_workspace_limits.py)."""
+    from app.services import workspace_limits
+    monkeypatch.setattr(workspace_limits, "ANON_WORKSPACES_PER_HOUR", 0)
+    monkeypatch.setattr(workspace_limits, "MAX_WORKSPACES_PER_USER", 0)
+    workspace_limits._local.clear()

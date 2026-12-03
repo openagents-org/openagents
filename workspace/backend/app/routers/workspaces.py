@@ -23,7 +23,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -249,6 +249,7 @@ def _format_channel(ch: Channel, db=None) -> dict:
 @router.post("")
 def create_workspace(
     body: WorkspaceCreateRequest,
+    request: Request,
     db: Session = Depends(get_db),
     authorization: Optional[str] = Header(None),
 ):
@@ -276,8 +277,24 @@ def create_workspace(
     now = datetime.now(timezone.utc)
 
     from app.access import resolve_current_user
+    from app.services import workspace_limits
     owner = resolve_current_user(db, authorization)
     creator_email = owner.email if owner else body.creator_email
+
+    if owner:
+        if workspace_limits.user_limit_reached(db, owner.email):
+            return json_response(
+                ResponseCode.FORBIDDEN,
+                f"You already have {workspace_limits.MAX_WORKSPACES_PER_USER} workspaces, the most one account "
+                "can create. Delete one you no longer use to create another.",
+                data={"error_code": "workspace_limit_reached", "limit": workspace_limits.MAX_WORKSPACES_PER_USER},
+            )
+    elif workspace_limits.anonymous_limit_reached(workspace_limits.client_ip(request)):
+        return json_response(
+            ResponseCode.TOO_MANY_REQUESTS,
+            "Too many workspaces created from this address. Sign in to create more, or try again in an hour.",
+            data={"error_code": "workspace_rate_limited", "limit_per_hour": workspace_limits.ANON_WORKSPACES_PER_HOUR},
+        )
 
     workspace = Workspace(
         slug=slug,
