@@ -42,7 +42,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
   const { isDM, counterpart: dmCounterpart, myAddr } = dm;
   return useCallback(
     async (content: string, mentions: string[] = [], files: PendingFile[] = [], mentionedHumans: string[] = [],
-      options: { replyTo?: WorkspaceMessage } = {}) => {
+      options: { replyTo?: WorkspaceMessage; metadata?: Record<string, unknown> } = {}) => {
       if (!currentSessionId) return;
       if (!currentUser.id || !currentUser.name.trim()) return;
 
@@ -128,7 +128,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         if (isDM && dmCounterpart) {
           // Direct message — targeted at the counterpart address, not a
           // channel. Attachments/mentions aren't supported in DMs yet.
-          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId);
+          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, ...(options.metadata ? [options.metadata] : []));
           setOptimisticMessages(prev => acknowledgeMessage(prev, userOptimisticMsg.messageId, loadingOptimisticMsg.messageId, sent, loadingOptimisticMsg));
           capture('message_sent', { dm: true });
           // A legacy `human:user` conversation: the new message is stored under
@@ -171,6 +171,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           currentUser.id,
           mentionedHumans.length > 0 ? mentionedHumans : undefined,
           replyingTo?.messageId,
+          ...(options.metadata ? [options.metadata] : []),
         );
         if (sent.metadata?.thread_unarchived) markSessionUnarchived(currentSessionId);
         // Still queued only if routing picked a busy agent; otherwise show it now.

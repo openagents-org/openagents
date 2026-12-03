@@ -49,8 +49,9 @@ export function useAgentCredentials({ node, editAgent, editOnKey, detail, select
   // that sign-in: the detection missing it does not make it signed out.
   const answeredOnSignIn = editAgent?.type === selected && editAgent?.authMode === 'cli_login'
     && editAgent?.probe?.ok === true;
-  const signedInOnDevice = !!selectedRuntime?.installed && (answeredOnSignIn || !!(selectedRuntime.signedIn
-    ?? (selectedRuntime.auth ? selectedRuntime.auth.mode === 'subscription' : selectedRuntime.ready)));
+  // One the device is still checking (an expired sign-in is still a file) is not trusted yet.
+  const signedInOnDevice = !!selectedRuntime?.installed && (answeredOnSignIn || (selectedRuntime.signInChecking !== true && !!(selectedRuntime.signedIn
+    ?? (selectedRuntime.auth ? selectedRuntime.auth.mode === 'subscription' : selectedRuntime.ready))));
   // Null until picked, so the default follows a detection that can arrive
   // after the form opens. An agent being edited opens on the sign-in it runs
   // on: one marked so, or, from a device too old to say, one with no key of

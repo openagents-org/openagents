@@ -206,13 +206,14 @@ export function ChatView() {
       {/* Messages */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <ThreadLiveBrowser key={`live-browser:${currentSessionId}`} messages={browserMessages} />
-        {showYumiGuide && <YumiGuide showSetup={!agents.some((agent) => !agent.builtin)} canStartThread={hasConnectedAgent} />}
+        {showYumiGuide && <YumiGuide showSetup={!agents.some((agent) => !agent.builtin)} canStartThread={hasConnectedAgent}
+          onSetupChoice={canCompose ? (method, label) => { void handleSend(label, [], [], [], { metadata: { yumi_setup: method } }); } : undefined} />}
         {loading ? (
           <div className="flex flex-1 items-center justify-center">
             <Spinner className="size-6 text-muted-foreground" />
           </div>
         ) : displayMessages.length === 0 ? (
-          <ThreadEmpty dm={dm} agents={agents} hasConnectedAgent={hasConnectedAgent} onQuick={(text) => handleSend(text)} />
+          <ThreadEmpty dm={dm} agents={agents} hasConnectedAgent={hasConnectedAgent} onQuick={(text, metadata) => handleSend(text, [], [], [], metadata ? { metadata } : {})} />
         ) : (
           <ChatMessages
             messages={chatLogMessages}
@@ -244,9 +245,9 @@ export function ChatView() {
               appendMention(email);
               focusComposer();
             } : undefined}
-            onSuggestion={canCompose ? (text) => {
+            onSuggestion={canCompose ? (text, metadata) => {
               capture('suggestion_chip_tapped', { text });
-              void handleSend(text);
+              void handleSend(text, [], [], [], metadata ? { metadata } : {});
             } : undefined}
             className="flex-1 overflow-y-auto px-4 py-3 lg:px-8"
           />

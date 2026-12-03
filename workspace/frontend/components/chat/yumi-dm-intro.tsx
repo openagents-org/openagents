@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 export function YumiDmIntro({ agentLabel, showSetup, onQuick }: {
   agentLabel: string;
   showSetup: boolean;
-  onQuick: (text: string) => void;
+  onQuick: (text: string, metadata?: Record<string, unknown>) => void;
 }) {
   const t = useT();
   return (
@@ -20,7 +20,7 @@ export function YumiDmIntro({ agentLabel, showSetup, onQuick }: {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold leading-tight">{agentLabel}</div>
             <p className="mt-1.5 text-sm leading-relaxed">{t(showSetup ? 'yumiOnboarding.greeting' : 'yumiDmIntro.greeting')}</p>
-            {showSetup && <YumiAgentLocation />}
+            {showSetup && <YumiAgentLocation onChoose={(method, label) => onQuick(label, { yumi_setup: method })} />}
             <div className="mt-3 flex flex-wrap gap-1.5">
               <Button
                 variant="outline"
