@@ -297,8 +297,8 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
         ? t('jamSetup.guestAccessCapable')
         : t('jamSetup.guestAccessReadOnly')}</p>
       <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whoCanOpen')}
-        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="signed_in">{t('jamSetup.accessSignedIn')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select>
-        {access === 'signed_in' && <span className="text-xs font-normal text-muted-foreground">{t('jamSetup.accessSignedInHint')}</span>}</label>
+        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select>
+        {access === 'link' && <span className="text-xs font-normal text-muted-foreground">{t('jamSetup.accessLinkHint')}</span>}</label>
       {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
       <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
       {post && <><label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whenGuestAsks')}

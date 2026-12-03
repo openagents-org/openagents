@@ -43,9 +43,9 @@ export interface GuestAuth {
   displayName?: string | null;
 }
 
-/** Jams where a guest is a signed-in account: invite-only, and "signed-in people". */
-function isAccountAccess(access: string | null | undefined): boolean {
-  return access === 'invited' || access === 'signed_in';
+/** Guests post as their OpenAgents account in every jam (2026-12-03); reading stays open. */
+function isAccountAccess(_access?: string | null): boolean {
+  return true;
 }
 
 export function useGuestThread(token: string, options: { preview?: boolean; auth?: GuestAuth } = {}) {
@@ -180,15 +180,15 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   const infoRef = useRef(info);
   infoRef.current = info;
   const byAccount = () => !preview && !!authRef.current?.signedIn && isAccountAccess(infoRef.current?.access);
-  /** A signed-in jam, signed out: the first post asks for a sign-in instead of a name. */
-  const needsSignIn = () => !preview && !authRef.current?.signedIn && infoRef.current?.access === 'signed_in';
+  /** Signed out: the first post asks for a sign-in (guests post as their account). */
+  const needsSignIn = () => !preview && !authRef.current?.signedIn && isAccountAccess(infoRef.current?.access);
   const askIdentity = () => setNameRequest({ reason: needsSignIn() ? 'sign-in' : 'first-post' });
 
   const deliver = useCallback(async (pending: PendingSend) => {
     const accountMode = byAccount();
     const currentGuest = guestRef.current ?? (accountMode ? { id: 'self', name: authRef.current?.displayName || 'You' } : null);
     const session = sessionRef.current;
-    if (!currentGuest || (!session && !accountMode)) {
+    if (needsSignIn() || !currentGuest || (!session && !accountMode)) {
       queuedRef.current = pending;
       askIdentity();
       return;
@@ -210,7 +210,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
       failedRef.current.set(pending.localId, pending);
       markFailed(optimisticMessage(pending, currentGuest, 'failed', 'session'));
       queuedRef.current = pending;
-      setNameRequest({ reason: 'session-expired' });
+      setNameRequest({ reason: needsSignIn() ? 'sign-in' : 'session-expired' });
       return;
     }
     if (isRemovedError(error)) {

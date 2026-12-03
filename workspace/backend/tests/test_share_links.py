@@ -1,3 +1,4 @@
+import re
 # -*- coding: utf-8 -*-
 """OpenAgents Share: publishing a shared thread and what its guest link allows."""
 
@@ -46,18 +47,48 @@ def _token(data):
     return data["guestUrl"].rsplit("/", 1)[1]
 
 
+# Accounts the tests sign in with: bearer -> identity claims (any number per test).
+_CLAIMS = {}
+_SESSION_BEARER = {}  # guest session -> the account's bearer the browser also sends
+
+
+@pytest.fixture(autouse=True)
+def _test_accounts(monkeypatch):
+    import app.access as access
+    _CLAIMS.clear()
+    _SESSION_BEARER.clear()
+    real = access.verify_identity_claims
+    monkeypatch.setattr(access, "verify_identity_claims", lambda tok: _CLAIMS.get(tok) or real(tok))
+
+
+def _account(name, email=None):
+    """A bearer for a signed-in person named `name`."""
+    email = email or re.sub(r"[^a-z0-9]+", ".", name.lower()).strip(".") + "@guest-acct.test"
+    bearer = f"acct-{email}"
+    _CLAIMS[bearer] = {"provider": "firebase", "email": email, "firebase_uid": email,
+                       "apple_sub": None, "display_name": name}
+    return bearer
+
+
 def _guest(client, token, name="Maya"):
-    r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": name})
+    """Guests sign in to post: joins as a signed-in account and returns its guest session."""
+    bearer = _account(name)
+    r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": name},
+                    headers={"Authorization": f"Bearer {bearer}"})
     assert r.status_code == 200, r.text
-    return r.json()["data"]
+    data = r.json()["data"]
+    _SESSION_BEARER[data["session"]] = bearer
+    return data
 
 
 def _post(client, token, session, content, key=None):
     body = {"content": content}
     if key:
         body["idempotency_key"] = key
-    return client.post(f"/v1/guest-links/public/{token}/messages", json=body,
-                       headers={"X-Guest-Session": session} if session else {})
+    headers = {"X-Guest-Session": session} if session else {}
+    if session in _SESSION_BEARER:
+        headers["Authorization"] = f"Bearer {_SESSION_BEARER[session]}"
+    return client.post(f"/v1/guest-links/public/{token}/messages", json=body, headers=headers)
 
 
 def _messages(client, token, after=None):
@@ -233,7 +264,9 @@ def test_guest_link_reaches_only_its_own_thread(client, db, no_push):
     assert r.status_code == 400, "an id from another thread is not a valid cursor"
     g = _guest(client, _token(a))
     # A guest session is bound to its link.
-    assert _post(client, _token(b), g["session"], "hi").status_code == 401
+    r = client.post(f"/v1/guest-links/public/{_token(b)}/messages", json={"content": "hi"},
+                    headers={"X-Guest-Session": g["session"]})
+    assert r.status_code == 401
     # The guest link is not a workspace credential.
     assert client.get(f"/v1/events?network={a['workspaceId']}",
                       headers={"X-Workspace-Token": _token(a)}).status_code in (401, 403)
@@ -283,9 +316,12 @@ def test_guest_posting_is_rate_limited(client, monkeypatch, no_push):
     assert _post(client, token, g["session"], "3").status_code == 429
 
 
-def test_guest_name_is_required_and_cleaned(client, no_push):
+def test_guests_sign_in_to_post_and_their_name_is_cleaned(client, no_push):
     token = _token(_published(client))
-    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "  "}).status_code == 400
+    assert client.get(f"/v1/guest-links/public/{token}/messages").status_code == 200, "anyone with the link reads"
+    j = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Anon"})
+    assert j.status_code == 401
+    assert client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "hi"}).status_code == 401
     g = _guest(client, token, name="Maya‮  Lee")
     assert g["guest"]["name"] == "Maya Lee"
 
@@ -425,15 +461,12 @@ def test_ordinary_threads_never_get_guest_links(client, workspace, no_push):
 
 
 def _people(db, monkeypatch, *names):
-    import app.access as access
-    claims = {}
     for name in names:
         email = f"{name}@acme.test"
         db.add(User(email=email, display_name=name.capitalize()))
-        claims[name] = {"provider": "firebase", "email": email, "firebase_uid": name,
-                        "apple_sub": None, "display_name": name.capitalize()}
+        _CLAIMS[name] = {"provider": "firebase", "email": email, "firebase_uid": name,
+                         "apple_sub": None, "display_name": name.capitalize()}
     db.commit()
-    monkeypatch.setattr(access, "verify_identity_claims", lambda tok: claims.get(tok))
 
 
 def test_signing_in_from_the_owner_link_keeps_the_workspace(client, db, monkeypatch, no_push):
@@ -1058,15 +1091,9 @@ def test_signed_in_jams_are_open_to_read_and_ask_for_a_sign_in_to_post(client, d
     again = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "again"}, headers=maya)
     assert again.json()["data"]["metadata"]["guest"]["id"] == first["id"]
     assert client.get(f"/v1/guest-links/public/{token}", headers=maya).json()["data"]["guest"]["id"] == first["id"]
-    # A name-only guest from before the owner asked for sign-in can't keep posting anonymously.
     owner = {"X-Workspace-Token": data["token"]}
     url = f"/v1/guest-links/{data['link']['id']}?network={data['workspaceId']}"
     assert client.patch(url, json={"access": "link"}, headers=owner).json()["data"]["link"]["access"] == "link"
-    anon_guest = _guest(client, token)
-    assert client.patch(url, json={"access": "signed_in"}, headers=owner).json()["data"]["link"]["access"] == "signed_in"
-    r = client.post(f"/v1/guest-links/public/{token}/messages", json={"content": "still me?"},
-                    headers={"X-Guest-Session": anon_guest["session"]})
-    assert r.status_code == 401
     assert client.patch(url, json={"access": "nobody"}, headers=owner).status_code == 400
 
 
@@ -1423,3 +1450,25 @@ def test_a_jam_is_named_for_the_person_who_shared_it(client, db, no_push):
     assert db.get(Workspace, named["workspaceId"]).name == "Alex's jam"
     anon = _published(client, owner_name=None)
     assert db.get(Workspace, anon["workspaceId"]).name == "Shared jam"
+
+
+def test_my_jams_lists_the_jams_i_joined_as_a_guest(client, db, monkeypatch, no_push):
+    _people(db, monkeypatch, "maya")
+    maya = {"Authorization": "Bearer maya"}
+    assert client.get("/v1/jams", headers=maya).json()["data"]["joined"] == []
+    posted = _published(client)
+    invited = _published(client, access="invited", invited_emails=["Maya@acme.test"])
+    other = _published(client)
+    r = client.post(f"/v1/guest-links/public/{_token(posted)}/messages", json={"content": "hi"}, headers=maya)
+    assert r.status_code == 200, r.text
+    joined = client.get("/v1/jams", headers=maya).json()["data"]["joined"]
+    urls = {j["guestUrl"] for j in joined}
+    assert urls == {posted["guestUrl"], invited["guestUrl"]}, "jams she posted in or was invited to, not others"
+    assert other["guestUrl"] not in urls
+    assert all(j["title"] == "PR reviewer" and j["ownerName"] for j in joined)
+    # A link the owner turned off drops out.
+    owner = {"X-Workspace-Token": posted["token"]}
+    assert client.delete(f"/v1/guest-links/{posted['link']['id']}?network={posted['workspaceId']}",
+                         headers=owner).status_code == 200
+    joined = client.get("/v1/jams", headers=maya).json()["data"]["joined"]
+    assert [j["guestUrl"] for j in joined] == [invited["guestUrl"]]

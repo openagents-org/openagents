@@ -187,3 +187,15 @@ it('shows each jam’s access: anyone with the link, or invite-only', async () =
   expect(z.getAttribute('data-jam-access')).toBe('invited');
   expect(z.textContent).toBe('jams.accessInvited');
 });
+
+it('lists the jams you joined as a guest, with a way back to each', async () => {
+  const joined = [{ title: 'Design review', ownerName: 'Sam', guestUrl: 'https://jam.test/abc123', lastActivityAt: 5 }, { title: 'broken' }];
+  serve((url, init) => (url.endsWith('/v1/jams') ? ok({ jams: [], joined }) : server()(url, init)));
+  await render();
+  expect(host.querySelector('[data-jams-state="empty"]')).toBeNull();
+  const rows = host.querySelectorAll('[data-jam-joined]');
+  expect(rows).toHaveLength(1);
+  expect(rows[0].textContent).toContain('Design review');
+  expect(rows[0].textContent).toContain('jams.joinedOwner:{"name":"Sam"}');
+  expect((rows[0].querySelector('[data-jam-open-joined] a, a[data-jam-open-joined]') as HTMLAnchorElement).getAttribute('href')).toBe('https://jam.test/abc123');
+});

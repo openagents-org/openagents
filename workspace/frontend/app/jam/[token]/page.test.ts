@@ -42,9 +42,14 @@ function ok(data: unknown) {
   return new Response(JSON.stringify({ code: 0, message: 'ok', data }), { status: 200 });
 }
 
+/** Guests sign in to post (every jam): most tests read and post as a signed-in guest. */
+const SIGNED_IN = { user: { email: 'maya@example.com' }, idToken: 'id-tok', loading: false, signIn: () => {} };
+const SIGNED_OUT = { user: null, idToken: null, loading: false, signIn: () => {} };
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   localStorage.clear();
+  auth.value = { ...SIGNED_IN };
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -724,6 +729,7 @@ it('a signed-in jam lets anyone read, then asks for a sign-in (not a name) at th
   const { goToCentralLogin } = await import('@/lib/auth-redirects');
   vi.mocked(goToCentralLogin).mockClear();
   sessionStorage.clear();
+  auth.value = { ...SIGNED_OUT };
   serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'signed_in', guest: null })));
   await open();
   expect(host.textContent).toContain('Found one issue');
@@ -769,18 +775,19 @@ it('a signed-in jam posts as the signed-in account, with no name prompt', async 
   }
 });
 
-it('never tells an open link who is signed in', async () => {
-  auth.value = { ...auth.value, user: { email: 'maya@example.com' }, idToken: 'id-tok' };
-  try {
-    serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
-    await open();
-    for (const call of fetchMock.mock.calls) {
-      const headers = ((call[1] as RequestInit | undefined)?.headers || {}) as Record<string, string>;
-      expect(headers.Authorization).toBeUndefined();
-    }
-  } finally {
-    auth.value = { ...auth.value, user: null, idToken: null };
-  }
+it('asks a signed-out guest on an open link to sign in (not for a name) at the first post', async () => {
+  auth.value = { ...SIGNED_OUT };
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, access: 'link', guest: null })));
+  await open();
+  const textarea = host.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'hello');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle();
+  expect(document.querySelector('[data-guest-sign-in]')).not.toBeNull();
+  expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST')).toBe(false);
 });
 
 const AGENT_COMMANDS = ['npm i -g @openagents-org/agent-launcher', 'agn create mine --path ~/mine', 'agn connect mine gtok-once'];
@@ -806,12 +813,13 @@ it('offers guests "Add agent" only when the owner allows it', async () => {
   expect(host.querySelector('[data-add-agent-button]')).toBeNull();
 });
 
-it('asks a guest without a name for one before adding an agent', async () => {
+it('asks a signed-out guest to sign in before adding an agent', async () => {
+  auth.value = { ...SIGNED_OUT };
   serve(agentServer());
   await open();
   await act(async () => { (host.querySelector('[data-add-agent-button]') as HTMLElement).click(); });
   await settle();
-  expect(document.body.textContent).toContain('guestThread.nameTitle');
+  expect(document.querySelector('[data-guest-sign-in]')).not.toBeNull();
   expect(document.querySelector('[data-add-agent-dialog]')).toBeNull();
 });
 

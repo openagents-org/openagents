@@ -310,9 +310,32 @@ export function toMyJam(raw: unknown): MyJam | null {
   };
 }
 
-export async function listMyJams(idToken: string, options: GuestApiOptions = {}): Promise<MyJam[]> {
-  const data = await request<{ jams?: unknown[] }>(url('/v1/jams', options), { method: 'GET', headers: jamHeaders({}, idToken) }, options);
-  return (data?.jams || []).map(toMyJam).filter((r): r is MyJam => !!r);
+/** A jam someone else owns that you posted in or were invited to: the way back to it. */
+export interface JoinedJam {
+  title: string;
+  ownerName: string;
+  guestUrl: string;
+  /** Milliseconds since the epoch, or null. */
+  lastActivityAt: number | null;
+}
+
+export function toJoinedJam(raw: unknown): JoinedJam | null {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  if (typeof r.guestUrl !== 'string' || !r.guestUrl) return null;
+  return {
+    title: typeof r.title === 'string' && r.title ? r.title : 'Jam',
+    ownerName: typeof r.ownerName === 'string' ? r.ownerName : '',
+    guestUrl: r.guestUrl,
+    lastActivityAt: typeof r.lastActivityAt === 'number' ? r.lastActivityAt : null,
+  };
+}
+
+export async function listMyJams(idToken: string, options: GuestApiOptions = {}): Promise<{ jams: MyJam[]; joined: JoinedJam[] }> {
+  const data = await request<{ jams?: unknown[]; joined?: unknown[] }>(url('/v1/jams', options), { method: 'GET', headers: jamHeaders({}, idToken) }, options);
+  return {
+    jams: (data?.jams || []).map(toMyJam).filter((r): r is MyJam => !!r),
+    joined: (data?.joined || []).map(toJoinedJam).filter((r): r is JoinedJam => !!r),
+  };
 }
 
 /** Make the jam a full workspace of the signed-in owner (claims it first if needed). */

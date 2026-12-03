@@ -780,7 +780,10 @@ def list_my_rooms(db: Session = Depends(get_db), authorization: Optional[str] = 
     user = resolve_current_user(db, authorization) if authorization else None
     if user is None:
         return json_response(ResponseCode.UNAUTHORIZED, "Sign in to see your jams")
-    return _ok({"jams": svc.my_rooms(db, user)})
+    owned = svc.my_rooms(db, user)
+    # "Joined": jams they post in as a signed-in guest, so coming back is one click.
+    joined = svc.joined_rooms(db, user, owned_ids={j["workspace"]["id"] for j in owned})
+    return _ok({"jams": owned, "joined": joined})
 
 
 @router.post("/jams/{network}/keep-as-workspace")
