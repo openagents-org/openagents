@@ -19,6 +19,7 @@ import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
 import { fetchJam } from '@/lib/jam-api';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
+import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 
 function OpeningPreview() {
@@ -62,7 +63,7 @@ const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 const TAB_LABELS = { Messages: 'jamSetup.tabMessages', Artifacts: 'jamSetup.tabArtifacts', Settings: 'jamSetup.tabSettings' } as const;
 
-function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
+function PublishedJam({ jam, draft, fromApp = false }: { jam: Published; draft: Draft; fromApp?: boolean }) {
   const t = useT();
   const [connection, setConnection] = useState<MessageKey>('jamSetup.checkingConnection');
   const [copied, setCopied] = useState(false);
@@ -93,7 +94,7 @@ function PublishedJam({ jam, draft }: { jam: Published; draft: Draft }) {
     <div className="rounded-lg bg-muted px-4 py-3 text-sm" role="status">
       <strong>@{jam.agentName}</strong> · {t(connection)}
     </div>
-    <p className="text-sm">{t('jamSetup.createdBody')}</p>
+    <p className="text-sm">{t(fromApp ? 'jamSetup.createdBodyApp' : 'jamSetup.createdBody')}</p>
     <div className="space-y-2 text-sm font-medium">
       <label htmlFor="jam-guest-link">{t('jamSetup.guestLink')}</label>
       <div className="flex gap-2">
@@ -352,8 +353,15 @@ type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final
 export function JamSetup() {
   const t = useT();
   // Signed in: the jam is created in this account (in My jams, nothing to save).
-  const { idToken } = useOpenAgentsAuth();
+  const { idToken, loading: authLoading, signIn } = useOpenAgentsAuth();
   const [secret, setSecret] = useState<string | null>(null);
+  // "#draft:<id>": a draft an app made through the Jam MCP server. It opens with the
+  // signed-in account that asked for it, not a secret in the link.
+  const draftId = secret?.startsWith('draft:') ? secret.slice('draft:'.length) : null;
+  const needsSignIn = !!draftId && !authLoading && !idToken;
+  const draftHeaders = (): Record<string, string> => draftId
+    ? { 'X-Jam-Draft': draftId, ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) }
+    : { 'X-Jam-Setup': secret! };
   const [state, setState] = useState<Review>();
   // Kept as a key where we wrote the message, so it follows a language switch.
   const [error, setError] = useState<SetupError | null>(null);
@@ -371,9 +379,10 @@ export function JamSetup() {
   useEffect(() => {
     if (secret === null) return;
     if (!secret) { setError({ key: 'jamSetup.noSecret' }); return; }
+    if (draftId && !idToken) return;  // waits for the sign-in
     let active = true;
     setError(null);
-    request<Review>(setupApi(), { headers: { 'X-Jam-Setup': secret }, cache: 'no-store' })
+    request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' })
       .then(s => { if (active) setState(s); })
       .catch(e => {
         if (!active) return;
@@ -385,17 +394,20 @@ export function JamSetup() {
         else setError(e instanceof Error ? { text: e.message } : { key: 'jamSetup.networkError' });
       });
     return () => { active = false; };
-  }, [secret, attempt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [secret, attempt, draftId ? idToken : null]);
   return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
-      {error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
+      {needsSignIn ? <div className={section} data-setup-sign-in=""><p>{t('jamSetup.signInToReview')}</p>
+          <Button onClick={() => goToCentralLogin(() => { void signIn(); })}>{t('jamSetup.signInButton')}</Button></div>
+        : error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
           {'key' in error && error.expired
             ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
             : secret && !('final' in error && error.final) && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
         : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
-        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} />
+        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} />
         : <DraftForm draft={state.draft} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Jam-Setup': secret!, ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+            headers: { 'Content-Type': 'application/json', ...draftHeaders(), ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
             body: JSON.stringify(selection) });
           if (window.location.hash.slice(1) === secret) setState(result);
         }} />}

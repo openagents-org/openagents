@@ -1,0 +1,200 @@
+"""The OpenAgents Jam MCP server (/jam/mcp): drafts stay private until the person
+creates the jam on the review page; tools act only as the signed-in person."""
+import json
+
+import pytest
+
+from app.config import config
+from app.firebase_auth import mint_workspace_session
+from app.models import JamSetupDraft, User
+from tests.test_visibility import no_push  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def session_secret(monkeypatch):
+    monkeypatch.setattr(config, "WORKSPACE_SESSION_SECRET", "test-session-secret-at-least-32-bytes")
+
+
+def _person(client, db, email, name):
+    db.add(User(email=email, display_name=name))
+    db.commit()
+    token, _ = mint_workspace_session({"email": email, "display_name": name})
+    session = {"Authorization": f"Bearer {token}"}
+    key = client.post("/v1/account/api-keys", headers=session, json={"name": "ChatGPT"}).json()["data"]["key"]
+    return {"session": session, "mcp": {"Authorization": f"Bearer {key}"}, "email": email}
+
+
+@pytest.fixture
+def alex(client, db):
+    return _person(client, db, "alex@acme.test", "Alex")
+
+
+@pytest.fixture
+def maya(client, db):
+    return _person(client, db, "maya@acme.test", "Maya")
+
+
+def rpc(client, who, method, params=None, msg_id=1):
+    r = client.post("/jam/mcp", headers=who["mcp"], json={"jsonrpc": "2.0", "id": msg_id, "method": method,
+                                                          "params": params or {}})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def tool(client, who, name, **args):
+    result = rpc(client, who, "tools/call", {"name": name, "arguments": args})["result"]
+    return result.get("structuredContent"), result["isError"], result["content"][0]["text"]
+
+
+DRAFT = dict(title="PR reviewer", intro="Mention @pr-reviewer with a PR.", agent_name="pr-reviewer",
+             agent_type="claude", excerpts=[{"author": "owner", "text": "Review PR #18."},
+                                            {"author": "agent", "text": "Focus is lost after saving."}],
+             files=["review.md", "notes.md"])
+SELECT = dict(title="PR reviewer", excerpts=[0, 1], files=[0], guest_agent_access="open", access="link",
+              guests_can_post=True, guests_can_bring_agents=True)
+
+
+def _create(client, who, draft_id):
+    r = client.post("/v1/jam/setup/confirm", json=SELECT, headers={"X-Jam-Draft": draft_id, **who["session"]})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]
+
+
+def test_needs_a_sign_in_and_advertises_its_oauth_resource(client):
+    r = client.post("/jam/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert r.status_code == 401
+    assert "/.well-known/oauth-protected-resource" in r.headers["www-authenticate"]
+    meta = client.get("/.well-known/oauth-protected-resource/jam/mcp").json()
+    assert meta["resource"].endswith("/mcp") and meta["authorization_servers"]
+
+
+def test_the_jam_host_serves_the_mcp_server_and_its_discovery(client, alex, monkeypatch):
+    monkeypatch.setattr(config, "JAM_HOST", "jam.test")
+    host = {"Host": "jam.test"}
+    meta = client.get("/.well-known/oauth-protected-resource/mcp", headers=host).json()
+    assert meta["resource"] == "https://jam.test/mcp"
+    assert client.get("/.well-known/oauth-protected-resource", headers=host).json() == meta
+    assert client.get("/.well-known/oauth-authorization-server", headers=host).json()["token_endpoint"].endswith("/oauth/token")
+    r = client.post("/mcp", headers={**host, **alex["mcp"]}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 200 and r.json()["result"]["tools"]
+    unauth = client.post("/mcp", headers=host, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert unauth.status_code == 401 and "https://jam.test/.well-known/oauth-protected-resource/mcp" in unauth.headers["www-authenticate"]
+
+
+def test_tools_never_include_publishing(client, alex):
+    init = rpc(client, alex, "initialize", {"protocolVersion": "2025-06-18"})["result"]
+    assert init["serverInfo"]["name"] == "openagents-jam"
+    names = {t["name"] for t in rpc(client, alex, "tools/list")["result"]["tools"]}
+    assert names == {"prepare_jam", "get_jam_setup_status", "add_jam_file", "list_jams", "get_jam",
+                     "read_jam_messages", "post_jam_message"}
+
+
+def test_prepare_makes_a_private_draft_and_reveals_no_secret(client, db, alex):
+    data, err, text = tool(client, alex, "prepare_jam", **DRAFT, retry_key="k1")
+    assert not err, text
+    assert data["status"] == "draft" and data["review_url"].endswith("#draft:" + data["draft_id"])
+    row = db.query(JamSetupDraft).one()
+    assert row.published_workspace is None, "nothing is shared yet"
+    for secret in (row.draft["idempotency_key"], row.key_hash):
+        assert secret not in text
+    # A retry with the same key is the same draft.
+    again, _, _ = tool(client, alex, "prepare_jam", **DRAFT, retry_key="k1")
+    assert again["draft_id"] == data["draft_id"] and again["existing_draft"] is True
+    assert db.query(JamSetupDraft).count() == 1
+    status, _, _ = tool(client, alex, "get_jam_setup_status", draft_id=data["draft_id"])
+    assert status["status"] == "draft"
+
+
+def test_the_review_page_opens_only_for_the_account_that_asked(client, alex, maya):
+    draft_id = tool(client, alex, "prepare_jam", **DRAFT)[0]["draft_id"]
+    assert client.get("/v1/jam/setup", headers={"X-Jam-Draft": draft_id}).status_code == 401
+    assert client.get("/v1/jam/setup", headers={"X-Jam-Draft": draft_id, **maya["session"]}).status_code == 404
+    mine = client.get("/v1/jam/setup", headers={"X-Jam-Draft": draft_id, **alex["session"]})
+    assert mine.status_code == 200 and mine.json()["data"]["status"] == "draft"
+    assert "_mcp" not in mine.json()["data"]["draft"]
+    # Someone else can't create it, nor read its status through the tools.
+    r = client.post("/v1/jam/setup/confirm", json=SELECT, headers={"X-Jam-Draft": draft_id, **maya["session"]})
+    assert r.status_code == 404
+    assert tool(client, maya, "get_jam_setup_status", draft_id=draft_id)[0]["status"] == "expired_or_unknown"
+
+
+def test_after_create_jam_the_owner_shares_reads_posts_and_adds_files(client, db, alex, no_push):
+    draft_id = tool(client, alex, "prepare_jam", **DRAFT)[0]["draft_id"]
+    _create(client, alex, draft_id)
+    status, err, text = tool(client, alex, "get_jam_setup_status", draft_id=draft_id)
+    assert not err and status["status"] == "published", text
+    jam = status["jam"]
+    assert jam["guest_url"] and jam["role"] == "owner" and jam["manage_url"].endswith("/jam/own/" + jam["manage_url"].rsplit("/", 1)[1])
+    assert status["agent_online"] is False and "No agent is connected" in status["next"]
+    assert status["selected_files"] == ["review.md"]
+    assert "token" not in json.dumps(status).lower().replace("jam_id", ""), "no workspace or owner token"
+    assert "?token=" not in text
+
+    listed = tool(client, alex, "list_jams")[0]
+    assert [j["jam_id"] for j in listed["owned"]] == [jam["jam_id"]] and listed["joined"] == []
+
+    posted, err, text = tool(client, alex, "post_jam_message", jam_id=jam["jam_id"], content="Hello team", idempotency_key="p1")
+    assert not err and posted["as"] == "owner" and posted["asked_agents"] == [], text
+    again, _, _ = tool(client, alex, "post_jam_message", jam_id=jam["jam_id"], content="Hello team", idempotency_key="p1")
+    messages = tool(client, alex, "read_jam_messages", jam_id=jam["jam_id"])[0]["messages"]
+    assert [m["text"] for m in messages].count("Hello team") == 1, "a retry posts once"
+    asked = tool(client, alex, "post_jam_message", jam_id=jam["jam_id"], content="@pr-reviewer review #19")[0]
+    assert asked["asked_agents"] == [{"name": "pr-reviewer", "online": False}]
+
+    bad, err, text = tool(client, alex, "add_jam_file", jam_id=jam["jam_id"], filename="notes.md", content="x")
+    assert err and "selected" in text, "only files picked on the review page"
+    ok, err, text = tool(client, alex, "add_jam_file", jam_id=jam["jam_id"], filename="review.md", content="# Review\n")
+    assert not err and ok["stored"], text
+    retry, _, _ = tool(client, alex, "add_jam_file", jam_id=jam["jam_id"], filename="review.md", content="# Review\n")
+    assert retry.get("already") is True
+    assert tool(client, alex, "add_jam_file", jam_id=jam["jam_id"], filename="../etc/passwd", content="x")[1]
+
+
+def test_a_participant_posts_as_their_account_and_can_find_the_jam_again(client, db, alex, maya, no_push):
+    draft_id = tool(client, alex, "prepare_jam", **DRAFT)[0]["draft_id"]
+    _create(client, alex, draft_id)
+    jam_id = tool(client, alex, "get_jam_setup_status", draft_id=draft_id)[0]["jam"]["jam_id"]
+    # Owner-only things stay owner-only.
+    assert tool(client, maya, "add_jam_file", jam_id=jam_id, filename="review.md", content="x")[1]
+    assert "manage_url" not in tool(client, maya, "get_jam", jam_id=jam_id)[0]
+    posted, err, text = tool(client, maya, "post_jam_message", jam_id=jam_id, content="Thanks!")
+    assert not err and posted["as"] == "participant", text
+    msgs = tool(client, maya, "read_jam_messages", jam_id=jam_id)[0]["messages"]
+    assert msgs[-1]["text"] == "Thanks!" and "Maya" in msgs[-1]["from"]
+    joined = tool(client, maya, "list_jams")[0]["joined"]
+    assert [j["jam_id"] for j in joined] == [jam_id]
+    # A jam's workspace slug only works for its owner.
+    slug = tool(client, alex, "list_jams")[0]["owned"][0]["manage_url"].rsplit("/", 1)[1]
+    assert tool(client, maya, "read_jam_messages", jam_id=slug)[1]
+
+
+def test_invite_only_jams_stay_closed_to_others(client, alex, maya, no_push):
+    draft_id = tool(client, alex, "prepare_jam", **{**DRAFT, "access": "invited", "invited_emails": ["sam@acme.test"]})[0]["draft_id"]
+    r = client.post("/v1/jam/setup/confirm", json={**SELECT, "access": "invited", "invited_emails": ["sam@acme.test"]},
+                    headers={"X-Jam-Draft": draft_id, **alex["session"]})
+    assert r.status_code == 200, r.text
+    jam_id = tool(client, alex, "get_jam_setup_status", draft_id=draft_id)[0]["jam"]["jam_id"]
+    for name, args in (("read_jam_messages", {}), ("post_jam_message", {"content": "hi"}), ("get_jam", {})):
+        assert tool(client, maya, name, jam_id=jam_id, **args)[1], name
+
+
+def test_draft_limits_are_enforced(client, alex):
+    too_many = [{"author": "owner", "text": "x"}] * 41
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "excerpts": too_many})[1]
+    assert not tool(client, alex, "prepare_jam", **{**DRAFT, "excerpts": too_many[:40]})[1]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "files": ["a/b.md"]})[1]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "files": ["a.md", "a.md"]})[1]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "files": [f"f{i}.md" for i in range(41)]})[1]
+    long = [{"author": "owner", "text": "x" * 8001}]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "excerpts": long})[1]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "agent_name": "bad name!"})[1]
+    assert tool(client, alex, "prepare_jam", **{**DRAFT, "access": "signed_in"})[1]
+
+
+def test_open_drafts_are_capped_per_account(client, alex, monkeypatch):
+    from app.services import jam_mcp
+    monkeypatch.setattr(jam_mcp, "MAX_OPEN_DRAFTS", 2)
+    assert not tool(client, alex, "prepare_jam", **DRAFT)[1]
+    assert not tool(client, alex, "prepare_jam", **DRAFT)[1]
+    data, err, text = tool(client, alex, "prepare_jam", **DRAFT)
+    assert err and "waiting for review" in text

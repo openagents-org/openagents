@@ -24,7 +24,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 # Registers the commit hooks that invalidate cached permission results; it must
 # load before any request can write permission rows.
 import app.services.permission_cache  # noqa: E402,F401
-from app.routers import jam_setup, public_profiles
+from app.routers import jam_mcp, jam_setup, public_profiles
 from app.routers import guest_links, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
 
 logging.basicConfig(level=logging.INFO)
@@ -710,13 +710,19 @@ class JamHostMiddleware:
       /setup/<secret>   -> 302 to the private setup page, the secret moved after the #
       /<token>          -> 302 to the guest page in the web app
       /own/<slug>?token -> 302 to the owner page in the web app
+      /mcp              -> the Jam MCP server (/jam/mcp), with its OAuth discovery:
+      /.well-known/oauth-protected-resource[/mcp] and /.well-known/oauth-authorization-server
     """
 
     _ALLOWED = ("/health", "/ready")
     _TOKEN = re.compile(r"^/([A-Za-z0-9_-]{8,64})/?$")
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
     _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
-    _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt"}
+    _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
+                "/mcp": "/jam/mcp",
+                "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
+                "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",
+                "/.well-known/oauth-authorization-server": "/.well-known/oauth-authorization-server"}
 
     @staticmethod
     def _browser_navigation(scope) -> bool:
@@ -835,6 +841,7 @@ app.include_router(public_shares.router)
 app.include_router(guest_links.router)
 app.include_router(guest_links.root_router)
 app.include_router(jam_setup.router)
+app.include_router(jam_mcp.router)
 app.include_router(personal_settings.router)
 app.include_router(imported_sessions.router)
 app.include_router(web_projects.router)
