@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from sqlalchemy import and_, event, func, or_, select, true
+from sqlalchemy import and_, event, false, func, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -619,6 +619,65 @@ def resource_for_file(record: FileRecord) -> Resource:
     return Resource("file", record.id, owner, vis, channel_name=record.channel_name, obj=record)
 
 
+_DM_WITH_PERSON = re.compile(r"dm:.*human:.*@", re.S)
+
+
+def dm_file_parties(channel_name: Optional[str], owner: Optional[str]) -> Optional[Set[str]]:
+    """Addresses a file attached in a direct message belongs to; None when the
+    file is not from a private DM. DMs have no Channel row, so without this a
+    file inheriting from `dm:...` would fall through to "the thread is gone,
+    open to everyone". The web names a DM `dm:<a>,<b>`; the agent connector
+    names its side after the peer alone (`dm:<peer>`), the agent being the
+    owner. Like DM messages (events._dm_privacy_clause), a DM with no
+    signed-in person in it — agent to agent, or a legacy `human:user` one —
+    is not private."""
+    name = (channel_name or "").lower()
+    who = (owner or "").lower()
+    if not name.startswith("dm:"):
+        return None
+    if not _DM_WITH_PERSON.match(name) and not (who.startswith("human:") and "@" in who[6:]):
+        return None
+    # Read exactly as _dm_file_clause matches in SQL: the parts before the
+    # first and after the last comma, untrimmed.
+    pair = name[3:]
+    if "," in pair:
+        parties = {pair.split(",", 1)[0], pair.rsplit(",", 1)[1]}
+    else:
+        parties = {pair, who}
+    parties.discard("")
+    return parties
+
+
+def _dm_file_clause(addresses: Set[str]):
+    """SQL: the file's private DM (either naming) lists one of these addresses."""
+    name = func.lower(FileRecord.channel_name)
+    owner = func.lower(func.coalesce(func.nullif(FileRecord.owner, ""), FileRecord.uploaded_by))
+    clauses = []
+    for address in addresses:
+        escaped = address.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses += [
+            name.like(f"dm:{escaped},%", escape="\\"),
+            name.like(f"dm:%,{escaped}", escape="\\"),
+            name == f"dm:{address}",
+            and_(name.like("dm:%"), name.not_like("dm:%,%"), owner == address),
+        ]
+    return or_(*clauses) if clauses else false()
+
+
+def _dm_addresses(principal: "Principal", with_owner: bool = True) -> Set[str]:
+    """The DM addresses a principal reads DM files as. An agent also reads as
+    its owner, the same inheritance explain() applies; explain() itself asks
+    without it and reaches the owner through its own recursion."""
+    if principal.kind == "human" and principal.email:
+        return {f"human:{principal.email.strip().lower()}"}
+    if principal.kind == "agent" and principal.agent_name:
+        addresses = {f"openagents:{principal.agent_name.strip().lower()}"}
+        if with_owner and principal.owner_email:
+            addresses.add(f"human:{principal.owner_email.strip().lower()}")
+        return addresses
+    return set()
+
+
 def resource_for_knowledge(entry: KnowledgeEntry) -> Resource:
     owner = entry.owner or entry.created_by
     return Resource("knowledge", entry.id, owner, normalize_visibility(entry.visibility, "public") or "public",
@@ -923,7 +982,11 @@ def explain(db: Session, principal: Principal, resource: Resource, right: str = 
                 return Explanation(True, "inherited_from_owner",
                                    f"Your owner ({owner.email}) can access this ({inner.reason}); you inherit it.")
 
-    if resource.kind == "file" and resource.visibility is None and resource.channel_name and _depth < 2:
+    dm_parties = dm_file_parties(resource.channel_name, resource.owner) if resource.kind == "file" else None
+    if dm_parties is not None and resource.visibility is None:
+        if right in ("read", "act") and dm_parties & _dm_addresses(principal, with_owner=False):
+            return Explanation(True, "participant", "You are part of the direct message this file was sent in.")
+    elif resource.kind == "file" and resource.visibility is None and resource.channel_name and _depth < 2:
         ch = db.execute(select(Channel).where(Channel.workspace_id == wid,
                                               Channel.name == resource.channel_name)).scalar_one_or_none()
         if ch is None:
@@ -1120,10 +1183,15 @@ def file_read_clause(db: Session, workspace_id: str, principal: Principal):
     owner = func.coalesce(func.nullif(FileRecord.owner, ""), FileRecord.uploaded_by)
     visibility = func.lower(func.trim(FileRecord.visibility))
     inherited = or_(visibility.is_(None), visibility.not_in(list(_VISIBILITY_ALIASES) + ["private"]))
+    dm_name = func.lower(FileRecord.channel_name)
+    dm_owner = func.lower(func.coalesce(func.nullif(FileRecord.owner, ""), FileRecord.uploaded_by, ""))
+    # Twin of dm_file_parties(): only a DM with a signed-in person is private.
+    from_dm = and_(dm_name.like("dm:%"), or_(dm_name.like("dm:%human:%@%"), dm_owner.like("human:%@%")))
     clauses = [
         visibility.in_(["public", "workspace", "team"]),
         and_(inherited, or_(FileRecord.channel_name.is_(None), FileRecord.channel_name == "",
-                            FileRecord.channel_name.not_in(hidden))),
+                            and_(~from_dm, FileRecord.channel_name.not_in(hidden)))),
+        and_(inherited, from_dm, _dm_file_clause(_dm_addresses(principal))),
         FileRecord.id.in_(granted),
     ]
     if principal.kind == "human" and principal.email and "@" in principal.email:
@@ -1164,7 +1232,9 @@ def file_metadata_many(db: Session, workspace_id: str, principal: Principal,
             owned = ((principal.kind == "agent" and principal.agent_name == name) or
                      (principal.kind == "human" and name in owned_agents))
         effective = resource.visibility
-        if effective is None:
+        if effective is None and dm_file_parties(resource.channel_name, resource.owner) is not None:
+            effective = "private"
+        elif effective is None:
             effective = normalize_visibility(channel_visibility.get(resource.channel_name), "public") or "public"
         result[resource.id] = {
             "owner": resource.owner, "owner_label": owner_label_for(resource.owner),
@@ -1182,6 +1252,7 @@ def filter_files(db: Session, workspace_id: str, principal: Principal,
         return list(records)
     wid = str(workspace_id)
     hidden_channels = hidden_channel_names(db, wid, principal)
+    dm_addresses = _dm_addresses(principal)
     granted: Set[str] = thread_shared_agent_names(db, wid, principal)
     pairs = _identity_pairs(db, wid, principal)
     for g in grants_for_pairs(db, wid, pairs, "file", [r.id for r in records]):
@@ -1195,7 +1266,11 @@ def filter_files(db: Session, workspace_id: str, principal: Principal,
         elif res.visibility == "public":
             out.append(r)
         elif res.visibility is None:
-            if r.channel_name not in hidden_channels:
+            dm_parties = dm_file_parties(r.channel_name, res.owner)
+            if dm_parties is not None:
+                if dm_parties & dm_addresses:
+                    out.append(r)
+            elif r.channel_name not in hidden_channels:
                 out.append(r)
         # private & not granted → hidden
     return out
@@ -1457,7 +1532,9 @@ def resource_meta(db: Session, workspace_id: str, principal: Principal, resource
     effective = vis
     if resource.kind == "file" and vis is None:
         effective = "public"
-        if resource.channel_name:
+        if dm_file_parties(resource.channel_name, resource.owner) is not None:
+            effective = "private"
+        elif resource.channel_name:
             ch = db.execute(select(Channel.visibility).where(
                 Channel.workspace_id == str(workspace_id), Channel.name == resource.channel_name)).first()
             if ch is not None:

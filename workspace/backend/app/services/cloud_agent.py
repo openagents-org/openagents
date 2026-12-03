@@ -574,6 +574,7 @@ async def _invoke_image_agent(
         image_bytes,
         image_format,
         prompt,
+        trigger_source=event_data.get("source"),
     )
 
     content_type = f"image/{image_format}"
@@ -632,6 +633,7 @@ async def _invoke_audio_agent(
         audio_bytes,
         audio_format,
         text,
+        trigger_source=event_data.get("source"),
     )
 
     filename = f"speech_{file_id[:8]}.{audio_format}"
@@ -911,6 +913,7 @@ async def _upload_image(
     image_bytes: bytes,
     image_format: str,
     prompt: str,
+    trigger_source: Optional[str] = None,
 ) -> str:
     """Upload generated image to file storage."""
     from app.storage import get_file_store
@@ -939,6 +942,11 @@ async def _upload_image(
     )
 
     channel_name = channel_target.replace("channel/", "") if channel_target.startswith("channel/") else None
+    if channel_name is None and trigger_source:
+        # A DM reply (see _reply_route): file the image under the DM
+        # (`dm:<peer>`, the agent being the owner) so it stays with the two
+        # sides instead of being public to the whole workspace.
+        channel_name = f"dm:{trigger_source}"
 
     record = FileRecord(
         id=file_id,
