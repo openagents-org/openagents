@@ -339,8 +339,7 @@ export const messages: Messages = {
   },
 
   desktopBundle: {
-    ready: '工作区有新版本可用',
-    readyHint: '刷新后即可使用。',
+    ready: '有新版本可用',
     refresh: '刷新',
     later: '稍后',
   },
