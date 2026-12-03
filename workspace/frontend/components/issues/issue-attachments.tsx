@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Paperclip } from 'lucide-react';
 import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from '@/components/ui/attachment';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -63,15 +63,22 @@ export function IssueAttachments({ files, workspaceId }: {
     })}
   </div>
     <Dialog open={!!preview} onOpenChange={open => { if (!open) setPreviewId(null); }}>
-      <DialogContent className="w-[calc(100vw-2rem)] max-w-5xl p-4" aria-describedby={undefined}>
-        <DialogTitle className="truncate pr-8 text-sm">{preview?.filename.split(/[\\/]/).pop()}</DialogTitle>
-        {preview && (isImage(preview, preview.filename)
-          ? <div className="flex min-h-0 items-center justify-center overflow-auto rounded-md bg-muted/20">
-            <AuthenticatedImage fileId={preview.file_id} alt={preview.filename} className="max-h-[75vh] max-w-full object-contain" />
-          </div>
-          : <div className="h-[70vh] min-h-0 overflow-hidden rounded-md">
-            <AttachmentVideo file={preview} />
-          </div>)}
+      {/* The dialog contract's own header and body: the header keeps the
+          title clear of the close button, and the width goes on sm: so it
+          beats the default sm:max-w-lg instead of squeezing the video. */}
+      <DialogContent className="sm:max-w-5xl" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle className="truncate">{preview?.filename.split(/[\\/]/).pop()}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          {preview && (isImage(preview, preview.filename)
+            ? <div className="flex items-center justify-center overflow-hidden rounded-md bg-muted/20">
+              <AuthenticatedImage fileId={preview.file_id} alt={preview.filename} className="max-h-[70vh] max-w-full object-contain" />
+            </div>
+            : <div className="aspect-video max-h-[70vh] w-full overflow-hidden rounded-md">
+              <AttachmentVideo file={preview} />
+            </div>)}
+        </DialogBody>
       </DialogContent>
     </Dialog>
   </>;
