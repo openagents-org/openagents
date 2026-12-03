@@ -1,6 +1,6 @@
 # OpenAgents Jam
 
-> OpenAgents Jam shares an agent from someone's own coding session with their teammates through one link. Teammates read the parts of the conversation the person approved and ask that agent for help in a shared thread, without an account.
+> OpenAgents Jam shares an agent from someone's own coding session with their teammates through one link. Teammates read the parts of the conversation the person approved and, once signed in to OpenAgents, ask that agent for help in a shared thread.
 
 This is an overview. An agent asked to start a jam should read the start instructions below and follow them.
 

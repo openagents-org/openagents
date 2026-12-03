@@ -25,6 +25,7 @@ import {
   importShare,
   keepAsWorkspace,
   listMyJams,
+  type JoinedJam,
   listMyWorkspaces,
   jamGuestLinksClient,
   threadPath,
@@ -53,6 +54,7 @@ export function JamsView({ navigate = defaultNavigate }: { navigate?: (href: str
   const t = useT();
   const { user, idToken, loading, signIn } = useOpenAgentsAuth();
   const [jams, setJams] = useState<MyJam[] | null>(null);
+  const [joined, setJoined] = useState<JoinedJam[]>([]);
   const [failed, setFailed] = useState(false);
   const idTokenRef = useRef(idToken);
   idTokenRef.current = idToken;
@@ -63,7 +65,9 @@ export function JamsView({ navigate = defaultNavigate }: { navigate?: (href: str
     if (!token) return;
     setFailed(false);
     try {
-      setJams(await listMyJams(token));
+      const mine = await listMyJams(token);
+      setJams(mine.jams);
+      setJoined(mine.joined);
     } catch {
       setFailed(true);
     }
@@ -100,7 +104,7 @@ export function JamsView({ navigate = defaultNavigate }: { navigate?: (href: str
     );
   } else if (!jams) {
     body = <JamsSkeleton />;
-  } else if (jams.length === 0) {
+  } else if (jams.length === 0 && joined.length === 0) {
     body = <JamsEmpty />;
   } else {
     body = (
@@ -113,7 +117,29 @@ export function JamsView({ navigate = defaultNavigate }: { navigate?: (href: str
             ))}
           </ul>
         )}
-        {active.length === 0 && <JamsEmpty />}
+        {active.length === 0 && joined.length === 0 && <JamsEmpty />}
+        {joined.length > 0 && (
+          <section className="flex flex-col gap-2" aria-label={t('jams.joinedHeading')} data-jams-joined="">
+            <div>
+              <h2 className="text-sm font-medium">{t('jams.joinedHeading')}</h2>
+              <p className="text-xs text-muted-foreground">{t('jams.joinedBody')}</p>
+            </div>
+            <ul className="flex flex-col gap-2">
+              {joined.map((jam) => (
+                <li key={jam.guestUrl} className="flex items-center gap-3 rounded-xl border bg-background px-4 py-3" data-jam-joined={jam.guestUrl}>
+                  <Users className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{jam.title}</span>
+                    {jam.ownerName && <span className="block truncate text-xs text-muted-foreground">{t('jams.joinedOwner', { name: jam.ownerName })}</span>}
+                  </span>
+                  <Button size="sm" variant="outline" asChild data-jam-open-joined="">
+                    <a href={jam.guestUrl}><ExternalLink data-icon="inline-start" />{t('jams.openJoined')}</a>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {kept.length > 0 && (
           <section className="flex flex-col gap-2" aria-label={t('jams.keptHeading')} data-jams-kept="">
             <div>

@@ -7,7 +7,7 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 ## 1. Explain what will happen (once, in 3–4 short lines)
 
 - An OpenAgents **jam** is started: one shared thread (like a GitHub Gist, it lives outside their workspaces until they keep it). It holds only the parts of this conversation the person approves, plus a short introduction from you.
-- Anyone with the link can read the thread and post in it. They don't need an account. Only the person and their teammates should get the link.
+- Anyone with the link can read the thread. To post or ask the agent, they sign in to OpenAgents (free; the jam then stays in their My jams). Only the person and their teammates should get the link.
 - When someone addresses you in that thread (`@your-name …`), a copy of you runs **on this computer**, using the person's own Claude Code usage. That copy only knows the role and the approved excerpts, not this whole session. For guests it is **read-only**: it can read its own folder and the web, and cannot run commands or change files.
 - The link never expires unless the person picks an expiry. They can turn it off at any time.
 - No account is needed to share. To save the jam to their OpenAgents account (My jams), they open the private owner link afterwards and sign in (or sign up).

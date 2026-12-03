@@ -10,8 +10,9 @@ session and the agent as the thread's only member. It returns two links:
     signing in from it makes the workspace theirs), and
   * the guest link (/jam/<token>), which opens only that thread.
 
-A guest needs no account. Reading needs nothing; posting needs a display name,
-which mints a guest session kept by the browser. Guests post as
+Reading needs nothing; posting needs an OpenAgents sign-in (since 2026-12-03; name-only
+guests from before can no longer post). Joining mints a guest session, tied to the
+account, kept by the browser. Guests post as
 ``human:guest-<id>@guest.invalid`` with ``metadata.guest`` set, so they never
 pass for a member.
 
@@ -1540,6 +1541,38 @@ def my_rooms(db: Session, user) -> List[dict]:
     return out
 
 
+def joined_rooms(db: Session, user, owned_ids=()) -> List[dict]:
+    """Jams this person posts in as a guest, or was invited to: the way back as a signed-in guest."""
+    email = user.email.strip().lower()
+    now = _now()
+    links = {}
+    for link, guest in db.execute(select(ThreadGuestLink, ThreadGuest).join(
+            ThreadGuest, ThreadGuest.link_id == ThreadGuestLink.id).where(ThreadGuest.email == email)).all():
+        if guest.revoked_at is None:
+            links[link.id] = link
+    for link in db.execute(select(ThreadGuestLink).where(ThreadGuestLink.access == "invited",
+                                                         ThreadGuestLink.revoked_at.is_(None))).scalars():
+        if email in [e.lower() for e in (link.invited_emails or [])]:
+            links.setdefault(link.id, link)
+    out = []
+    for link in links.values():
+        if link.revoked_at is not None or (link.expires_at is not None and _aware(link.expires_at) <= now):
+            continue
+        if str(link.workspace_id) in owned_ids:
+            continue
+        workspace = db.get(Workspace, str(link.workspace_id))
+        if workspace is None or workspace.status != "active":
+            continue
+        channel = db.execute(select(Channel).where(Channel.workspace_id == str(workspace.id),
+                                                   Channel.name == link.channel_name)).scalar_one_or_none()
+        if channel is None or channel.status == "deleted":
+            continue
+        out.append({"title": channel.title or channel.name, "ownerName": link.owner_name or "Owner",
+                    "guestUrl": guest_url(link.token), "lastActivityAt": channel.last_event_at})
+    out.sort(key=lambda r: r.get("lastActivityAt") or 0, reverse=True)
+    return out
+
+
 def keep_as_workspace(db: Session, workspace: Workspace, channel: Channel, user) -> dict:
     """Turn a jam into a full workspace of theirs (it then shows among their workspaces)."""
     if not workspace.creator_email:
@@ -1599,7 +1632,9 @@ def set_pinned(db: Session, workspace: Workspace, channel: Channel, kind: Option
 ACCESS_MODES = ("link", "signed_in", "invited")
 # Access modes where a guest is a signed-in account (one guest per email, on any device):
 # invite-only, and "signed-in people", where anyone can read but posting needs a sign-in.
-ACCOUNT_ACCESS = ("signed_in", "invited")
+ACCOUNT_ACCESS = ("link", "signed_in", "invited")
+# Every jam now asks guests to sign in to post (2026-12-03): anyone with the link can still
+# read, and "signed_in" behaves like "link".
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MAX_INVITES = 200
 

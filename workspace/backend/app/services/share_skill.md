@@ -1,6 +1,6 @@
 ---
 name: openagents-jam
-description: Share this agent with teammates through an OpenAgents jam, a link where they can read the conversation and ask this agent for help without an account. Use when the person says "start a jam", "share this agent", "share you with my team", "let my teammates use you", or similar.
+description: Share this agent with teammates through an OpenAgents jam, a link where they can read the conversation and, signed in to OpenAgents, ask this agent for help. Use when the person says "start a jam", "share this agent", "share you with my team", "let my teammates use you", or similar.
 ---
 
 # OpenAgents Jam
