@@ -9,7 +9,7 @@ export const JAM_AGENT_TYPES = ['claude', 'codex', 'opencode', 'openclaw', 'herm
 export type JamAgentType = typeof JAM_AGENT_TYPES[number];
 
 /** Only these can take other people's requests (run them read-only). */
-export const GUEST_CAPABLE_TYPES: readonly string[] = ['claude'];
+export const GUEST_CAPABLE_TYPES: readonly string[] = ['claude', 'codex'];
 
 export const AGENT_NAME_MAX = 48;
 

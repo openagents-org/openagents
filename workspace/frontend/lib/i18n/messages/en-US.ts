@@ -2079,7 +2079,7 @@ export const messages = {
     name_long: 'Up to {max} characters.',
     useSuggestion: 'Use {name}',
     type: 'Runs with',
-    onlyClaudeTakesRequests: 'Only Claude Code agents can take other people’s requests. A {type} agent answers only you.',
+    onlyClaudeTakesRequests: 'Only Claude Code and Codex agents can take other people’s requests. A {type} agent answers only you.',
     nameTaken: '“{name}” is already taken in this jam. Try another name.',
     limit: 'You’ve reached the limit of agents here (3 per guest, 12 per jam).',
     notAllowed: 'The owner doesn’t let guests bring agents into this jam.',

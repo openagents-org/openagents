@@ -2050,7 +2050,7 @@ export const messages: Messages = {
     name_long: '最多 {max} 个字符。',
     useSuggestion: '改用 {name}',
     type: '运行方式',
-    onlyClaudeTakesRequests: '只有 Claude Code 智能体可以处理其他人的请求。{type} 智能体只回答你。',
+    onlyClaudeTakesRequests: '只有 Claude Code 和 Codex 智能体可以处理其他人的请求。{type} 智能体只回答你。',
     nameTaken: '“{name}”在这个 Jam 里已被使用，请换一个名称。',
     limit: '已达到智能体数量上限（每位访客 3 个，每个 Jam 12 个）。',
     notAllowed: '所有者不允许访客在这个 Jam 里添加智能体。',
