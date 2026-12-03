@@ -75,7 +75,7 @@ export function IssueAttachments({ files, workspaceId }: {
             ? <div className="flex items-center justify-center overflow-hidden rounded-md bg-muted/20">
               <AuthenticatedImage fileId={preview.file_id} alt={preview.filename} className="max-h-[70vh] max-w-full object-contain" />
             </div>
-            : <div className="aspect-video max-h-[70vh] w-full overflow-hidden rounded-md">
+            : <div className="h-[60vh] w-full overflow-hidden rounded-md sm:aspect-video sm:h-auto sm:max-h-[70vh]">
               <AttachmentVideo file={preview} />
             </div>)}
         </DialogBody>
