@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.access import resolve_current_user
@@ -74,9 +75,14 @@ DRAFT_TTL = timedelta(hours=1)
 MCP_FIELD = "_mcp"  # {"draft_id", "user_id", "retry"}: a draft made through the Jam MCP server
 
 
-def new_draft(db, body: SetupDraft, mcp: dict | None = None) -> tuple[str, JamSetupDraft]:
-    """Validate and store a private draft; (secret, row). Raises svc.LinkError."""
-    secret = secrets.token_urlsafe(32)
+def new_draft(db, body: SetupDraft, mcp: dict | None = None, secret: str | None = None) -> tuple[str, JamSetupDraft]:
+    """Validate and store a private draft; (secret, row). Raises svc.LinkError.
+
+    `secret` (the MCP server's, derived from the account and its retry key) makes
+    a retried request land on the same primary key: a concurrent duplicate fails
+    the insert and gets the stored draft back instead of a second one.
+    """
+    secret = secret or secrets.token_urlsafe(32)
     body.idempotency_key = secrets.token_urlsafe(32)
     svc._validate_publish(body)
     svc._parse_expiry(body.link_expires_at)
@@ -88,7 +94,14 @@ def new_draft(db, body: SetupDraft, mcp: dict | None = None) -> tuple[str, JamSe
         draft[MCP_FIELD] = mcp
     row = JamSetupDraft(key_hash=svc._sha(secret), draft=draft, expires_at=now + DRAFT_TTL)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.get(JamSetupDraft, svc._sha(secret))
+        if existing is None:
+            raise
+        return secret, existing
     return secret, row
 
 

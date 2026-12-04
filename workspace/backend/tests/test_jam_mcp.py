@@ -86,7 +86,7 @@ def test_tools_never_include_publishing(client, alex):
     assert init["serverInfo"]["name"] == "openagents-jam"
     names = {t["name"] for t in rpc(client, alex, "tools/list")["result"]["tools"]}
     assert names == {"prepare_jam", "get_jam_setup_status", "add_jam_file", "list_jams", "get_jam",
-                     "read_jam_messages", "post_jam_message"}
+                     "read_jam_messages", "post_jam_message", "get_jam_message"}
 
 
 def test_prepare_makes_a_private_draft_and_reveals_no_secret(client, db, alex):
@@ -198,3 +198,79 @@ def test_open_drafts_are_capped_per_account(client, alex, monkeypatch):
     assert not tool(client, alex, "prepare_jam", **DRAFT)[1]
     data, err, text = tool(client, alex, "prepare_jam", **DRAFT)
     assert err and "waiting for review" in text
+
+
+# ── Review of 2026-12-03 (PR #1336): regressions ───────────────────────────
+
+def _published_jam(client, alex):
+    draft_id = tool(client, alex, "prepare_jam", **DRAFT)[0]["draft_id"]
+    _create(client, alex, draft_id)
+    return tool(client, alex, "get_jam_setup_status", draft_id=draft_id)[0]["jam"]["jam_id"]
+
+
+def test_posting_without_a_key_is_not_advertised_as_idempotent(client, alex):
+    tools = {t["name"]: t for t in rpc(client, alex, "tools/list")["result"]["tools"]}
+    for name in ("post_jam_message", "prepare_jam"):
+        t = tools[name]
+        key = "idempotency_key" if name == "post_jam_message" else "retry_key"
+        assert t["annotations"]["idempotentHint"] is False or key in t["inputSchema"]["required"], name
+
+
+def test_a_retry_that_loses_the_race_gets_the_stored_draft(client, db, alex, monkeypatch):
+    """Two requests with one retry_key at once: the second misses the lookup (the first hasn't
+    committed yet), then its insert hits the same key and returns the stored draft."""
+    first = tool(client, alex, "prepare_jam", **DRAFT, retry_key="race")[0]
+    import app.routers.jam_setup as setup
+    real = setup.mcp_drafts
+    monkeypatch.setattr(setup, "mcp_drafts", lambda db, uid, lock=False: [])
+    second, err, text = tool(client, alex, "prepare_jam", **DRAFT, retry_key="race")
+    monkeypatch.setattr(setup, "mcp_drafts", real)
+    assert not err, text
+    assert second["draft_id"] == first["draft_id"] and db.query(JamSetupDraft).count() == 1
+    other = tool(client, alex, "prepare_jam", **DRAFT, retry_key="race-2")[0]
+    assert other["draft_id"] != first["draft_id"]
+
+
+def test_reader_can_page_through_the_whole_history_once(client, alex, no_push):
+    jam_id = _published_jam(client, alex)
+    for i in range(5):
+        assert not tool(client, alex, "post_jam_message", jam_id=jam_id, content=f"m{i}")[1]
+    page = tool(client, alex, "read_jam_messages", jam_id=jam_id, limit=2)[0]
+    seen = [m["text"] for m in page["messages"]]
+    while page.get("older_cursor"):
+        page = tool(client, alex, "read_jam_messages", jam_id=jam_id, limit=2, before=page["older_cursor"])[0]
+        seen = [m["text"] for m in page["messages"]] + seen
+    posted = [t for t in seen if t.startswith("m")]
+    assert posted == ["m0", "m1", "m2", "m3", "m4"] and len(seen) == len(set(seen)) + 0
+    # Polling for newer ones from the newest id returns nothing new, and then the next one.
+    newest = tool(client, alex, "read_jam_messages", jam_id=jam_id)[0]["newer_cursor"]
+    assert tool(client, alex, "read_jam_messages", jam_id=jam_id, after=newest)[0]["messages"] == []
+    tool(client, alex, "post_jam_message", jam_id=jam_id, content="m5")
+    assert [m["text"] for m in tool(client, alex, "read_jam_messages", jam_id=jam_id, after=newest)[0]["messages"]] == ["m5"]
+
+
+def test_reader_can_recover_a_full_long_message(client, alex, no_push):
+    jam_id = _published_jam(client, alex)
+    body = "x" * 7990 + "END-MARKER"
+    tool(client, alex, "post_jam_message", jam_id=jam_id, content=body)
+    last = tool(client, alex, "read_jam_messages", jam_id=jam_id)[0]["messages"][-1]
+    if last.get("truncated"):
+        full, offset = "", 0
+        while offset is not None:
+            chunk = tool(client, alex, "get_jam_message", jam_id=jam_id, message_id=last["id"], offset=offset)[0]
+            full += chunk["text"]
+            offset = chunk.get("next_offset")
+        assert full == body
+    else:
+        assert last["text"] == body
+
+
+def test_a_128_character_key_works_for_a_participant(client, alex, maya, no_push):
+    jam_id = _published_jam(client, alex)
+    key = "k" * 128
+    first, err, text = tool(client, maya, "post_jam_message", jam_id=jam_id, content="hi", idempotency_key=key)
+    assert not err, text
+    again = tool(client, maya, "post_jam_message", jam_id=jam_id, content="hi", idempotency_key=key)[0]
+    assert again["message_id"] == first["message_id"]
+    other = tool(client, maya, "post_jam_message", jam_id=jam_id, content="hi", idempotency_key="k" * 127 + "j")[0]
+    assert other["message_id"] != first["message_id"], "distinct keys never collapse into one"
