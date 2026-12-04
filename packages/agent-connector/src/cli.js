@@ -249,6 +249,22 @@ async function cmdCreate(connector, flags, positional) {
       } catch (e) {
         print(`Warning: install failed: ${e.message}`);
       }
+    } else if (flags.install) {
+      // Installed only means found. A CLI whose program is missing (an old
+      // codex of the user's own, its native build gone) was connected as it
+      // was, and the agent's first message was its first failure. Put a
+      // working copy where the agent looks first; the user's own is left alone.
+      const check = await connector.installer.verifyCli(type);
+      if (check.ok === false) {
+        print(`${type} is installed (${check.binary || 'not found'}) but does not start: ${check.detail || check.code}`);
+        print(`Installing a working copy of ${type}...`);
+        try {
+          await connector.installer.repairStreaming(type);
+          print(`${type} installed`);
+        } catch (e) {
+          print(`Warning: install failed: ${e.message}`);
+        }
+      }
     }
   } catch (e) {
     print(`Error: ${e.message}`);
@@ -1057,6 +1073,24 @@ async function cmdTestLLM(connector, _flags, positional) {
   }
 }
 
+/**
+ * `agn verify-cli <type> [--binary <path>] [--timeout <ms>]`: whether the CLI
+ * an agent of this type would run starts, as one JSON line (installer
+ * verifyCli). Not listed in the help: the launcher runs it with the daemon's
+ * Node and environment, so the CLI is found and started exactly as the
+ * daemon's agent would find and start it.
+ */
+async function cmdVerifyCli(connector, flags, positional) {
+  const type = positional[0];
+  if (!type) { print('Usage: agn verify-cli <type> [--binary <path>] [--timeout <ms>]'); process.exitCode = 1; return; }
+  const timeoutMs = Number.parseInt(flags.timeout, 10);
+  const result = await connector.installer.verifyCli(type, {
+    binary: typeof flags.binary === 'string' ? flags.binary : null,
+    ...(timeoutMs > 0 ? { timeoutMs } : {}),
+  });
+  print(JSON.stringify(result));
+}
+
 async function cmdProbe(connector, flags, positional) {
   const target = positional[0];
   if (!target) { print('Usage: agn probe <type|agent> [--json] [--sign-in]'); return; }
@@ -1372,6 +1406,9 @@ async function main() {
     (cmd === 'up' && flags.foreground) ||
     cmd === 'tui' ||
     cmd === 'update' ||
+    // The launcher's check of an agent's CLI (installer.verifyCli): one JSON
+    // line, read by a program.
+    cmd === 'verify-cli' ||
     // npx …@latest join: already the newest, and its output is read by an agent
     cmd === 'join' ||
     flags['no-update-check'] ||
@@ -1433,6 +1470,7 @@ async function main() {
     'tool-mode': () => cmdToolMode(connector, flags, positional),
     'test-llm': () => cmdTestLLM(connector, flags, positional),
     probe: () => cmdProbe(connector, flags, positional),
+    'verify-cli': () => cmdVerifyCli(connector, flags, positional),
     models: () => cmdModels(connector, flags, positional),
     login: () => cmdLogin(connector, flags, positional),
     update: () => cmdUpdate(connector),

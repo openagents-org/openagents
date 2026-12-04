@@ -57,9 +57,13 @@ export interface AgentUpdateInfo {
   latest: string | null
 }
 
-/** Where an update of an agent goes: see InstallService.updateTarget. */
+/**
+ * Where an update of an agent goes: see InstallService.updateTarget. A managed
+ * target with `reason: "broken"` replaces the user's own copy, which does not
+ * start, with a fresh one under ~/.openagents/ (see checkedUpdateTarget).
+ */
 export type UpdateTarget =
-  | { kind: "managed" }
+  | { kind: "managed"; reason?: "broken" }
   | {
       kind: "original"
       /** The npm prefix the user's own copy lives in. */
@@ -68,6 +72,18 @@ export type UpdateTarget =
       /** What runs, as the user would type it. */
       command: string
     }
+
+/** The core's verifyCli(): whether the CLI an agent would run starts. */
+export interface CliCheck {
+  /** null: it did not answer in time, which says nothing about the install. */
+  ok: boolean | null
+  /** false: the core does not check this agent (it has no native build). */
+  checked: boolean
+  binary: string | null
+  version: string | null
+  code: "not_installed" | "install_incomplete" | "cli_error" | null
+  detail: string
+}
 
 export interface InstallServiceDeps {
   /** The loaded connector; install calls assume the core is present. */
@@ -171,6 +187,56 @@ export class InstallService {
     this.recordInstall(agentType)
     this.deps.clearCatalogCache()
     return result
+  }
+
+  /**
+   * Whether the CLI an agent would run starts: the core's verifyCli(), which
+   * runs its version command now. Null on a core too old to have the check,
+   * and when asking failed; either reads as fine, as before the check.
+   */
+  async verifyAgentCli(agentType: string): Promise<CliCheck | null> {
+    const installer = this._connector.installer as {
+      verifyCli?: (type: string) => Promise<CliCheck>
+    }
+    if (typeof installer?.verifyCli !== "function") return null
+    try {
+      return await installer.verifyCli(agentType)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * A fresh copy of an agent whose CLI does not start, in its managed runtime
+   * prefix: the core's repairStreaming(). Not the install IPC, which turns an
+   * install into an in-place update of the user's own copy once it reads a
+   * version off disk — running npm in a directory we do not manage, behind an
+   * admin prompt for /usr/local, without the user having asked.
+   */
+  async repairAgentTypeStreaming(
+    agentType: string,
+    onData: (data: string) => void,
+  ): Promise<{ success: boolean; version: string | null; error?: string }> {
+    const installer = this._connector.installer as {
+      repairStreaming?: (
+        type: string,
+        onData: (data: string) => void,
+      ) => Promise<{ version?: string | null }>
+    }
+    if (typeof installer?.repairStreaming !== "function") {
+      const error = `This OpenAgents core cannot reinstall ${agentType}. Update OpenAgents, then try again.`
+      onData(`${error}\n`)
+      return { success: false, version: null, error }
+    }
+    try {
+      const result = await installer.repairStreaming(agentType, onData)
+      this.recordInstall(agentType)
+      return { success: true, version: result?.version ?? null }
+    } catch (e) {
+      return { success: false, version: null, error: (e as Error)?.message || String(e) }
+    } finally {
+      this.deps.clearCatalogCache()
+    }
   }
 
   /** This platform's install command from the registry, if the entry has one. */
@@ -711,6 +777,22 @@ export class InstallService {
       elevation: install.elevation,
       command: originalUpdateCommand(install, npmPkg, spec),
     }
+  }
+
+  /**
+   * updateTarget(), corrected for a copy that does not start. When the user's
+   * own copy does not start, Update installs a fresh managed copy instead of
+   * running npm over it (the agents:install-type-streaming handler checks this
+   * on click), so the confirmation has to say that too. Mac test, 2026-12-03:
+   * the dialog showed `npm install -g --prefix <the user's prefix>`, then the
+   * install went to ~/.openagents/runtimes. Only the user's own copy is checked.
+   * A managed copy is updated where it is either way.
+   */
+  async checkedUpdateTarget(agentType: string): Promise<UpdateTarget> {
+    const target = this.updateTarget(agentType)
+    if (target.kind !== "original") return target
+    const check = await this.verifyAgentCli(agentType)
+    return check?.ok === false ? { kind: "managed", reason: "broken" } : target
   }
 
   private _hasManagedCopy(agentType: string, npmPkg: string): boolean {

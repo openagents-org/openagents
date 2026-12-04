@@ -703,6 +703,11 @@ class OpenCodeAdapter extends BaseAdapter {
     return this._acp;
   }
 
+  /** The OpenCode CLI this adapter runs, or null — what the installer's verifyCli() starts. */
+  static findBinary() {
+    return findOpencodeBinary();
+  }
+
   // ------------------------------------------------------------------
   // Message handler
   // ------------------------------------------------------------------

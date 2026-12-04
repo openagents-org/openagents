@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('api', {
 
   installAgentType: (type: string) => ipcRenderer.invoke('agents:install-type', type),
   installAgentTypeStreaming: (type: string) => ipcRenderer.invoke('agents:install-type-streaming', type),
+  verifyAgentCli: (type: string) => ipcRenderer.invoke('agents:verify-cli', type),
+  repairAgentTypeStreaming: (type: string) => ipcRenderer.invoke('agents:repair-type-streaming', type),
   onInstallOutput: (callback: (data: string) => void) => ipcRenderer.on('install:output', (_e, data) => callback(data)),
   removeInstallOutputListener: () => ipcRenderer.removeAllListeners('install:output'),
   onInstallProgress: (callback: (ev: unknown) => void) => ipcRenderer.on('install:progress', (_e, ev) => callback(ev)),

@@ -49,6 +49,7 @@ export default function AgentDetail({
   const detail = useAgentDetail({ entry, onAfterInstall, showToast })
   const updateTarget = useUpdateTarget(entry, detail.job?.phase)
   const original = updateTarget?.kind === "original" ? updateTarget : null
+  const repair = updateTarget?.kind === "managed" && updateTarget.reason === "broken"
   const [confirmInstall, setConfirmInstall] = useState<"install" | "update" | null>(
     null,
   )
@@ -210,6 +211,7 @@ export default function AgentDetail({
         verb={confirmInstall || "install"}
         entry={entry}
         command={original?.command}
+        repair={repair && confirmInstall === "update"}
         note={
           original?.elevation === "prompt"
             ? t("agents.unmanaged.adminPrompt")

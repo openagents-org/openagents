@@ -531,6 +531,47 @@ describe.skipIf(process.platform === "win32")("updating the user's own npm insta
     expect(log.join("")).not.toContain("placeholder")
   })
 
+  /**
+   * Mac test, 2026-12-03: with the user's own codex broken, the Update dialog
+   * showed `npm install -g --prefix <their prefix>`, and clicking it installed
+   * a fresh copy into ~/.openagents/runtimes instead. The target the dialog is
+   * built from has to say where the update really goes.
+   */
+  describe("when the user's own copy does not start", () => {
+    function checked(verify: () => Promise<unknown>) {
+      return new InstallService({
+        connector: () => ({
+          registry: { getEntry: (t: string) => REGISTRY[t] || null },
+          installer: { hasNodejs: () => true, verifyCli: vi.fn(verify) },
+        }),
+        clearCatalogCache: () => undefined,
+        getCatalog: async () => [],
+        resolveBinary: (t) => (t === "codex" ? globalBin : null),
+        nodeVersion: async () => "22.22.3",
+      })
+    }
+
+    it("says Update installs a fresh managed copy", async () => {
+      const svc = checked(async () => ({ ok: false, checked: true, code: "install_incomplete" }))
+      expect(await svc.checkedUpdateTarget("codex")).toEqual({ kind: "managed", reason: "broken" })
+    })
+
+    it("keeps the update in the user's prefix when the copy starts, or did not answer", async () => {
+      for (const ok of [true, null]) {
+        const svc = checked(async () => ({ ok, checked: ok !== null }))
+        expect(await svc.checkedUpdateTarget("codex")).toMatchObject({ kind: "original", prefix })
+      }
+    })
+
+    it("runs no check for a managed copy, which is updated where it is either way", async () => {
+      files.set(pkgJson("codex", "@openai/codex"), JSON.stringify({ version: "0.160.0" }))
+      const verify = vi.fn(async () => ({ ok: false }))
+      const svc = checked(verify)
+      expect(await svc.checkedUpdateTarget("codex")).toEqual({ kind: "managed" })
+      expect(verify).not.toHaveBeenCalled()
+    })
+  })
+
   it("leaves a Homebrew install to Homebrew", () => {
     const cellar = "/opt/homebrew/Cellar/codex/1.0/libexec"
     const brewBin = "/opt/homebrew/bin/codex"
@@ -633,5 +674,57 @@ describe("an npm install that exits 0 without a runnable CLI", () => {
     expect(markInstalled).toHaveBeenCalledWith("opencode")
     if ("finishNpmInstall" in installer)
       expect(log.join("")).toContain("Could not check the installed CLI: boom")
+  })
+})
+
+describe("a CLI that is found but does not start", () => {
+  function service(installer: Record<string, unknown>) {
+    const clearCatalogCache = vi.fn()
+    const svc = new InstallService({
+      connector: () => ({
+        registry: { getEntry: (t: string) => REGISTRY[t] || null },
+        installer,
+      }),
+      clearCatalogCache,
+      getCatalog: async () => [],
+      resolveBinary: none,
+    })
+    return { svc, clearCatalogCache }
+  }
+
+  it("asks the core whether it starts, and reads an older core as fine", async () => {
+    const check = { ok: false, checked: true, binary: "/u/.nvm/bin/codex", version: null, code: "install_incomplete", detail: "Error: spawn …/codex/codex ENOENT" }
+    const verifyCli = vi.fn(async () => check)
+    expect(await service({ verifyCli }).svc.verifyAgentCli("codex")).toEqual(check)
+    expect(verifyCli).toHaveBeenCalledWith("codex")
+    expect(await service({}).svc.verifyAgentCli("codex")).toBe(null)
+    expect(await service({ verifyCli: async () => { throw new Error("boom") } }).svc.verifyAgentCli("codex")).toBe(null)
+  })
+
+  it("puts a fresh copy in through the core's repair, never an update of the user's own copy", async () => {
+    const repairStreaming = vi.fn(async (_t: string, onData: (d: string) => void) => {
+      onData("Installing a fresh copy\n")
+      return { success: true, binary: "/x/.openagents/runtimes/codex/node_modules/.bin/codex", version: "0.173.0" }
+    })
+    const { svc, clearCatalogCache } = service({ repairStreaming })
+    const npmRuns = spawned.length
+    const log: string[] = []
+    const result = await svc.repairAgentTypeStreaming("codex", (d) => log.push(d))
+    expect(result).toEqual({ success: true, version: "0.173.0" })
+    expect(repairStreaming).toHaveBeenCalledTimes(1)
+    expect(spawned.length).toBe(npmRuns)
+    expect(log.join("")).toContain("Installing a fresh copy")
+    expect(clearCatalogCache).toHaveBeenCalled()
+    expect(svc.getInstalledHistory().codex).toBeTruthy()
+  })
+
+  it("carries the core's reason when the repair fails, and says so on an older core", async () => {
+    const failing = service({ repairStreaming: async () => { throw new Error("Codex was installed again, but it still does not start: Killed: 9") } })
+    expect(await failing.svc.repairAgentTypeStreaming("codex", () => {})).toEqual({
+      success: false, version: null, error: "Codex was installed again, but it still does not start: Killed: 9",
+    })
+    const old = await service({}).svc.repairAgentTypeStreaming("codex", () => {})
+    expect(old.success).toBe(false)
+    expect(old.error).toMatch(/Update OpenAgents/)
   })
 })

@@ -303,6 +303,7 @@
     "confirmTitle": "{{verb}} {{name}}?",
     "willRunCommand": "This will run the following command on your system:",
     "willInstall": "This will {{verb}} <1>{{name}}</1> on your system.",
+    "willRepair": "The {{name}} you installed does not start: the program it runs is missing. This installs a fresh copy in the $t(common.appName) directory (~/.openagents) for workspaces to use. Your own install is left unchanged.",
     "cancel": "Cancel"
   },
   "envFields": {
@@ -344,6 +345,7 @@
     "title": "Installed by you",
     "originalBody": "You installed this copy of {{name}} yourself, outside the $t(common.appName) directory (~/.openagents). Updates are applied at its original install path; no second copy is installed.",
     "managedBody": "You installed this copy of {{name}} yourself (for example with Homebrew or a vendor install script), and $t(common.appName) cannot update it at its original install path. Updating installs a new version in the $t(common.appName) directory (~/.openagents) for workspaces to use; your original install is left unchanged.",
+    "brokenBody": "You installed this copy of {{name}} yourself, and it does not start: the program it runs is missing. Updating installs a fresh copy in the $t(common.appName) directory (~/.openagents) for workspaces to use; your original install is left unchanged.",
     "installPath": "Install path: ",
     "adminPrompt": "This path requires administrator rights; your system will ask for authorization during the update.",
     "adminManual": "This path requires administrator rights and cannot be updated from here. Open a terminal as administrator and run:"

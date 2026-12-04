@@ -49,7 +49,9 @@ export function UnmanagedNotice({
           <p className="m-0">
             {original
               ? t("agents.unmanaged.originalBody", { name })
-              : t("agents.unmanaged.managedBody", { name })}
+              : target.kind === "managed" && target.reason === "broken"
+                ? t("agents.unmanaged.brokenBody", { name })
+                : t("agents.unmanaged.managedBody", { name })}
             {original?.elevation === "prompt" &&
               ` ${t("agents.unmanaged.adminPrompt")}`}
           </p>
