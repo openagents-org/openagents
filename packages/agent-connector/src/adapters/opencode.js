@@ -5,6 +5,10 @@
  * `opencode run --format json` as a subprocess. OpenCode handles its own
  * model configuration, provider selection, and tool chain.
  *
+ * When an OpenCode 2.x CLI is on the machine (the OpenCode desktop app's, or
+ * npm `@opencode/cli`), messages run on it over the Agent Client Protocol
+ * instead — see opencode-acp.js and _opencodeV2() below.
+ *
  * Port of Python PR #316: openagents-sdk/src/openagents/adapters/opencode.py
  */
 
@@ -30,6 +34,8 @@ const { whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
 const { isPostinstallStub, isPostinstallStubOutput } = require('../postinstall-stub');
 const EventEmitter = require('events');
 const { OpenCodeServer } = require('./opencode-server');
+const { OpenCodeAcpRunner } = require('./opencode-acp');
+const { findOpencodeV2Cli, opencodeRuntimePreference, RUNTIME_ENV } = require('../opencode-v2');
 
 // The launcher's own CLI, whose `mcp-server` command serves the workspace tools.
 const WORKSPACE_MCP_BIN = path.resolve(__dirname, '..', '..', 'bin', 'agent-connector.js');
@@ -323,9 +329,18 @@ class OpenCodeAdapter extends BaseAdapter {
    * 2.x (the desktop app) can't be read by the 1.x CLI this runs, so `agn join`
    * kept it as text (`transcript_file`). A seed that can no longer be read
    * turns seeding off.
+   *
+   * The OpenCode 2.x path (opencode-acp.js) passes its own session store and
+   * CLI: `known` (channels that already have a session), `binary`,
+   * `exportArgs` (2.x moved `export <id>` to `session export <id>`) and `env`.
    */
-  _seedTranscript(msgChannel) {
-    if (Object.prototype.hasOwnProperty.call(this._channelSessions, msgChannel)) return '';
+  _seedTranscript(msgChannel, {
+    known = this._channelSessions,
+    binary = this._opencodeBinary,
+    exportArgs = (id) => ['export', id],
+    env = null,
+  } = {}) {
+    if (Object.prototype.hasOwnProperty.call(known, msgChannel)) return '';
     // A channel that is an imported local OpenCode session (src/session-imports.js)
     // starts from that session the same way, once.
     this._adoptedImports = this._adoptedImports || new Set();
@@ -339,10 +354,10 @@ class OpenCodeAdapter extends BaseAdapter {
       if (seed.transcript_file) {
         text = fs.readFileSync(seed.transcript_file, 'utf-8').trim();
       } else {
-        const r = spawnSync(this._opencodeBinary, ['export', seed.session_id], {
-          env: this._spawnEnv(msgChannel), encoding: 'utf-8', timeout: 30000,
+        const r = spawnSync(binary, exportArgs(seed.session_id), {
+          env: env || this._spawnEnv(msgChannel), encoding: 'utf-8', timeout: 30000,
           maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-          shell: IS_WINDOWS && /\.cmd$/i.test(this._opencodeBinary || ''),
+          shell: IS_WINDOWS && /\.cmd$/i.test(binary || ''),
         });
         if (r.status !== 0 || !r.stdout) throw new Error((r.stderr || r.error || `exit ${r.status}`).toString().slice(0, 200));
         text = opencodeTranscript(JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))));
@@ -649,11 +664,62 @@ class OpenCodeAdapter extends BaseAdapter {
     return findOpencodeBinary();
   }
 
+  /** An OpenCode 2.x CLI on this machine. Isolated for testing. */
+  _findOpencodeV2Cli() {
+    return findOpencodeV2Cli(this.agentEnv || process.env);
+  }
+
+  /**
+   * The OpenCode 2.x CLI this agent's messages run on, as `{ bin, version }`,
+   * or null to run the 1.x CLI as before.
+   *
+   * A 2.x CLI (the OpenCode desktop app's, or npm `@opencode/cli`) runs
+   * the agent whenever there is one: it uses the models and keys the user set
+   * up in OpenCode itself, which the 1.x CLI cannot read. Only plain OpenCode:
+   * the CLIs built on this adapter (CodeArts, MiMo Code) are their own.
+   * OPENAGENTS_OPENCODE_RUNTIME=v1 in the agent's settings keeps it on 1.x.
+   * Looked up at most once a minute, so installing or removing the app
+   * takes effect without restarting the agent.
+   */
+  _opencodeV2() {
+    if (this._cliLabel() !== 'OpenCode') return null;
+    if (opencodeRuntimePreference(this.agentEnv || process.env) === 'v1') return null;
+    const now = Date.now();
+    if (this._v2Probe && now - this._v2Probe.at < VERSION_PROBE_TTL_MS) return this._v2Probe.cli;
+    const prev = this._v2Probe && this._v2Probe.cli;
+    let cli = null;
+    try { cli = this._findOpencodeV2Cli(); } catch (e) { this._log(`OpenCode 2.x lookup failed: ${e.message}`, 'warn'); }
+    this._v2Probe = { at: now, cli };
+    if ((cli && cli.bin) !== (prev && prev.bin)) {
+      this._log(cli
+        ? `Using OpenCode ${cli.version} over ACP: ${cli.bin}`
+        : `No OpenCode 2.x CLI found; using ${this._opencodeBinary || 'the OpenCode 1.x CLI'}`);
+    }
+    return cli;
+  }
+
+  _acpRunner() {
+    if (!this._acp) this._acp = new OpenCodeAcpRunner(this);
+    return this._acp;
+  }
+
   // ------------------------------------------------------------------
   // Message handler
   // ------------------------------------------------------------------
 
   async _handleMessage(msg) {
+    const v2 = this._opencodeV2();
+    if (v2) return this._acpRunner().handleMessage(msg, v2);
+    if (this._cliLabel() === 'OpenCode' && opencodeRuntimePreference(this.agentEnv || process.env) === 'v2') {
+      const channel = msg.sessionId || this.channelName;
+      this._log(`${RUNTIME_ENV}=v2 but no OpenCode 2.x CLI was found`, 'error');
+      await this._sendClassifiedError(channel, 'cli_not_found', `${RUNTIME_ENV}=v2 is set for this agent`, false, {
+        ...this._failureMessages(),
+        cli_not_found: 'This agent is set to run OpenCode 2.x, but no OpenCode 2.x CLI was found on this device. Install the OpenCode app (or `npm install -g @opencode/cli`), or clear OPENAGENTS_OPENCODE_RUNTIME in its settings, then retry.',
+      });
+      return undefined;
+    }
+
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
@@ -989,6 +1055,8 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   async _stopProcess(proc) {
+    // An OpenCode 2.x turn is cancelled over ACP, then its process tree ended.
+    if (proc && proc.__opencodeV2) return this._acpRunner().stopProcess(proc);
     // A turn on the warm server keeps going until the server is told to stop it.
     if (proc && proc.__abortAttached) { try { await proc.__abortAttached(); } catch {} }
     if (!proc || proc.exitCode !== null) return;
@@ -1749,10 +1817,9 @@ class OpenCodeAdapter extends BaseAdapter {
    * Post a user-visible, de-identified, actionable error that is clearly NOT a
    * normal reply. Carries `error_category` in metadata so the UI can route it.
    */
-  async _sendClassifiedError(channel, category, detail, explained = false) {
+  async _sendClassifiedError(channel, category, detail, explained = false, messages = this._failureMessages()) {
     // A run the user stopped reads as "stopped mid-task"; it is not an error.
     if (this._isMuted(channel)) return;
-    const messages = this._failureMessages();
     const base = messages[category] || messages.unknown_error;
     // The instance redaction: this agent's own secrets by value (whatever their
     // format), then the credential shapes the static pass already took.

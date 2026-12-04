@@ -26,6 +26,7 @@ const {
   claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel,
   opencodeTranscript, opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
 } = require('./host-agent');
+const { findOpencodeV2Cli, opencodeRuntimePreference } = require('./opencode-v2');
 
 /**
  * The OpenCode CLIs that may hold the chat running this command: the one on
@@ -266,8 +267,8 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   // OpenCode agent keeps that in its agent home and can keep working in the
   // chat's project.
   let defaultDir = null;
-  // OpenCode 2.x keeps the keys it is given where the 1.x CLI the agent runs
-  // on can't read them; then the agent needs a key of its own.
+  // OpenCode 2.x keeps the keys it is given where the 1.x CLI can't read
+  // them; an agent that runs on 1.x then needs a key of its own.
   let hiddenKeyProvider = null;
   if (type === 'claude' && host.sessionId) {
     const transcript = findClaudeTranscript(host.sessionId, claudeConfigDir(env));
@@ -285,7 +286,13 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
       if (isOpencodeV2Export(chat.exported)) {
         const file = saveOpencodeTranscript(connector._configDir || path.join(os.homedir(), '.openagents'), name, chat.exported);
         seed = file ? { ...seed, transcript_file: file } : null;
-        if (agentEnv.OPENCODE_MODEL && !opencodeProviderReachable(agentEnv.OPENCODE_MODEL, { ...env, ...agentEnv })) {
+        // The agent runs on OpenCode 2.x when there is one (adapters/opencode-acp.js),
+        // and 2.x reads the keys the app keeps. Only an agent held on 1.x
+        // can be missing the chat's key.
+        const allEnv = { ...env, ...agentEnv };
+        const onV2 = opencodeRuntimePreference(allEnv) !== 'v1'
+          && !!(deps.findOpencodeV2Cli || findOpencodeV2Cli)(allEnv);
+        if (!onV2 && agentEnv.OPENCODE_MODEL && !opencodeProviderReachable(agentEnv.OPENCODE_MODEL, allEnv)) {
           hiddenKeyProvider = agentEnv.OPENCODE_MODEL.split('/')[0];
         }
       }

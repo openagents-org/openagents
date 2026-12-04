@@ -20,6 +20,7 @@ src/
   mcp-server.js      JSON-RPC 2.0 over stdio: exposes workspace tools to agents via MCP protocol
   identity.js        Agent identity storage (~/.openagents/identity.json)
   paths.js           Cross-platform binary resolution (nvm, fnm, volta, homebrew, pip, cargo, etc.)
+  opencode-v2.js     Finds an OpenCode 2.x CLI (desktop app, `opencode2`, or an `opencode` whose --version is 2.x) for the OpenCode adapter and `agn join`
   tui.js             Interactive terminal dashboard (blessed library)
 
   adapters/
@@ -27,7 +28,9 @@ src/
     claude.js         ClaudeAdapter — spawns `claude` CLI with stream-json, per-channel sessions
     openclaw.js       OpenClawAdapter — TCP/HTTP gateway to OpenClaw daemon, skill auto-install
     codex.js          CodexAdapter — OpenAI Codex CLI bridge
-    opencode.js       OpenCodeAdapter — opencode-ai CLI bridge
+    opencode.js       OpenCodeAdapter — opencode-ai (1.x) CLI bridge; hands each message to opencode-acp.js when an OpenCode 2.x CLI is on the machine (OPENAGENTS_OPENCODE_RUNTIME=v1 in the agent's env keeps it on 1.x, =v2 requires 2.x)
+    opencode-acp.js   OpenCode 2.x (the desktop app's `opencode-cli`, npm `@opencode/cli`) over ACP: one `acp` process per message, session/resume per channel, model and plan mode set through session config options, workspace tools in session/new's mcpServers
+    opencode-acp-runtime.js  Pure helpers for opencode-acp.js (model choice, session/update interpretation, tool labels, provider-error reading, permission policy) and the CLI facts they were read off — unit-tested
     nanoclaw.js       NanoClawAdapter — direct OpenAI-compatible API calls (no CLI binary)
     cursor.js         CursorAdapter — extends LlmDirectAdapter for Cursor CLI
     hermes.js         HermesAdapter — Nous Research Hermes bridge
