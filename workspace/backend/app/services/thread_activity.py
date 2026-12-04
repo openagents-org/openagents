@@ -37,7 +37,8 @@ def reply_requester(db, workspace_id, source, target, metadata):
         EventRecord.target == target, EventRecord.type == 'workspace.message.posted')
     parent_id = (metadata or {}).get('in_reply_to')
     if parent_id:
-        parent = db.execute(base.where(EventRecord.id == parent_id)).scalar_one_or_none()
+        from app.services.event_lookup import event_by_id
+        parent = event_by_id(db, parent_id, workspace_id, type='workspace.message.posted', target=target)
         if parent:
             return sender_email(parent) or (parent.metadata_ or {}).get('requester_email')
         return None
