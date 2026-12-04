@@ -10,8 +10,8 @@ import { SettingsCard } from '@/components/settings/settings-card';
 import { useT } from '@/lib/i18n';
 import type { ReferralSummary } from '@/lib/referral-api';
 
-/** The account's personal invite link: copy it, show it as a QR code, and see
- *  how many accounts signed up through it. */
+/** The account's personal invite link: copy it or show it as a QR code. How
+ *  many people joined through it is not shown for now. */
 export function InviteLinkCard({ summary }: { summary: ReferralSummary }) {
   const t = useT();
   const [showQr, setShowQr] = useState(false);
@@ -46,11 +46,6 @@ export function InviteLinkCard({ summary }: { summary: ReferralSummary }) {
           </div>
         )}
         <p className="text-xs text-muted-foreground">{t('referral.codeHint')}</p>
-        <p className="text-sm" data-testid="invite-count">
-          {summary.invitedCount > 0
-            ? t('referral.invitedCount', { count: summary.invitedCount })
-            : t('referral.invitedNone')}
-        </p>
       </div>
     </SettingsCard>
   );

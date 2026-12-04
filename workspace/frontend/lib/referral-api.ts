@@ -10,8 +10,6 @@ export interface ReferralSummary {
   /** The profile handle, or ~<public id> until a handle is claimed. */
   code: string;
   link: string;
-  /** Accounts that signed up through this link. */
-  invitedCount: number;
 }
 
 /** Only "claimed" records anything; every status is a final answer for that code. */

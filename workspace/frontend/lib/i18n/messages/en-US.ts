@@ -3522,7 +3522,7 @@ export const messages = {
 
   referral: {
     pageTitle: 'Invite friends',
-    pageDescription: 'Share your personal link. Everyone who signs up through it is counted for you.',
+    pageDescription: 'Share your personal link to invite friends to OpenAgents.',
     linkTitle: 'Your invite link',
     linkDescription: 'It takes people to sign up: the mobile page on a phone, the sign-up page on a computer.',
     copy: 'Copy invite link',
@@ -3530,8 +3530,6 @@ export const messages = {
     hideQr: 'Hide QR code',
     qrLabel: 'QR code of your invite link',
     codeHint: 'The link uses your profile handle, or a random address until you choose one. It never contains your email address.',
-    invitedCount: { one: '{count} person has signed up through your link.', other: '{count} people have signed up through your link.' },
-    invitedNone: 'No one has signed up through your link yet. People who already have an account are not counted.',
     loadFailed: 'Could not load your invite link. Try again later.',
     signInRequired: 'Sign in to get your invite link.',
   },

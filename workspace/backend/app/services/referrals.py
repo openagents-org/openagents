@@ -11,7 +11,8 @@ Workspace web app claims the code here and clears the cookie.
 
 A claim records who invited whom. It counts only for a newly created account,
 never for the inviter's own code, and at most once per account. No reward is
-attached to it.
+attached to it, and for now the inviter is not shown how many people joined
+through their link.
 """
 
 import os
@@ -19,7 +20,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -104,19 +105,11 @@ def resolve_inviter(db: Session, code: str) -> Optional[str]:
     return None
 
 
-def invited_count(db: Session, user: User) -> int:
-    return db.execute(
-        select(func.count()).select_from(Referral).where(Referral.inviter_user_id == user.id)
-    ).scalar_one()
-
-
 def summary(db: Session, user: User) -> dict:
+    """The inviter's own link. Leaves out how many people joined through it:
+    inviters are not shown that for now."""
     code = own_code(db, user)
-    return {
-        "code": code,
-        "link": link_base() + code,
-        "invitedCount": invited_count(db, user),
-    }
+    return {"code": code, "link": link_base() + code}
 
 
 def claim(db: Session, user: User, code: str) -> str:

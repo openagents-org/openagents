@@ -35,7 +35,7 @@ def test_link_uses_the_handle_or_the_random_profile_address(client, db, monkeypa
     assert before.headers["cache-control"] == "private, no-store"
     data = before.json()["data"]
     public_id = db.get(ProfileLink, user.id).public_id
-    assert data == {"code": f"~{public_id}", "link": f"https://openagents.org/i/~{public_id}", "invitedCount": 0}
+    assert data == {"code": f"~{public_id}", "link": f"https://openagents.org/i/~{public_id}"}
 
     assert client.put("/v1/account/public-profile", headers=_auth("lin"), json={"handle": "lin"}).status_code == 200
     assert client.get(ME, headers=_auth("lin")).json()["data"]["link"] == "https://openagents.org/i/lin"
@@ -64,8 +64,9 @@ def test_a_new_account_credits_the_inviter_once(client, db, monkeypatch):
     assert client.post(CLAIM, headers=_auth("friend"), json={"code": "other"}).json()["data"]["status"] == "already_claimed"
     assert db.get(Referral, friend.id).inviter_user_id == inviter.id
 
-    assert client.get(ME, headers=_auth("lin")).json()["data"]["invitedCount"] == 1
-    assert client.get(ME, headers=_auth("friend")).json()["data"]["invitedCount"] == 0
+    assert db.query(Referral).filter_by(inviter_user_id=inviter.id).count() == 1
+    # The inviter is not shown how many people joined through the link.
+    assert "invitedCount" not in client.get(ME, headers=_auth("lin")).json()["data"]
 
 
 def test_own_unknown_and_old_accounts_record_nothing(client, db, monkeypatch):
@@ -127,6 +128,5 @@ def test_random_address_hidden_pages_and_handles_held_after_a_change_still_count
     db.commit()
     assert client.post(CLAIM, headers=_auth("c"), json={"code": "lin"}).json()["data"]["status"] == "unknown_code"
 
-    assert client.get(ME, headers=_auth("lin")).json()["data"] == {
-        "code": "lin-new", "link": "https://openagents.org/i/lin-new", "invitedCount": 2,
-    }
+    assert client.get(ME, headers=_auth("lin")).json()["data"] == {"code": "lin-new", "link": "https://openagents.org/i/lin-new"}
+    assert db.query(Referral).filter_by(inviter_user_id=inviter.id).count() == 2

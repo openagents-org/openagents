@@ -3479,7 +3479,7 @@ export const messages: Messages = {
 
   referral: {
     pageTitle: '邀请好友',
-    pageDescription: '把你的专属链接发给朋友，通过它注册的人都会算在你名下。',
+    pageDescription: '把你的专属链接发给朋友，邀请他们加入 OpenAgents。',
     linkTitle: '我的邀请链接',
     linkDescription: '手机打开会进入手机落地页，电脑打开直接进入注册页。',
     copy: '复制邀请链接',
@@ -3487,8 +3487,6 @@ export const messages: Messages = {
     hideQr: '收起二维码',
     qrLabel: '邀请链接的二维码',
     codeHint: '链接里是你的个人主页名；还没设置主页名时用一个随机地址。链接里不含你的邮箱。',
-    invitedCount: { one: '已有 {count} 人通过你的链接注册。', other: '已有 {count} 人通过你的链接注册。' },
-    invitedNone: '还没有人通过你的链接注册。已经有账号的人不会被计入。',
     loadFailed: '邀请链接加载失败，请稍后再试。',
     signInRequired: '登录后即可获取你的邀请链接。',
   },
