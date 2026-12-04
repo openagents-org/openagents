@@ -14,6 +14,7 @@
  * What it prints is written for the host agent to relay to its person.
  */
 
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
@@ -23,32 +24,80 @@ const { defaultAgentWorkdir } = require('./paths');
 const {
   detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel,
+  opencodeTranscript, opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
 } = require('./host-agent');
 
 /**
- * The OpenCode chat running this command: `{ session_id, directory, model }`,
- * or null. OpenCode exports no session id, so its session list is asked for
- * the newest session in this directory.
+ * The OpenCode CLIs that may hold the chat running this command: the one on
+ * PATH, and the one the OpenCode desktop app ships (not on PATH).
  */
-function findOpencodeChat({ env, cwd, run }) {
-  const json = (args) => {
-    const r = run(args, { env, cwd });
-    if (!r || r.status !== 0 || !r.stdout) return null;
-    try { return JSON.parse(r.stdout); } catch { return null; }
-  };
-  const session = pickOpencodeSession(json(['session', 'list', '--format', 'json']), cwd);
-  if (!session) return null;
-  const exported = json(['export', session.id]);
-  return { session_id: session.id, directory: session.directory, model: exported ? opencodeSessionModel(exported) : null };
+function opencodeHostBinaries(env) {
+  const { whichBinary } = require('./paths');
+  const found = [whichBinary('opencode'), whichBinary('opencode-cli'), opencodeDesktopCli(env)].filter(Boolean);
+  return found.length ? [...new Set(found)] : ['opencode'];
 }
 
-function runOpencodeCli(args, { env, cwd }) {
+/**
+ * The OpenCode chat running this command: `{ session_id, directory, model,
+ * exported }`, or null. OpenCode exports no session id, so each CLI's session
+ * list is asked for the newest session in this directory, and the newest of
+ * those is the chat.
+ */
+function findOpencodeChat({ env, cwd, run, binaries }) {
+  const json = (bin, args) => {
+    const r = run(args, { env, cwd, bin });
+    if (!r || r.status !== 0 || !r.stdout) return null;
+    const out = String(r.stdout);
+    const start = out.search(/[[{]/);
+    if (start < 0) return null;
+    try { return JSON.parse(out.slice(start)); } catch { return null; }
+  };
+  let best = null;
+  for (const bin of binaries) {
+    const session = pickOpencodeSession(json(bin, ['session', 'list', '--format', 'json']), cwd);
+    if (session && (!best || (Number(session.updated) || 0) > (Number(best.session.updated) || 0))) best = { bin, session };
+  }
+  if (!best) return null;
+  const { bin, session } = best;
+  const isExport = (e) => !!e && typeof e === 'object' && Array.isArray(e.messages);
+  // `export <id>` in 1.x; 2.x moved it to `session export <id>`.
+  let exported = json(bin, ['export', session.id]);
+  if (!isExport(exported)) exported = json(bin, ['session', 'export', session.id]);
+  if (!isExport(exported)) exported = null;
+  return {
+    session_id: session.id,
+    directory: session.directory,
+    model: exported ? opencodeSessionModel(exported) : null,
+    exported,
+  };
+}
+
+function runOpencodeCli(args, { env, cwd, bin }) {
   const { whichBinary } = require('./paths');
-  const bin = whichBinary('opencode') || 'opencode';
-  return require('child_process').spawnSync(bin, args, {
+  const exe = bin || whichBinary('opencode') || 'opencode';
+  return require('child_process').spawnSync(exe, args, {
     env, cwd, encoding: 'utf-8', timeout: 30000, maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === 'win32' && /\.cmd$/i.test(bin), windowsHide: true,
+    shell: process.platform === 'win32' && /\.cmd$/i.test(exe), windowsHide: true,
   });
+}
+
+/**
+ * Keep an OpenCode 2.x chat as text for the agent to start from. The agent
+ * runs on OpenCode 1.x, which can't read 2.x's sessions, so the conversation
+ * is kept as it is now, in the agent's home. Returns the file, or null.
+ */
+function saveOpencodeTranscript(configDir, name, exported) {
+  const text = opencodeTranscript(exported);
+  if (!text) return null;
+  try {
+    const dir = path.join(configDir, 'agents', name);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, 'seed-conversation.txt');
+    fs.writeFileSync(file, text, { encoding: 'utf-8', mode: 0o600 });
+    return file;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -217,16 +266,29 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   // OpenCode agent keeps that in its agent home and can keep working in the
   // chat's project.
   let defaultDir = null;
+  // OpenCode 2.x keeps the keys it is given where the 1.x CLI the agent runs
+  // on can't read them; then the agent needs a key of its own.
+  let hiddenKeyProvider = null;
   if (type === 'claude' && host.sessionId) {
     const transcript = findClaudeTranscript(host.sessionId, claudeConfigDir(env));
     if (transcript) seed = { session_id: host.sessionId, transcript };
   } else if (type === 'opencode') {
-    const chat = findOpencodeChat({ env, cwd: deps.cwd || process.cwd(), run: deps.runOpencode || runOpencodeCli });
+    const chat = findOpencodeChat({
+      env, cwd: deps.cwd || process.cwd(), run: deps.runOpencode || runOpencodeCli,
+      binaries: deps.opencodeBinaries || opencodeHostBinaries(env),
+    });
     if (chat) {
       seed = { session_id: chat.session_id, directory: chat.directory };
       defaultDir = chat.directory;
       // The OpenCode adapter needs a model on the command line; use the chat's.
       if (chat.model && !agentEnv.OPENCODE_MODEL) agentEnv.OPENCODE_MODEL = chat.model;
+      if (isOpencodeV2Export(chat.exported)) {
+        const file = saveOpencodeTranscript(connector._configDir || path.join(os.homedir(), '.openagents'), name, chat.exported);
+        seed = file ? { ...seed, transcript_file: file } : null;
+        if (agentEnv.OPENCODE_MODEL && !opencodeProviderReachable(agentEnv.OPENCODE_MODEL, { ...env, ...agentEnv })) {
+          hiddenKeyProvider = agentEnv.OPENCODE_MODEL.split('/')[0];
+        }
+      }
     }
   }
   const workDir = typeof flags.path === 'string' ? path.resolve(flags.path) : (defaultDir || defaultAgentWorkdir(name));
@@ -267,7 +329,9 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   print('');
   print(`Connected. This agent is now '${name}' in the workspace '${res.workspaceName}': ${url}`);
   print(`- Runs as: ${runtimeLabel} on ${info.hostname || os.hostname()}, working in ${workDir}`);
-  if (seed && type === 'opencode') {
+  if (seed && seed.transcript_file) {
+    print('- Memory: each new workspace thread starts with a transcript of this conversation as it is now. This conversation itself is never changed.');
+  } else if (seed && type === 'opencode') {
     print('- Memory: each new workspace thread starts with a transcript of this conversation. This conversation itself is never changed.');
   } else if (seed) {
     print('- Memory: each new workspace thread starts from a copy of this conversation. This conversation itself is never changed.');
@@ -276,9 +340,14 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   } else {
     print(`- Memory: starts fresh (carrying a ${host.label} conversation over is not supported yet).`);
   }
-  print(auth.secrets.length
-    ? `- Sign-in: copied ${auth.secrets.join(', ')} from this session into the agent's settings (~/.openagents/daemon.yaml).`
-    : `- Sign-in: uses this machine's ${runtimeLabel} login.`);
+  if (auth.secrets.length) {
+    print(`- Sign-in: copied ${auth.secrets.join(', ')} from this session into the agent's settings (~/.openagents/daemon.yaml).`);
+  } else if (hiddenKeyProvider) {
+    print(`- Sign-in: needed. The OpenCode app keeps this conversation's ${hiddenKeyProvider} key where the OpenCode`);
+    print(`  this agent runs on can't read it. Before messaging @${name}, open its settings in the workspace and add an API key.`);
+  } else {
+    print(`- Sign-in: uses this machine's ${runtimeLabel} login.`);
+  }
   if (type === 'opencode') {
     print(agentEnv.OPENCODE_MODEL
       ? `- Model: ${agentEnv.OPENCODE_MODEL} (the one this conversation uses)`

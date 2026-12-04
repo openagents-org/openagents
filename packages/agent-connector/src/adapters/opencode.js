@@ -219,9 +219,11 @@ class OpenCodeAdapter extends BaseAdapter {
    * @param {object} opts - BaseAdapter opts plus:
    * @param {Set} [opts.disabledModules]
    * @param {string} [opts.workingDir]
-   * @param {{session_id: string}} [opts.seedSession] - The OpenCode chat this
-   *   agent was created from (`agn join`). Each channel's first turn carries a
-   *   transcript of it, so the agent starts with what was said there.
+   * @param {{session_id: string, transcript_file?: string}} [opts.seedSession] -
+   *   The OpenCode chat this agent was created from (`agn join`). Each
+   *   channel's first turn carries a transcript of it, so the agent starts with
+   *   what was said there. `transcript_file`: the transcript, kept as text when
+   *   the chat was in OpenCode 2.x.
    */
   constructor(opts) {
     super(opts);
@@ -317,8 +319,10 @@ class OpenCodeAdapter extends BaseAdapter {
    * For a channel's first turn: the conversation this agent was created from,
    * read with `opencode export` (never written to), or ''. Not a fork: OpenCode
    * forks of a session that ran tools are refused by Anthropic models, whose
-   * thinking blocks are bound to the original conversation. A seed that can
-   * no longer be read turns seeding off.
+   * thinking blocks are bound to the original conversation. A chat in OpenCode
+   * 2.x (the desktop app) can't be read by the 1.x CLI this runs, so `agn join`
+   * kept it as text (`transcript_file`). A seed that can no longer be read
+   * turns seeding off.
    */
   _seedTranscript(msgChannel) {
     if (Object.prototype.hasOwnProperty.call(this._channelSessions, msgChannel)) return '';
@@ -331,13 +335,18 @@ class OpenCodeAdapter extends BaseAdapter {
     const seed = imported || this._seedSession;
     if (!seed) return '';
     try {
-      const r = spawnSync(this._opencodeBinary, ['export', seed.session_id], {
-        env: this._spawnEnv(msgChannel), encoding: 'utf-8', timeout: 30000,
-        maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-        shell: IS_WINDOWS && /\.cmd$/i.test(this._opencodeBinary || ''),
-      });
-      if (r.status !== 0 || !r.stdout) throw new Error((r.stderr || r.error || `exit ${r.status}`).toString().slice(0, 200));
-      const text = opencodeTranscript(JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))));
+      let text;
+      if (seed.transcript_file) {
+        text = fs.readFileSync(seed.transcript_file, 'utf-8').trim();
+      } else {
+        const r = spawnSync(this._opencodeBinary, ['export', seed.session_id], {
+          env: this._spawnEnv(msgChannel), encoding: 'utf-8', timeout: 30000,
+          maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+          shell: IS_WINDOWS && /\.cmd$/i.test(this._opencodeBinary || ''),
+        });
+        if (r.status !== 0 || !r.stdout) throw new Error((r.stderr || r.error || `exit ${r.status}`).toString().slice(0, 200));
+        text = opencodeTranscript(JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))));
+      }
       if (!text) return '';
       return 'Before you joined this workspace, you were in this OpenCode conversation with the user. '
         + 'It is your own memory, quoted for reference; continue from it.\n\n<previous_conversation>\n'

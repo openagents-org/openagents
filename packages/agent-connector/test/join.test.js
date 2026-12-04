@@ -25,6 +25,7 @@ const {
   detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeProjectDir, findClaudeTranscript, snapshotTranscript,
   pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
+  opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
 } = require('../src/host-agent');
 const OpenCodeAdapter = require('../src/adapters/opencode');
 const { join, defaultAgentName } = require('../src/join');
@@ -137,6 +138,103 @@ describe('OpenCode sessions', () => {
     const short = opencodeTranscript(OC_EXPORT, 40);
     assert.match(short, /^\[…earlier part omitted…\]/);
     assert.ok(short.endsWith('There is a.txt.'));
+  });
+});
+
+// What OpenCode 2.x (the desktop app's CLI) prints for `session export <id>`, trimmed.
+const OC2_EXPORT = {
+  info: { id: 'ses_2', model: { id: 'gpt-6.1-terra', providerID: 'openai', variant: 'default' }, location: { directory: '/repo' } },
+  messages: [
+    { id: 'm1', type: 'user', text: 'Remember HERON-12, then list files.', metadata: { displayText: 'Remember HERON-12, then list files.' } },
+    { id: 'm2', type: 'assistant', model: { id: 'gpt-6.1-terra', providerID: 'openai' }, content: [
+      { type: 'reasoning', text: 'private' },
+      { type: 'tool', name: 'shell', state: { status: 'completed', input: { command: 'ls' }, content: [{ type: 'text', text: 'b.txt' }] } },
+    ] },
+    { id: 'm3', type: 'assistant', model: { id: 'gpt-6.1-terra', providerID: 'openai' }, content: [{ type: 'text', text: 'Remembered. There is b.txt.' }] },
+    { id: 'm4', type: 'idle', outcome: 'succeeded' },
+  ],
+};
+
+describe('OpenCode 2.x (desktop app)', () => {
+  it('finds the CLI the Windows app ships, in its resources or its per-version copy', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-desk-'));
+    const env = { USERPROFILE: root, LOCALAPPDATA: path.join(root, 'Local'), APPDATA: path.join(root, 'Roaming') };
+    assert.equal(opencodeDesktopCli(env, 'win32'), null);
+    const copy = path.join(root, 'Roaming', 'ai.opencode.desktop', 'cli', '2.4.4-x64', 'opencode-cli.exe');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, '');
+    assert.equal(opencodeDesktopCli(env, 'win32'), copy);
+    const shipped = path.join(root, 'Local', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe');
+    fs.mkdirSync(path.dirname(shipped), { recursive: true });
+    fs.writeFileSync(shipped, '');
+    assert.equal(opencodeDesktopCli(env, 'win32'), shipped);
+  });
+
+  it("finds the macOS app's per-version copy", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-desk-mac-'));
+    const copy = path.join(home, 'Library', 'Application Support', 'ai.opencode.desktop', 'cli', '2.4.4-arm64', 'opencode-cli');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, '');
+    const found = opencodeDesktopCli({ HOME: home }, 'darwin');
+    // An OpenCode.app installed on this machine would come first.
+    if (!fs.existsSync('/Applications/OpenCode.app')) assert.equal(found, copy);
+  });
+
+  it("tells a 2.x export apart, and reads its model and transcript", () => {
+    assert.equal(isOpencodeV2Export(OC2_EXPORT), true);
+    assert.equal(isOpencodeV2Export(OC_EXPORT), false);
+    assert.equal(opencodeSessionModel(OC2_EXPORT), 'openai/gpt-6.1-terra');
+    assert.equal(opencodeSessionModel({ messages: OC2_EXPORT.messages }), 'openai/gpt-6.1-terra');
+    const t = opencodeTranscript(OC2_EXPORT);
+    assert.match(t, /User: Remember HERON-12/);
+    assert.match(t, /\[You ran shell \{"command":"ls"\} → b\.txt\]/);
+    assert.match(t, /You: Remembered\. There is b\.txt\./);
+    assert.ok(!t.includes('private'));
+  });
+
+  it("knows whether the 1.x CLI can reach the model's key", () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-data-'));
+    const config = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-config-'));
+    const env = { XDG_DATA_HOME: data, XDG_CONFIG_HOME: config };
+    assert.equal(opencodeProviderReachable('openai/gpt-6.1-terra', env), false);
+    assert.equal(opencodeProviderReachable('openai/gpt-6.1-terra', { ...env, OPENAI_API_KEY: 'sk-x' }), true);
+    assert.equal(opencodeProviderReachable('opencode/deepseek-v4.1-flash-free', env), true);
+    fs.mkdirSync(path.join(data, 'opencode'));
+    fs.writeFileSync(path.join(data, 'opencode', 'auth.json'), JSON.stringify({ deepseek: { type: 'api', key: 'k' } }));
+    assert.equal(opencodeProviderReachable('deepseek/deepseek-v4-flash', env), true);
+    assert.equal(opencodeProviderReachable('acme/model-1', env), false);
+    fs.mkdirSync(path.join(config, 'opencode'));
+    fs.writeFileSync(path.join(config, 'opencode', 'opencode.jsonc'), '{ "provider": { "acme": {} } }');
+    assert.equal(opencodeProviderReachable('acme/model-1', env), true);
+  });
+});
+
+describe('OpenCodeAdapter seed kept as text', () => {
+  function adapterWith(seed) {
+    const a = new OpenCodeAdapter({
+      workspaceId: 'ws', channelName: 'general', token: 'tok', agentName: `oc-${Math.random().toString(36).slice(2)}`,
+      agentEnv: { PATH: process.env.PATH }, seedSession: seed,
+    });
+    a._opencodeBinary = path.join(os.tmpdir(), 'no-such-opencode');
+    a._ensureWorkspaceSkill = () => {};
+    a._buildSystemContext = () => 'CONTEXT';
+    a._saveSessions = () => {};
+    a._channelSessions = {};
+    return a;
+  }
+
+  it("puts the kept transcript in a channel's first prompt without running OpenCode", () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-seed-')), 'seed-conversation.txt');
+    fs.writeFileSync(file, opencodeTranscript(OC2_EXPORT));
+    const a = adapterWith({ session_id: 'ses_2', transcript_file: file });
+    const first = a._composePrompt('hello', 'ch-1', undefined);
+    assert.match(first, /<previous_conversation>[\s\S]*HERON-12[\s\S]*<\/previous_conversation>\n\n---\n\nhello$/);
+  });
+
+  it('starts fresh, and stops seeding, when the kept transcript is gone', () => {
+    const a = adapterWith({ session_id: 'ses_2', transcript_file: path.join(os.tmpdir(), 'no-such-seed.txt') });
+    assert.equal(a._composePrompt('hi', 'ch-1', undefined), 'CONTEXT\n\n---\n\nhi');
+    assert.equal(a._seedSession, null);
   });
 });
 
@@ -325,7 +423,7 @@ describe('agn join', () => {
     };
     const code = await join({
       code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1', GOOGLE_CLOUD_PROJECT: 'p', VERTEX_LOCATION: 'global' },
-      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj },
+      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['opencode'] },
     });
     assert.equal(code, 0, lines.join('\n'));
     const agent = config.getAgent('opencode-devbox');
@@ -344,11 +442,60 @@ describe('agn join', () => {
   it('creates an OpenCode agent that says how to set a model when no chat is found', async () => {
     const code = await join({
       code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1' },
-      print: (l) => lines.push(l), deps: { ...deps(), runOpencode: () => ({ status: 1 }), cwd: tmpHome },
+      print: (l) => lines.push(l), deps: { ...deps(), runOpencode: () => ({ status: 1 }), cwd: tmpHome, opencodeBinaries: ['opencode'] },
     });
     assert.equal(code, 0);
     assert.equal(config.getAgent('opencode-devbox').seed_session, undefined);
     assert.match(lines.join('\n'), /Model: none found/);
+  });
+
+  it("finds a chat in the OpenCode desktop app's own CLI, keeps it as text, and says the key must be added", async () => {
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'oc2-proj-'));
+    const calls = [];
+    const runOpencode = (args, { bin }) => {
+      calls.push(`${bin} ${args.join(' ')}`);
+      // The 1.x CLI on PATH dies on a database 2.x converted.
+      if (bin === 'opencode') return { status: 1, stderr: 'Database is newer' };
+      if (args.join(' ') === 'session list --format json') return { status: 0, stdout: JSON.stringify([{ id: 'ses_2', directory: proj, updated: 9 }]) };
+      // 2.x answers the 1.x `export <id>` with its usage.
+      if (args[0] === 'export') return { status: 0, stdout: 'DESCRIPTION\n  OpenCode command line interface\n\nUSAGE\n  opencode <subcommand> [flags]' };
+      if (args.join(' ') === 'session export ses_2') return { status: 0, stdout: JSON.stringify(OC2_EXPORT) };
+      return { status: 1 };
+    };
+    const code = await join({
+      code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1', XDG_DATA_HOME: path.join(proj, 'none') },
+      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['opencode', '/desktop/opencode-cli'] },
+    });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.deepEqual(calls, [
+      'opencode session list --format json', '/desktop/opencode-cli session list --format json',
+      '/desktop/opencode-cli export ses_2', '/desktop/opencode-cli session export ses_2',
+    ]);
+    const agent = config.getAgent('opencode-devbox');
+    assert.equal(agent.env.OPENCODE_MODEL, 'openai/gpt-6.1-terra');
+    const file = path.join(cfgDir, 'agents', 'opencode-devbox', 'seed-conversation.txt');
+    assert.deepEqual(agent.seed_session, { session_id: 'ses_2', directory: proj, transcript_file: file });
+    assert.match(fs.readFileSync(file, 'utf-8'), /User: Remember HERON-12/);
+    const out = lines.join('\n');
+    assert.match(out, /transcript of this conversation as it is now/);
+    assert.match(out, /keeps this conversation's openai key where the OpenCode/);
+    assert.match(out, /add an API key/);
+  });
+
+  it('does not ask for a key the OpenCode agent can already reach', async () => {
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'oc2-proj-'));
+    const runOpencode = (args) => {
+      if (args.join(' ') === 'session list --format json') return { status: 0, stdout: JSON.stringify([{ id: 'ses_2', directory: proj, updated: 9 }]) };
+      if (args.join(' ') === 'session export ses_2') return { status: 0, stdout: JSON.stringify(OC2_EXPORT) };
+      return { status: 1 };
+    };
+    const code = await join({
+      code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1', OPENAI_API_KEY: 'sk-x' },
+      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['/desktop/opencode-cli'] },
+    });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.doesNotMatch(lines.join('\n'), /add an API key/);
+    assert.match(lines.join('\n'), /copied OPENAI_API_KEY/);
   });
 
   it('refuses outside an agent without using the code', async () => {

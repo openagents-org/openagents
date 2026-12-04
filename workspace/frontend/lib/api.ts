@@ -484,7 +484,7 @@ class WorkspaceApi {
    * that was already paired keeps its node id when it redeems a new code, so
    * this — not a new entry in the node list — is how such a pairing shows.
    */
-  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; nodeId: string | null; expired: boolean }> {
+  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; redeemedAt?: string | null; nodeId: string | null; expired: boolean }> {
     return this.request(`/v1/workspaces/${this.requireWorkspace()}/pairing-codes/${encodeURIComponent(code)}`);
   }
 
