@@ -448,13 +448,278 @@ function toolInputPreview(input) {
 
 // Frames that carry no user-visible progress. Listing them keeps them out of
 // the `unknown` diagnostic channel, so a genuinely new frame type still shows
-// up in the log instead of being lost in the noise.
+// up in the log instead of being lost in the noise. (`user` frames are read —
+// they carry the tool results, and with them the permission denials.)
 const IGNORED_FRAMES = new Set([
   'file-history-snapshot',
-  'user',
   'stream_event',
   'rate_limit_event',
 ]);
+
+// ---------------------------------------------------------------------------
+// Permission denials
+// ---------------------------------------------------------------------------
+
+/**
+ * The CLI's refusal texts for a tool call, as the model receives them in the
+ * tool result. The 2.188.1 templates are never localized and come in two
+ * shapes: the tool by name (`Permission to use PowerShell has been denied
+ * because …`, `Permission to use Bash with command … has been denied`,
+ * `Permission to use X denied by …`), and a file rule by path (`Permission to
+ * read <path> has been denied`, `Permission to edit <path> …`). Anchored at the
+ * start, past an `Error:` or `<tool_use_error>` wrapper.
+ */
+const DENIAL_LEAD = String.raw`^\s*(?:<tool_use_error>\s*)?(?:Error:\s*)?`;
+const DENIED_TOOL_RE = new RegExp(`${DENIAL_LEAD}Permission to use (\\S+)(?: with command [\\s\\S]*?)? (?:has been denied|denied by)\\b`);
+const DENIED_PATH_RE = new RegExp(`${DENIAL_LEAD}Permission to (read|edit) [\\s\\S]+? has been denied\\b`);
+
+/**
+ * The refusal a headless run gets when a rule wants a person to approve the
+ * call: `-p` has no prompt to show, so the CLI turns the question into a no.
+ */
+const NEEDS_APPROVAL_RE = /permission prompts are not available|requires approval/i;
+
+/**
+ * Tools whose output is whatever the command printed. A refusal text at the
+ * start of it is a log being read, unless the refusal names the shell itself.
+ */
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+
+/** A Windows path (`C:\…`, `C:/…`, `\\server\…`), where either slash separates. */
+const WINDOWS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+const PATH_FIELDS = new Set(['file_path', 'notebook_path', 'path']);
+
+/** JSON with keys in a fixed order, so equal inputs give equal strings. */
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+/**
+ * The whole of what a tool call was asked to do, as a key two calls can be
+ * compared by: a retry only makes up for a refusal if it is the same call —
+ * the same file AND the same change (an Edit of another passage in that file
+ * is a different edit), the same command. Paths keep their case: `Report.md`
+ * and `report.md` are two files on Linux and macOS, and on Windows too in a
+ * directory with case sensitivity turned on. A Windows path only has its
+ * slashes and drive letter folded, which name the same file either way.
+ */
+function toolTarget(input) {
+  if (input == null) return '';
+  if (typeof input !== 'object') return String(input);
+  const normalized = {};
+  for (const [k, v] of Object.entries(input)) {
+    normalized[k] = PATH_FIELDS.has(k) && typeof v === 'string' && WINDOWS_PATH_RE.test(v.trim())
+      ? v.trim().replace(/\\/g, '/').replace(/^[a-zA-Z]:/, (d) => d.toLowerCase())
+      : v;
+  }
+  try { return stableJson(normalized); } catch { return ''; }
+}
+
+/**
+ * The CLI's record of the tool actually running — `_meta.rawResponse` (a
+ * shell's `exitCode`, signal, …), on the block or on the frame — or null. A
+ * refused call never ran, so it has none.
+ */
+function toolRawResponse(block, frame) {
+  const raw = (block && block._meta && block._meta.rawResponse)
+    || (frame && frame._meta && frame._meta.rawResponse);
+  return raw && typeof raw === 'object' && Object.keys(raw).length > 0 ? raw : null;
+}
+
+/**
+ * Whether a tool that ran failed. A shell command that fails comes back with
+ * the outer `is_error` still false; the verdict is only in the raw response.
+ * The CLI's own verdict wins: `tool_error_code` (`"0"` is success) — it knows
+ * that, say, Robocopy exiting 1 means files were copied — and the `is_error`
+ * it sets from it. Only without either does a non-zero `exitCode` or an
+ * interrupted run count as a failure.
+ */
+function rawResponseFailed(raw) {
+  if (!raw) return false;
+  if (raw.tool_error_code !== undefined && raw.tool_error_code !== null) {
+    return String(raw.tool_error_code) !== '0';
+  }
+  if (typeof raw.is_error === 'boolean') return raw.is_error;
+  return (typeof raw.exitCode === 'number' && raw.exitCode !== 0) || raw.interrupted === true;
+}
+
+/** Plain text of a tool_result's `content` — a string or an array of blocks. */
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('\n');
+}
+
+/**
+ * Whether one tool result is the CLI refusing the call, judged against the tool
+ * that was actually called (null when the call was never seen).
+ *
+ * The text alone is not enough: a Read of an old log, or a `cat` in a shell,
+ * can start with the same sentence. So a by-name refusal must name the tool
+ * that was called, and a by-path refusal never comes from a shell tool.
+ *
+ * @returns {{toolName: string, needsApproval: boolean}|null}
+ */
+function classifyToolResult(text, calledTool) {
+  const head = String(text || '').slice(0, 2000);
+  const byName = DENIED_TOOL_RE.exec(head);
+  if (byName) {
+    if (calledTool && byName[1] !== calledTool) return null;
+    return { toolName: calledTool || byName[1], needsApproval: NEEDS_APPROVAL_RE.test(head) };
+  }
+  const byPath = DENIED_PATH_RE.exec(head);
+  if (byPath) {
+    if (calledTool && SHELL_TOOLS.has(calledTool)) return null;
+    return {
+      toolName: calledTool || (byPath[1] === 'read' ? 'Read' : 'Edit'),
+      needsApproval: NEEDS_APPROVAL_RE.test(head),
+    };
+  }
+  return null;
+}
+
+/** The result frame's own `permission_denials` list, normalized. */
+function resultDenials(frame) {
+  if (!Array.isArray(frame.permission_denials)) return [];
+  return frame.permission_denials
+    .filter((d) => d && typeof d === 'object' && typeof d.tool_name === 'string' && d.tool_name)
+    .map((d) => ({
+      toolUseId: typeof d.tool_use_id === 'string' ? d.tool_use_id : null,
+      toolName: d.tool_name,
+    }));
+}
+
+/**
+ * The tool calls a run made and which of them the CLI refused — fed frame by
+ * frame, so it holds no I/O and is tested on its own.
+ *
+ * A refusal is RESOLVED only when the same tool later ran on the same target
+ * without being refused or failing: the sheet the user asked about, written on
+ * a second try. A Write to some other file is not that — the agent may well
+ * have saved a copy elsewhere and called it done. Only the unresolved refusals
+ * mean the run left something undone. The same refusal seen in a tool result
+ * and again in the result frame's `permission_denials` counts once (one
+ * tool_use id).
+ */
+class ToolDenialTracker {
+  constructor() {
+    this._seq = 0;
+    this._calls = new Map();    // tool_use id → { name, target, seq, ok }
+    this._denials = new Map();  // key → { toolUseId, toolName, target, needsApproval, seq }
+  }
+
+  /** An assistant frame's tool call. */
+  noteToolUse(id, name, target = '') {
+    if (!id || !name || this._calls.has(id)) return;
+    this._calls.set(id, { name, target: target || '', seq: this._seq++, ok: false });
+  }
+
+  /**
+   * A user frame's tool results. A call can report more than once — progress
+   * first, the outcome last — so whether it went through is its LAST result.
+   * @param {{toolUseId: string|null, text: string, isError: boolean, ran?: boolean}[]} results
+   * @returns {{toolUseId: string|null, toolName: string, needsApproval: boolean}[]} refusals found
+   */
+  noteToolResults(results) {
+    const found = [];
+    for (const r of results || []) {
+      const call = r.toolUseId ? this._calls.get(r.toolUseId) : null;
+      // A tool that ran produced output, even output that opens with an old
+      // refusal (a log being read): never a refusal itself.
+      const denial = r.ran ? null : classifyToolResult(r.text, call ? call.name : null);
+      if (denial) {
+        const d = { toolUseId: r.toolUseId || null, ...denial, target: call ? call.target : '', seq: call ? call.seq : this._seq++ };
+        this._add(d);
+        found.push(d);
+        if (call) call.ok = false;
+      } else if (call && !(r.toolUseId && this._denials.has(r.toolUseId))) {
+        call.ok = !r.isError;
+      }
+    }
+    return found;
+  }
+
+  /** The result frame's `permission_denials` (filled when an SDK host refused). */
+  noteResultDenials(list) {
+    for (const d of list || []) {
+      if (d.toolUseId && this._denials.has(d.toolUseId)) continue;
+      const call = d.toolUseId ? this._calls.get(d.toolUseId) : null;
+      if (call) call.ok = false;
+      // Never seen as a call: no telling what ran after it, so it stands.
+      this._add({
+        toolUseId: d.toolUseId, toolName: d.toolName, target: call ? call.target : '',
+        needsApproval: false, seq: call ? call.seq : Infinity,
+      });
+    }
+  }
+
+  _add(d) {
+    const key = d.toolUseId || `anon-${this._denials.size}`;
+    const prev = this._denials.get(key);
+    this._denials.set(key, prev ? { ...prev, needsApproval: prev.needsApproval || d.needsApproval } : d);
+  }
+
+  /** Every refusal, resolved or not. */
+  all() {
+    return [...this._denials.values()];
+  }
+
+  /** The refusals no later call of the same tool with the same input made up for. */
+  unresolved() {
+    const lastSuccess = new Map(); // `${name}\0${target}` → seq of the latest call that went through
+    for (const c of this._calls.values()) {
+      if (!c.ok) continue;
+      const key = `${c.name}\0${c.target}`;
+      lastSuccess.set(key, Math.max(c.seq, lastSuccess.get(key) ?? -1));
+    }
+    return this.all().filter((d) => !((lastSuccess.get(`${d.toolName}\0${d.target}`) ?? -1) > d.seq));
+  }
+}
+
+/**
+ * The line put at the top of a reply when tools were refused and nothing in the
+ * run made up for it.
+ *
+ * The run itself still ends "successfully" and the model's answer often reads
+ * as if the work was done ("I've updated the sheet"), so without this the user
+ * finds out only when the file is unchanged. Returns null when nothing was
+ * refused.
+ *
+ * @param {{toolName: string, needsApproval: boolean}[]} denials
+ */
+function permissionDenialNotice(denials) {
+  if (!Array.isArray(denials) || denials.length === 0) return null;
+  const counts = new Map();
+  for (const d of denials) {
+    const name = truncate(redactSecrets(d.toolName), 60);
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const tools = [...counts].map(([name, n]) => (n > 1 ? `${name} (×${n})` : name)).join(', ');
+  let notice = `CodeBuddy's permission checks blocked ${tools} in this run, so those steps did not happen — `
+    + 'anything below that depends on them was not done.';
+  if (denials.some((d) => d.needsApproval)) {
+    notice += ' CodeBuddy wanted a person to approve them, and a workspace run has no one to ask, '
+      + 'so they have to be allowed in CodeBuddy\'s own permission settings on this computer.';
+  }
+  return notice;
+}
+
+/**
+ * The permission mode an argv asks the CLI for: what `init.permissionMode`
+ * should echo back unless a setting on the machine overrode it.
+ */
+function requestedPermissionMode(args) {
+  const i = (args || []).indexOf('--permission-mode');
+  if (i !== -1 && args[i + 1]) return args[i + 1];
+  return (args || []).includes('-y') ? 'bypassPermissions' : 'default';
+}
 
 /**
  * Normalize one parsed frame into something the adapter can act on.
@@ -483,7 +748,27 @@ function interpretCodeBuddyFrame(frame) {
       errorsInfo,
       numTurns: Number.isFinite(frame.num_turns) ? frame.num_turns : null,
       durationMs: Number.isFinite(frame.duration_ms) ? frame.duration_ms : null,
+      permissionDenials: resultDenials(frame),
     };
+  }
+
+  if (frame.type === 'user') {
+    // Tool results. Whether one is a refusal depends on which tool was called,
+    // which only the run has seen, so they go to ToolDenialTracker as they are.
+    const blocks = frame.message && Array.isArray(frame.message.content) ? frame.message.content : [];
+    const toolResults = blocks.filter((b) => b && b.type === 'tool_result');
+    const results = toolResults.map((b) => {
+      // The frame-level record belongs to its one result; with several, only
+      // each block's own is theirs.
+      const raw = toolRawResponse(b, toolResults.length === 1 ? frame : null);
+      return {
+        toolUseId: typeof b.tool_use_id === 'string' ? b.tool_use_id : null,
+        text: toolResultText(b.content),
+        isError: b.is_error === true || rawResponseFailed(raw),
+        ran: !!raw,
+      };
+    });
+    return results.length ? { kind: 'tool_results', results } : { kind: 'ignored' };
   }
 
   if (frame.type === 'system') {
@@ -517,7 +802,9 @@ function interpretCodeBuddyFrame(frame) {
         texts.push(block.text.trim());
       } else if (block.type === 'tool_use') {
         tools.push({
+          id: typeof block.id === 'string' ? block.id : null,
           name: typeof block.name === 'string' ? block.name : '',
+          target: toolTarget(block.input),
           preview: toolInputPreview(block.input),
           todos: block.input && Array.isArray(block.input.todos) ? block.input.todos : null,
         });
@@ -654,5 +941,10 @@ module.exports = {
   parseFrame,
   toolInputPreview,
   interpretCodeBuddyFrame,
+  classifyToolResult,
+  toolTarget,
+  ToolDenialTracker,
+  permissionDenialNotice,
+  requestedPermissionMode,
   classifyCodeBuddyRun,
 };
