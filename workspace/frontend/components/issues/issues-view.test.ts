@@ -600,7 +600,7 @@ describe('shared issues', () => {
 
 it('adds people and agents without starting work, and omits the issue Tasks section', async () => {
   mocks.api.getTeam.mockResolvedValue([{ email: 'bob@example.com', displayName: 'Bob', role: 'member' }]);
-  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
+  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:research-agent', display_name: 'Research agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
   await openIssue();
   expect(host.textContent).not.toContain('Break out a task');
   const header = host.querySelector('main > header')!;
@@ -609,6 +609,10 @@ it('adds people and agents without starting work, and omits the issue Tasks sect
   expect(participants.textContent).toContain('Research agent');
   await click([...participants.querySelectorAll('button')].find(button => button.textContent === 'Add people or agents')!);
   const dialog = host.querySelector('[role=dialog]')!;
+  // An agent already on the issue stays listed, greyed out, instead of vanishing.
+  const existing = Array.from(dialog.querySelectorAll('label')).find((label) => label.textContent?.includes('Research agent'))!;
+  expect(existing.textContent).toContain('Already on this issue');
+  expect(existing.querySelector<HTMLButtonElement>('[role=checkbox]')!.disabled).toBe(true);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('Bob'))!);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('New agent'))!);
   mocks.api.getIssue.mockResolvedValue({ ...issue, participants: [...issue.participants,

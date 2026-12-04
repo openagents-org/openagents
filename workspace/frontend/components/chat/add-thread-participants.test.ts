@@ -41,21 +41,26 @@ function button(text: string) {
   if (!node) throw new Error(`Missing ${text}`);
   return node;
 }
+const boxes = () => [...document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
+const enabledBoxes = () => boxes().filter((box) => !box.disabled);
+const row = (text: string) => [...document.querySelectorAll('label')].find((label) => label.textContent?.includes(text));
 async function open() {
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(React.createElement(AddThreadParticipants, { channelName: 'thread-1' })));
   await act(async () => (document.querySelector('button[aria-label="threadAccess.addParticipants"]') as HTMLButtonElement).click());
 }
-it('shows the roster immediately, excludes existing members, and adds selected people and agents', async () => {
+it('shows the roster immediately, lists existing members greyed out, and adds selected people and agents', async () => {
   await open();
   expect(document.querySelector('input[aria-label="newThread.search"]')).not.toBeNull();
-  expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(2);
-  expect(document.body.textContent).not.toContain('Already Joined');
-  expect(document.body.textContent).not.toContain('existing-bot');
+  expect(enabledBoxes()).toHaveLength(2);
+  expect(row('Already Joined')?.textContent).toContain('threadAccess.alreadyInThread');
+  expect(row('existing-bot')?.textContent).toContain('threadAccess.alreadyInThread');
+  expect(row('Already Joined')?.querySelector('button')?.disabled).toBe(true);
+  expect(row('existing-bot')?.querySelector('button')?.disabled).toBe(true);
   expect(document.body.textContent).not.toContain('offline-bot');
   expect(document.body.textContent).not.toContain('yumi');
   expect(document.body.textContent).not.toContain('unknown-bot');
-  expect(button('newThread.agents').textContent).toBe('newThread.agents 1');
+  expect(button('newThread.agents').textContent).toBe('newThread.agents 2');
   await act(async () => button('Sam').click());
   await act(async () => button('helper').click());
   await act(async () => button('newThread.selected').click());
@@ -67,7 +72,7 @@ it('shows the roster immediately, excludes existing members, and adds selected p
 it('only offers agents when the member cannot add people', async () => {
   state.access.can_add_people = false;
   await open();
-  expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+  expect(enabledBoxes()).toHaveLength(1);
   expect(document.body.textContent).not.toContain('Sam');
   await act(async () => button('helper').click());
   await act(async () => button('threadAccess.addParticipantsButton').click());
@@ -79,14 +84,14 @@ it('does not offer stale selections when the roster fails to load', async () => 
   expect(document.body.textContent).toContain('collab.participantsLoadFailed');
   expect(button('threadAccess.addParticipantsButton').disabled).toBe(true);
   await act(async () => button('common.retry').click());
-  expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(2);
+  expect(enabledBoxes()).toHaveLength(2);
 });
 
 it.each(['human', 'agent'] as const)('limits the controlled %s picker to its participant type', async (kind) => {
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const onOpenChange = vi.fn();
   await act(async () => root.render(React.createElement(AddThreadParticipants, { channelName: 'thread-1', kind, open: true, hideTrigger: true, onOpenChange })));
-  expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+  expect(enabledBoxes()).toHaveLength(1);
   expect(document.body.textContent).toContain(kind === 'human' ? 'Sam' : 'helper');
   expect(document.body.textContent).not.toContain(kind === 'human' ? 'helper' : 'Sam');
   await act(async () => button(kind === 'human' ? 'Sam' : 'helper').click());
@@ -99,4 +104,39 @@ it.each(['human', 'agent'] as const)('limits the controlled %s picker to its par
     expect(workspaceApi.addChannelParticipant).toHaveBeenCalledWith('thread-1', 'helper');
     expect(workspaceApi.inviteHumanToChannel).not.toHaveBeenCalled();
   }
+});
+
+it('explains a thread everyone has joined instead of showing an empty search result', async () => {
+  // The reported case: one person, and every online agent already in the thread.
+  vi.mocked(workspaceApi.getTeam).mockResolvedValue([{ email: 'alberto@example.com', displayName: 'Alberto' }] as Awaited<ReturnType<typeof workspaceApi.getTeam>>);
+  vi.mocked(workspaceApi.discover).mockResolvedValue({ agents: [
+    { address: 'openagents:yumi', status: 'online', builtin: true },
+    { address: 'openagents:gemini', status: 'online' },
+    { address: 'openagents:antigravity', status: 'online' },
+  ] } as Awaited<ReturnType<typeof workspaceApi.discover>>);
+  vi.mocked(workspaceApi.getChannelParticipants).mockResolvedValue({ humans: [{ email: 'alberto@example.com' }], agents: [{ agent_name: 'gemini' }, { agent_name: 'antigravity' }] } as Awaited<ReturnType<typeof workspaceApi.getChannelParticipants>>);
+  await open();
+  expect(document.body.textContent).not.toContain('newThread.noResults');
+  expect(button('newThread.agents').textContent).toBe('newThread.agents 2');
+  for (const name of ['gemini', 'antigravity', 'Alberto']) expect(row(name)?.textContent).toContain('threadAccess.alreadyInThread');
+  expect(enabledBoxes()).toHaveLength(0);
+  await act(async () => row('gemini')!.click());
+  expect(button('newThread.selected').textContent).toBe('newThread.selected 0');
+  expect(button('threadAccess.addParticipantsButton').disabled).toBe(true);
+});
+
+it('says there is nobody to add when the roster is empty, and no match only after a search', async () => {
+  vi.mocked(workspaceApi.getTeam).mockResolvedValue([]);
+  vi.mocked(workspaceApi.discover).mockResolvedValue({ agents: [] } as unknown as Awaited<ReturnType<typeof workspaceApi.discover>>);
+  vi.mocked(workspaceApi.getChannelParticipants).mockResolvedValue({ humans: [], agents: [] } as unknown as Awaited<ReturnType<typeof workspaceApi.getChannelParticipants>>);
+  await open();
+  expect(document.body.textContent).toContain('newThread.nothingToPick');
+  await act(async () => button('newThread.agents').click());
+  expect(document.body.textContent).toContain('newThread.noAgentsToPick');
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="newThread.search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zzz');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain('newThread.noResults');
 });
