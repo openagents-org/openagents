@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatInput } from './chat-input';
 import { workspaceApi } from '@/lib/api';
 import { THREAD_PARTICIPANTS_CHANGED } from '@/lib/thread-participants';
+import { resetChannelParticipants } from '@/lib/channel-participants-store';
 
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({
   workspace: { workspaceId: 'workspace' }, currentUser: { id: 'me@example.com' }, pendingApprovalsByAgent: {},
@@ -15,7 +16,8 @@ vi.mock('@/hooks/use-team-roster', () => ({ useTeamRoster: () => [
   { email: 'maya@example.com', displayName: 'Maya' },
 ] }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
-vi.mock('@/lib/api', () => ({ workspaceApi: { getChannelParticipants: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ workspaceApi: { getChannelParticipants: vi.fn(), isConfigured: () => true, currentWorkspaceId: () => 'workspace' } }));
+vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ idToken: 'token' }) }));
 vi.stubGlobal('React', React);
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 let root: Root;
@@ -26,6 +28,7 @@ const participants = (emails: string[]): Awaited<ReturnType<typeof workspaceApi.
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  resetChannelParticipants();
   vi.mocked(workspaceApi.getChannelParticipants).mockResolvedValue(participants(['me@example.com', 'sam@example.com']));
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
