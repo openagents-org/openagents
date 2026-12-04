@@ -596,6 +596,50 @@ function listLocalSessions(type, { env = process.env, limit = DEFAULT_LIMIT, run
     .slice(0, max);
 }
 
+/**
+ * OpenCode 2.x sessions the OpenCode reader above can't list, by count.
+ *
+ * The reader reads OpenCode 1.x's `session` table. OpenCode 2.x (the desktop
+ * app, `@opencode/cli`) keeps its sessions in `session_v2` in the same
+ * database — next to the 1.x table, which it leaves in place — so a chat
+ * started in 2.x was simply missing from the picker, with nothing to say why
+ * (an install with only the desktop app read as "no OpenCode sessions").
+ * This counts them so the picker can say so. Ids a workspace agent ran are
+ * left out: they are threads already. Read-only; the database is 2.x's own,
+ * <XDG_DATA_HOME or ~/.local/share>/opencode/opencode.db, or OPENCODE_DB.
+ */
+function opencodeV2OnlyCount(env, skip) {
+  const dataHome = String(env.XDG_DATA_HOME || '').trim() || path.join(os.homedir(), '.local', 'share');
+  const files = [...new Set([env.OPENCODE_DB, path.join(dataHome, 'opencode', 'opencode.db')]
+    .filter((f) => f && path.isAbsolute(f) && fs.existsSync(f)))];
+  const ids = new Set();
+  for (const file of files) {
+    const tables = querySqlite(file, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session', 'session_v2')");
+    const names = new Set((tables || []).map((t) => t.name));
+    if (!names.has('session_v2')) continue;
+    const sql = `SELECT id FROM session_v2 WHERE parent_id IS NULL${names.has('session') ? ' AND id NOT IN (SELECT id FROM session)' : ''}`;
+    for (const row of querySqlite(file, sql) || []) {
+      if (row && row.id && !skip.has(row.id)) ids.add(row.id);
+    }
+  }
+  return ids.size;
+}
+
+/**
+ * What the picker should say beside the list: `{ opencodeV2Sessions: n }`
+ * when there are OpenCode 2.x sessions import can't read yet, else `{}`.
+ * Never throws: a note that can't be worked out is left out.
+ */
+function localSessionNotices(type, { env = process.env } = {}) {
+  if (type !== 'opencode') return {};
+  try {
+    const n = opencodeV2OnlyCount(env, workspaceSessionIds('opencode', env));
+    return n > 0 ? { opencodeV2Sessions: n } : {};
+  } catch {
+    return {};
+  }
+}
+
 /** One session as a conversation, or null if it isn't there:
  *  {id, type, title, cwd, file, truncated, total, messages: [{role: user|assistant|tool, text, at}]}
  *  `file` is set for file-based tools (claude, codex). */
@@ -622,4 +666,4 @@ function readLocalSession(type, id, { env = process.env, maxMessages = 400, run 
   };
 }
 
-module.exports = { TYPES, listLocalSessions, readLocalSession, maskSecrets, claudeHome, codexHome };
+module.exports = { TYPES, listLocalSessions, localSessionNotices, readLocalSession, maskSecrets, claudeHome, codexHome };

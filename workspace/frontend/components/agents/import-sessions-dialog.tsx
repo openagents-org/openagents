@@ -37,6 +37,8 @@ export function isImportableType(type: string | null | undefined): type is Impor
 }
 
 export interface LocalSession { id: string; type: string; title: string; cwd: string | null; updatedAt: string; messageCount: number | null }
+/** What the device says the list can't show (older devices send nothing). */
+export interface LocalSessionNotices { opencodeV2Sessions?: number }
 type ImportedThread = { channel: string; channelStatus?: 'active' | 'archived'; existing?: boolean };
 type Outcome =
   | { state: 'running' }
@@ -70,6 +72,7 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
   const [type, setType] = useState<ImportableType>(initialType || 'claude');
   const [sessions, setSessions] = useState<LocalSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<LocalSessionNotices>({});
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState<string>(agentName || '');
@@ -94,7 +97,7 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setSessions(null); setError(null); setPicked(new Set()); setOutcomes({});
+    setSessions(null); setError(null); setNotices({}); setPicked(new Set()); setOutcomes({});
     (async () => {
       try {
         const cmd = await workspaceApi.enqueueNodeCommand(node.nodeId, 'list_local_sessions', { type });
@@ -102,12 +105,13 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
         if (cancelled) return;
         if (!done) { setError(t('importSessions.deviceSilent')); return; }
         if (!done.result?.ok) { setError(done.result?.message || t('importSessions.listFailed')); return; }
-        const data = done.result.data as { sessions?: LocalSession[] } | undefined;
+        const data = done.result.data as { sessions?: LocalSession[]; notices?: LocalSessionNotices } | undefined;
         // Older devices may list multiple files for one ID, newest first.
         const byId = new Map<string, LocalSession>();
         for (const session of data?.sessions || []) {
           if (!byId.has(session.id)) byId.set(session.id, session);
         }
+        setNotices(data?.notices || {});
         setSessions([...byId.values()]);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : t('importSessions.listFailed'));
@@ -133,6 +137,8 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
     else if (!target && choices.length) setTarget(choices[0].name);
   }, [choices, target]);
 
+  // OpenCode 2.x sessions (the desktop app's) that import can't read yet.
+  const v2Sessions = type === 'opencode' && sessions !== null && !error ? (notices.opencodeV2Sessions || 0) : 0;
   const visible = (sessions || []).filter((s) => `${s.title} ${s.cwd || ''}`.toLowerCase().includes(query.toLowerCase()));
   const toggle = (id: string) => setPicked((prev) => {
     const next = new Set(prev);
@@ -205,10 +211,15 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
             </div>
           </div>
 
+          {v2Sessions > 0 && (
+            <p className="rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground" data-testid="import-sessions-notice">
+              {t('importSessions.opencodeV2Unsupported', { count: v2Sessions })}
+            </p>
+          )}
           <div className="max-h-72 overflow-y-auto rounded-md border" data-testid="import-sessions-list">
             {error ? <p className="p-4 text-sm text-muted-foreground">{error}</p>
               : sessions === null ? <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground"><Spinner aria-hidden="true" className="size-4" />{t('importSessions.loading')}</p>
-              : visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t('importSessions.empty', { tool: TOOL_LABELS[type] })}</p>
+              : visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t(v2Sessions > 0 && !query ? 'importSessions.emptyOpencodeV1' : 'importSessions.empty', { tool: TOOL_LABELS[type] })}</p>
               : visible.map((s) => {
                 const o = outcomes[s.id];
                 return (

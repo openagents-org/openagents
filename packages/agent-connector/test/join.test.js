@@ -449,7 +449,10 @@ describe('agn join', () => {
     assert.match(lines.join('\n'), /Model: none found/);
   });
 
-  it("finds a chat in the OpenCode desktop app's own CLI, keeps it as text, and says the key must be added", async () => {
+  // The OpenCode desktop app's CLI, as the agent's runtime would find it.
+  const desktopV2 = () => ({ bin: '/desktop/opencode-cli', version: '2.4.4' });
+
+  it("finds a chat in the OpenCode desktop app's own CLI, keeps it as text, and runs the agent on that OpenCode", async () => {
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'oc2-proj-'));
     const calls = [];
     const runOpencode = (args, { bin }) => {
@@ -464,7 +467,8 @@ describe('agn join', () => {
     };
     const code = await join({
       code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1', XDG_DATA_HOME: path.join(proj, 'none') },
-      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['opencode', '/desktop/opencode-cli'] },
+      print: (l) => lines.push(l),
+      deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['opencode', '/desktop/opencode-cli'], findOpencodeV2Cli: desktopV2 },
     });
     assert.equal(code, 0, lines.join('\n'));
     assert.deepEqual(calls, [
@@ -478,8 +482,34 @@ describe('agn join', () => {
     assert.match(fs.readFileSync(file, 'utf-8'), /User: Remember HERON-12/);
     const out = lines.join('\n');
     assert.match(out, /transcript of this conversation as it is now/);
-    assert.match(out, /keeps this conversation's openai key where the OpenCode/);
-    assert.match(out, /add an API key/);
+    // The agent runs on the app's OpenCode 2.x, which reads the key the app keeps.
+    assert.doesNotMatch(out, /add an API key/);
+    assert.match(out, /uses this machine's OpenCode login/);
+  });
+
+  it('says the key must be added when the agent is held on OpenCode 1.x', async () => {
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'oc2-proj-'));
+    const runOpencode = (args) => {
+      if (args.join(' ') === 'session list --format json') return { status: 0, stdout: JSON.stringify([{ id: 'ses_2', directory: proj, updated: 9 }]) };
+      if (args.join(' ') === 'session export ses_2') return { status: 0, stdout: JSON.stringify(OC2_EXPORT) };
+      return { status: 1 };
+    };
+    for (const [env, v2Cli] of [
+      [{ OPENAGENTS_OPENCODE_RUNTIME: 'v1' }, desktopV2],
+      [{}, () => null],
+    ]) {
+      lines.length = 0;
+      try { config.removeAgent('opencode-devbox'); } catch {}
+      const code = await join({
+        code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(),
+        env: { OPENCODE: '1', XDG_DATA_HOME: path.join(proj, 'none'), XDG_CONFIG_HOME: path.join(proj, 'none'), ...env },
+        print: (l) => lines.push(l),
+        deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['/desktop/opencode-cli'], findOpencodeV2Cli: v2Cli },
+      });
+      assert.equal(code, 0, lines.join('\n'));
+      assert.match(lines.join('\n'), /keeps this conversation's openai key where the OpenCode/);
+      assert.match(lines.join('\n'), /add an API key/);
+    }
   });
 
   it('does not ask for a key the OpenCode agent can already reach', async () => {
@@ -491,7 +521,8 @@ describe('agn join', () => {
     };
     const code = await join({
       code: 'ABCD-EFGH', flags: {}, connector: fakeConnector(), env: { OPENCODE: '1', OPENAI_API_KEY: 'sk-x' },
-      print: (l) => lines.push(l), deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['/desktop/opencode-cli'] },
+      print: (l) => lines.push(l),
+      deps: { ...deps(), runOpencode, cwd: proj, opencodeBinaries: ['/desktop/opencode-cli'], findOpencodeV2Cli: () => null },
     });
     assert.equal(code, 0, lines.join('\n'));
     assert.doesNotMatch(lines.join('\n'), /add an API key/);

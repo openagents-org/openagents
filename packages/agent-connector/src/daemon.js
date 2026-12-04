@@ -1623,7 +1623,10 @@ async _runNodeCommand(n, cmd) {
         const sessions = await runLocalSessions('listLocalSessions', [args.type, {
           limit: Number(args.limit) || 200,
         }], { timeoutMs: 40000 });
-        data = { type: args.type, sessions };
+        // What the list can't show and why (OpenCode 2.x sessions, for now).
+        // Never fails the listing.
+        const notices = await runLocalSessions('localSessionNotices', [args.type], { timeoutMs: 10000 }).catch(() => ({}));
+        data = { type: args.type, sessions, notices };
         ok = true;
         message = `Found ${sessions.length} session(s)`;
       } else if (action === 'import_local_session') {

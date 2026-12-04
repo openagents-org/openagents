@@ -26,6 +26,8 @@ function makeAdapter(overrides = {}) {
   });
   // Neutralize network/IO side effects for unit scope.
   adapter._log = () => {};
+  // The 1.x path under test, even on a machine with OpenCode 2.x installed.
+  adapter._findOpencodeV2Cli = () => null;
   return adapter;
 }
 

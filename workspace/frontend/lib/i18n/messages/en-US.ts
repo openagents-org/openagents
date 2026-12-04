@@ -262,6 +262,8 @@ export const messages = {
     deviceSilent: 'Your device didn’t answer. Check that it’s online and on the latest launcher, then try again.',
     listFailed: 'Couldn’t list the sessions on your device.',
     empty: 'No {tool} sessions found on this device.',
+    emptyOpencodeV1: 'No OpenCode 1.x sessions to import on this device.',
+    opencodeV2Unsupported: 'OpenCode 2.x sessions on this device ({count}), such as chats in the OpenCode desktop app, can’t be imported yet. Import reads OpenCode 1.x sessions only for now.',
     messages: '{count} messages',
     message: '{count} message',
     stillImporting: 'Still importing on your device. It will appear in your threads when it’s done.',

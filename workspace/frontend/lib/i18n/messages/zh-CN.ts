@@ -256,6 +256,8 @@ export const messages: Messages = {
     deviceSilent: '设备没有响应。请确认设备在线并使用最新版启动器后重试。',
     listFailed: '无法列出设备上的会话。',
     empty: '这台设备上没有找到 {tool} 会话。',
+    emptyOpencodeV1: '这台设备上没有可以导入的 OpenCode 1.x 会话。',
+    opencodeV2Unsupported: '这台设备上还有 {count} 个 OpenCode 2.x 会话（例如 OpenCode 桌面端里的对话）暂时无法导入，目前只支持导入 OpenCode 1.x 的会话。',
     messages: '{count} 条消息',
     message: '{count} 条消息',
     stillImporting: '设备仍在导入中，完成后会出现在你的对话列表里。',
