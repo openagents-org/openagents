@@ -169,6 +169,11 @@ class Config:
     # Output cap per LLM turn. The prompt asks for short replies; this bounds
     # the answer turn (which dominates latency) for verbose models.
     YUMI_MAX_TOKENS: int = int(os.environ.get("YUMI_MAX_TOKENS", "800"))
+    # Reasoning models (e.g. DeepSeek-V4.1-Flash-1017) count hidden thinking
+    # against max_tokens; with thinking on, the 800-token cap left some
+    # replies empty or cut off (2026-12-04). "off" asks the provider to skip
+    # thinking; a provider that rejects the parameter is retried without it.
+    YUMI_THINKING: str = os.environ.get("YUMI_THINKING", "off").strip().lower()
 
     # Acenta hosted agents ("Cloud" tab). Disabled unless both are set; the
     # secret authenticates this server to Acenta's integration API.

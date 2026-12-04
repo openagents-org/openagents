@@ -955,3 +955,69 @@ class TestClientPlatformGuide:
         guide = yumi.MOBILE_CLIENT_GUIDE
         for screen in ("Members", "Connect another device", "Add an agent", "Chats"):
             assert screen in guide
+
+
+class TestThinkingOff:
+    """Hidden thinking used up Yumi's max_tokens and left replies empty (2026-12-04)."""
+
+    def _cfg(self, db, ws_id):
+        return db.execute(select(CloudAgentConfig).where(
+            CloudAgentConfig.workspace_id == ws_id,
+            CloudAgentConfig.agent_name == "yumi",
+        )).scalar_one()
+
+    def _event(self):
+        return {
+            "target": "openagents:yumi",
+            "source": "human:test@example.com",
+            "payload": {"content": "hello", "message_type": "chat"},
+            "metadata": {"target_agents": ["yumi"], "acting_for": "test@example.com"},
+        }
+
+    def test_empty_reply_is_retried_with_thinking_off(self, client, yumi_enabled, db, monkeypatch):
+        from app.services import cloud_agent
+
+        data = _create_workspace(client)
+        ws_id = data["workspaceId"]
+        calls = []
+
+        async def fake(**kwargs):
+            calls.append(kwargs)
+            return {"role": "assistant", "content": "" if len(calls) == 1 else "Hi there."}
+
+        monkeypatch.setattr(cloud_agent, "chat_completion_tools", fake)
+        asyncio.run(cloud_agent._invoke_assistant_agent(db, ws_id, self._event(), self._cfg(db, ws_id), 0))
+        assert len(calls) == 2 and all(c["disable_thinking"] for c in calls)
+        reply = db.execute(select(EventRecord).where(
+            EventRecord.network_id == ws_id, EventRecord.source == "openagents:yumi",
+        ).order_by(EventRecord.timestamp.desc())).scalars().first()
+        assert reply.payload["content"] == "Hi there."
+
+    def test_provider_that_rejects_the_parameter_is_asked_without_it(self, monkeypatch):
+        import httpx
+        from openai import BadRequestError
+        from app.services import cloud_providers
+
+        seen = []
+
+        class Completions:
+            async def create(self, **kwargs):
+                seen.append(kwargs)
+                if "extra_body" in kwargs:
+                    raise BadRequestError("unknown parameter", response=httpx.Response(
+                        400, request=httpx.Request("POST", "http://x")), body=None)
+                msg = type("M", (), {"content": "ok", "tool_calls": None})()
+                return type("R", (), {"choices": [type("C", (), {"message": msg})()]})()
+
+        class Client:
+            chat = type("Chat", (), {"completions": Completions()})()
+            async def close(self):
+                pass
+
+        monkeypatch.setattr(cloud_providers, "_make_client", lambda *a, **k: Client())
+        monkeypatch.setattr(cloud_providers, "_NO_THINKING_UNSUPPORTED", set())
+        run = lambda: asyncio.run(cloud_providers.chat_completion_tools(
+            api_key="k", provider="openai", model="m", messages=[], base_url="http://strict", disable_thinking=True))
+        assert run()["content"] == "ok"
+        assert seen[0]["extra_body"] == {"enable_thinking": False} and "extra_body" not in seen[1]
+        assert run()["content"] == "ok" and "extra_body" not in seen[2]  # remembered
