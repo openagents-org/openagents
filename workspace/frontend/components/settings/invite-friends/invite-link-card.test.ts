@@ -12,7 +12,7 @@ const render = (locale: 'en-US' | 'zh-CN') => act(async () => root.render(
   React.createElement(I18nProvider, {
     initialLocale: locale,
     hasStoredLocale: true,
-    children: React.createElement(InviteLinkCard, { summary: { code: 'lin', link: 'https://openagents.org/i/lin' } }),
+    children: React.createElement(InviteLinkCard, { link: 'https://openagents.org/i/lin' }),
   }),
 ));
 

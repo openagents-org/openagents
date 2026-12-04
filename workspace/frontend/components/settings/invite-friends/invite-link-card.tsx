@@ -8,11 +8,10 @@ import { Input } from '@/components/ui/input';
 import { CopyButton } from '@/components/settings/api-credits/copy-button';
 import { SettingsCard } from '@/components/settings/settings-card';
 import { useT } from '@/lib/i18n';
-import type { ReferralSummary } from '@/lib/referral-api';
 
 /** The account's personal invite link: copy it or show it as a QR code. How
  *  many people joined through it is not shown for now. */
-export function InviteLinkCard({ summary }: { summary: ReferralSummary }) {
+export function InviteLinkCard({ link }: { link: string }) {
   const t = useT();
   const [showQr, setShowQr] = useState(false);
   return (
@@ -21,12 +20,12 @@ export function InviteLinkCard({ summary }: { summary: ReferralSummary }) {
         <div className="flex items-center gap-2">
           <Input
             readOnly
-            value={summary.link}
+            value={link}
             aria-label={t('referral.linkTitle')}
             className="font-mono"
             onFocus={(event) => event.currentTarget.select()}
           />
-          <CopyButton value={summary.link} title={t('referral.copy')} />
+          <CopyButton value={link} title={t('referral.copy')} />
           <Button
             type="button"
             variant="outline"
@@ -42,7 +41,7 @@ export function InviteLinkCard({ summary }: { summary: ReferralSummary }) {
         </div>
         {showQr && (
           <div className="w-fit rounded-lg border bg-white p-3">
-            <QRCodeSVG value={summary.link} size={168} role="img" aria-label={t('referral.qrLabel')} />
+            <QRCodeSVG value={link} size={168} role="img" aria-label={t('referral.qrLabel')} />
           </div>
         )}
         <p className="text-xs text-muted-foreground">{t('referral.codeHint')}</p>
