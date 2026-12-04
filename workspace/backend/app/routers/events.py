@@ -620,10 +620,8 @@ def recall_message(
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if viewer.kind != "human" or not viewer.email:
         raise HTTPException(403, "Sign in as the message sender")
-    original = db.execute(select(EventRecord).where(
-        EventRecord.id == event_id, EventRecord.network_id == workspace.id,
-        EventRecord.type == "workspace.message.posted",
-    ).with_for_update()).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    original = event_by_id(db, event_id, workspace.id, type="workspace.message.posted", lock=True)
     if not original or original.source.lower() != f"human:{viewer.email.lower()}":
         raise HTTPException(403, "Only the sender can recall this message")
     if original.target.startswith("channel/"):
@@ -717,10 +715,8 @@ def resolve_routing_choice(
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if viewer.kind != "human" or not viewer.email:
         raise HTTPException(403, "Sign in as the message sender")
-    original = db.execute(select(EventRecord).where(
-        EventRecord.id == event_id, EventRecord.network_id == workspace.id,
-        EventRecord.type == "workspace.message.posted",
-    ).with_for_update()).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    original = event_by_id(db, event_id, workspace.id, type="workspace.message.posted", lock=True)
     metadata = (original.metadata_ or {}) if original else {}
     choice = metadata.get("routing_choice")
     if body.reclassify:
