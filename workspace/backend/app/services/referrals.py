@@ -54,6 +54,19 @@ def link_base() -> str:
     return base if base.endswith("/") else base + "/"
 
 
+def _joined_at(user: User) -> Optional[datetime]:
+    """When the person behind the row started using the product, as near as the
+    row can tell. created_at, unless the row was made before they ever signed in
+    (a teammate added them by email): their first verified sign-in then stamps
+    email_verified_at, which is later. None means the row was inserted by this
+    very request."""
+    created = _aware(user.created_at)
+    verified = _aware(user.email_verified_at)
+    if created is None or verified is None:
+        return created
+    return max(created, verified)
+
+
 def own_code(db: Session, user: User) -> str:
     profile = db.get(PublicProfile, user.id)
     if profile is not None:
@@ -116,9 +129,8 @@ def claim(db: Session, user: User, code: str) -> str:
         return UNKNOWN_CODE
     if inviter_id == user.id:
         return OWN_CODE
-    created = _aware(user.created_at)
-    # No created_at yet means the row was inserted by this very request.
-    if created is not None and _now() - created > NEW_ACCOUNT_WINDOW:
+    joined = _joined_at(user)
+    if joined is not None and _now() - joined > NEW_ACCOUNT_WINDOW:
         return NOT_NEW_ACCOUNT
     try:
         with db.begin_nested():

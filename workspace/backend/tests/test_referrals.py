@@ -86,6 +86,25 @@ def test_own_unknown_and_old_accounts_record_nothing(client, db, monkeypatch):
     assert db.query(Referral).count() == 0
 
 
+def test_an_account_a_teammate_added_by_email_counts_from_its_first_sign_in(client, db, monkeypatch):
+    now = datetime.now(timezone.utc)
+    inviter = _user(db, "inviter@example.test")
+    # Added to a workspace by email a month ago, signed in for the first time today.
+    added = _user(db, "added@example.test", created_at=now - timedelta(days=30), email_verified_at=now)
+    # Added a month ago and signed in back then: not new.
+    settled = _user(db, "settled@example.test", created_at=now - timedelta(days=30), email_verified_at=now - timedelta(days=29))
+    db.add(PublicProfile(user_id=inviter.id, handle="lin"))
+    db.commit()
+    _as(monkeypatch, {"Bearer added": added.id, "Bearer settled": settled.id})
+
+    def status(token):
+        return client.post(CLAIM, headers=_auth(token), json={"code": "lin"}).json()["data"]["status"]
+
+    assert status("added") == "claimed"
+    assert status("settled") == "not_new_account"
+    assert db.get(Referral, added.id).inviter_user_id == inviter.id
+
+
 def test_random_address_hidden_pages_and_handles_held_after_a_change_still_count(client, db, monkeypatch):
     inviter = _user(db, "inviter@example.test")
     first = _user(db, "first@example.test")
