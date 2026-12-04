@@ -1752,6 +1752,25 @@ class CampaignGrant(Base):
     )
 
 
+class Referral(Base):
+    """Who invited whom through a personal invite link (openagents.org/i/<code>).
+
+    One row per invited account, written once when a newly created account
+    claims the code its browser carried from the link (app/services/referrals.py).
+    Migration 107 creates the table on develop; the model is hosted-only.
+    """
+    __tablename__ = "referrals"
+
+    invitee_user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    inviter_user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    code = Column(Text, nullable=False)   # as it appeared in the link: a handle or ~<public id>
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("idx_referrals_inviter", "inviter_user_id"),
+    )
+
+
 class Feedback(Base):
     """In-app user feedback — bug reports and feature requests.
 

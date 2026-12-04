@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import {
   CircleUser, ClipboardCheck, Gift, Globe, KeyRound, Lock, MonitorSmartphone, Plug, Settings2,
-  ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
+  ShieldCheck, SlidersHorizontal, UserPlus, Users, type LucideIcon,
 } from 'lucide-react';
 import { canAccessSettingsSection } from '@/components/settings/admin-context';
 import type { WorkspaceMe } from '@/lib/types';
@@ -22,6 +22,7 @@ export const SETTINGS_GROUPS: { labelKey: MessageKey; sections: Section[] }[] = 
       { slug: 'preferences', labelKey: 'admin.navPreferences', icon: SlidersHorizontal },
       { slug: 'connected-apps', labelKey: 'admin.navConnectedApps', icon: Plug },
       { slug: 'api-credits', labelKey: 'admin.navApiCredits', icon: Gift },
+      { slug: 'invite-friends', labelKey: 'admin.navInviteFriends', icon: UserPlus },
     ],
   },
   {

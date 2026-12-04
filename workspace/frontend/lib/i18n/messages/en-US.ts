@@ -1643,6 +1643,7 @@ export const messages = {
     navIntegrations: 'Integrations',
     navPreferences: 'Preferences',
     navApiCredits: 'API credits',
+    navInviteFriends: 'Invite friends',
 
     generalTitle: 'General',
     generalDescription: 'Workspace name, address and display options.',
@@ -3517,6 +3518,22 @@ export const messages = {
     contextNote: 'Your page and workspace are attached automatically.',
     submit: 'Send',
     thanks: 'Thank you — feedback sent!',
+  },
+
+  referral: {
+    pageTitle: 'Invite friends',
+    pageDescription: 'Share your personal link. Everyone who signs up through it is counted for you.',
+    linkTitle: 'Your invite link',
+    linkDescription: 'It takes people to sign up: the mobile page on a phone, the sign-up page on a computer.',
+    copy: 'Copy invite link',
+    showQr: 'Show QR code',
+    hideQr: 'Hide QR code',
+    qrLabel: 'QR code of your invite link',
+    codeHint: 'The link uses your profile handle, or a random address until you choose one. It never contains your email address.',
+    invitedCount: { one: '{count} person has signed up through your link.', other: '{count} people have signed up through your link.' },
+    invitedNone: 'No one has signed up through your link yet. People who already have an account are not counted.',
+    loadFailed: 'Could not load your invite link. Try again later.',
+    signInRequired: 'Sign in to get your invite link.',
   },
 
   campaign: {

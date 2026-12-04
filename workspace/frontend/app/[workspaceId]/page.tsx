@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { useT } from '@/lib/i18n';
 import { CampaignMilestoneToasts } from '@/components/campaign/campaign-feedback';
+import { InviteClaim } from '@/components/referrals/invite-claim';
 import { recallWorkspaceToken, rememberWorkspaceToken } from '@/lib/workspace-snapshot';
 
 function WorkspaceLoadingSplash() {
@@ -137,6 +138,7 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
         <IdentityGate>
           <LayoutProvider>
             <CampaignMilestoneToasts idToken={idToken} />
+            <InviteClaim idToken={idToken} />
             <Wrapper />
           </LayoutProvider>
         </IdentityGate>
@@ -234,6 +236,7 @@ function WorkspaceContent({ workspaceId }: { workspaceId: string }) {
         <IdentityGate>
           <LayoutProvider>
             {idToken && <CampaignMilestoneToasts idToken={idToken} />}
+            {idToken && <InviteClaim idToken={idToken} />}
             <Wrapper />
           </LayoutProvider>
         </IdentityGate>
