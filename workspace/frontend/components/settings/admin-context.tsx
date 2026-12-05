@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react';
 import type { Workspace, WorkspaceMe, WorkspaceRole } from '@/lib/types';
+import { profileBaseUrl } from '@/lib/profile-url';
 
 /**
  * Context for the /{workspaceId}/settings/* admin dashboard.
@@ -36,6 +37,17 @@ export function canAdminister(me: WorkspaceMe | null): boolean {
 
 export function canAccessSettingsSection(me: WorkspaceMe | null, section: string): boolean {
   return !!me && (['profile', 'connected-apps', 'preferences'].includes(section) || canAdminister(me));
+}
+
+/**
+ * Whether the settings nav, the search menu and the settings layout offer a
+ * section. Invite friends hands out a link to the profile site (openagents.org,
+ * or NEXT_PUBLIC_PROFILE_BASE_URL), so a self-hosted server without one hides
+ * it, the same rule that decides whether profile links are shown.
+ */
+export function canOpenSettingsSection(me: WorkspaceMe | null, section: string): boolean {
+  if (section === 'invite-friends') return !!me && !!profileBaseUrl();
+  return canAccessSettingsSection(me, section);
 }
 
 export const AdminSettingsContext = createContext<AdminSettingsValue | null>(null);

@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
-import { AdminSettingsContext, canAdminister, canAccessSettingsSection, type AdminSettingsValue } from '@/components/settings/admin-context';
+import { AdminSettingsContext, canAdminister, canOpenSettingsSection, type AdminSettingsValue } from '@/components/settings/admin-context';
 import { SettingsNav } from '@/components/settings/settings-nav';
 import { workspaceApi } from '@/lib/api';
 import type { Workspace, WorkspaceMe } from '@/lib/types';
@@ -159,7 +159,7 @@ function SettingsShell({ workspaceId, children }: { workspaceId: string; childre
   }
 
   const section = pathname?.split('/settings/')[1]?.split('/')[0] || '';
-  const sectionAllowed = !section || canAccessSettingsSection(ctxValue.me, section);
+  const sectionAllowed = !section || canOpenSettingsSection(ctxValue.me, section);
   const roleBadge = ctxValue.me.role
     ? roleLabel(t, ctxValue.me.role)
     : ctxValue.me.tokenAccess

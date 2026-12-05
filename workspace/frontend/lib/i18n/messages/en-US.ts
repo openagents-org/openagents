@@ -1597,6 +1597,7 @@ export const messages = {
 
     navProfile: 'Profile',
     navConnectedApps: 'Connected apps',
+    navInviteFriends: 'Invite friends',
     navGeneral: 'General',
     navMembers: 'Members',
     navSecurity: 'Security',
@@ -1817,6 +1818,20 @@ export const messages = {
     photoHint: 'Shown next to your name. Square images work best.',
     emailTitle: 'Email',
     emailHint: 'The address you sign in with. It can\'t be changed here.',
+  },
+
+  referral: {
+    pageTitle: 'Invite friends',
+    pageDescription: 'Share your personal link to invite friends to OpenAgents.',
+    linkTitle: 'Your invite link',
+    linkDescription: 'It takes people to sign up: the mobile page on a phone, the sign-up page on a computer.',
+    copy: 'Copy invite link',
+    showQr: 'Show QR code',
+    hideQr: 'Hide QR code',
+    qrLabel: 'QR code of your invite link',
+    codeHint: 'The link uses your profile handle, or a random address until you choose one. It never contains your email address.',
+    loadFailed: 'Could not load your invite link. Try again later.',
+    signInRequired: 'Sign in to get your invite link.',
   },
 
   invitePage: {
