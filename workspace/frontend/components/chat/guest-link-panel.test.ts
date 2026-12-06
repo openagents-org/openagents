@@ -195,7 +195,9 @@ it('offers three choices for guests’ requests, including not asking the agent 
   vi.mocked(workspaceApi.updateGuestLinkApprovalMode).mockImplementation(async (id, mode) => ({ ...LIVE, id, approvalMode: mode }));
   await render();
   expect([...document.querySelectorAll('[data-approval-choice]')].map((el) => el.getAttribute('data-approval-choice'))).toEqual(['none', 'owner', 'off']);
-  expect(text()).toContain('share.approvalOff:{"agent":"PR Reviewer"}');
+  // A three-way switch: short labels, the full wording as each option's name, and one line for the chosen one.
+  expect([...document.querySelectorAll('[data-approval-choice]')].map((el) => el.getAttribute('aria-label'))).toContain('share.approvalOff:{"agent":"PR Reviewer"}');
+  expect(document.querySelector('[data-guest-link-approval-body]')?.textContent).toBe('share.approvalNoneBody:{"agent":"PR Reviewer"}');
   await click(document.querySelector('[data-approval-choice="off"]')!);
   expect(workspaceApi.updateGuestLinkApprovalMode).toHaveBeenCalledWith('link-1', 'off');
   expect(document.querySelector('[data-guest-link-approval]')?.getAttribute('data-guest-link-approval')).toBe('off');
@@ -283,8 +285,25 @@ describe('general access and invites', () => {
   it('shows the server’s reason when an invite is refused', async () => {
     vi.mocked(workspaceApi.addGuestLinkInvites).mockRejectedValue(Object.assign(new (ApiError as unknown as new (s: number) => Error)(400), { serverMessage: 'Not a valid email: x@y' }));
     await render();
+    // On a link anyone can open, inviting by email is one click away, not always on screen.
+    expect(document.querySelector('[data-invite-input]')).toBeNull();
+    await click(document.querySelector('[data-invite-reveal]')!);
     await type('maya@example.com', 'Enter');
     await click(document.querySelector('[data-invite-send]')!);
     expect(document.querySelector('[data-invite-error]')?.textContent).toBe('Not a valid email: x@y');
   });
+});
+
+
+it('keeps settings and people apart, and says in one sentence what the link allows', async () => {
+  await render();
+  expect(document.querySelector('[data-guest-link-summary]')?.textContent).toContain('share.guestLinkHint');
+  const panel = (name: string) => document.querySelector(`[data-guest-link-panel="${name}"]`) as HTMLElement;
+  expect(panel('settings').className).not.toContain('hidden');
+  expect(panel('people').className).toContain('hidden');
+  await click(document.querySelector('[data-guest-link-tab="people"]')!);
+  expect(panel('people').className).not.toContain('hidden');
+  expect(panel('settings').className).toContain('hidden');
+  // Expiry and turning the link off sit under "More".
+  expect(document.querySelector('[data-guest-link-more] [data-expiry-choice]')).not.toBeNull();
 });

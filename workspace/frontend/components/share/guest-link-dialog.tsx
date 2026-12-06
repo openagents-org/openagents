@@ -51,14 +51,15 @@ export function GuestLinkDialog({ open, onOpenChange, channel, agentName, links,
       <DialogContent className="sm:max-w-lg" data-owner-guest-link-dialog="">
         <DialogHeader>
           <DialogTitle>{t('shareJam.guestLinkHeading')}</DialogTitle>
-          <DialogDescription>{t('shareJam.guestLinkDescription')}</DialogDescription>
+          {/* The panel says in one sentence what the link allows; this stays for screen readers. */}
+          <DialogDescription className="sr-only">{t('shareJam.guestLinkDescription')}</DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3 [&_[data-focused]]:rounded-lg [&_[data-focused]]:ring-2 [&_[data-focused]]:ring-ring/50" data-owner-guest-link="">
-          <GuestLinkPanel channel={channel} agentName={agentName} links={links} error={error} setLinks={setLinks} client={client} />
+          <GuestLinkPanel channel={channel} agentName={agentName} links={links} error={error} setLinks={setLinks} client={client} focus={open ? focus : null} />
         </DialogBody>
         <DialogFooter>
           {onPreview && <Button variant="ghost" className="sm:mr-auto" onClick={onPreview} data-guest-link-preview=""><Eye data-icon="inline-start" />{t('shareJam.previewAsGuest')}</Button>}
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('common.close')}</Button>
+          <Button onClick={() => onOpenChange(false)}>{t('common.done')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

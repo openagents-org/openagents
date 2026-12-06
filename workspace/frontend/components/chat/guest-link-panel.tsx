@@ -89,12 +89,14 @@ const CHOICE_KEY: Record<ExpiryChoice, MessageKey> = {
  * The owner's view of a shared thread's guest link: copy it, change when it
  * expires, turn it off, or make a new one. Lives in the thread's share dialog.
  */
-export function GuestLinkPanel({ channel, agentName, links, error, setLinks, client = workspaceGuestLinksClient, compact = false }: {
+export function GuestLinkPanel({ channel, agentName, links, error, setLinks, client = workspaceGuestLinksClient, compact = false, focus = null }: {
   channel: string;
   /** Where link changes go; defaults to the signed-in workspace API. */
   client?: GuestLinksClient;
   /** Narrow layout (the owner page's side panel): link and copy stack. */
   compact?: boolean;
+  /** The part to open at: `guests` opens the People tab, `expiry` opens More. */
+  focus?: string | null;
   /** The thread's agent, for "Guests can ask <agent> …"; null when unknown. */
   agentName: string | null;
   links: GuestLink[] | null;
@@ -106,6 +108,11 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
   const copy = useCopyToClipboard();
   const [busy, setBusy] = useState<null | 'expiry' | 'revoke' | 'create' | 'approval' | 'post' | 'agents'>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  // Settings (who can open it, what guests can do) and the people who joined are two tabs.
+  const [tab, setTab] = useState<'settings' | 'people'>(focus === 'guests' ? 'people' : 'settings');
+  const [moreOpen, setMoreOpen] = useState(focus === 'expiry');
+  const [guestCount, setGuestCount] = useState<number | null>(null);
+  useEffect(() => { if (focus === 'guests') setTab('people'); else if (focus) setTab('settings'); if (focus === 'expiry') setMoreOpen(true); }, [focus]);
   const [actionError, setActionError] = useState<string | null>(null);
   /** The choice made here, so it stays highlighted (the server keeps a date). */
   const [picked, setPicked] = useState<{ linkId: string; choice: ExpiryChoice } | null>(null);
@@ -191,76 +198,112 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
     return updated;
   };
 
+  const hasPeople = !!(client.listGuests && client.removeGuest);
+  const canDo = !!(client.updateCanPost || client.updateAllowGuestAgents || client.updateApprovalMode);
   return (
-    <div className="flex flex-col gap-3" data-guest-link-state="live">
-      <p className="text-sm text-muted-foreground">{hint}</p>
-      <div className={cn('flex gap-2', compact && 'flex-col')}>
-        <Input aria-label={t('share.guestLink')} readOnly value={link.url} className="select-all" onFocus={(e) => e.target.select()} />
-        <Button onClick={() => copy.copyToClipboard(link.url)} className="shrink-0">
-          {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copy.isCopied ? t('common.copied') : t('share.copyLink')}
-        </Button>
-      </div>
-      {client.updateAccess && <GeneralAccess link={link} client={client} setLinks={setLinks} />}
-      {client.updateCanPost && (
-        <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border px-3 py-2.5" data-guest-link-section="post" data-guest-link-can-post={link.canPost ? 'on' : 'off'}>
-          <span className="grid gap-0.5">
-            <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">{t('share.canPost')}{busy === 'post' && <Spinner className="size-3.5" />}</span>
-            <span className="text-xs text-muted-foreground">{link.canPost ? t('share.canPostOnBody') : t('share.canPostOffBody')}</span>
-          </span>
-          <Switch checked={link.canPost} disabled={!!busy} onCheckedChange={setCanPost} aria-label={t('share.canPost')} data-can-post-switch="" />
-        </label>
-      )}
-      {client.updateAllowGuestAgents && (
-        <label className={cn('flex cursor-pointer items-start justify-between gap-3 rounded-lg border px-3 py-2.5', !link.canPost && 'opacity-60')} data-guest-link-section="agents" data-guest-link-agents={link.allowGuestAgents ? 'on' : 'off'}>
-          <span className="grid gap-0.5">
-            <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">{t('jamAgents.allowGuestAgents')}{busy === 'agents' && <Spinner className="size-3.5" />}</span>
-            <span className="text-xs text-muted-foreground">{t('jamAgents.allowGuestAgentsBody')}</span>
-          </span>
-          <Switch checked={!!link.allowGuestAgents} disabled={!!busy || !link.canPost} onCheckedChange={setAllowAgents} aria-label={t('jamAgents.allowGuestAgents')} data-allow-agents-switch="" />
-        </label>
-      )}
-      {client.updateApprovalMode && (
-        <ApprovalChoice mode={link.approvalMode ?? 'none'} agentName={agentName} busy={busy === 'approval'} disabled={!!busy || !link.canPost} onChange={setApproval} />
-      )}
-      <div className="flex flex-col gap-1.5" data-guest-link-section="expiry">
-        <span className="text-xs font-medium text-muted-foreground">{t('share.guestLinkExpiry')}</span>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('share.guestLinkExpiry')}>
-          {EXPIRY_CHOICES.map((choice) => (
-            <Button key={choice} size="xs" variant={activeChoice === choice ? 'secondary' : 'outline'} aria-pressed={activeChoice === choice}
-              data-expiry-choice={choice} disabled={!!busy} onClick={() => void setExpiry(choice)}>
-              {t(CHOICE_KEY[choice])}
-            </Button>
-          ))}
-          {busy === 'expiry' && <Spinner className="size-3.5 text-muted-foreground" />}
-        </div>
-        <span className="text-xs text-muted-foreground" data-guest-link-expiry="">
-          {link.expiresAt ? t('share.guestLinkExpiresOn', { date: formatDateTime(link.expiresAt) }) : t('share.guestLinkNeverExpires')}
-        </span>
-      </div>
-      {client.listGuests && client.removeGuest && <GuestsSection channel={channel} client={client} />}
-      {failure}
-      {confirmOff ? (
-        <Alert role="alertdialog" className="flex flex-col gap-2">
-          <AlertDescription>{t('share.guestLinkTurnOffConfirm')}</AlertDescription>
-          <div className="flex gap-2">
-            <Button size="sm" variant="destructive" disabled={!!busy} onClick={() => void turnOff()}>
-              {busy === 'revoke' ? <Spinner data-icon="inline-start" /> : <Link2Off data-icon="inline-start" />}{t('share.guestLinkTurnOff')}
-            </Button>
-            <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setConfirmOff(false)}>{t('common.cancel')}</Button>
-          </div>
-        </Alert>
-      ) : (
-        <div>
-          <Button size="sm" variant="ghost" className="text-destructive" disabled={!!busy} onClick={() => setConfirmOff(true)}>
-            <Link2Off data-icon="inline-start" />{t('share.guestLinkTurnOff')}
+    <div className="flex flex-col gap-4" data-guest-link-state="live">
+      <div className="flex flex-col gap-1.5">
+        <div className={cn('flex gap-2', compact && 'flex-col')}>
+          <Input aria-label={t('share.guestLink')} readOnly value={link.url} className="select-all" onFocus={(e) => e.target.select()} />
+          <Button onClick={() => copy.copyToClipboard(link.url)} className="shrink-0">
+            {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copy.isCopied ? t('common.copied') : t('share.copyLink')}
           </Button>
+        </div>
+        {/* One sentence that follows the settings below: who can open the link and what they can do. */}
+        <p className="text-xs text-muted-foreground" data-guest-link-summary="">{hint}</p>
+      </div>
+      {hasPeople && (
+        <div className="flex gap-1 rounded-lg bg-muted p-1" role="tablist" aria-label={t('share.guestLink')}>
+          {(['settings', 'people'] as const).map((value) => (
+            <button key={value} type="button" role="tab" aria-selected={tab === value} data-guest-link-tab={value}
+              className={cn('flex-1 rounded-md px-3 py-1 text-sm font-medium transition-colors', tab === value ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+              onClick={() => setTab(value)}>
+              {value === 'settings' ? t('share.tabSettings') : guestCount === null ? t('share.tabPeople') : t('share.tabPeopleCount', { count: guestCount })}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className={cn('flex flex-col gap-4', tab !== 'settings' && 'hidden')} role={hasPeople ? 'tabpanel' : undefined} data-guest-link-panel="settings">
+        {client.updateAccess && <GeneralAccess link={link} client={client} setLinks={setLinks} />}
+        {canDo && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t('share.whatGuestsCanDo')}</span>
+            <div className="divide-y rounded-lg border">
+              {client.updateCanPost && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2" data-guest-link-section="post" data-guest-link-can-post={link.canPost ? 'on' : 'off'}>
+                  <span className="grid gap-0.5">
+                    <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">{t('share.canPost')}{busy === 'post' && <Spinner className="size-3.5" />}</span>
+                    <span className="text-xs text-muted-foreground">{link.canPost ? t('share.canPostOnBody') : t('share.canPostOffBody')}</span>
+                  </span>
+                  <Switch checked={link.canPost} disabled={!!busy} onCheckedChange={setCanPost} aria-label={t('share.canPost')} data-can-post-switch="" />
+                </label>
+              )}
+              {client.updateApprovalMode && (
+                <ApprovalChoice mode={link.approvalMode ?? 'none'} agentName={agentName} busy={busy === 'approval'} disabled={!!busy || !link.canPost} onChange={setApproval} />
+              )}
+              {client.updateAllowGuestAgents && (
+                <label className={cn('flex cursor-pointer items-center justify-between gap-3 px-3 py-2', !link.canPost && 'opacity-60')} data-guest-link-section="agents" data-guest-link-agents={link.allowGuestAgents ? 'on' : 'off'}>
+                  <span className="grid gap-0.5">
+                    <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">{t('jamAgents.allowGuestAgents')}{busy === 'agents' && <Spinner className="size-3.5" />}</span>
+                    <span className="text-xs text-muted-foreground">{t('jamAgents.allowGuestAgentsBody')}</span>
+                  </span>
+                  <Switch checked={!!link.allowGuestAgents} disabled={!!busy || !link.canPost} onCheckedChange={setAllowAgents} aria-label={t('jamAgents.allowGuestAgents')} data-allow-agents-switch="" />
+                </label>
+              )}
+            </div>
+          </div>
+        )}
+        {failure}
+        {/* Rarely changed, and one of them ends the link: kept out of the way. */}
+        <details className="group rounded-lg border" open={moreOpen || confirmOff} onToggle={(e) => setMoreOpen((e.currentTarget as HTMLDetailsElement).open)} data-guest-link-more="">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+            <span>{t('share.more')}</span>
+            <span className="text-xs font-normal text-muted-foreground" data-guest-link-expiry="">
+              {link.expiresAt ? t('share.guestLinkExpiresOn', { date: formatDateTime(link.expiresAt) }) : t('share.guestLinkNeverExpires')}
+            </span>
+          </summary>
+          <div className="flex flex-col gap-3 border-t px-3 py-2.5">
+            <div className="flex flex-col gap-1.5" data-guest-link-section="expiry">
+              <span className="text-xs font-medium text-muted-foreground">{t('share.guestLinkExpiry')}</span>
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('share.guestLinkExpiry')}>
+                {EXPIRY_CHOICES.map((choice) => (
+                  <Button key={choice} size="xs" variant={activeChoice === choice ? 'secondary' : 'outline'} aria-pressed={activeChoice === choice}
+                    data-expiry-choice={choice} disabled={!!busy} onClick={() => void setExpiry(choice)}>
+                    {t(CHOICE_KEY[choice])}
+                  </Button>
+                ))}
+                {busy === 'expiry' && <Spinner className="size-3.5 text-muted-foreground" />}
+              </div>
+            </div>
+            {confirmOff ? (
+              <Alert role="alertdialog" className="flex flex-col gap-2">
+                <AlertDescription>{t('share.guestLinkTurnOffConfirm')}</AlertDescription>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="destructive" disabled={!!busy} onClick={() => void turnOff()}>
+                    {busy === 'revoke' ? <Spinner data-icon="inline-start" /> : <Link2Off data-icon="inline-start" />}{t('share.guestLinkTurnOff')}
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setConfirmOff(false)}>{t('common.cancel')}</Button>
+                </div>
+              </Alert>
+            ) : (
+              <div>
+                <Button size="sm" variant="ghost" className="text-destructive" disabled={!!busy} onClick={() => setConfirmOff(true)}>
+                  <Link2Off data-icon="inline-start" />{t('share.guestLinkTurnOff')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </details>
+      </div>
+      {hasPeople && (
+        <div className={cn(tab !== 'people' && 'hidden')} role="tabpanel" data-guest-link-panel="people">
+          <GuestsSection channel={channel} client={client} onCount={setGuestCount} />
         </div>
       )}
     </div>
   );
 }
 
-/** Whether a guest's request to the agent runs right away or waits for the owner. */
 function ApprovalChoice({ mode, agentName, busy, disabled, onChange }: {
   mode: ApprovalMode;
   agentName: string | null;
@@ -270,34 +313,32 @@ function ApprovalChoice({ mode, agentName, busy, disabled, onChange }: {
 }) {
   const t = useT();
   const agent = agentName || t('share.guestLinkAgentFallback');
-  const options: { value: ApprovalMode; title: string; body: string }[] = [
-    { value: 'none', title: t('share.approvalNone'), body: t('share.approvalNoneBody', { agent }) },
-    { value: 'owner', title: t('share.approvalOwner'), body: t('share.approvalOwnerBody') },
-    { value: 'off', title: t('share.approvalOff', { agent }), body: t('share.approvalOffBody') },
+  const options: { value: ApprovalMode; title: string; short: string; body: string }[] = [
+    { value: 'none', title: t('share.approvalNone'), short: t('share.approvalNoneShort'), body: t('share.approvalNoneBody', { agent }) },
+    { value: 'owner', title: t('share.approvalOwner'), short: t('share.approvalOwnerShort'), body: t('share.approvalOwnerBody') },
+    { value: 'off', title: t('share.approvalOff', { agent }), short: t('share.approvalOffShort'), body: t('share.approvalOffBody') },
   ];
+  const chosen = options.find((option) => option.value === mode) ?? options[0];
   return (
-    <div className="flex flex-col gap-1.5" data-guest-link-section="requests" data-guest-link-approval={mode}>
-      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        {t('share.approvalHeading')}
-        {busy && <Spinner className="size-3.5" />}
-      </span>
-      <RadioGroup value={mode} onValueChange={(value) => onChange(value as ApprovalMode)} disabled={disabled} aria-label={t('share.approvalHeading')} className="gap-1.5">
-        {options.map((option) => (
-          <label
-            key={option.value}
-            className={cn(
-              'flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2 transition-colors hover:bg-muted/50 has-disabled:cursor-default has-disabled:opacity-60',
-              mode === option.value && 'border-primary/40 bg-muted/40',
-            )}
-          >
-            <RadioGroupItem value={option.value} className="mt-0.5" data-approval-choice={option.value} />
-            <span className="grid gap-0.5">
-              <span className="text-sm font-medium leading-tight">{option.title}</span>
-              <span className="text-xs text-muted-foreground">{option.body}</span>
-            </span>
-          </label>
-        ))}
-      </RadioGroup>
+    <div className={cn('flex flex-col gap-1.5 px-3 py-2', disabled && !busy && 'opacity-60')} data-guest-link-section="requests" data-guest-link-approval={mode}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">
+          {t('share.askAgent', { agent })}
+          {busy && <Spinner className="size-3.5" />}
+        </span>
+        <RadioGroup value={mode} onValueChange={(value) => onChange(value as ApprovalMode)} disabled={disabled} aria-label={t('share.approvalHeading')}
+          className="flex gap-0.5 rounded-md bg-muted p-0.5">
+          {options.map((option) => (
+            <label key={option.value} title={option.title}
+              className={cn('flex cursor-pointer items-center rounded px-2 py-1 text-xs font-medium transition-colors has-disabled:cursor-default',
+                mode === option.value ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+              <RadioGroupItem value={option.value} className="sr-only" data-approval-choice={option.value} aria-label={option.title} />
+              {option.short}
+            </label>
+          ))}
+        </RadioGroup>
+      </div>
+      <span className="text-xs text-muted-foreground" data-guest-link-approval-body="">{chosen.body}</span>
     </div>
   );
 }
@@ -306,7 +347,7 @@ function ApprovalChoice({ mode, agentName, busy, disabled, onChange }: {
  * The thread's guests, with "Remove" (after a confirm). A removed guest can
  * still read the thread but can no longer post or ask the agent.
  */
-function GuestsSection({ channel, client }: { channel: string; client: GuestLinksClient }) {
+function GuestsSection({ channel, client, onCount }: { channel: string; client: GuestLinksClient; onCount?: (count: number) => void }) {
   const t = useT();
   const [guests, setGuests] = useState<ThreadGuestRecord[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -316,7 +357,7 @@ function GuestsSection({ channel, client }: { channel: string; client: GuestLink
   useEffect(() => {
     let active = true;
     client.listGuests!(channel)
-      .then((list) => { if (active) setGuests(list); })
+      .then((list) => { if (active) { setGuests(list); onCount?.(list.filter((g) => !g.removed).length); } })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [channel, client]);
@@ -399,6 +440,9 @@ function GeneralAccess({ link, client, setLinks }: {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | 'access' | 'invite' | string>(null);
+  // Invitations decide who gets in only on an invite-only link; elsewhere the box opens on request.
+  const [showInvite, setShowInvite] = useState(false);
+  const inviting = access === 'invited' || showInvite || (link.invitedEmails ?? []).length > 0;
 
   /** Turn what's typed into chips; returns false (and says why) on a bad address. */
   const commit = (raw = text): string[] | null => {
@@ -462,7 +506,7 @@ function GeneralAccess({ link, client, setLinks }: {
   return (
     <div className="flex flex-col gap-2" data-guest-link-section="access" data-guest-link-access={access}>
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        {t('share.generalAccess')}{busy === 'access' && <Spinner className="size-3.5" />}
+        {t('share.whoCanOpen')}{busy === 'access' && <Spinner className="size-3.5" />}
       </span>
       <div className="flex items-start gap-3 rounded-lg border px-3 py-2.5">
         <span className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full', access === 'invited' ? 'bg-muted text-foreground' : 'bg-success/15 text-success')}>
@@ -481,7 +525,12 @@ function GeneralAccess({ link, client, setLinks }: {
           <span className="px-1.5 text-xs text-muted-foreground">{access === 'invited' ? t('share.accessInvitedBody') : access === 'signed_in' ? t('share.accessSignedInBody') : t('share.accessLinkBody')}</span>
         </div>
       </div>
-      {client.addInvites && (
+      {client.addInvites && !inviting && (
+        <div>
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setShowInvite(true)} data-invite-reveal="">{t('share.inviteByEmail')}</Button>
+        </div>
+      )}
+      {client.addInvites && inviting && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-start gap-2">
             <div className={cn('flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1 rounded-md border bg-transparent px-2 py-1 focus-within:ring-2 focus-within:ring-ring/50', error && 'border-destructive')}>
