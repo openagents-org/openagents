@@ -9,6 +9,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { useT } from '@/lib/i18n';
 import { GUEST_NAME_MAX, normalizeGuestName } from '@/lib/guest-thread';
 import { GuestThreadError } from '@/lib/guest-thread-api';
+import { hasSignedInBefore } from '@/lib/auth-redirects';
 
 interface GuestNameDialogProps {
   open: boolean;
@@ -16,11 +17,13 @@ interface GuestNameDialogProps {
   onJoin: (name: string) => Promise<unknown>;
   onCancel: () => void;
   /** A signed-in jam: the first post asks for a sign-in instead of a name. */
-  onSignIn?: () => void;
+  onSignIn?: (mode?: 'signup' | 'signin') => void;
+  /** The jam has a cloud copy: new accounts get free credits for it, which is worth saying. */
+  freeCredits?: boolean;
 }
 
 /** Asked only when the guest first posts — reading never needs a name. */
-export function GuestNameDialog({ open, reason, onJoin, onCancel, onSignIn }: GuestNameDialogProps) {
+export function GuestNameDialog({ open, reason, onJoin, onCancel, onSignIn, freeCredits = false }: GuestNameDialogProps) {
   const t = useT();
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -45,16 +48,29 @@ export function GuestNameDialog({ open, reason, onJoin, onCancel, onSignIn }: Gu
   };
 
   if (reason === 'sign-in') {
+    const returning = hasSignedInBefore();
     return (
       <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
         <DialogContent className="sm:max-w-md" data-guest-sign-in="">
+          {/* Most guests are new here, so the prompt invites them to join; a browser that has
+              signed in before gets "Sign in" first. The other choice is always one click away. */}
           <DialogHeader>
-            <DialogTitle>{t('guestThread.signInTitle')}</DialogTitle>
-            <DialogDescription>{t('guestThread.signInDescription')}</DialogDescription>
+            <DialogTitle>{t(returning ? 'guestThread.signInTitle' : 'guestThread.signUpTitle')}</DialogTitle>
+            <DialogDescription>
+              {t(returning ? 'guestThread.signInDescription' : 'guestThread.signUpDescription')}
+              {freeCredits && !returning && <> {t('guestThread.signUpCredits')}</>}
+            </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onCancel}>{t('guestThread.nameCancel')}</Button>
-            <Button type="button" onClick={onSignIn} data-guest-sign-in-button="">{t('guestThread.signInButton')}</Button>
+          <DialogFooter className="sm:flex-col sm:items-stretch sm:gap-2">
+            <Button type="button" onClick={() => onSignIn?.(returning ? 'signin' : 'signup')} data-guest-sign-in-button={returning ? 'signin' : 'signup'}>
+              {t(returning ? 'guestThread.signInButton' : 'guestThread.signUpButton')}
+            </Button>
+            <p className="text-center text-sm text-muted-foreground">
+              {t(returning ? 'guestThread.signUpInstead' : 'guestThread.signInInstead')}{' '}
+              <Button type="button" variant="link" className="h-auto p-0" onClick={() => onSignIn?.(returning ? 'signup' : 'signin')} data-guest-sign-in-other={returning ? 'signup' : 'signin'}>
+                {t(returning ? 'guestThread.signUpButtonShort' : 'guestThread.signInButton')}
+              </Button>
+            </p>
           </DialogFooter>
         </DialogContent>
       </Dialog>

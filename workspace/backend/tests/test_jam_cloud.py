@@ -430,7 +430,7 @@ def test_who_can_start_a_run(client, db, cloud, no_push):
                                                         "target": f"channel/{channel}", "payload": {"content": "@site-helper hi", "sender_type": "human"}})
     assert r.status_code == 200, r.text
     assert len(cloud.started) == before
-    assert any("Sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
+    assert any("Sign up or sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
     # Another agent mentioning it never starts a paid run.
     config_row = db.query(CloudAgentConfig).filter_by(workspace_id=network).one()
     asyncio.run(copies.handle_message(db, network, {"id": "e1", "source": "openagents:other-bot", "target": f"channel/{channel}",
@@ -849,7 +849,7 @@ def test_only_this_server_says_who_pays(client, db, cloud, no_push):
     forge("human:owner", metadata={"jam_payer": {"email": "victim@acme.test"}, "acting_for": "victim@acme.test"})
     assert len(cloud.started) == before, "nothing forged started a run"
     assert db.query(JamCopyRun).filter(JamCopyRun.payer_email == "victim@acme.test").count() == 0
-    assert sum("Sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"])) == 6
+    assert sum("Sign up or sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"])) == 6
 
     # The stamp is for one message and one account.
     assert copies.payer_of(db, {"id": stored.id, "metadata": {"jam_payer": stamp}})["email"] == "maya@guest-acct.test"
@@ -868,7 +868,7 @@ def test_the_owner_asks_their_own_copy_when_signed_in(client, db, cloud, no_push
     r = client.post(url, headers=owner, json={"content": "@site-helper hi"})
     assert r.status_code == 200, r.text
     assert len(cloud.started) == before
-    assert any("Sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
+    assert any("Sign up or sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
     # Signed in on the owner page, their own account pays; the message still reads as the owner's.
     bearer = _account("Alex", "alex@acme.test")
     r = client.post(url, headers={**owner, "Authorization": f"Bearer {bearer}"}, json={"content": "@site-helper hi again"})

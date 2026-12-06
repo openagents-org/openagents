@@ -1,5 +1,6 @@
 'use client';
 
+import { rememberSignedIn } from './auth-redirects';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { capture, identify } from './analytics';
 import { desktopHost } from './desktop-host';
@@ -232,6 +233,9 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
       workspaceApi.clearBearerRefresher(renew);
     };
   }, [hasSession]);
+
+  // Prompts on public pages lead with "Sign in" for a browser that has been signed in before.
+  useEffect(() => { if (user) rememberSignedIn(); }, [user]);
 
   const signIn = useCallback(async () => {
     const host = desktopHost();

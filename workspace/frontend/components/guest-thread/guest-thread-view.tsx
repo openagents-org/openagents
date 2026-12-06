@@ -86,7 +86,8 @@ interface GuestThreadViewProps {
   guest?: GuestIdentity | null;
   nameRequest?: { reason: 'first-post' | 'session-expired' | 'sign-in' } | null;
   /** Guest page: sign in (a signed-in jam asks at the first post). */
-  onSignIn?: () => void;
+  /** Start a sign-in; `signup` sends a new visitor to create an account first. */
+  onSignIn?: (mode?: 'signup' | 'signin') => void;
   sendTick: number;
   send: (pending: ReturnType<typeof newPendingSend>) => SendResult;
   retry: (localId: string) => void;
@@ -186,9 +187,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (typeof window === 'undefined') return '';
     try { const saved = sessionStorage.getItem(draftKey) || ''; sessionStorage.removeItem(draftKey); return saved; } catch { return ''; }
   });
-  const signInKeepingDraft = onSignIn && (() => {
+  const signInKeepingDraft = onSignIn && ((mode?: 'signup' | 'signin') => {
     try { if (draft.trim()) sessionStorage.setItem(draftKey, draft); } catch { /* the draft is lost, nothing else */ }
-    onSignIn();
+    onSignIn(mode);
   });
   // The owner can stop guests asking the agent: their messages are comments then.
   const asksOff = info.approvalMode === 'off';
@@ -516,7 +517,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       </Sheet>
 
       {!isOwner && cancelName && (
-        <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} onSignIn={signInKeepingDraft} />
+        <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} onSignIn={signInKeepingDraft} freeCredits={info.agents.some(isCloudCopy)} />
       )}
     </SidebarProvider>
   );

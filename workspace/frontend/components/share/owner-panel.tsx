@@ -17,13 +17,16 @@ import type { GuestLinkSection } from './guest-link-dialog';
 import { refusalMessage } from '@/components/chat/guest-link-panel';
 
 /**
- * The guest page as guests see it, for the owner's preview: same path on this
- * app (so it renders this build), with `?preview=1` (read only, no posting).
+ * The guest page as guests see it, for the owner's preview: `/jam/<token>` on this
+ * app (so it renders this build), with `?preview=1` (read only, no posting). The guest
+ * link is either this app's own (`…/jam/<token>`) or the short Jam host's (`…/<token>`),
+ * so the token is taken from the end of its path, never the path as it stands.
  */
 export function guestPreviewUrl(linkUrl: string, origin = typeof window !== 'undefined' ? window.location.origin : ''): string {
   let path = linkUrl;
   try { path = new URL(linkUrl).pathname; } catch { /* already a path */ }
-  return `${origin}${path}?preview=1`;
+  const token = path.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+  return `${origin}/jam/${encodeURIComponent(token)}?preview=1`;
 }
 
 const EXPIRY_KEY: Record<Exclude<ExpiryChoice, 'never'>, MessageKey> = { '1d': 'share.expiry1d', '7d': 'share.expiry7d', '30d': 'share.expiry30d' };
