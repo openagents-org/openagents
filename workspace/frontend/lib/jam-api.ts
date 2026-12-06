@@ -131,7 +131,8 @@ export function fetchEarlierJamMessages(creds: JamCredentials, before: string, o
 export function postJamMessage(creds: JamCredentials, content: string, idempotencyKey: string, options: GuestApiOptions = {}): Promise<ONMEvent> {
   return request<ONMEvent>(url(`/v1/guest-links/jam/messages?${q({ network: creds.slug })}`, options), {
     method: 'POST',
-    headers: jamHeaders(creds, null, true),
+    // With the sign-in: a cloud copy charges the account that asks, and the owner link names none.
+    headers: jamHeaders(creds, null, true, true),
     body: JSON.stringify({ content, idempotency_key: idempotencyKey }),
   }, options);
 }
