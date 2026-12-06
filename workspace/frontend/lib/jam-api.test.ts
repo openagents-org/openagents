@@ -82,6 +82,17 @@ describe('owner page transport', () => {
     expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({ content: 'hi', idempotency_key: 'key-1234567890abcdef' });
   });
 
+  it('posts with the sign-in next to the owner token, so a cloud copy knows which account asks', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ok({ id: 'e9' }));
+    await postJamMessage({ ...creds, idToken: () => 'id-token' }, 'hi', 'key-1234567890abcdef', opts(fetchMock as unknown as typeof fetch));
+    expect(headersOf(fetchMock, 0)['X-Workspace-Token']).toBe('ws-token');
+    expect(headersOf(fetchMock, 0).Authorization).toBe('Bearer id-token');
+    // Signed out, the owner token alone still posts.
+    await postJamMessage(creds, 'hi', 'key-1234567890abcdeg', opts(fetchMock as unknown as typeof fetch));
+    expect(headersOf(fetchMock, 1)['X-Workspace-Token']).toBe('ws-token');
+    expect(headersOf(fetchMock, 1).Authorization).toBeUndefined();
+  });
+
   it('carries movedTo on a 410', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 410, message: 'moved', data: { movedTo: { slug: 'team', channel: 'share-abc' } } }), { status: 410 }));
     const error = await fetchJam(creds, opts(fetchMock as unknown as typeof fetch)).catch((e) => e);

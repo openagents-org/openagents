@@ -1292,7 +1292,10 @@ def decide_request(db: Session, workspace: Workspace, channel: Channel, request_
                     if k in ("sender_email", "guest", "guest_link_id")}
         metadata["share_released_from"] = original.id
         metadata["share_request"] = {"id": req.id, "status": "approved"}
-        release = {"source": original.source, "target": original.target, "payload": payload, "metadata": metadata}
+        # `payer_email`: the account the guest signed in with, for a cloud copy's charge. It comes
+        # from the guest's own record, never from the held message.
+        release = {"source": original.source, "target": original.target, "payload": payload, "metadata": metadata,
+                   "payer_email": guest.email}
     db.commit()
     return req, release
 

@@ -5,6 +5,7 @@ Everything here returns quickly: runs are asynchronous and their progress and
 result arrive through `on_event` (the provider's callback).
 """
 import hashlib
+import hmac
 import logging
 import re
 import secrets
@@ -52,7 +53,8 @@ def _sha(value: str) -> str:
 
 
 def enabled() -> bool:
-    return bool(config.JAM_COPIES_ENABLED and storage.configured() and provider.enabled())
+    # The session secret signs who pays for a request (stamp_payer); without it nobody could be charged.
+    return bool(config.JAM_COPIES_ENABLED and config.WORKSPACE_SESSION_SECRET and storage.configured() and provider.enabled())
 
 
 # ── Finding ────────────────────────────────────────────────────────────────
@@ -267,22 +269,44 @@ def _trial_eligible(user: User) -> bool:
     return bool(user.email_verified_at) and "@" in email and email.rsplit("@", 1)[1] not in blocked
 
 
-def payer_of(db, event: dict) -> Optional[dict]:
-    """The signed-in person behind a message, or None when there is none (an agent, an anonymous owner)."""
-    from app.services import guest_links as svc
-    source = event.get("source") or ""
-    if not source.startswith("human:"):
+# Who pays for a request is decided where the message is accepted from a signed-in
+# person (the guest page, the owner page), and travels on the message as a stamp only
+# this server can make. A message's sender field is never trusted for it: whoever
+# holds a jam's owner key can post any message with any sender through the events API.
+
+def _payer_signature(event_id: str, email: str) -> Optional[str]:
+    secret = config.WORKSPACE_SESSION_SECRET
+    if not secret or not event_id or not email:
         return None
-    email = source[len("human:"):].strip().lower()
-    name = (event.get("payload") or {}).get("sender_name")
-    if svc.is_guest_email(email):
-        guest = db.get(ThreadGuest, email.split("@", 1)[0][len("guest-"):])
-        if guest is None or guest.revoked_at is not None:
-            return None
-        email, name = (guest.email or "").strip().lower(), guest.display_name
-    user = db.execute(select(User).where(User.email == email)).scalar_one_or_none() if "@" in email else None
+    key = hmac.new(secret.encode("utf-8"), b"jam-copy-payer", hashlib.sha256).digest()
+    return hmac.new(key, f"{event_id}\n{email}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def stamp_payer(event, email: Optional[str]) -> None:
+    """Record on a message this server is about to post that `email`'s account, verified by
+    the caller, asked. Tied to this one message: copied onto another message it means nothing."""
+    email = (email or "").strip().lower()
+    if not config.JAM_COPIES_ENABLED or "@" not in email:
+        return
+    signature = _payer_signature(str(event.id), email)
+    if signature:
+        event.metadata["jam_payer"] = {"email": email, "sig": signature}
+
+
+def payer_of(db, event: dict) -> Optional[dict]:
+    """The signed-in person who asked, from the message's stamp; None when there is none
+    (an agent, an owner who isn't signed in, a message posted any other way)."""
+    stamp = (event.get("metadata") or {}).get("jam_payer")
+    if not isinstance(stamp, dict):
+        return None
+    email = str(stamp.get("email") or "").strip().lower()
+    expected = _payer_signature(str(event.get("id") or ""), email)
+    if not expected or not hmac.compare_digest(expected, str(stamp.get("sig") or "")):
+        return None
+    user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if user is None:
         return None
+    name = (event.get("payload") or {}).get("sender_name")
     return {"user_id": str(user.id), "email": email, "name": name or user.display_name or email.split("@")[0],
             "subject": user.firebase_uid or email, "trial_eligible": _trial_eligible(user)}
 

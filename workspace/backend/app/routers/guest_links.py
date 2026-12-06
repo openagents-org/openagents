@@ -60,6 +60,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["share"])
 
+
+def _stamp_payer(event, email) -> None:
+    from app.services.jam_cloud import copies
+    copies.stamp_payer(event, email)
+
 _PRIVATE = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
 
 
@@ -369,6 +374,7 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
         visibility="channel",
         network=str(workspace.id),
     )
+    _stamp_payer(event, guest.email)   # the account this guest signed in with pays for what they ask a cloud copy
     key = (body.idempotency_key or "").strip()
     if key:
         if len(key) > 128:
@@ -479,6 +485,10 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
                  "sender_name": name, "sender_display_name": name},
         metadata={"share_owner": True}, visibility="channel", network=str(workspace.id),
     )
+    # The owner link alone names no account. When the owner is also signed in, that account
+    # pays for what they ask a cloud copy; otherwise the copy asks them to sign in.
+    person = resolve_current_user(db, authorization) if authorization else None
+    _stamp_payer(event, person.email if person is not None else None)
     key = (body.idempotency_key or "").strip()
     if key:
         if len(key) > 128:
@@ -631,6 +641,7 @@ def _release(db, workspace, req, release, background_tasks):
     event = Event(type="workspace.message.posted", source=release["source"], target=release["target"],
                   payload=release["payload"], metadata=release["metadata"], visibility="channel",
                   network=str(workspace.id))
+    _stamp_payer(event, release.get("payer_email"))
     posted = _emit_event_blocking(event, workspace, db, token=workspace.password_hash)
     if posted is not None:
         from app.models import ThreadGuestRequest

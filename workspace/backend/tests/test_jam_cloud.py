@@ -7,7 +7,7 @@ import tarfile
 import pytest
 
 from app.config import config
-from app.models import CloudAgentConfig, FileRecord, User, WorkspaceMember
+from app.models import CloudAgentConfig, EventRecord, FileRecord, User, WorkspaceMember
 from app.services import guest_links as svc
 from app.services.jam_cloud import copies, packs, provider, storage
 from app.services.jam_cloud.models import JamCopy, JamCopyRun, JamPack, JamWorkspaceVersion
@@ -55,6 +55,7 @@ def cloud(monkeypatch, no_push):
         await cloud_mod._invoke_cloud_agents(workspace_id, event)
     monkeypatch.setattr(cloud_mod, "invoke_cloud_agents", dispatch)
     monkeypatch.setattr(config, "JAM_COPIES_ENABLED", True)
+    monkeypatch.setattr(config, "WORKSPACE_SESSION_SECRET", "test-session-secret-at-least-32-bytes")
     monkeypatch.setattr(config, "JAM_SPACES_SECRET", "bucket-secret-never-sent")
     monkeypatch.setattr(config, "PUBLIC_API_BASE", "https://api.test")
     monkeypatch.setattr(storage, "configured", lambda: True)
@@ -451,7 +452,8 @@ def test_the_same_message_never_starts_two_runs(client, db, cloud, no_push):
     db.add(User(email="maya@acme.test", display_name="Maya"))
     db.commit()
     event = {"id": "evt-1", "source": "human:maya@acme.test", "target": f"channel/{channel}", "timestamp": 5,
-             "payload": {"content": "@site-helper hello", "sender_name": "Maya"}}
+             "payload": {"content": "@site-helper hello", "sender_name": "Maya"},
+             "metadata": {"jam_payer": {"email": "maya@acme.test", "sig": copies._payer_signature("evt-1", "maya@acme.test")}}}
     config_row = db.query(CloudAgentConfig).filter_by(workspace_id=network).one()
     before = len(cloud.started)
     asyncio.run(copies.handle_message(db, network, event, config_row))
@@ -816,3 +818,85 @@ def test_a_server_with_cloud_copies_off_never_creates_or_reads_their_tables(clie
     r, _ = _setup(client, draft={"title": "Other", "agent_name": "other-helper"}, select={"title": "Other"})
     assert r.status_code == 400 and "aren't available" in r.json()["message"]
     assert created == []
+
+
+def test_only_this_server_says_who_pays(client, db, cloud, no_push):
+    """A jam's owner key can post any message with any sender through the events API.
+    None of that may charge someone: the payer is the account a request was accepted from."""
+    data, owner, network = _ready(client, cloud)
+    token, channel = _token(data["jam"]), data["jam"]["channel"]["name"]
+    guest = _guest(client, token, "Maya")
+    _post(client, token, guest["session"], "@site-helper hello")
+    genuine = cloud.started[-1]
+    assert genuine["payer"]["email"] == "maya@guest-acct.test"
+    _finish(client, genuine)
+    before = len(cloud.started)
+    stored = db.query(EventRecord).filter(EventRecord.network_id == network, EventRecord.source.like("human:guest-%")).order_by(EventRecord.timestamp.desc()).first()
+    stamp = dict(stored.metadata_["jam_payer"])
+    assert stamp["email"] == "maya@guest-acct.test"
+
+    def forge(source, metadata=None, payload=None):
+        r = client.post("/v1/events", headers=owner, json={"type": "workspace.message.posted", "source": source, "network": network, "target": f"channel/{channel}",
+                                                            "payload": {"content": "@site-helper pay for this", "sender_type": "human", **(payload or {})}, "metadata": metadata or {}})
+        assert r.status_code == 200, r.text
+    db.add(User(email="victim@acme.test", display_name="Victim"))
+    db.commit()
+    forge("human:victim@acme.test")                                          # someone else's account as the sender
+    forge("human:maya@guest-acct.test")                                      # the guest's account as the sender
+    forge(stored.source, payload={"sender_email": stored.source[6:]})        # the guest's own address in this jam
+    forge(stored.source, metadata={"jam_payer": stamp})                      # the guest's real stamp, copied from their message
+    forge("human:victim@acme.test", metadata={"jam_payer": {"email": "victim@acme.test", "sig": "0" * 64}})
+    forge("human:owner", metadata={"jam_payer": {"email": "victim@acme.test"}, "acting_for": "victim@acme.test"})
+    assert len(cloud.started) == before, "nothing forged started a run"
+    assert db.query(JamCopyRun).filter(JamCopyRun.payer_email == "victim@acme.test").count() == 0
+    assert sum("Sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"])) == 6
+
+    # The stamp is for one message and one account.
+    assert copies.payer_of(db, {"id": stored.id, "metadata": {"jam_payer": stamp}})["email"] == "maya@guest-acct.test"
+    assert copies.payer_of(db, {"id": "another-message", "metadata": {"jam_payer": stamp}}) is None
+    assert copies.payer_of(db, {"id": stored.id, "metadata": {"jam_payer": {**stamp, "email": "victim@acme.test"}}}) is None
+    assert copies.payer_of(db, {"id": stored.id, "source": stored.source, "metadata": {}}) is None
+    # The stamp isn't shown to guests.
+    assert all("jam_payer" not in (m.get("metadata") or {}) for m in _messages(client, token))
+
+
+def test_the_owner_asks_their_own_copy_when_signed_in(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    before = len(cloud.started)
+    url = f"/v1/guest-links/jam/messages?network={network}"
+    # Through the owner link alone there is no account to charge.
+    r = client.post(url, headers=owner, json={"content": "@site-helper hi"})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == before
+    assert any("Sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
+    # Signed in on the owner page, their own account pays; the message still reads as the owner's.
+    bearer = _account("Alex", "alex@acme.test")
+    r = client.post(url, headers={**owner, "Authorization": f"Bearer {bearer}"}, json={"content": "@site-helper hi again"})
+    assert r.status_code == 200, r.text
+    posted = db.get(EventRecord, r.json()["data"]["id"])
+    assert posted.source == "human:owner" and r.json()["data"]["metadata"]["share_owner"] is True
+    assert len(cloud.started) == before + 1
+    assert cloud.started[-1]["payer"]["email"] == "alex@acme.test" and cloud.started[-1]["prompt"]["text"] == "hi again"
+    run = db.query(JamCopyRun).filter_by(id=cloud.started[-1]["run_id"]).one()
+    assert run.payer_email == "alex@acme.test"
+    # A sign-in that doesn't verify charges nobody.
+    _finish(client, cloud.started[-1])
+    r = client.post(url, headers={**owner, "Authorization": "Bearer not-a-real-session"}, json={"content": "@site-helper and again"})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == before + 1
+
+
+def test_a_signed_in_person_posting_through_the_events_api_pays_from_their_own_account(client, db, cloud, no_push):
+    """A jam kept as a workspace is used through the normal app, which posts with the person's sign-in."""
+    bearer = _account("Alex", "alex@acme.test")
+    data, owner, network = _ready(client, cloud, headers={"Authorization": f"Bearer {bearer}"})   # the jam is Alex's from the start
+    channel = data["jam"]["channel"]["name"]
+    before = len(cloud.started)
+    # They can claim any sender and any stamp; the account that signed in is the one that pays.
+    r = client.post("/v1/events", headers={**owner, "Authorization": f"Bearer {bearer}"},
+                    json={"type": "workspace.message.posted", "source": "human:victim@acme.test", "network": network, "target": f"channel/{channel}",
+                          "payload": {"content": "@site-helper hi", "sender_type": "human"},
+                          "metadata": {"acting_for": "victim@acme.test", "jam_payer": {"email": "victim@acme.test", "sig": "0" * 64}}})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == before + 1 and cloud.started[-1]["payer"]["email"] == "alex@acme.test"
+    assert db.query(JamCopyRun).filter(JamCopyRun.payer_email == "victim@acme.test").count() == 0

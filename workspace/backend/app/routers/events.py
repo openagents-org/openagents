@@ -450,6 +450,11 @@ def send_event(
         visibility=body.visibility or "channel",
         network=str(workspace.id),
     )
+    if metadata.get(ACTING_FOR):
+        # Hosted layer: a jam's cloud copy charges the signed-in person who asks it. The
+        # stamp is this server's word for who that is; a client can't supply one.
+        from app.services.jam_cloud.copies import stamp_payer
+        stamp_payer(event, metadata[ACTING_FOR])
 
     # Build pipeline context — extra kwargs become context.extra dict
     context = PipelineContext(
