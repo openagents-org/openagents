@@ -748,7 +748,10 @@ class JamHostMiddleware:
     _WEB_PREFIXES = ("/_next/", "/icons/", "/images/")
     _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
                             "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",
-                            "/logo-icon.png", "/logo-black.png", "/logo-white.png", "/logo-color.png"})
+                            "/logo-icon.png", "/logo-black.png", "/logo-white.png", "/logo-color.png",
+                            # The Jam mark and its tab icons.
+                            "/jam-logo-icon.png", "/jam-logo-icon-dark.png", "/jam-favicon-16x16.png",
+                            "/jam-favicon-32x32.png", "/jam-apple-touch-icon.png"})
     _WEB_REDIRECTS = frozenset({"/jams"})
     _WEB_REQUEST_HEADERS = (b"accept", b"accept-language", b"cookie", b"user-agent", b"rsc", b"next-router-state-tree",
                             b"next-router-prefetch", b"next-router-segment-prefetch", b"next-url", b"if-none-match")

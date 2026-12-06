@@ -1,7 +1,7 @@
 'use client';
 
+import { JamMark } from '@/components/jam/jam-logo';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import Image from 'next/image';
 import { AlertTriangle, Bot, Check, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
@@ -523,13 +523,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   );
 }
 
+/** A jam's pages carry the Jam mark (the OpenAgents ring with a violet segment). */
 function Logo({ size }: { size: number }) {
-  return (
-    <span className="flex shrink-0 items-center justify-center overflow-hidden" style={{ width: size, height: size }}>
-      <Image src="/logo-black.png" alt="OpenAgents" width={size} height={size} className="size-full object-contain dark:hidden" />
-      <Image src="/logo-white.png" alt="" width={size} height={size} className="hidden size-full object-contain dark:block" />
-    </span>
-  );
+  return <JamMark size={size} />;
 }
 
 // ── Sidebar ──
