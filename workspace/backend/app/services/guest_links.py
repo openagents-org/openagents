@@ -500,7 +500,8 @@ def _cloud_copy_status(db: Session, workspace: Workspace, members) -> dict:
     if not members:
         return {}
     from app.services.jam_cloud.models import JamCopy, ensure_tables
-    ensure_tables(db)
+    if not ensure_tables(db):
+        return {}
     rows = db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace.id),
                                             JamCopy.agent_name.in_([m.agent_name for m in members]))).scalars().all()
     return {row.agent_name: row.status for row in rows}
@@ -1617,7 +1618,8 @@ def _forget_cloud_copies(db: Session, workspace: Workspace) -> None:
     try:
         from app.services.jam_cloud import copies
         from app.services.jam_cloud.models import JamCopy, ensure_tables
-        ensure_tables(db)
+        if not ensure_tables(db):
+            return
         for copy in db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace.id))).scalars():
             copy.status = "off"
             copies.delete_objects(db, copy)

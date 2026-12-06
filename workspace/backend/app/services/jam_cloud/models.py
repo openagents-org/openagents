@@ -107,13 +107,21 @@ TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, J
 _ensured = False
 
 
-def ensure_tables(db) -> None:
-    """Create the tables once per process (idempotent; another node creating them first is fine)."""
+def ensure_tables(db) -> bool:
+    """Create the tables once per process (idempotent; another node creating them first is fine).
+
+    False where cloud copies are switched off: nothing is created and nothing should be queried,
+    so a server that never enables the feature never gets these tables.
+    """
     global _ensured
     if _ensured:
-        return
+        return True
+    from app.config import config
+    if not config.JAM_COPIES_ENABLED:
+        return False
     try:
         Base.metadata.create_all(bind=db.get_bind(), tables=TABLES, checkfirst=True)
     except Exception:  # raced with another node: the tables exist now
         logger.info("jam cloud: tables already being created elsewhere")
     _ensured = True
+    return True

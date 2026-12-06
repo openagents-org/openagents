@@ -791,3 +791,28 @@ def test_the_mcp_server_hands_a_pack_to_a_cloud_copy(client, db, cloud, monkeypa
     assert "add_jam_skill" not in names
     prepare = next(t for t in rpc(client, alex, "tools/list")["result"]["tools"] if t["name"] == "prepare_jam")
     assert "hosting" not in prepare["inputSchema"]["properties"]
+
+
+def test_a_server_with_cloud_copies_off_never_creates_or_reads_their_tables(client, db, monkeypatch, no_push):
+    from app.services.jam_cloud import models
+    monkeypatch.setattr(models, "_ensured", False)
+    monkeypatch.setattr(config, "JAM_COPIES_ENABLED", False)
+    created = []
+    monkeypatch.setattr(models.Base.metadata, "create_all", lambda **kw: created.append(kw))
+    # Everything a jam does that touches the cloud-copy hooks: create, list agents, change access, delete.
+    r, _ = _setup(client, draft={"hosting": "local", "skills": []}, select={"hosting": "local", "guest_agent_access": "approval", "skills": []})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    owner, network, token = {"X-Workspace-Token": data["jam"]["token"]}, data["jam"]["workspaceId"], _token(data["jam"])
+    assert "cloud" not in client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    link_id = client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["link"]["id"]
+    assert client.patch(f"/v1/guest-links/{link_id}?network={network}", json={"access": "invited"}, headers=owner).status_code == 200
+    assert client.patch(f"/v1/guest-links/{link_id}?network={network}", json={"approval_mode": "none"}, headers=owner).status_code == 200
+    assert client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["code"] == 404
+    assert client.post("/v1/jam/copy-runs/x/events", json={"event": "started"}, headers={"Authorization": "Bearer y"}).json()["code"] == 404
+    assert copies.reconcile_blocking() == 0
+    assert created == [] and models._ensured is False
+    # Choosing a cloud copy there is refused before anything is made.
+    r, _ = _setup(client, draft={"title": "Other", "agent_name": "other-helper"}, select={"title": "Other"})
+    assert r.status_code == 400 and "aren't available" in r.json()["message"]
+    assert created == []

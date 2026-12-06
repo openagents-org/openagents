@@ -58,13 +58,15 @@ def enabled() -> bool:
 # ── Finding ────────────────────────────────────────────────────────────────
 
 def for_jam(db, workspace_id, channel_name) -> Optional[JamCopy]:
-    ensure_tables(db)
+    if not ensure_tables(db):
+        return None
     return db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace_id), JamCopy.channel_name == channel_name)
                       .order_by(JamCopy.created_at)).scalars().first()
 
 
 def for_agent(db, workspace_id, agent_name) -> Optional[JamCopy]:
-    ensure_tables(db)
+    if not ensure_tables(db):
+        return None
     return db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace_id), JamCopy.agent_name == agent_name)
                       .order_by(JamCopy.created_at)).scalars().first()
 
@@ -85,7 +87,8 @@ def _set_status(db, copy, status, error=None):
 
 def create(db, workspace: Workspace, channel: Channel, agent_name: str, *, created_by: Optional[str], draft: dict) -> JamCopy:
     """Make the jam's agent a cloud copy (called when the jam is created with hosting = cloud)."""
-    ensure_tables(db)
+    if not ensure_tables(db):
+        raise CopyError(503, "Cloud copies aren't available on this server.")
     copy = JamCopy(workspace_id=str(workspace.id), channel_name=channel.name, agent_name=agent_name, provider=provider.NAME,
                    status="waiting_for_pack", created_by=created_by, draft=draft)
     db.add(copy)
@@ -360,7 +363,6 @@ def thread_context(db, copy: JamCopy, request_event_id: Optional[str]) -> list:
 
 async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> None:
     """A message addressed the copy. Start a run for it, queue it behind the current one, or say why not."""
-    ensure_tables(db)
     copy = for_agent(db, workspace_id, cloud_config.agent_name)
     target = event.get("target") or ""
     if copy is None or not target.startswith("channel/") or target[len("channel/"):] != copy.channel_name:
@@ -497,7 +499,8 @@ def _end(db, run: JamCopyRun, state: str, error: Optional[str] = None) -> None:
 # ── What the provider reports ──────────────────────────────────────────────
 
 def run_for_callback(db, run_id: str, token: str) -> Optional[JamCopyRun]:
-    ensure_tables(db)
+    if not ensure_tables(db):
+        return None
     run = db.get(JamCopyRun, run_id)
     if run is None or not run.callback_hash or not token or not secrets.compare_digest(run.callback_hash, _sha(token)):
         return None
@@ -751,7 +754,8 @@ def reconcile_blocking() -> int:
 
 async def reconcile(db, limit: int = 20) -> int:
     """Ask the provider about runs that should have ended by now (a lost callback)."""
-    ensure_tables(db)
+    if not ensure_tables(db):
+        return 0
     cutoff = _now() - timedelta(seconds=config.JAM_RUN_TIMEOUT_SECONDS + 300)
     # "starting" is the moment between our record and the provider's answer: if it lasts, this server
     # stopped mid-request, and the provider either never heard of the run or is running it.
