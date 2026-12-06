@@ -197,6 +197,11 @@ async def _invoke_single(
     if cloud_config.provider == YUMI_PROVIDER and not may_invoke(db, workspace_id, event_data):
         logger.info("Yumi: ignoring invocation outside a personal conversation")
         return
+    if cloud_config.provider == "jam-copy":
+        # A jam's cloud copy (hosted): the run happens at the provider and reports back later.
+        from app.services.jam_cloud import copies
+        await copies.handle_message(db, workspace_id, event_data, cloud_config)
+        return
     if cloud_config.provider == YUMI_PROVIDER or cloud_config.category == "assistant":
         await _invoke_assistant_agent(db, workspace_id, event_data, cloud_config, depth)
     elif cloud_config.category == "image":

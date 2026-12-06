@@ -667,7 +667,9 @@ _PUBLIC_METADATA = ("share_seed", "share_seed_kind", "share_owner", "share_reque
                     "share_released_from", "guest", "client_key", "reply_to", "in_reply_to",
                     "message_kind", "attachments", "task_id", "run_id",
                     # The launcher's queue reports, so a jam shows a message waiting for a busy agent as queued.
-                    "queue_id", "queued_message", "queue_status")
+                    "queue_id", "queued_message", "queue_status",
+                    # A cloud copy's run: its cost and who paid.
+                    "jam_run")
 _PUBLIC_PAYLOAD = ("content", "message_type", "sender_name", "sender_display_name", "sender_type", "attachments",
                    "reply_to", "quote", "status", "progress", "title")
 
@@ -927,6 +929,8 @@ def set_approval_mode(db: Session, workspace_id: str, link_id: str, mode: str) -
     link = db.get(ThreadGuestLink, link_id)
     if link is None or str(link.workspace_id) != str(workspace_id) or link.revoked_at is not None:
         raise LinkError(404, "Link not found")
+    if mode == "none" and link.approval_mode != "none":
+        check_live_agent_access(db, link, access=link.access or "link", approval_mode=mode)
     link.approval_mode = mode
     db.commit()
     return link
@@ -1590,6 +1594,35 @@ def delete_room(db: Session, workspace: Workspace) -> None:
             link.revoked_at = _now()
     workspace.status = "deleted"
     db.commit()
+    _forget_cloud_copies(db, workspace)
+
+
+def _forget_cloud_copies(db: Session, workspace: Workspace) -> None:
+    """A deleted jam's cloud copy (hosted): its pack and saved files go too."""
+    try:
+        from app.services.jam_cloud import copies
+        from app.services.jam_cloud.models import JamCopy, ensure_tables
+        ensure_tables(db)
+        for copy in db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace.id))).scalars():
+            copy.status = "off"
+            copies.delete_objects(db, copy)
+        db.commit()
+    except Exception:
+        logger.exception("share: could not clean up cloud copies of %s", workspace.id)
+        db.rollback()
+
+
+def is_cloud_copy_jam(db: Session, workspace_id, channel_name: str) -> bool:
+    """Whether the jam's agent is a cloud copy (it then holds nothing of the owner's computer)."""
+    from app.services.jam_cloud import copies
+    return copies.for_jam(db, workspace_id, channel_name) is not None
+
+
+def check_live_agent_access(db: Session, link: ThreadGuestLink, *, access: str, approval_mode: str) -> None:
+    """A live agent runs on its owner's computer: requests that skip the owner's approval are for invited people only."""
+    if access != "invited" and approval_mode == "none" and link.can_post and not is_cloud_copy_jam(db, link.workspace_id, link.channel_name):
+        raise LinkError(400, "Requests that run without your approval need an invite-only jam, because this agent runs on your computer. "
+                             "Keep approval on, make the jam invite-only, or use a cloud copy.")
 
 
 # ---------------------------------------------------------------------------
@@ -1650,6 +1683,8 @@ def set_access(db: Session, workspace_id: str, link_id: str, access: str) -> Thr
     if access not in ACCESS_MODES:
         raise LinkError(400, "access must be 'link', 'signed_in' or 'invited'")
     link = _owned_link(db, workspace_id, link_id)
+    if access != "invited" and (link.access or "link") == "invited":
+        check_live_agent_access(db, link, access=access, approval_mode=link.approval_mode or "none")
     link.access = access
     db.commit()
     return link
