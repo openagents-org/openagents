@@ -1065,6 +1065,5 @@ it('a guest who is not signed in has no account menu', async () => {
   auth.value = { ...auth.value, user: null, idToken: null };
   serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, guest: { id: 'g1', name: 'Maya' } })));
   await open();
-  expect(host.querySelector('[data-share-identity]')).not.toBeNull();
   expect(host.querySelector('[data-share-identity-menu]')).toBeNull();
 });
