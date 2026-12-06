@@ -66,7 +66,7 @@ When the wait ends (or the person says they're done), read the draft state using
 curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>" -o reviewed.json
 ```
 
-If `data.status` is `draft`, the page is still waiting for them. If the link expired (404), check with the person whether they already created the jam before offering a fresh draft. If `published`, use only the excerpts and filenames in the returned `data.draft` for the remaining steps. `data.jam` contains the guest and owner URLs, the workspace token, the agent name and channel. Keep the owner URL and both tokens private. Remove the temporary files after setup.
+If `data.status` is `draft`, the page is still waiting for them. If the link expired (404), check with the person whether they already created the jam before offering a fresh draft. If `published`, use only the excerpts and filenames in the returned `data.draft` for the remaining steps. `data.jam` contains the guest and owner URLs, the workspace token, the agent name and channel. The person can rename you on the setup page: `<agentName>` in every step below is `data.jam.agentName`, which may differ from the name you proposed. Keep the owner URL and both tokens private. Remove the temporary files after setup.
 
 ### Add the approved files
 

@@ -26,7 +26,19 @@ function isLocalhost(): boolean {
  * session back to this workspace and returns to where they started.
  * @param fallbackSignIn used only on localhost (inline Firebase Google popup).
  */
-export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceCentral?: boolean }): void {
+const SIGNED_IN_BEFORE = 'oa-signed-in-before';
+
+/** Remember that someone has signed in on this browser, so prompts can lead with "Sign in". */
+export function rememberSignedIn(): void {
+  try { window.localStorage.setItem(SIGNED_IN_BEFORE, '1'); } catch { /* private mode: prompts lead with "Sign up" */ }
+}
+
+/** Whether this browser has signed in to OpenAgents before. A new visitor is asked to sign up. */
+export function hasSignedInBefore(): boolean {
+  try { return typeof window !== 'undefined' && window.localStorage.getItem(SIGNED_IN_BEFORE) === '1'; } catch { return false; }
+}
+
+export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceCentral?: boolean; signUp?: boolean }): void {
   if (typeof window === 'undefined') return;
   const host = desktopHost();
   if (host) { host.signIn(); return; }
@@ -35,7 +47,8 @@ export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceC
     return;
   }
   const returnTo = encodeURIComponent(window.location.href);
-  window.location.href = `${CENTRAL}/login?returnTo=${returnTo}`;
+  // The central site has both pages; each returns here once the person is in.
+  window.location.href = `${CENTRAL}/${options?.signUp ? 'signup' : 'login'}?returnTo=${returnTo}`;
 }
 
 /**

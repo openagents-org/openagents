@@ -62,6 +62,42 @@ describe('Jam setup form', () => {
   });
 });
 
+describe('naming the agent', () => {
+  const nameInput = () => host.querySelector('[data-jam-agent-name]') as HTMLInputElement;
+  const type = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput(), value);
+      nameInput().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it("starts from the agent's proposal and sends the name the owner settles on", async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ intro: 'Ask @reviewer about a pull request. @reviewer-two is someone else.' }), save })); });
+    expect(nameInput().value).toBe('reviewer');
+    await type('pr-helper');
+    // The guest preview and the opening message follow the new name; a longer handle that only starts the same is left alone.
+    expect(host.querySelector('[data-jam-preview-agent]')?.textContent).toBe('@pr-helper');
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ agent_name: 'pr-helper', intro: 'Ask @pr-helper about a pull request. @reviewer-two is someone else.' });
+  });
+
+  it('will not create a jam with a name guests cannot type, and offers a fixed one', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save })); });
+    await type('PR helper');
+    expect(createButton().disabled).toBe(true);
+    expect(host.querySelector('[data-jam-agent-name-error]')?.textContent).toContain('jamAgents.name_spaces');
+    const fix = host.querySelector('[data-jam-agent-name-suggestion]') as HTMLButtonElement;
+    await act(async () => { fix.click(); });
+    expect(nameInput().value).toBe(fix.getAttribute('data-jam-agent-name-suggestion'));
+    expect(createButton().disabled).toBe(false);
+    await type('');
+    expect(createButton().disabled).toBe(true);
+    expect(host.querySelector('[data-jam-agent-name-error]')?.textContent).toContain('jamSetup.agentNameEmpty');
+  });
+});
+
 describe('live agent or cloud copy', () => {
   const render = async (over: Partial<Draft>, cloudCopies = true) => {
     const save = vi.fn(async (_: JamSelection) => {});

@@ -9,7 +9,8 @@ vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters })
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 const auth = vi.hoisted(() => ({ value: { user: null as null | { email: string }, idToken: null as null | string, loading: false, signIn: () => {} } }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.value }));
-vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
+const signedInBefore = { value: false };
+vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn(), hasSignedInBefore: () => signedInBefore.value, rememberSignedIn: vi.fn() }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
 vi.mock('@/components/chat/markdown-content', () => ({
   // Inline code naming a jam file renders as its link, as the real renderer does.
@@ -742,6 +743,11 @@ it('a signed-in jam lets anyone read, then asks for a sign-in (not a name) at th
   expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toBe(false);
   await act(async () => { (document.querySelector('[data-guest-sign-in-button]') as HTMLElement).click(); });
   expect(goToCentralLogin).toHaveBeenCalledTimes(1);
+  // A new visitor is asked to sign up; signing in is the smaller option next to it.
+  expect((document.querySelector('[data-guest-sign-in-button]') as HTMLElement).getAttribute('data-guest-sign-in-button')).toBe('signup');
+  expect(vi.mocked(goToCentralLogin).mock.calls[0][1]).toEqual({ signUp: true });
+  await act(async () => { (document.querySelector('[data-guest-sign-in-other]') as HTMLElement).click(); });
+  expect(vi.mocked(goToCentralLogin).mock.calls[1][1]).toEqual({ signUp: false });
   expect(sessionStorage.getItem('oa-jam-draft:channel-1')).toBe('can you review #43?');
   // Back from signing in: the message is still in the composer.
   await act(async () => root.unmount());
@@ -1018,4 +1024,23 @@ it('lists a request waiting for a busy cloud copy in the queue', async () => {
   await open();
   const queue = host.querySelector('[data-jam-queue]')!;
   expect(queue.querySelector('[data-jam-queued="q1"]')?.textContent).toContain('@pr-reviewer check the footer');
+});
+
+it('says a just-created agent is connecting, and only calls it offline once it has had its time', async () => {
+  const agent = { name: 'claude-code', displayName: 'Claude Code', type: 'claude', online: false };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, agents: [{ ...agent, connecting: true }] })));
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('connecting');
+  expect(banner.textContent).toContain('guestThread.connectingNotice');
+  expect(host.textContent).not.toContain('guestThread.offlineNotice');
+  expect(host.textContent).toContain('guestThread.connecting');
+});
+
+it('still warns when an agent that has been here is offline', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, agents: [{ name: 'claude-code', displayName: 'Claude Code', type: 'claude', online: false }] })));
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('warning');
+  expect(banner.textContent).toContain('guestThread.offlineNotice');
 });

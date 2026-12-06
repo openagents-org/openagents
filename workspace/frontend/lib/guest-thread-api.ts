@@ -15,6 +15,8 @@ export interface GuestThreadAgent {
   displayName: string | null;
   type: string | null;
   online: boolean;
+  /** Not online yet because it was only just created: its computer is still connecting it. */
+  connecting?: boolean;
   /** False when the owner's launcher is too old to run a guest's turn read-only. */
   acceptsGuests?: boolean;
   /** Set for an agent a guest brought: that guest's display name. */

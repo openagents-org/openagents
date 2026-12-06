@@ -406,7 +406,7 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
         return _notice(db, workspace, copy, text + " Your message was posted as a comment.")
     payer = payer_of(db, event)
     if payer is None:
-        return _notice(db, workspace, copy, f"Sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get free credits). Your message was posted as a comment.")
+        return _notice(db, workspace, copy, f"Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get free credits). Your message was posted as a comment.")
     original = (event.get("payload") or {}).get("content") or ""
     content = _strip_mention(original, copy.agent_name)
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="request",

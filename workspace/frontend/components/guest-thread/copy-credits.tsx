@@ -53,7 +53,7 @@ export function creditsLeft(credits: JamCredits): number {
  * By the composer, when the agent a message would ask is a cloud copy: its
  * answers run on the asker's own credits, and how much they have left.
  */
-export function CopyCreditsLine({ agent, state, onSignIn }: { agent: string; state: CreditsState; onSignIn?: () => void }) {
+export function CopyCreditsLine({ agent, state, onSignIn }: { agent: string; state: CreditsState; onSignIn?: (mode?: 'signup' | 'signin') => void }) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const className = 'mb-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-1 text-xs text-muted-foreground';
@@ -62,7 +62,8 @@ export function CopyCreditsLine({ agent, state, onSignIn }: { agent: string; sta
       <p className={className} data-copy-credits="signed-out">
         <Coins className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{t('jamCopy.creditsSignedOut', { agent })}</span>
-        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs" onClick={onSignIn} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>}
+        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs" onClick={() => onSignIn('signup')} data-copy-credits-sign-up="">{t('jamCopy.creditsSignUp')}</Button>}
+        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs text-muted-foreground" onClick={() => onSignIn('signin')} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>}
       </p>
     );
   }

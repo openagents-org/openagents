@@ -59,6 +59,7 @@ class SetupDraft(PublishRequest):
 
 class Selection(BaseModel):
     hosting: Literal["local", "cloud"] | None = None   # None (older pages): what the draft proposed
+    agent_name: str | None = Field(default=None, max_length=48)   # the owner's name for the agent; None keeps the proposed one
     skills: list[int] = Field(default_factory=list, max_length=20)
     include_knowledge: bool = True
     intro: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS)
@@ -227,6 +228,12 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
             if authorization and owner is None:
                 raise svc.LinkError(401, "Your sign-in expired. Sign in again to create this jam.")
             selected = selection.model_dump()
+            # The agent proposes its name; the owner may have changed it on the page.
+            name = (selected.pop("agent_name") or "").strip()
+            if name:
+                if not svc.AGENT_NAME_RE.match(name):
+                    raise svc.LinkError(400, "Use 1-48 letters, digits, '-' or '_' for the agent's name, starting with a letter or digit.")
+                selected["agent_name"] = name
             if "intro" not in selection.model_fields_set:
                 selected.pop("intro")  # Older clients keep the proposed opening message.
             expiry = selected.pop("expiry")

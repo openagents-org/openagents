@@ -83,7 +83,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       preview={preview}
       loadCredits={preview ? null : loadCredits}
       pinStorageKey={`oa-share-pin-closed:${token}`}
-      onSignIn={() => goToCentralLogin(() => { void signIn(); })}
+      onSignIn={(mode) => goToCentralLogin(() => { void signIn(); }, { signUp: mode === 'signup' })}
       agentActions={preview ? undefined : {
         canAdd: canBring,
         onAdd: openAddAgent,
