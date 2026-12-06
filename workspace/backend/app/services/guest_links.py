@@ -493,7 +493,21 @@ def channel_agents(db: Session, workspace: Workspace, channel: Channel) -> List[
         if m.agent_name in copy_status:
             # A cloud copy (hosted) runs at a provider, not on a computer: no launcher, and its own states.
             out[-1].update(cloud=True, copyStatus=copy_status[m.agent_name])
+        elif not online and _still_connecting(m, now):
+            # Just created and never seen yet: its computer is connecting it, which isn't "offline".
+            out[-1]["connecting"] = True
     return out
+
+
+# How long after a jam's agent is registered "not here yet" reads as connecting, not offline.
+CONNECTING_GRACE = timedelta(minutes=3)
+
+
+def _still_connecting(member, now) -> bool:
+    if (member.agent_type or "").startswith("cloud:") or member.last_heartbeat is not None or member.joined_at is None:
+        return False
+    joined = member.joined_at if member.joined_at.tzinfo else member.joined_at.replace(tzinfo=timezone.utc)
+    return now - joined < CONNECTING_GRACE
 
 
 def _cloud_copy_status(db: Session, workspace: Workspace, members) -> dict:

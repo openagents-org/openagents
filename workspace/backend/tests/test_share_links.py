@@ -179,7 +179,22 @@ def test_guest_reads_without_a_name_and_posts_after_choosing_one(client, db, no_
     assert body["owner"]["name"] == "Alex"
     assert body["guest"] is None and body["canPost"] is True
     assert body["agents"] == [{"name": "pr-reviewer", "displayName": "pr-reviewer", "type": "claude",
-                               "online": False, "acceptsGuests": False, "broughtBy": None, "mine": False}]
+                               "online": False, "acceptsGuests": False, "broughtBy": None, "mine": False,
+                               # Just created and not seen yet: its computer is still connecting it.
+                               "connecting": True}]
+    # Three minutes on with no sign of it, it is offline; once it has ever connected, a gap is offline at once.
+    from app.models import WorkspaceMember
+    member = db.query(WorkspaceMember).filter_by(agent_name="pr-reviewer").order_by(WorkspaceMember.joined_at.desc()).first()
+    from app.services import guest_links as _links
+    member.joined_at = member.joined_at - _links.CONNECTING_GRACE
+    db.commit()
+    assert "connecting" not in client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    member.joined_at, member.last_heartbeat = _links._now(), _links._now() - timedelta(hours=1)
+    db.commit()
+    late = client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    assert late["online"] is False and "connecting" not in late
+    member.last_heartbeat = None
+    db.commit()
 
     assert _post(client, token, None, "hello").status_code == 401
     g = _guest(client, token)

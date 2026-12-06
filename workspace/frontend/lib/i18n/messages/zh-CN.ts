@@ -2204,6 +2204,7 @@ export const messages: Messages = {
     ownerNotice: '只有你能打开这个页面。访客看到的是同一段对话。',
     runsOn: '{agent} 在你的电脑上运行',
     offlineNotice: '{agent} 离线。请在你的电脑上启动它，它才能回复。',
+    connectingNotice: '{agent} 正在从你的电脑连接…',
     howToStart: '如何启动',
     howToStartBody: '在你分享时使用的电脑上，打开终端运行下面的命令。如果 OpenAgents 启动器没在运行，它会先启动启动器，再启动这个智能体。',
     noGuestRuns: '{agent} 还不能处理访客的请求。请在你的电脑上更新 OpenAgents 启动器。',
@@ -2512,6 +2513,7 @@ export const messages: Messages = {
     error: '保存失败，请重试。',
   },
   guestThread: {
+    connecting: '连接中…',
     loading: '正在打开分享的话题…',
     notFoundTitle: '此链接不可用',
     notFoundBody: '分享者可能已关闭此链接，或链接地址不完整。请向对方索取新链接。',
@@ -2591,6 +2593,7 @@ export const messages: Messages = {
     sessionExpired: '你的访客会话已结束。请重新输入名字以继续发言。',
     runsOn: '{agent} 运行在 {owner} 的电脑上',
     offlineNotice: '{agent} 当前离线。{owner} 的电脑恢复在线后，它会回复最近一小时内的请求。',
+    connectingNotice: '{agent} 正在从 {owner} 的电脑连接…',
     noGuestRuns: '{agent} 暂时无法接受访客的请求。{owner} 需要更新 OpenAgents 启动器。',
     guestNotice: '你是此话题的访客，只能在这里阅读和发言。',
     readOnlyNotice: '你是此话题的访客。此链接已关闭发言。',

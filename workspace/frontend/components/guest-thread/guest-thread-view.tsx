@@ -576,6 +576,7 @@ function useAgentAvailability() {
       if (state === 'failed') return t('jamCopy.stateFailed');
       if (state === 'off') return t('jamCopy.stateOff');
     }
+    if (!agent.online && agent.connecting) return t('guestThread.connecting');
     return agent.online ? t('guestThread.online') : t('guestThread.offline');
   };
 }
@@ -842,12 +843,15 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   // A cloud copy has no computer or launcher: it is ready, being set up, failed or switched off.
   const copy = isCloudCopy(agent) ? copyState(agent) : null;
-  const warning = copy ? copy !== 'ready' : !agent.online || agent.acceptsGuests === false;
+  // Right after the jam is created the agent hasn't arrived yet: that is "connecting", not a problem.
+  const connecting = !copy && !agent.online && !!agent.connecting;
+  const warning = copy ? copy !== 'ready' : !connecting && (!agent.online || agent.acceptsGuests === false);
   const status = copy
     ? copy === 'ready' ? t('jamCopy.bannerReady', params)
       : copy === 'setting_up' ? t('jamCopy.bannerSettingUp', params)
       : copy === 'failed' ? t(isOwner ? 'jamCopy.bannerFailedOwner' : 'jamCopy.bannerFailedGuest', params)
       : t(isOwner ? 'jamCopy.bannerOffOwner' : 'jamCopy.bannerOffGuest', params)
+    : connecting ? t(isOwner ? 'shareJam.connectingNotice' : 'guestThread.connectingNotice', params)
     : isOwner
     ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t('shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
@@ -859,18 +863,18 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
   return (
     <Alert
       role="status"
-      data-agent-status={warning ? 'warning' : 'ok'}
+      data-agent-status={warning ? 'warning' : connecting ? 'connecting' : 'ok'}
       data-copy-state={copy ?? undefined}
       className={cn(BANNER_STRIP, warning ? 'border-warning/30 bg-warning/10 text-warning' : 'bg-muted/30 text-muted-foreground', className)}
     >
-      {warning ? <AlertTriangle /> : copy ? <Cloud /> : <Laptop />}
+      {warning ? <AlertTriangle /> : connecting ? <Spinner /> : copy ? <Cloud /> : <Laptop />}
       <AlertDescription className={cn('flex flex-wrap items-center gap-x-1.5 text-xs', warning ? 'text-warning' : 'text-muted-foreground')}>
         {/* On a phone the strip stays one line: the approval rule when all is
             well (it changes what a request does), else the agent's state; the
             sidebar sheet repeats the notice. */}
         <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
         {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
-        {launcherCommand && !agent.online && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
+        {launcherCommand && !agent.online && !connecting && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
       </AlertDescription>
     </Alert>
   );

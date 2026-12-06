@@ -2233,6 +2233,7 @@ export const messages = {
     ownerNotice: 'Only you can open this page. Guests see the same conversation.',
     runsOn: '{agent} runs on your computer',
     offlineNotice: '{agent} is offline. Start it on your computer so it can answer.',
+    connectingNotice: '{agent} is connecting from your computer…',
     howToStart: 'How to start',
     howToStartBody: 'On the computer you shared from, run this in a terminal. It starts the OpenAgents launcher if it isn’t running, then this agent.',
     noGuestRuns: '{agent} can’t take requests from guests yet. Update the OpenAgents launcher on your computer.',
@@ -2541,6 +2542,7 @@ export const messages = {
     error: 'Couldn’t keep this workspace. Try again.',
   },
   guestThread: {
+    connecting: 'Connecting…',
     loading: 'Opening the shared thread…',
     notFoundTitle: 'This link isn’t available',
     notFoundBody: 'It may have been turned off by the person who shared it, or the address is incomplete. Ask them for a new link.',
@@ -2620,6 +2622,7 @@ export const messages = {
     sessionExpired: 'Your guest session ended. Enter your name again to keep posting.',
     runsOn: '{agent} runs on {owner}’s computer',
     offlineNotice: '{agent} is offline. When {owner}’s computer is back online, it answers requests from the last hour.',
+    connectingNotice: '{agent} is connecting from {owner}’s computer…',
     noGuestRuns: '{agent} can’t take requests from guests yet. {owner} needs to update the OpenAgents launcher.',
     guestNotice: 'You’re a guest in this thread. You can read and post here only.',
     readOnlyNotice: 'You’re a guest in this thread. Posting is turned off for this link.',

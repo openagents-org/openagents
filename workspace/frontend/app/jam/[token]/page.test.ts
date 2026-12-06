@@ -1025,3 +1025,22 @@ it('lists a request waiting for a busy cloud copy in the queue', async () => {
   const queue = host.querySelector('[data-jam-queue]')!;
   expect(queue.querySelector('[data-jam-queued="q1"]')?.textContent).toContain('@pr-reviewer check the footer');
 });
+
+it('says a just-created agent is connecting, and only calls it offline once it has had its time', async () => {
+  const agent = { name: 'claude-code', displayName: 'Claude Code', type: 'claude', online: false };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, agents: [{ ...agent, connecting: true }] })));
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('connecting');
+  expect(banner.textContent).toContain('guestThread.connectingNotice');
+  expect(host.textContent).not.toContain('guestThread.offlineNotice');
+  expect(host.textContent).toContain('guestThread.connecting');
+});
+
+it('still warns when an agent that has been here is offline', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, agents: [{ name: 'claude-code', displayName: 'Claude Code', type: 'claude', online: false }] })));
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('warning');
+  expect(banner.textContent).toContain('guestThread.offlineNotice');
+});
