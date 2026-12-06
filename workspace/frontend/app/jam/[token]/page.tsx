@@ -2,7 +2,7 @@
 
 import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
-import { goToCentralLogin } from '@/lib/auth-redirects';
+import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
 import { fetchJamCredits } from '@/lib/jam-api';
@@ -84,6 +84,8 @@ export default function SharedThreadPage({ params, searchParams }: {
       loadCredits={preview ? null : loadCredits}
       pinStorageKey={`oa-share-pin-closed:${token}`}
       onSignIn={(mode) => goToCentralLogin(() => { void signIn(); }, { signUp: mode === 'signup' })}
+      account={!preview && user ? { name: user.displayName || user.email, email: user.email, photoURL: user.photoURL } : null}
+      onSignOut={() => { void goToCentralLogout(signOut); }}
       agentActions={preview ? undefined : {
         canAdd: canBring,
         onAdd: openAddAgent,

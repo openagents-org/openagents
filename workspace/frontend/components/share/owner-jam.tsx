@@ -16,7 +16,7 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 import { agentDisplayName } from '@/lib/guest-thread';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
-import { goToCentralLogin } from '@/lib/auth-redirects';
+import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { claimShare, fetchJamCredits, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath } from '@/lib/jam-api';
 import { isCloudCopy } from '@/lib/guest-thread';
 import { liveLink } from '@/lib/guest-links';
@@ -38,7 +38,7 @@ import { KeepConversationDialog, takeKeepIntent } from './keep-conversation-dial
  */
 export function OwnerJam({ slug, token, navigate }: { slug: string; token: string; navigate?: (href: string) => void }) {
   const t = useT();
-  const { user, idToken, loading, signIn } = useOpenAgentsAuth();
+  const { user, idToken, loading, signIn, signOut } = useOpenAgentsAuth();
   const idTokenRef = useRef(idToken);
   idTokenRef.current = idToken;
   const getIdToken = useCallback(() => idTokenRef.current, []);
@@ -214,6 +214,8 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onInvite={() => openSettings('access')}
         loadCredits={loadCredits}
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
+        account={user ? { name: user.displayName || user.email, email: user.email, photoURL: user.photoURL } : null}
+        onSignOut={() => { void goToCentralLogout(signOut); }}
         onPinChange={changePin}
         agentActions={{
           canAdd: OWNER_CAN_ADD_AGENTS,

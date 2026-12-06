@@ -1,6 +1,6 @@
 'use client';
 
-import { memo } from 'react';
+import { createContext, memo, useContext, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -22,8 +22,13 @@ import { ShareRequestStatusView, type DecideRequest } from './share-request-stat
 /** The workspace's person avatar (same seed → same colour), without the team
  * roster lookup a guest can't make. */
 export function PersonAvatar({ seed, className }: { seed: string; className?: string }) {
-  return <HumanAvatarFace seed={seed} className={className} />;
+  const url = useContext(JamAvatarsContext).get(seed);
+  const [failed, setFailed] = useState<string | null>(null);
+  return <HumanAvatarFace seed={seed} url={url && failed !== url ? url : null} onError={() => setFailed(url ?? null)} className={className} />;
 }
+
+/** Profile pictures by avatar seed (the owner's, each guest's), for every PersonAvatar under it. */
+export const JamAvatarsContext = createContext<ReadonlyMap<string, string>>(new Map());
 
 interface GuestMessageRowProps {
   message: WorkspaceMessage;

@@ -1559,3 +1559,24 @@ def test_setup_confirm_takes_the_owners_name_for_the_agent(client, db, no_push):
     for bad in ("has space", "-starts-with-dash", "a" * 49, "emoji😀"):
         r = _confirm_with(client, {"agent_name": bad})
         assert r.json().get("code") in (400, 422) or r.status_code in (400, 422), (bad, r.text)
+
+
+def test_a_jam_shows_the_real_pictures_of_its_owner_and_guests(client, db, no_push):
+    """People already see each other's names; where an account has a picture, they see that too."""
+    from app.models import User
+    owner_bearer = _account("Alex", "alex@pics.test")
+    r = _publish(client, headers={"Authorization": f"Bearer {owner_bearer}"})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    token = _token(data)
+    assert "avatars" not in client.get(f"/v1/guest-links/public/{token}").json()["data"], "nobody has a picture yet"
+    guest = _guest(client, token, "Maya")
+    other = _guest(client, token, "Sam")
+    for email, url in (("alex@pics.test", "https://img.test/alex.png"), ("maya@guest-acct.test", "https://img.test/maya.png")):
+        db.query(User).filter_by(email=email).one().avatar_url = url
+    db.commit()
+    info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert info["avatars"] == {"owner": "https://img.test/alex.png", "guests": {guest["guest"]["id"]: "https://img.test/maya.png"}}, \
+        f"Sam ({other['guest']['id']}) has no picture and is left out"
+    room = client.get(f"/v1/guest-links/jam?network={data['workspaceId']}", headers={"X-Workspace-Token": data["token"]}).json()["data"]
+    assert room["avatars"] == info["avatars"], "the owner page shows the same pictures"

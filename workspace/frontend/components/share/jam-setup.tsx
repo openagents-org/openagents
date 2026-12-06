@@ -15,6 +15,7 @@ import { plainPreview } from '@/lib/jam-exchanges';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { JamLogo } from '@/components/jam/jam-logo';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
@@ -410,10 +411,7 @@ export function JamSetupShell({ children, status, wide = true }: {
   return <main className="h-dvh overflow-y-auto bg-muted/35 text-foreground accent-violet-700">
     <header className="border-b bg-background">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:px-8">
-        <img src="/logo-icon.png" alt="" width="24" height="24" className="dark:invert" />
-        <span className="font-semibold tracking-tight">OpenAgents</span>
-        <span aria-hidden className="mx-1 h-4 w-px bg-border" />
-        <span className="font-medium text-muted-foreground">Jam</span>
+        <JamLogo size={24} />
         {status && <span className="ml-auto text-xs text-muted-foreground">{status}</span>}
       </div>
     </header>
