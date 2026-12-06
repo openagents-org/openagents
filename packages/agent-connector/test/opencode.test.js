@@ -617,6 +617,41 @@ describe('OpenCode — text/tool events (8.4)', () => {
 // ---------------------------------------------------------------------------
 
 describe('OpenCode — message routing (8.5)', () => {
+  for (const outcome of ['success', 'overflow again', 'fresh routine']) {
+    it(`handles context overflow: ${outcome}`, async (t) => {
+      const adapter = makeAdapter();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-overflow-'));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      adapter._sessionsFile = path.join(dir, 'sessions.json');
+      adapter._channelSessions = { thread: 'ses_old', other: 'ses_other' };
+      adapter._saveSessions();
+      const statuses = [], responses = [], errors = [], sessions = [];
+      adapter._autoTitleChannel = async () => {};
+      adapter.sendStatus = async (_channel, value) => statuses.push(value);
+      adapter.sendResponse = async (_channel, value) => responses.push(value);
+      adapter._sendClassifiedError = async (_channel, category) => errors.push(category);
+      const failure = OpenCodeAdapter._classifyFailure({
+        code: 1, stderr: 'Prompt exceeds max length', stdout: '',
+      });
+      assert.equal(failure.category, 'request_too_large');
+      adapter._runOpencode = async (content, channel) => {
+        assert.equal(content, 'hi');
+        sessions.push(adapter._freshChannels.delete(channel) ? undefined : adapter._channelSessions[channel]);
+        if (sessions.length === 1) throw adapter._failure(failure.category, failure.diagnostic);
+        assert.equal(adapter._seedTranscript(channel), '');
+        assert.deepEqual(JSON.parse(fs.readFileSync(adapter._sessionsFile, 'utf8')), { thread: null, other: 'ses_other' });
+        if (outcome === 'overflow again') throw adapter._failure(failure.category, failure.diagnostic);
+        return 'answer';
+      };
+      await adapter._handleMessage({ content: 'hi', sessionId: 'thread',
+        senderName: outcome === 'fresh routine' ? 'system:routine' : 'human:user' });
+      assert.deepEqual(sessions, outcome === 'fresh routine' ? [undefined] : ['ses_old', null]);
+      assert.equal(statuses.filter(value => value.includes('Starting a fresh session')).length, outcome === 'fresh routine' ? 0 : 1);
+      assert.deepEqual(responses, outcome === 'success' ? ['answer'] : []);
+      assert.deepEqual(errors, outcome === 'success' ? [] : ['request_too_large']);
+    });
+  }
+
   it('routes a thrown classified failure to a classified error (no "produced no response")', async () => {
     const adapter = makeAdapter();
     const sent = [];

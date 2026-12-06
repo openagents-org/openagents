@@ -744,12 +744,23 @@ class OpenCodeAdapter extends BaseAdapter {
     try {
       let responseText;
       const ownBefore = fs.existsSync(ownDbPath());
+      const resumedSession = !this._freshChannels.has(msgChannel) && this._channelSessions[msgChannel];
       try {
         responseText = await this._runOpencode(content, msgChannel);
       } catch (e) {
-        if (!(e && e.category === 'shared_db_migrated') || !this._moveToOwnDatabase(ownBefore)) throw e;
-        await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
-          + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
+        if (this._stoppingChannels.has(msgChannel)) throw e;
+        if (e?.category === 'request_too_large' && resumedSession) {
+          // Keep the key so a fresh run does not import the seed transcript again.
+          this._channelSessions[msgChannel] = null;
+          this._saveSessions();
+          await this.sendStatus(msgChannel, 'OpenCode context reached its limit. Starting a fresh session. '
+            + 'Earlier context in this thread is not carried over.');
+        } else if (e?.category === 'shared_db_migrated' && this._moveToOwnDatabase(ownBefore)) {
+          await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
+            + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
+        } else {
+          throw e;
+        }
         responseText = await this._runOpencode(content, msgChannel);
       }
 
@@ -2029,7 +2040,7 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'quota_exhausted';
     } else if (has(/\b429\b/) || has(/rate.?limit|too many requests|quota|overloaded/)) {
       category = 'rate_limited';
-    } else if (has(/\b413\b|request entity too large|payload too large|failed to buffer the request body|length limit exceeded|context(?:_| )length(?:_| )exceeded|maximum context length/)) {
+    } else if (has(/\b413\b|request entity too large|payload too large|failed to buffer the request body|length limit exceeded|context(?:_| )length(?:_| )exceeded|maximum context length|prompt exceeds max length|input length exceeded|prompt is too long/)) {
       category = 'request_too_large';
     } else if (has(/model.*(not found|does not exist|unknown|invalid|unsupported)|no such model|unknown model|invalid model|model_not_found|\b404\b/)) {
       category = 'model_not_found';

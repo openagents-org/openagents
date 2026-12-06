@@ -1369,8 +1369,8 @@ class ClaudeAdapter extends BaseAdapter {
 
   /** True when the CLI reported the resumed conversation no longer fits. */
   _isPromptTooLong(pp, finalResponse) {
-    return /prompt is too long/i.test(finalResponse || '') ||
-      /prompt is too long/i.test(pp.lastErrorText || '');
+    return /prompt is too long/i.test(pp.lastErrorText || '') ||
+      /^prompt is too long[.!]?$/i.test((finalResponse || '').trim());
   }
 
   /**
