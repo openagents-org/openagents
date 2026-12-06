@@ -522,7 +522,7 @@ function GeneralAccess({ link, client, setLinks }: {
               <SelectItem value="invited" data-access-option="invited">{t('share.accessInvitedLong')}</SelectItem>
             </SelectContent>
           </Select>
-          <span className="px-1.5 text-xs text-muted-foreground">{access === 'invited' ? t('share.accessInvitedBody') : access === 'signed_in' ? t('share.accessSignedInBody') : t('share.accessLinkBody')}</span>
+          {access === 'invited' && <span className="px-1.5 text-xs text-muted-foreground">{t('share.accessInvitedBody')}</span>}
         </div>
       </div>
       {client.addInvites && !inviting && (
