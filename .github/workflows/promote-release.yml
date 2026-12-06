@@ -44,6 +44,7 @@ env:
     workspace/backend/app/services/campaign.py
     workspace/backend/app/services/analytics.py
     workspace/frontend/lib/posthog-config.ts
+    workspace/backend/app/services/jam_cloud/copies.py
 
 jobs:
   promote:
