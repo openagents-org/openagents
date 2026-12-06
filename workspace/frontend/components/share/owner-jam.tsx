@@ -23,6 +23,12 @@ import { liveLink } from '@/lib/guest-links';
 import { jamResourceSource } from '@/lib/share-resources';
 import { GuestLinkDialog, type GuestLinkSection } from './guest-link-dialog';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
+
+/**
+ * A jam has one agent of the owner's for now: "Add an agent" is hidden in the owner view to keep the
+ * page simple. The dialog and the API stay, so turning this on brings it back.
+ */
+const OWNER_CAN_ADD_AGENTS = false;
 import { KeepConversationDialog, takeKeepIntent } from './keep-conversation-dialog';
 
 /**
@@ -210,7 +216,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
         onPinChange={changePin}
         agentActions={{
-          canAdd: true,
+          canAdd: OWNER_CAN_ADD_AGENTS,
           onAdd: () => setAddAgentOpen(true),
           // Not the agent the jam was shared for: turning the link off is how to stop that.
           canRemove: (agent) => agent.name !== data.agents[0]?.name,

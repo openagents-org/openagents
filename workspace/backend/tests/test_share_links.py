@@ -1528,3 +1528,19 @@ def test_my_jams_lists_the_jams_i_joined_as_a_guest(client, db, monkeypatch, no_
                          headers=owner).status_code == 200
     joined = client.get("/v1/jams", headers=maya).json()["data"]["joined"]
     assert [j["guestUrl"] for j in joined] == [invited["guestUrl"]]
+
+
+def test_setup_confirm_takes_the_owners_name_for_the_agent(client, db, no_push):
+    """The agent proposes a name; what the owner types on the setup page is the name the jam uses."""
+    renamed = _confirm_with(client, {"agent_name": "page-helper", "intro": "Ask @page-helper anything."})
+    assert renamed.status_code == 200, renamed.text
+    jam = renamed.json()["data"]["jam"]
+    assert jam["agentName"] == "page-helper"
+    info = client.get(f"/v1/guest-links/public/{_token(jam)}").json()["data"]
+    assert [a["name"] for a in info["agents"]] == ["page-helper"]
+    # Left alone (or an older page that doesn't send it): the proposed name stays.
+    assert _confirm_with(client, {}).json()["data"]["jam"]["agentName"] == "reviewer"
+    # A name that can't be addressed is refused.
+    for bad in ("has space", "-starts-with-dash", "a" * 49, "emoji😀"):
+        r = _confirm_with(client, {"agent_name": bad})
+        assert r.json().get("code") in (400, 422) or r.status_code in (400, 422), (bad, r.text)

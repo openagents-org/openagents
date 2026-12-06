@@ -405,11 +405,11 @@ it('says where each agent runs: the owner’s own computer, a guest’s computer
   expect(place('acenta-1').textContent).toBe('jamAgents.runsInCloud');
 });
 
-it('invites people and adds agents from labelled actions, in the sidebar and the header lists', async () => {
+it('invites people from a labelled action; the owner has no "Add an agent" for now', async () => {
   serve(ownerServer());
   await open();
-  const sidebarAdd = host.querySelector('[data-sidebar] [data-add-agent-button]');
-  expect(sidebarAdd?.textContent).toBe('jamAgents.addAnAgent');
+  // One agent per jam for now: the owner view offers no way to add another.
+  expect(host.querySelector('[data-add-agent-button]')).toBeNull();
   await act(async () => { (host.querySelector('[data-sidebar] [data-invite-people]') as HTMLElement).click(); });
   await wait(200);
   expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
@@ -519,7 +519,8 @@ it('"Don’t show to guests" unpins but keeps the artifact open for the owner', 
 
 const COMMANDS = ['npm i -g @openagents-org/agent-launcher', 'agn create helper --path ~/helper', 'agn connect helper tok-xyz'];
 
-it('lets the owner add an agent: name checked as typed, then the commands to connect it', async () => {
+// Off with OWNER_CAN_ADD_AGENTS in owner-jam.tsx; the dialog and the API are kept for when it returns.
+it.skip('lets the owner add an agent: name checked as typed, then the commands to connect it', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   const posts: unknown[] = [];
