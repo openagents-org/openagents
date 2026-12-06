@@ -100,6 +100,10 @@ def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8
     launcher = os.environ.get("SHARE_LAUNCHER_PACKAGE") or "@openagents-org/agent-launcher@latest"
     api = (app_config.config.PUBLIC_API_BASE or "").rstrip("/")
     jam = f"https://{svc.jam_host()}" if svc.jam_host() else f"{api}/jam"
+    if "{CLOUD_" in text:
+        # Hosted: the instructions offer a cloud copy only where this server can run one.
+        from app.services.jam_cloud import agent_instructions, copies
+        text = agent_instructions.fill(text, copies.enabled())
     text = (text.replace("{JAM}", jam).replace("{API}", api)
             .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
             .replace("{LANDING}", svc.jam_landing()))

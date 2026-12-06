@@ -228,6 +228,22 @@ class Config:
     # the hub REST docs. A proxied CNAME to the same backend, so ChatGPT and
     # Claude see a stable, product-named URL (https://mcp.openagents.org/mcp).
     HUB_PUBLIC_BASE: str = os.environ.get("HUB_PUBLIC_BASE", "https://mcp.openagents.org")
+
+    # ── Jam cloud copies (hosted) ──
+    # A jam's agent can be a copy that runs at a cloud provider (Acenta) from an
+    # approved pack. Packs and each jam's saved files live in this S3-compatible
+    # bucket; only this server holds its key and hands the provider signed links.
+    JAM_COPIES_ENABLED: bool = os.environ.get("JAM_COPIES_ENABLED", "").lower() in ("1", "true", "yes")
+    JAM_SPACES_BUCKET: str = os.environ.get("JAM_SPACES_BUCKET", "")
+    JAM_SPACES_REGION: str = os.environ.get("JAM_SPACES_REGION", "")
+    JAM_SPACES_ENDPOINT: str = os.environ.get("JAM_SPACES_ENDPOINT", "")
+    JAM_SPACES_KEY: str = os.environ.get("JAM_SPACES_KEY", "")
+    JAM_SPACES_SECRET: str = os.environ.get("JAM_SPACES_SECRET", "")
+    JAM_RUN_MAX_MICROS: int = int(os.environ.get("JAM_RUN_MAX_MICROS", "500000"))       # most one request may cost ($0.50)
+    JAM_RUN_TIMEOUT_SECONDS: int = int(os.environ.get("JAM_RUN_TIMEOUT_SECONDS", "600"))
+    JAM_RUN_LINGER_SECONDS: int = int(os.environ.get("JAM_RUN_LINGER_SECONDS", "300"))
+    JAM_PACK_MAX_BYTES: int = int(os.environ.get("JAM_PACK_MAX_BYTES", str(50 * 1024 * 1024)))
+    JAM_WORKSPACE_MAX_BYTES: int = int(os.environ.get("JAM_WORKSPACE_MAX_BYTES", str(200 * 1024 * 1024)))
     # The official "OpenAgents" Slack app (one-click Add to Slack). All three
     # come from the app's Basic Information page; when unset, the UI falls
     # back to the bring-your-own-app flow (docs/slack-app-setup.md).

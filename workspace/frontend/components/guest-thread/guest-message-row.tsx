@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Message, MessageAvatar, MessageContent, MessageHeader } from '@/components/ui/message';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { isOptimistic, mentionsAgent, senderIdentity, type ThreadViewer } from '@/lib/guest-thread';
+import { formatMicros, isOptimistic, jamRunOf, mentionsAgent, senderIdentity, type ThreadViewer } from '@/lib/guest-thread';
 import { shareRequestOf, type ShareRequestStatus } from '@/lib/share-requests';
 import { ShareRequestStatusView, type DecideRequest } from './share-request-status';
 
@@ -59,7 +59,7 @@ interface GuestMessageRowProps {
  */
 export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, agentNames, agentLabels, currentGuestId, viewer, showTime = true, showAudience = false, onRetry, requestStatus, onDecide, ownerName = '', attachmentSource, fileRefs, humanNames, selfName }: GuestMessageRowProps) {
   const t = useT();
-  const { formatTime } = useFormatters();
+  const { formatTime, formatNumber } = useFormatters();
   const who = senderIdentity(message, agents, viewer ?? currentGuestId);
   const isAgent = who.kind === 'agent';
   const timestamp = showTime && message.createdAt ? formatTime(message.createdAt) : null;
@@ -70,6 +70,9 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
   const askedAgent = !isAgent ? agents.find((a) => mentionsAgent(message.content, a.agentName)) : undefined;
   const held = !isAgent ? shareRequestOf(message) : null;
   const heldAgent = held ? (askedAgent ?? agents[0]) : undefined;
+  // A cloud copy's reply: what the request cost and whose credits paid (nothing when it was free).
+  const run = isAgent ? jamRunOf(message) : null;
+  const paid = run && run.costMicros > 0 ? run : null;
 
   return (
     <Message className={cn('gap-3', isAgent ? 'py-2' : 'py-1.5', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
@@ -99,6 +102,12 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
             )}
           </BubbleContent>
         </Bubble>
+        {paid && (
+          <p className="text-xs text-muted-foreground tabular-nums" data-run-cost={paid.id}>
+            {t('jamCopy.runCost', { amount: formatMicros(paid.costMicros, formatNumber) })}
+            {paid.paidBy && <>{' · '}{selfName && paid.paidBy === selfName ? t('jamCopy.runPaidByYou') : t('jamCopy.runPaidBy', { name: paid.paidBy })}</>}
+          </p>
+        )}
         {held && (
           <ShareRequestStatusView
             requestId={held.id}

@@ -50,7 +50,7 @@ DRAFT = dict(title="PR reviewer", intro="Mention @pr-reviewer with a PR.", agent
              agent_type="claude", excerpts=[{"author": "owner", "text": "Review PR #18."},
                                             {"author": "agent", "text": "Focus is lost after saving."}],
              files=["review.md", "notes.md"])
-SELECT = dict(title="PR reviewer", excerpts=[0, 1], files=[0], guest_agent_access="open", access="link",
+SELECT = dict(title="PR reviewer", excerpts=[0, 1], files=[0], guest_agent_access="approval", access="link",
               guests_can_post=True, guests_can_bring_agents=True)
 
 

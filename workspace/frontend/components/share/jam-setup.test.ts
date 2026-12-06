@@ -31,6 +31,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as never;
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -58,6 +59,199 @@ describe('Jam setup form', () => {
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ excerpts: long, files: [] }), save: vi.fn() })); });
     expect(createButton().disabled).toBe(true);
     expect(host.textContent).toContain('jamSetup.blockerTooLong:{"used":"64009","max":"60000"}');
+  });
+});
+
+describe('live agent or cloud copy', () => {
+  const render = async (over: Partial<Draft>, cloudCopies = true) => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(over), save, cloudCopies })); });
+    return save;
+  };
+  const sent = async (save: ReturnType<typeof vi.fn>) => {
+    await act(async () => { createButton().click(); });
+    return save.mock.calls[0][0] as JamSelection;
+  };
+  const radio = (value: string) => host.querySelector(`[role="radio"][data-hosting="${value}"]`) as HTMLButtonElement;
+  const openSettings = async () => {
+    const tab = [...host.querySelectorAll('nav button')].find(b => b.textContent?.includes('jamSetup.tabSettings')) as HTMLButtonElement;
+    await act(async () => { tab.click(); });
+  };
+  const selects = () => [...host.querySelectorAll('select')] as HTMLSelectElement[];
+  const policySelect = () => selects().find(s => [...s.options].some(o => o.value === 'approval'))!;
+  const accessSelect = () => selects().find(s => [...s.options].some(o => o.value === 'invited'))!;
+  const pick = async (select: HTMLSelectElement, value: string) => {
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+
+  it('offers no choice where cloud copies are unavailable, and creates a live jam', async () => {
+    const save = await render({ hosting: 'cloud', skills: ['house-style'], knowledge: 'Notes' }, false);
+    expect(host.querySelector('[data-jam-hosting]')).toBeNull();
+    expect(host.querySelector('[data-jam-pack]')).toBeNull();
+    expect(await sent(save)).toMatchObject({ hosting: 'local', skills: [], include_knowledge: false });
+  });
+
+  it('starts on the live agent unless the agent proposed a cloud copy', async () => {
+    await render({});
+    expect(radio('local').getAttribute('aria-checked')).toBe('true');
+    expect(radio('cloud').getAttribute('aria-checked')).toBe('false');
+    expect(host.querySelector('[data-jam-pack]')).toBeNull();
+    act(() => root.unmount()); root = createRoot(host);
+    await render({ hosting: 'cloud' });
+    expect(radio('cloud').getAttribute('aria-checked')).toBe('true');
+    expect(host.querySelector('[data-jam-pack]')).not.toBeNull();
+  });
+
+  it('sends the cloud choice with the skills and knowledge the person kept', async () => {
+    const save = await render({ hosting: 'cloud', skills: ['house-style', 'review-notes', 'tone'], knowledge: 'The bakery opens at 7.' });
+    const pack = host.querySelector('[data-jam-pack]')!;
+    expect(pack.textContent).toContain('The bakery opens at 7.');
+    expect(pack.textContent).toContain('jamSetup.packWarning');
+    const boxes = [...pack.querySelectorAll('input[data-jam-pack-skill]')] as HTMLInputElement[];
+    expect(boxes.map(b => b.checked)).toEqual([true, true, true]);
+    await act(async () => { boxes[1].click(); });
+    expect(await sent(save)).toMatchObject({ hosting: 'cloud', skills: [0, 2], include_knowledge: true, guest_agent_access: 'open', access: 'link' });
+  });
+
+  it('leaves the knowledge summary out when the person switches it off, and never claims one that was not written', async () => {
+    const save = await render({ hosting: 'cloud', knowledge: 'Notes' });
+    await act(async () => { (host.querySelector('[data-jam-pack-knowledge] [role="switch"]') as HTMLElement).click(); });
+    expect(await sent(save)).toMatchObject({ hosting: 'cloud', include_knowledge: false });
+    act(() => root.unmount()); root = createRoot(host);
+    const empty = await render({ hosting: 'cloud', knowledge: '  ' });
+    expect(host.querySelector('[data-jam-pack-knowledge]')).toBeNull();
+    expect(await sent(empty)).toMatchObject({ include_knowledge: false });
+  });
+
+  it('a live agent open to anyone with the link asks for approval first, and says why', async () => {
+    const save = await render({ guest_agent_access: 'open', access: 'link' });
+    await openSettings();
+    expect(policySelect().value).toBe('approval');
+    expect(policySelect().querySelector<HTMLOptionElement>('option[value="open"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-jam-policy-note]')?.textContent).toBe('jamSetup.policyNoteCloud');
+    await pick(policySelect(), 'open');   // a disabled option can't be chosen in a browser; even forced, it isn't sent
+    expect(await sent(save)).toMatchObject({ hosting: 'local', access: 'link', guest_agent_access: 'approval' });
+  });
+
+  it('an invite-only live jam may run requests without approval; back on a link it needs approval again', async () => {
+    const save = await render({ guest_agent_access: 'open', access: 'invited', invited_emails: ['sam@example.com'] });
+    await openSettings();
+    expect(policySelect().value).toBe('open');
+    expect(host.querySelector('[data-jam-policy-note]')).toBeNull();
+    await pick(accessSelect(), 'link');
+    expect(policySelect().value).toBe('approval');
+    expect(host.querySelector('[data-jam-policy-note]')).not.toBeNull();
+    await pick(accessSelect(), 'invited');
+    expect(policySelect().value).toBe('open');
+    expect(await sent(save)).toMatchObject({ access: 'invited', guest_agent_access: 'open', hosting: 'local' });
+  });
+
+  it('a cloud copy may run requests for anyone with the link', async () => {
+    const save = await render({ guest_agent_access: 'open', access: 'link' });
+    await openSettings();
+    expect(policySelect().value).toBe('approval');
+    await act(async () => { radio('cloud').click(); });
+    expect(policySelect().value).toBe('open');
+    expect(host.querySelector('[data-jam-policy-note]')).toBeNull();
+    expect(host.textContent).toContain('jamSetup.guestAccessCloud');
+    expect(await sent(save)).toMatchObject({ hosting: 'cloud', access: 'link', guest_agent_access: 'open' });
+  });
+
+  it('keeps a choice the person made themselves (approval stays approval in the cloud)', async () => {
+    const save = await render({ guest_agent_access: 'approval', access: 'link' });
+    await act(async () => { radio('cloud').click(); });
+    expect(await sent(save)).toMatchObject({ hosting: 'cloud', guest_agent_access: 'approval' });
+  });
+
+  it('the choice works from the keyboard', async () => {
+    await render({});
+    await act(async () => { radio('local').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+    expect(radio('cloud').getAttribute('aria-checked')).toBe('true');
+    expect(radio('cloud').tabIndex).toBe(0);
+    expect(radio('local').tabIndex).toBe(-1);
+  });
+});
+
+describe('a created jam with a cloud copy', () => {
+  const ok = (data: unknown) => new Response(JSON.stringify({ code: 0, message: 'ok', data }), { status: 200 });
+  const jam = { guestUrl: 'https://jam.test/g', ownerUrl: 'https://jam.test/own/s?token=t', slug: 's', token: 't', agentName: 'reviewer' };
+  const copy = (over: Record<string, unknown>) => ({ id: 'c1', status: 'waiting_for_pack', error: null, agentName: 'reviewer', packVersion: null, progress: null, ...over });
+  const flush = async (n = 10) => { for (let i = 0; i < n; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+  async function open(first: unknown, calls: { url: string; init?: RequestInit }[] = [], next?: (url: string) => Response | undefined) {
+    window.location.hash = '#secret';
+    await new Promise((r) => setTimeout(r, 0));
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return next?.(url) ?? ok({ status: 'published', draft: draft({ hosting: 'cloud' }), jam, copy: first, cloudCopies: true });
+    }));
+    await act(async () => root.render(React.createElement(JamSetup)));
+    await flush();
+    return calls;
+  }
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); window.location.hash = ''; });
+
+  it('shows what the agent still has to hand over, and never waits for a launcher', async () => {
+    const calls = await open(copy({ progress: { missingFiles: ['report.md'], missingSkills: ['house-style'], knowledge: false, wantsKnowledge: true } }));
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('waiting_for_pack');
+    const missing = host.querySelector('[data-copy-missing]')!.textContent!;
+    expect(missing).toContain('jamSetup.copyMissingFiles:{"names":"report.md"}');
+    expect(missing).toContain('jamSetup.copyMissingSkills:{"names":"house-style"}');
+    expect(missing).toContain('jamSetup.copyMissingKnowledge');
+    expect(host.textContent).toContain('jamSetup.createdBodyCloud');
+    expect(host.textContent).not.toContain('jamSetup.waitingLauncher');
+    expect(calls.some(c => c.url.includes('/guest-links/'))).toBe(false);   // no launcher connection check
+  });
+
+  it('a copy that is not registered yet reads as waiting', async () => {
+    await open(null);
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('waiting_for_pack');
+    expect(host.querySelector('[data-copy-missing]')).toBeNull();
+  });
+
+  it('follows the copy until it is ready, then stops asking', async () => {
+    const states = [copy({}), copy({ status: 'checking' }), copy({ status: 'ready', packVersion: 1 })];
+    let asked = 0;
+    window.location.hash = '#secret';
+    await new Promise((r) => setTimeout(r, 0));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('fetch', vi.fn(async () => ok({ status: 'published', draft: draft({ hosting: 'cloud' }), jam, copy: states[Math.min(asked++, 2)], cloudCopies: true })));
+    await act(async () => root.render(React.createElement(JamSetup)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('waiting_for_pack');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('checking');
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('ready');
+    expect(host.textContent).toContain('jamSetup.copyReadyHint');
+    const total = asked;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(asked).toBe(total);
+  });
+
+  it('a failed copy shows the reason and Retry seals the pack again with the owner token', async () => {
+    const calls = await open(copy({ status: 'failed', error: 'The copy didn’t answer its readiness check.' }), [],
+      url => url.includes('/copy/pack/seal') ? ok({ copy: copy({ status: 'checking', packVersion: 2 }) }) : undefined);
+    expect(host.querySelector('[data-copy-status]')?.textContent).toContain('The copy didn’t answer its readiness check.');
+    const retry = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSetup.copyRetry')) as HTMLButtonElement;
+    await act(async () => { retry.click(); });
+    await flush();
+    const seal = calls.find(c => c.url.includes('/copy/pack/seal'))!;
+    expect(seal.url).toBe('https://api.test/v1/jam/copy/pack/seal?network=s');
+    expect(seal.init?.method).toBe('POST');
+    expect((seal.init?.headers as Record<string, string>)['X-Workspace-Token']).toBe('t');
+    expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('checking');
+  });
+
+  it('says so when the retry itself is refused', async () => {
+    await open(copy({ status: 'failed', error: 'x' }), [],
+      url => url.includes('/copy/pack/seal') ? new Response(JSON.stringify({ code: 409, message: 'The copy is already being checked.', data: null }), { status: 409 }) : undefined);
+    const retry = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSetup.copyRetry')) as HTMLButtonElement;
+    await act(async () => { retry.click(); });
+    await flush();
+    expect(host.querySelector('[data-copy-status] [role="alert"]')?.textContent).toBe('The copy is already being checked.');
   });
 });
 

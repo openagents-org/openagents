@@ -14,6 +14,7 @@ import { EXPIRY_CHOICES, expiryForChoice, upsertLink, type ApprovalMode, type Ex
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { GuestLinkSection } from './guest-link-dialog';
+import { refusalMessage } from '@/components/chat/guest-link-panel';
 
 /**
  * The guest page as guests see it, for the owner's preview: same path on this
@@ -33,7 +34,7 @@ const EXPIRY_KEY: Record<Exclude<ExpiryChoice, 'never'>, MessageKey> = { '1d': '
  * use the agent, the link's lifetime and guests — each line changes its
  * setting in place (the guest list opens the full settings) — plus Copy guest link and Preview, and a small "owner page" note.
  */
-export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCard, client, setLinks }: {
+export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCard, copyCard, client, setLinks }: {
   /** The live guest link, or null when it's off. */
   link: GuestLink | null;
   /** Where setting changes go; without it the lines only show the settings. */
@@ -44,6 +45,8 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   onPreview: () => void;
   /** The "not saved yet" / "saved" line under the block. */
   saveCard?: React.ReactNode;
+  /** The jam's cloud copy (its state, pack and switch), above the sharing settings. */
+  copyCard?: React.ReactNode;
 }) {
   const t = useT();
   const { formatDateTime } = useFormatters();
@@ -66,7 +69,8 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
   const invited = link?.access === 'invited';
   const canPost = !link || link.canPost;
   const [busy, setBusy] = useState<GuestLinkSection | null>(null);
-  const [failed, setFailed] = useState(false);
+  // false: fine; true: failed; a string: the server's reason for refusing the change.
+  const [failed, setFailed] = useState<boolean | string>(false);
 
   // Each line changes its setting in place; the full settings stay one click away.
   const change = async (section: GuestLinkSection, action: (() => Promise<GuestLink>) | undefined) => {
@@ -76,8 +80,8 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
       const updated = await action();
       setLinks((previous) => upsertLink(previous, updated));
       return updated;
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed(refusalMessage(error) || true);
       return null;
     } finally {
       setBusy(null);
@@ -178,6 +182,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
 
   return (
     <div className="flex flex-col gap-2" data-owner-panel="">
+      {copyCard}
       <div className="flex flex-col gap-2 rounded-xl border bg-background/70 p-2 shadow-xs">
         <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
           <span className="text-xs font-medium text-sidebar-foreground/70">{t('shareJam.sharingHeading')}</span>
@@ -186,7 +191,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
           </Button>}
         </div>
         <ul className="flex flex-col" data-owner-policy="">{rows}</ul>
-        {failed && <p role="alert" className="px-1 text-xs text-destructive" data-owner-policy-error="">{t('share.guestLinkUpdateFailed')}</p>}
+        {failed && <p role="alert" className="px-1 text-xs text-destructive" data-owner-policy-error="">{typeof failed === 'string' ? failed : t('share.guestLinkUpdateFailed')}</p>}
         {link ? (
           <div className="flex flex-col gap-1">
             <div className="flex gap-1.5">

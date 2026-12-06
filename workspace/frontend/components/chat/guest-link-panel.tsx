@@ -50,6 +50,13 @@ function isForbidden(error: unknown): boolean {
 
 export type GuestLinksLoad = { links: GuestLink[] | null; error: 'forbidden' | 'failed' | null };
 
+/** Why the server refused a setting change (a 400 with its own explanation), or ''. */
+export function refusalMessage(error: unknown): string {
+  if (error instanceof GuestThreadError && error.status === 400) return error.message || '';
+  if (error instanceof ApiError && error.status === 400) return error.serverMessage || '';
+  return '';
+}
+
 /** The thread's guest links, loaded while `enabled` (the share dialog is open). */
 export function useGuestLinks(channel: string, enabled: boolean, client: GuestLinksClient = workspaceGuestLinksClient) {
   const [state, setState] = useState<GuestLinksLoad & { channel: string }>({ channel, links: null, error: null });
@@ -122,8 +129,9 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
       if (!mounted.current) return;
       setLinks((prev) => upsertLink(prev, link));
       return link;
-    } catch {
-      if (mounted.current) setActionError(t('share.guestLinkUpdateFailed'));
+    } catch (e) {
+      // A rule that forbids the change (requests without approval need an invite-only jam) says why.
+      if (mounted.current) setActionError(refusalMessage(e) || t('share.guestLinkUpdateFailed'));
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -412,8 +420,8 @@ function GeneralAccess({ link, client, setLinks }: {
     try {
       const updated = await client.updateAccess(link.id, value);
       setLinks((prev) => upsertLink(prev, updated));
-    } catch {
-      setError(t('share.guestLinkUpdateFailed'));
+    } catch (e) {
+      setError(refusalMessage(e) || t('share.guestLinkUpdateFailed'));
     } finally {
       setBusy(null);
     }

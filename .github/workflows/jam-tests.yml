@@ -12,6 +12,10 @@ on:
       - 'workspace/backend/app/routers/jam_mcp.py'
       - 'workspace/backend/app/routers/jam_setup.py'
       - 'workspace/backend/tests/test_jam_mcp.py'
+      - 'workspace/backend/app/services/jam_cloud/**'
+      - 'workspace/backend/app/routers/jam_copies.py'
+      - 'workspace/backend/app/services/cloud_agent.py'
+      - 'workspace/backend/tests/test_jam_cloud.py'
       - 'workspace/backend/app/services/room_agents.py'
       - 'workspace/backend/app/services/share_*.md'
       - 'workspace/backend/app/routers/guest_links.py'
@@ -47,8 +51,8 @@ jobs:
       env:
         PYTHONPATH: workspace/backend
       working-directory: workspace/backend
-      # test_jam_mcp.py exists where the Jam MCP server does (openagents-release).
-      run: pytest -q tests/test_share_links.py $(ls tests/test_jam_mcp.py 2>/dev/null)
+      # test_jam_mcp.py and test_jam_cloud.py exist where the Jam MCP server and cloud copies do (openagents-release).
+      run: pytest -q tests/test_share_links.py $(ls tests/test_jam_mcp.py tests/test_jam_cloud.py 2>/dev/null)
 
   frontend:
     runs-on: ubuntu-latest

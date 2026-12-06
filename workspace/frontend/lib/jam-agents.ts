@@ -8,8 +8,11 @@
 export const JAM_AGENT_TYPES = ['claude', 'codex', 'opencode', 'openclaw', 'hermes', 'gemini', 'cursor', 'aider', 'goose'] as const;
 export type JamAgentType = typeof JAM_AGENT_TYPES[number];
 
-/** Only these can take other people's requests (run them read-only). */
-export const GUEST_CAPABLE_TYPES: readonly string[] = ['claude', 'codex'];
+/** A jam's agent that runs in the cloud from a pack (not on anyone's computer). */
+export const CLOUD_COPY_TYPE = 'cloud:jam-copy';
+
+/** Only these can take other people's requests (run them read-only; a cloud copy holds nothing of its owner's). */
+export const GUEST_CAPABLE_TYPES: readonly string[] = ['claude', 'codex', CLOUD_COPY_TYPE];
 
 export const AGENT_NAME_MAX = 48;
 

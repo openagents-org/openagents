@@ -21,6 +21,7 @@ import { fetchJam } from '@/lib/jam-api';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
+import { CloudCopyStatus, HostingChoice, PackReview, type CopyView, type Hosting } from './jam-setup-hosting';
 
 function OpeningPreview() {
   const t = useT();
@@ -45,6 +46,12 @@ export interface Draft {
   guests_can_post: boolean;
   guests_can_bring_agents: boolean;
   link_expires_at: string | null;
+  /** What the agent proposed: its own agent, live, or a cloud copy built from a pack (older drafts: live). */
+  hosting?: Hosting;
+  /** What the agent wrote down for a cloud copy (markdown). */
+  knowledge?: string | null;
+  /** Names of the skills the agent can hand to a cloud copy. */
+  skills?: string[];
 }
 interface Published {
   slug: string;
@@ -53,7 +60,9 @@ interface Published {
   guestUrl: string;
   agentName: string;
 }
-type Review = { status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published };
+type Review = ({ status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published; copy?: CopyView | null })
+  // cloudCopies: this server can run cloud copies, so the page offers the choice.
+  & { cloudCopies?: boolean };
 
 const section = 'space-y-4 rounded-2xl border bg-card p-5 sm:p-6';
 // Same limit the backend applies to the shared messages plus the opening message.
@@ -63,14 +72,19 @@ const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 const TAB_LABELS = { Messages: 'jamSetup.tabMessages', Artifacts: 'jamSetup.tabArtifacts', Settings: 'jamSetup.tabSettings' } as const;
 
-function PublishedJam({ jam, draft, fromApp = false }: { jam: Published; draft: Draft; fromApp?: boolean }) {
+function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy }: {
+  jam: Published; draft: Draft; fromApp?: boolean; copy?: CopyView | null; loadCopy?: () => Promise<CopyView | null>;
+}) {
   const t = useT();
   const [connection, setConnection] = useState<MessageKey>('jamSetup.checkingConnection');
   const [copied, setCopied] = useState(false);
   async function copyLink() {
     try { await navigator.clipboard.writeText(jam.guestUrl); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
   }
+  // A cloud copy has no launcher to wait for: its own status block follows the pack hand-over instead.
+  const cloud = draft.hosting === 'cloud';
   useEffect(() => {
+    if (cloud) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function check() {
@@ -86,15 +100,16 @@ function PublishedJam({ jam, draft, fromApp = false }: { jam: Published; draft: 
     }
     void check();
     return () => { active = false; clearTimeout(timer); };
-  }, [jam]);
+  }, [jam, cloud]);
   return <section className={section}>
     <CheckCircle2 className="size-6 text-primary" />
     <h1 className="text-2xl font-semibold">{t('jamSetup.createdTitle')}</h1>
     <p className="text-muted-foreground">{draft.title}</p>
-    <div className="rounded-lg bg-muted px-4 py-3 text-sm" role="status">
-      <strong>@{jam.agentName}</strong> · {t(connection)}
-    </div>
-    <p className="text-sm">{t(fromApp ? 'jamSetup.createdBodyApp' : 'jamSetup.createdBody')}</p>
+    {cloud ? <CloudCopyStatus agentName={jam.agentName} initial={copy ?? null} load={loadCopy ?? (async () => copy ?? null)} jam={jam} />
+      : <div className="rounded-lg bg-muted px-4 py-3 text-sm" role="status">
+        <strong>@{jam.agentName}</strong> · {t(connection)}
+      </div>}
+    <p className="text-sm">{t(cloud ? (fromApp ? 'jamSetup.createdBodyCloudApp' : 'jamSetup.createdBodyCloud') : fromApp ? 'jamSetup.createdBodyApp' : 'jamSetup.createdBody')}</p>
     <div className="space-y-2 text-sm font-medium">
       <label htmlFor="jam-guest-link">{t('jamSetup.guestLink')}</label>
       <div className="flex gap-2">
@@ -110,9 +125,14 @@ function PublishedJam({ jam, draft, fromApp = false }: { jam: Published; draft: 
 
 export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_emails' | 'guest_agent_access' | 'guests_can_post' | 'guests_can_bring_agents'> & {
   excerpts: number[]; files: number[]; expiry: string;
+  hosting: Hosting; skills: number[]; include_knowledge: boolean;
 };
 
-export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void> }) {
+export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
+  draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void>;
+  /** This server can run cloud copies: offer the choice between a live agent and a cloud copy. */
+  cloudCopies?: boolean;
+}) {
   const t = useT();
   const { formatDate, formatDateTime, formatNumber } = useFormatters();
   const formId = useId();
@@ -130,7 +150,17 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
   const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => !!save), files: draft.files.map(() => !!save) });
   const [access, setAccess] = useState(draft.access);
   const [emails, setEmails] = useState(draft.invited_emails.join(', '));
-  const [policy, setPolicy] = useState(draft.guest_agent_access);
+  // What the person asked for; `policy` below is what the jam can have.
+  const [wantedPolicy, setPolicy] = useState(draft.guest_agent_access);
+  const [hosting, setHosting] = useState<Hosting>(cloudCopies && draft.hosting === 'cloud' ? 'cloud' : 'local');
+  const offeredSkills = draft.skills ?? [];
+  const knowledge = draft.knowledge ?? '';
+  const [skills, setSkills] = useState(offeredSkills.map(() => true));
+  const [includeKnowledge, setIncludeKnowledge] = useState(true);
+  const cloud = hosting === 'cloud';
+  // A live agent runs on the owner's computer: requests that skip their approval are for invited people only.
+  const openAllowed = cloud || access === 'invited';
+  const policy = wantedPolicy === 'open' && !openAllowed ? 'approval' : wantedPolicy;
   const [expiry, setExpiry] = useState(draft.link_expires_at ? 'keep' : 'never');
   const [post, setPost] = useState(draft.guests_can_post);
   const [bring, setBring] = useState(draft.guests_can_bring_agents);
@@ -150,7 +180,8 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
   function selection(): JamSelection {
     return { title: title.trim(), intro: intro.trim(), excerpts: messageIds, files: fileIds,
       access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
-      guests_can_post: post, guests_can_bring_agents: post && bring };
+      guests_can_post: post, guests_can_bring_agents: post && bring,
+      hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim() && includeKnowledge };
   }
   function previewGuest() {
     sheetNavigated.current = mobileReview;
@@ -263,6 +294,13 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">{t('jamSetup.heading')}</h1>
       <p className="text-sm text-muted-foreground sm:text-base">{t('jamSetup.subheading')}</p>
     </header>
+    {cloudCopies && <div className="space-y-4 lg:col-span-2" data-jam-hosting="">
+      <HostingChoice value={hosting} change={setHosting} />
+      {cloud && <PackReview hasIntro={!!intro.trim()} messages={messageCount} files={fileCount}
+        knowledge={knowledge} includeKnowledge={includeKnowledge} setIncludeKnowledge={setIncludeKnowledge}
+        skills={offeredSkills} selectedSkills={skills} toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))}
+        showMessages={() => showEditor('Messages')} showFiles={() => showEditor('Artifacts')} />}
+    </div>}
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
         <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-background shadow-xs">
@@ -294,7 +332,7 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       </label>
     </section>
     <section className="space-y-4 p-5"><h2 className="font-semibold">{t('jamSetup.guestAccess')}</h2>
-      <p className="text-sm text-muted-foreground">{GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
+      <p className="text-sm text-muted-foreground">{cloud ? t('jamSetup.guestAccessCloud') : GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
         ? t('jamSetup.guestAccessCapable')
         : t('jamSetup.guestAccessReadOnly')}</p>
       <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whoCanOpen')}
@@ -303,7 +341,8 @@ export function DraftForm({ draft, save, sampleBase }: { draft: Draft; sampleBas
       {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
       <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
       {post && <><label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whenGuestAsks')}
-        <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open">{t('jamSetup.policyOpen')}</option><option value="approval">{t('jamSetup.policyApproval')}</option><option value="off">{t('jamSetup.policyOff')}</option></select></label>
+        <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open" disabled={!openAllowed}>{t(openAllowed ? 'jamSetup.policyOpen' : 'jamSetup.policyOpenInviteOnly')}</option><option value="approval">{t('jamSetup.policyApproval')}</option><option value="off">{t('jamSetup.policyOff')}</option></select>
+        {!openAllowed && <span className="text-xs font-normal text-muted-foreground" data-jam-policy-note="">{t(cloudCopies ? 'jamSetup.policyNoteCloud' : 'jamSetup.policyNote')}</span>}</label>
         <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowBring')}<Switch checked={bring} onCheckedChange={setBring} /></label></>}
       <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.linkExpires')}
         <select className={inputStyle} value={expiry} onChange={e => setExpiry(e.target.value)}>
@@ -404,8 +443,12 @@ export function JamSetup() {
             ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
             : secret && !('final' in error && error.final) && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
         : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
-        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} />
-        : <DraftForm draft={state.draft} save={async selection => {
+        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy}
+          loadCopy={async () => {
+            const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
+            return next.status === 'published' ? next.copy ?? null : null;
+          }} />
+        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
             headers: { 'Content-Type': 'application/json', ...draftHeaders(), ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
             body: JSON.stringify(selection) });

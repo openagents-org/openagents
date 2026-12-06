@@ -908,7 +908,8 @@ def test_owner_chooses_at_setup_how_guests_may_use_the_agent(client, db, no_push
 
 
 def test_owner_can_switch_access_and_posting_later(client, db, no_push):
-    data = _published(client)
+    # Invite-only: a live agent takes requests without approval from invited people only.
+    data = _published(client, access="invited", invited_emails=["maya@guest-acct.test"])
     _join(client, data, ["guest_turns"])
     owner = {"X-Workspace-Token": data["token"]}
     url = f"/v1/guest-links/{data['link']['id']}?network={data['workspaceId']}"
@@ -922,7 +923,8 @@ def test_owner_can_switch_access_and_posting_later(client, db, no_push):
     ro = client.patch(url, json={"can_post": False}, headers=owner).json()["data"]["link"]
     assert ro["canPost"] is False and ro["approvalMode"] == "none"
     assert _post(client, _token(data), g["session"], "anyone?").status_code == 403
-    assert client.get(f"/v1/guest-links/public/{_token(data)}").json()["data"]["canPost"] is False
+    maya = {"Authorization": f"Bearer {_SESSION_BEARER[g['session']]}"}
+    assert client.get(f"/v1/guest-links/public/{_token(data)}", headers=maya).json()["data"]["canPost"] is False
 
 
 def test_owner_can_remove_a_guest(client, db, no_push):
@@ -1052,6 +1054,10 @@ def test_invite_only_rooms_need_an_invited_sign_in(client, db, monkeypatch, no_p
     owner = {"X-Workspace-Token": data["token"]}
     url = f"/v1/guest-links/{data['link']['id']}"
     q = f"?network={data['workspaceId']}"
+    # Opening a live agent's jam to anyone with the link needs the owner's approval on requests first.
+    refused = client.patch(url + q, json={"access": "link"}, headers=owner)
+    assert refused.status_code == 400 and "invite-only" in refused.json()["message"]
+    assert client.patch(url + q, json={"approval_mode": "owner"}, headers=owner).status_code == 200
     assert client.patch(url + q, json={"access": "link"}, headers=owner).json()["data"]["link"]["access"] == "link"
     assert client.get(f"/v1/guest-links/public/{token}").status_code == 200
     client.patch(url + q, json={"access": "invited"}, headers=owner)
@@ -1395,7 +1401,7 @@ def _confirm_with(client, selection_extra, intro="Hello from the agent", excerpt
              "excerpts": [{"author": "owner", "text": excerpt}]}
     setup = client.post("/v1/jam/setup", json=draft).json()["data"]
     selection = {"title": "Review", "files": [], "excerpts": [0], "guests_can_post": True,
-                 "guest_agent_access": "open", "guests_can_bring_agents": False, "access": "link", "expiry": "never",
+                 "guest_agent_access": "approval", "guests_can_bring_agents": False, "access": "link", "expiry": "never",
                  **selection_extra}
     return client.post("/v1/jam/setup/confirm", json=selection, headers={"X-Jam-Setup": setup["setupToken"]})
 
@@ -1414,7 +1420,7 @@ def test_setup_confirm_handles_the_opening_message(client, no_push):
     setup = client.post("/v1/jam/setup", json=draft).json()["data"]
     over = client.post("/v1/jam/setup/confirm", headers={"X-Jam-Setup": setup["setupToken"]}, json={
         "title": "Review", "files": [], "excerpts": list(range(7)), "intro": big, "guests_can_post": True,
-        "guest_agent_access": "open", "guests_can_bring_agents": False, "access": "link", "expiry": "never"})
+        "guest_agent_access": "approval", "guests_can_bring_agents": False, "access": "link", "expiry": "never"})
     assert over.status_code == 400 and "Choose fewer messages" in over.text
 
 

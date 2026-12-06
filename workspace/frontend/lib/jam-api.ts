@@ -8,7 +8,7 @@
 import { getApiBaseUrl } from '@/lib/api-base';
 import type { ONMEvent } from '@/lib/types';
 import type { GuestLink, GuestLinksClient, ThreadGuestRecord } from '@/lib/guest-links';
-import { request, type AddedAgent, type GuestApiOptions, type GuestMessagesPage, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
+import { GuestThreadError, request, type AddedAgent, type CopyStatus, type GuestApiOptions, type GuestMessagesPage, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
 
 export interface MovedTo {
   slug: string;
@@ -222,6 +222,86 @@ export function removeJamAgent(creds: JamCredentials, name: string, options: Gue
   return request(url(`/v1/guest-links/jam/agents/${encodeURIComponent(name)}?${q({ network: creds.slug })}`, options), {
     method: 'DELETE', headers: jamHeaders(creds),
   }, options);
+}
+
+// ── Cloud copy ──
+
+/** What a sealed pack holds (shown to the owner). */
+export interface JamPackManifest {
+  instructions_chars: number;
+  knowledge_chars: number;
+  excerpts: number;
+  skills: string[];
+  files: { name: string; bytes: number }[];
+  bytes: number;
+  missing?: { missingFiles: string[]; missingSkills: string[] };
+}
+
+/** The jam's cloud copy as its owner sees it. */
+export interface JamCopy {
+  id: string;
+  status: CopyStatus;
+  error: string | null;
+  provider: string;
+  agentName: string;
+  packVersion: number | null;
+  pack: JamPackManifest | null;
+  /** While the pack is still being handed over (or after a failure): what is missing. */
+  progress: { missingFiles: string[]; missingSkills: string[]; knowledge: boolean; wantsKnowledge: boolean } | null;
+  selected: { files: string[]; skills: string[]; knowledge: boolean };
+  hasSavedFiles: boolean;
+}
+
+/** The jam's cloud copy, or null when its agent runs on the owner's computer (404). */
+export async function fetchJamCopy(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamCopy | null> {
+  try {
+    const data = await request<{ copy: JamCopy | null }>(url(`/v1/jam/copy?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
+    return data?.copy ?? null;
+  } catch (error) {
+    if (error instanceof GuestThreadError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** Build the pack again and re-run the readiness check (the owner's Retry after a failure). */
+export async function retryJamCopy(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamCopy> {
+  const data = await request<{ copy: JamCopy }>(url(`/v1/jam/copy/pack/seal?${q({ network: creds.slug })}`, options), { method: 'POST', headers: jamHeaders(creds, null, true) }, options);
+  return data.copy;
+}
+
+/** Switch the copy off (nobody can ask it) or back on. */
+export async function setJamCopyPower(creds: JamCredentials, on: boolean, options: GuestApiOptions = {}): Promise<JamCopy> {
+  const data = await request<{ copy: JamCopy }>(url(`/v1/jam/copy/power?${q({ network: creds.slug })}`, options), {
+    method: 'POST', headers: jamHeaders(creds, null, true), body: JSON.stringify({ on }),
+  }, options);
+  return data.copy;
+}
+
+/** A person's credits for cloud copies: the free trial plus what they added. */
+export interface JamCredits {
+  available: boolean;
+  trialMicros: number;
+  balanceMicros: number;
+  trialGranted: boolean;
+  /** This account isn't charged. */
+  free: boolean;
+  topUpUrl: string | null;
+  pricesPerMillion?: Record<string, number> | null;
+}
+
+/** The signed-in person's credits. Rejects when signed out (401) or the provider can't be reached (503). */
+export async function fetchJamCredits(idToken: string, options: GuestApiOptions = {}): Promise<JamCredits> {
+  const data = await request<Partial<JamCredits>>(url('/v1/jam/credits', options), { method: 'GET', headers: { Authorization: `Bearer ${idToken}` } }, options);
+  const amount = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+  return {
+    available: data?.available !== false,
+    trialMicros: amount(data?.trialMicros),
+    balanceMicros: amount(data?.balanceMicros),
+    trialGranted: !!data?.trialGranted,
+    free: !!data?.free,
+    topUpUrl: typeof data?.topUpUrl === 'string' && /^https:\/\//.test(data.topUpUrl) ? data.topUpUrl : null,
+    pricesPerMillion: data?.pricesPerMillion ?? null,
+  };
 }
 
 // ── The artifact open for guests ──

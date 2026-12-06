@@ -23,6 +23,7 @@ from app.services import guest_links as svc
 
 router = APIRouter(prefix="/v1/jam/setup", tags=["share"])
 FileName = Annotated[str, Field(min_length=1, max_length=240)]
+SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 Email = Annotated[str, Field(max_length=320)]
 
 
@@ -39,6 +40,11 @@ class SetupDraft(PublishRequest):
     title: str = Field(max_length=120)
     owner_name: str | None = Field(default=None, max_length=60)
     invited_emails: list[Email] = Field(default_factory=list, max_length=100)
+    # How the agent takes part (the person decides on the review page): "local" connects their own
+    # agent from their computer; "cloud" leaves a copy that runs from a pack (hosted servers only).
+    hosting: Literal["local", "cloud"] = "local"
+    knowledge: str | None = Field(default=None, max_length=100_000)   # what the agent knows that matters here, for a cloud copy
+    skills: list[SkillName] = Field(default_factory=list, max_length=20)  # skills the person may hand to a cloud copy (names)
 
     @field_validator("files")
     @classmethod
@@ -52,6 +58,9 @@ class SetupDraft(PublishRequest):
 
 
 class Selection(BaseModel):
+    hosting: Literal["local", "cloud"] | None = None   # None (older pages): what the draft proposed
+    skills: list[int] = Field(default_factory=list, max_length=20)
+    include_knowledge: bool = True
     intro: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS)
     expiry: Literal["keep", "never", "1", "7", "30"] = "keep"
     title: str = Field(min_length=1, max_length=120)
@@ -160,7 +169,43 @@ def _state(db, row):
         if not link or link.revoked_at:
             raise svc.LinkError(410, "The jam has moved or its link was turned off.")
         data.update(status="published", jam=svc._publish_result(db, link, created=False))
+        if draft.get("hosting") == "cloud":
+            # What the agent still has to hand over for the cloud copy (files, skills, knowledge), and its state.
+            from app.services.jam_cloud import copies
+            copy = copies.for_jam(db, link.workspace_id, link.channel_name)
+            data["copy"] = copies.describe(db, copy) if copy is not None else None
+    data["cloudCopies"] = _cloud_available()
     return data
+
+
+def _cloud_available() -> bool:
+    from app.services.jam_cloud import copies
+    return copies.enabled()
+
+
+def _make_copy(db, row, owner) -> None:
+    """The jam was created with a cloud copy: register it, and seal its pack at once when nothing is missing."""
+    from app.models import Channel, Workspace
+    from app.services.jam_cloud import copies
+    workspace = db.get(Workspace, row.published_workspace)
+    channel = svc.share_thread(db, workspace) if workspace is not None else None
+    if channel is None or copies.for_jam(db, workspace.id, channel.name) is not None:
+        return
+    draft = row.draft
+    include = draft.get("include_knowledge") is not False
+    copy = copies.create(db, workspace, channel, draft["agent_name"], created_by=(owner.email if owner is not None else None), draft={
+        "intro": draft.get("intro") or "", "excerpts": list(draft.get("excerpts") or []), "files": list(draft.get("files") or []),
+        "selected_skills": list(draft.get("skills") or []), "include_knowledge": include,
+        "knowledge": (draft.get("knowledge") or "") if include else "",
+    })
+    db.commit()
+    progress = copies.pack_progress(db, copy)
+    if not progress["missingFiles"] and not progress["missingSkills"] and (progress["knowledge"] or not include):
+        try:
+            copies.seal(db, copy)   # nothing to wait for: the copy starts its readiness check now
+        except copies.CopyError as e:
+            copy.status, copy.error = "failed", e.message
+            db.commit()
 
 
 @router.get("")
@@ -191,13 +236,26 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
                 ).isoformat()
             if not selection.guests_can_post:
                 selected.update(guest_agent_access="off", guests_can_bring_agents=False)
+            selected["hosting"] = hosting = selection.hosting or row.draft.get("hosting") or "local"
+            if hosting == "cloud" and not _cloud_available():
+                raise svc.LinkError(400, "Cloud copies aren't available on this server. Choose “Live on my computer”.")
+            if (hosting == "local" and selected["guest_agent_access"] == "open" and selection.guests_can_post
+                    and selection.access != "invited"):
+                # A live agent runs on the owner's computer: without their approval, only invited people may ask it.
+                raise svc.LinkError(400, "Requests that run without your approval need an invite-only jam, because this agent "
+                                         "runs on your computer. Keep approval on, make the jam invite-only, or use a cloud copy.")
             for field in ("files", "excerpts"):
                 selected[field] = _subset(row.draft[field], selected[field])
+            selected["skills"] = _subset(row.draft.get("skills") or [], selected["skills"]) if hosting == "cloud" else []
+            if hosting == "cloud":
+                selected["agent_type"] = "cloud:jam-copy"
             selected["invited_emails"] = svc.normalize_emails(selection.invited_emails) if selection.access == "invited" else []
             if selection.access == "invited" and not selected["invited_emails"]:
                 raise svc.LinkError(400, "Enter at least one invited email address.")
             row.draft = {**row.draft, **selected}
             svc.publish(db, PublishRequest(**_publish_fields(row.draft)), owner, setup_draft=row)
+            if row.draft.get("hosting") == "cloud" and row.published_workspace:
+                _make_copy(db, row, owner)
             if MCP_FIELD in row.draft and row.published_workspace:
                 # A remote client adds the chosen files' contents afterwards (add_jam_file): only these.
                 from app.models import Workspace

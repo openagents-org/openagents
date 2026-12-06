@@ -7,6 +7,7 @@ import { eventToMessage, type ONMEvent, type WorkspaceAgent, type WorkspaceMessa
 import { mergeMessages } from '@/lib/message-merge';
 import { GUEST_EMAIL_DOMAIN } from '@/lib/guest-sender';
 import type { GuestIdentity, GuestThreadAgent } from '@/lib/guest-thread-api';
+import { CLOUD_COPY_TYPE } from '@/lib/jam-agents';
 
 export const GUEST_NAME_MAX = 40;
 export const OPTIMISTIC_PREFIX = 'optimistic-';
@@ -49,6 +50,7 @@ const AGENT_TYPE_LABELS: Record<string, string> = {
   gemini: 'Gemini CLI',
   'gemini-cli': 'Gemini CLI',
   openclaw: 'OpenClaw',
+  [CLOUD_COPY_TYPE]: 'Cloud copy',
 };
 
 /** "claude-code" → "Claude Code"; unknown types are title-cased. */
@@ -57,6 +59,70 @@ export function agentTypeLabel(type: string | null | undefined): string | null {
   if (!key) return null;
   if (AGENT_TYPE_LABELS[key]) return AGENT_TYPE_LABELS[key];
   return key.split(/[-_\s]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+}
+
+// ── Cloud copies ──
+
+/** A cloud copy: the jam's agent running in the cloud from an approved pack. */
+export function isCloudCopy(agent: Pick<GuestThreadAgent, 'type' | 'cloud' | 'copyStatus'> | null | undefined): boolean {
+  return !!agent && (agent.type === CLOUD_COPY_TYPE || (agent.cloud === true && agent.copyStatus != null));
+}
+
+export type CopyState = 'ready' | 'setting_up' | 'failed' | 'off';
+
+/** What a cloud copy is doing, in the four states a person cares about. Without a
+ * reported status (an older server), being online is being ready. */
+export function copyState(agent: Pick<GuestThreadAgent, 'online' | 'copyStatus'>): CopyState {
+  const status = agent.copyStatus;
+  if (status === 'ready') return 'ready';
+  if (status === 'failed') return 'failed';
+  if (status === 'off') return 'off';
+  if (status === 'waiting_for_pack' || status === 'checking') return 'setting_up';
+  return agent.online ? 'ready' : 'setting_up';
+}
+
+export interface JamRun {
+  id: string;
+  status: string | null;
+  costMicros: number;
+  paidBy: string | null;
+  seconds: number | null;
+}
+
+/** The run behind a cloud copy's reply (what it cost and who paid); null for other
+ * messages, progress lines (which carry only the run's id) and the readiness introduction. */
+export function jamRunOf(message: Pick<WorkspaceMessage, 'metadata'>): JamRun | null {
+  const raw = (message.metadata as Record<string, unknown> | undefined)?.jam_run;
+  if (!raw || typeof raw !== 'object') return null;
+  const run = raw as Record<string, unknown>;
+  if (typeof run.id !== 'string' || run.kind === 'readiness') return null;
+  const cost = Number(run.costMicros);
+  return {
+    id: run.id,
+    status: typeof run.status === 'string' ? run.status : null,
+    costMicros: Number.isFinite(cost) && cost > 0 ? cost : 0,
+    paidBy: typeof run.paidBy === 'string' && run.paidBy.trim() ? run.paidBy.trim() : null,
+    seconds: typeof run.seconds === 'number' ? run.seconds : null,
+  };
+}
+
+/** How many decimals a dollar amount in micros needs: cents normally, more for
+ * sub-cent amounts so a small charge never reads "$0.00" ($0.004, $0.0003). */
+export function costDecimals(micros: number): number {
+  if (micros <= 0 || micros >= 10_000) return 2;
+  if (micros >= 1_000) return 3;
+  if (micros >= 100) return 4;
+  return 6;
+}
+
+/** "$0.004", "$1.25": a run's cost or a credit balance, from micro-dollars. Pass the
+ * page's number formatter (useFormatters().formatNumber) to follow its locale. */
+export function formatMicros(
+  micros: number,
+  format: (value: number, options?: Intl.NumberFormatOptions) => string = (value, options) => new Intl.NumberFormat('en-US', options).format(value),
+): string {
+  const digits = costDecimals(micros);
+  return format(Math.max(0, micros) / 1_000_000, { style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 // ── Event → message ──

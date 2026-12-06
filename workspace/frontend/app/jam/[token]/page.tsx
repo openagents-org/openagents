@@ -5,6 +5,7 @@ import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
 import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
+import { fetchJamCredits } from '@/lib/jam-api';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
 import { ContinueInWorkspace } from '@/components/guest-thread/continue-in-workspace';
@@ -32,6 +33,13 @@ export default function SharedThreadPage({ params, searchParams }: {
     auth: { idToken: getIdToken, signedIn: !!user && !!idToken, ready: !loading, displayName: user?.displayName || user?.email || null },
   });
   const resourceSource = useMemo(() => guestResourceSource(token), [token]);
+  // A cloud copy's answers run on the asker's credits: what the signed-in person has left (null: signed out).
+  const loadCredits = useCallback(async () => {
+    const bearer = idTokenRef.current;
+    return bearer ? fetchJamCredits(bearer) : null;
+    // A new identity when the sign-in arrives or goes, so the line reads again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!idToken]);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
 
   if (thread.status !== 'ready' || !thread.info) {
@@ -73,6 +81,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       resourceSource={resourceSource}
       removed={!preview && thread.removed}
       preview={preview}
+      loadCredits={preview ? null : loadCredits}
       pinStorageKey={`oa-share-pin-closed:${token}`}
       onSignIn={() => goToCentralLogin(() => { void signIn(); })}
       agentActions={preview ? undefined : {
