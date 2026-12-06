@@ -97,6 +97,20 @@ describe('the owner’s cloud copy block', () => {
   it('does not ask for a knowledge summary the owner left out', async () => {
     await show(client({ load: vi.fn(async () => copy({ status: 'waiting_for_pack', pack: null, progress: { missingFiles: [], missingSkills: [], knowledge: false, wantsKnowledge: false } })) }));
     expect(host.querySelector('[data-owner-copy-missing]')).toBeNull();
+    expect(host.querySelector('[data-owner-copy-start]')?.textContent).toContain('jamCopy.ownerStartNow');
+  });
+
+  it('lets the owner start the copy with what has arrived when the agent never finished handing over', async () => {
+    const waiting = copy({ status: 'waiting_for_pack', pack: null, packVersion: null,
+      progress: { missingFiles: ['index.html'], missingSkills: [], knowledge: true, wantsKnowledge: true } });
+    const c = client({ load: vi.fn(async () => waiting), retry: vi.fn(async () => copy({ status: 'checking' })) });
+    await show(c);
+    const start = host.querySelector('[data-owner-copy-start]') as HTMLButtonElement;
+    expect(start.textContent).toContain('jamCopy.ownerStartWithout');
+    await act(async () => { start.click(); });
+    await settle();
+    expect(c.retry).toHaveBeenCalledTimes(1);
+    expect(block()?.getAttribute('data-owner-copy')).toBe('checking');
   });
 
   it('shows why setting up failed and retries', async () => {

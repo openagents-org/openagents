@@ -141,6 +141,11 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
               <ul className="list-disc pl-4" data-owner-copy-missing="">{missing.map((item) => <li key={item} className="break-all">{item}</li>)}</ul>
             </>
           )}
+          {/* The agent's session may be gone: the owner can start the copy with what has arrived. */}
+          <Button size="xs" variant="outline" className="mt-1 self-start bg-background text-foreground" disabled={!!busy} onClick={() => void act('retry', client.retry)} data-owner-copy-start="">
+            {busy === 'retry' ? <Spinner data-icon="inline-start" /> : null}
+            {t(missing.length > 0 ? 'jamCopy.ownerStartWithout' : 'jamCopy.ownerStartNow')}
+          </Button>
         </div>
       )}
       {status === 'checking' && <p className="px-1 text-muted-foreground">{t('jamCopy.ownerCheckingBody')}</p>}

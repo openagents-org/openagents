@@ -162,10 +162,9 @@ def pack_progress(db, copy: JamCopy) -> dict:
     draft = copy.draft or {}
     workspace = db.get(Workspace, copy.workspace_id)
     channel = _channel(db, copy)
-    present = ({f.filename.rsplit("/", 1)[-1] for f in svc._thread_files(db, workspace, channel)
-                if not f.filename.startswith(_artifact_prefix(copy))} if workspace and channel else set())
+    present = _jam_files(db, copy)
     wanted_files = list(draft.get("files") or [])
-    missing_files = [name for name in wanted_files if not _file_present(name, present)]
+    missing_files = [name for name in wanted_files if _artifact_prefix(copy) + name not in present]
     missing_skills = [name for name in (draft.get("selected_skills") or []) if name not in (draft.get("skills") or {})]
     return {"missingFiles": missing_files, "missingSkills": missing_skills,
             "knowledge": bool((draft.get("knowledge") or "").strip()), "wantsKnowledge": draft.get("include_knowledge") is not False}
@@ -174,28 +173,19 @@ def pack_progress(db, copy: JamCopy) -> dict:
 _STAMPED = re.compile(r"^\d{8}_\d{6}_")
 
 
-def _file_present(name: str, present: set) -> bool:
-    return any(found == name or _STAMPED.sub("", found) == name for found in present)
-
-
 def _channel(db, copy) -> Optional[Channel]:
     return db.execute(select(Channel).where(Channel.workspace_id == copy.workspace_id, Channel.name == copy.channel_name)).scalar_one_or_none()
 
 
 def _selected_file_bytes(db, copy, workspace, channel) -> list:
-    """[(name, bytes)] of the files the owner selected, read from the jam's uploaded files (newest of each name)."""
-    from app.services import guest_links as svc
+    """[(name, bytes)] of the files the owner selected, as they are in the jam now (the upload, or the
+    copy's later version of that file; never another file that only shares its name in a subfolder)."""
     from app.storage import get_file_store
     wanted = list((copy.draft or {}).get("files") or [])
-    by_name = {}
-    for record in svc._thread_files(db, workspace, channel):   # newest first
-        if record.filename.startswith(_artifact_prefix(copy)):
-            continue   # something the copy made in a subfolder, not a file the owner handed over
-        base = _STAMPED.sub("", record.filename.rsplit("/", 1)[-1])
-        by_name.setdefault(base, record)
+    present = _jam_files(db, copy)
     store, out = get_file_store(), []
     for name in wanted:
-        record = by_name.get(name)
+        record = present.get(_artifact_prefix(copy) + name)
         if record is None:
             continue   # the owner selected it but it was never uploaded: the pack goes without it (shown as missing)
         out.append((name, store.read(record.storage_key)))
@@ -320,6 +310,7 @@ def thread_context(db, copy: JamCopy, request_event_id: Optional[str]) -> list:
         EventRecord.network_id == copy.workspace_id, EventRecord.type == "workspace.message.posted",
         EventRecord.target == f"channel/{copy.channel_name}", EventRecord.visibility != "direct")
     skip = {request_event_id} if request_event_id else set()
+    asked = None
     if request_event_id:
         asked = db.get(EventRecord, request_event_id)
         # A request the owner approved is posted again for the agent: the held original is the same message.
@@ -333,9 +324,19 @@ def thread_context(db, copy: JamCopy, request_event_id: Optional[str]) -> list:
     if skip:
         query = query.where(EventRecord.id.notin_(skip))
     rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(THREAD_MESSAGES * 4)).scalars().all()
+    # A request written after this one is only background once it has been answered. (It may not even
+    # have its run yet: two people can ask within the same moment.)
+    answered = set(db.execute(select(JamCopyRun.trigger_event_id).where(
+        JamCopyRun.copy_id == copy.id, JamCopyRun.state.in_(FINAL))).scalars())
+    mention = re.compile(rf"(?<![\w@])@{re.escape(copy.agent_name)}(?![\w-])")
     out = []
     for record in rows:
         payload, source = record.payload or {}, record.source or ""
+        if (asked is not None and source.startswith("human:") and record.id not in answered
+                and (record.timestamp or 0) >= (asked.timestamp or 0)
+                and (copy.agent_name in ((record.metadata_ or {}).get("target_agents") or [])
+                     or mention.search(payload.get("content") or ""))):
+            continue
         if (payload.get("message_type") or "chat") != "chat" or source.startswith("system:"):
             continue
         if (record.metadata_ or {}).get("share_hold"):
@@ -548,6 +549,8 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
             db.commit()
     else:
         published = await _publish_artifacts(db, workspace, copy, locked, result.get("workspace") or {}) if saved else []
+        if saved:
+            _remove_deleted(db, copy, result.get("workspace") or {})
         note = _closing_note(copy, locked, status, result.get("workspace") or {}, saved)
         text = "\n\n".join(part for part in (output, note) if part) or f"{copy.agent_name} had nothing to say."
         await _reply(db, copy, text, status_kind="completed" if status == "done" else "error",
@@ -608,6 +611,45 @@ def _artifact_prefix(copy) -> str:
     return f"jam/{copy.agent_name}/"
 
 
+def _jam_files(db, copy) -> dict:
+    """{working-folder path: the jam's file record for it}: files the copy made, and the files the owner handed over."""
+    handed_over = set((copy.draft or {}).get("files") or [])
+    prefix, found = _artifact_prefix(copy), {}
+    for record in db.execute(select(FileRecord).where(
+            FileRecord.workspace_id == copy.workspace_id, FileRecord.channel_name == copy.channel_name,
+            FileRecord.status == "active").order_by(FileRecord.created_at.desc())).scalars():
+        if record.filename.startswith(prefix):
+            found.setdefault(record.filename, record)
+            continue
+        # A file the owner handed over is the same file the copy now works on: the jam keeps one
+        # "index.html" (and a pin on it keeps showing the current page), not the original plus an edit.
+        base = _STAMPED.sub("", record.filename.rsplit("/", 1)[-1])
+        if base in handed_over:
+            found.setdefault(prefix + base, record)
+    return found
+
+
+def _remove_deleted(db, copy, report: dict) -> int:
+    """Files the run deleted, renamed or moved leave the jam's files too (to the trash, like any deleted file)."""
+    deleted = [p for p in (report.get("deleted") or []) if isinstance(p, str)][:200]
+    still_there = {item.get("path") for item in report.get("changed") or [] if isinstance(item, dict)}
+    if not deleted:
+        return 0
+    existing, prefix, removed, gone = _jam_files(db, copy), _artifact_prefix(copy), 0, []
+    for path in deleted:
+        record = existing.get(prefix + path)
+        if record is None or path in still_there:
+            continue
+        record.status, record.deleted_at, record.trash_id, record.trash_path = "deleted", _now(), str(uuid.uuid4()), record.filename
+        gone.append(record.id)
+        removed += 1
+    if removed:
+        from app.services.public_shares import revoke_file_links
+        revoke_file_links(db, gone)   # a public link to a file that no longer exists stops working
+        db.commit()
+    return removed
+
+
 def artifact_candidates(report: dict) -> dict:
     """{path: bytes} of the changed files worth showing: visible, not in dependency folders, within the size limit."""
     out = {}
@@ -638,19 +680,7 @@ async def _publish_artifacts(db, workspace, copy, run, report: dict) -> list:
         logger.exception("jam cloud: could not read the saved files of run %s", run.id)
         return []
     store, uploader, attachments = get_file_store(), f"openagents:{copy.agent_name}", []
-    handed_over = set((copy.draft or {}).get("files") or [])
-    existing = {}
-    for record in db.execute(select(FileRecord).where(
-            FileRecord.workspace_id == copy.workspace_id, FileRecord.channel_name == copy.channel_name,
-            FileRecord.status == "active").order_by(FileRecord.created_at.desc())).scalars():
-        if record.filename.startswith(_artifact_prefix(copy)):
-            existing.setdefault(record.filename, record)
-            continue
-        # A file the owner handed over is the same file the copy now works on: the jam keeps one
-        # "index.html" (and a pin on it keeps showing the current page), not the original plus an edit.
-        base = _STAMPED.sub("", record.filename.rsplit("/", 1)[-1])
-        if base in handed_over:
-            existing.setdefault(_artifact_prefix(copy) + base, record)
+    existing = _jam_files(db, copy)
     for path in wanted:
         data = found.get(path)
         if data is None:

@@ -331,6 +331,27 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     db.expire_all()
     assert db.get(FileRecord, original_id).size == 33, "same file, updated in place"
     assert db.query(FileRecord).filter_by(workspace_id=network, status="active").count() == 2
+    # A file the copy deleted or renamed leaves the jam's files (to the trash); what it kept stays.
+    assert _post(client, token, guest["session"], "@site-helper rename the page to home.html and drop the team page").status_code == 200
+    third = cloud.started[-1]
+    key3 = third["workspace"]["put_url"].split("bucket.test/")[1].split("?")[0]
+    cloud.bucket.objects[key3] = _archive({"home.html": b"<h1 style='color:blue'>Hello</h1>"})
+    _finish(client, third, output="Renamed.", workspace={"uploaded": True, "bytes": 1, "changed": [{"path": "home.html", "bytes": 33, "sha256": "a" * 64}],
+                                                         "deleted": ["index.html", "about/team.html", "../../etc/passwd", "never-existed.md"]})
+    db.expire_all()
+    active = db.query(FileRecord).filter_by(workspace_id=network, status="active").all()
+    assert [f.filename for f in active] == ["jam/site-helper/home.html"]
+    gone = db.get(FileRecord, original_id)
+    assert gone.status == "deleted" and gone.deleted_at is not None and gone.trash_id
+    # The page comes back under its name: the trashed record stays in the trash, a new one is made.
+    assert _post(client, token, guest["session"], "@site-helper call it index.html again").status_code == 200
+    fourth = cloud.started[-1]
+    key4 = fourth["workspace"]["put_url"].split("bucket.test/")[1].split("?")[0]
+    cloud.bucket.objects[key4] = _archive({"index.html": b"<h1 style='color:blue'>Hello</h1>"})
+    _finish(client, fourth, output="Back.", workspace={"uploaded": True, "bytes": 1, "changed": [{"path": "index.html", "bytes": 33, "sha256": "a" * 64}], "deleted": ["home.html"]})
+    db.expire_all()
+    active = db.query(FileRecord).filter_by(workspace_id=network, status="active").all()
+    assert [f.filename for f in active] == ["jam/site-helper/index.html"]
     # A rebuilt pack takes the page as it is in the jam now, and never the copy's own subfolder files.
     copy = db.query(JamCopy).one()
     names = [name for name, _ in copies._selected_file_bytes(db, copy, db.get(svc.Workspace, network), copies._channel(db, copy))]
@@ -366,6 +387,18 @@ def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push)
     _finish(client, third, output="Third done.")
     fourth = cloud.started[-1]
     assert fourth["prompt"]["text"] == "fourth" and any("third" in m["text"] for m in fourth["prompt"]["thread"])
+    _finish(client, fourth, output="Fourth done.")
+    # Two people ask in the same moment: the later message is already posted when the earlier one's run
+    # starts, but has no run of its own yet. It still isn't shown to the earlier run. A plain comment is.
+    from app.models import EventRecord
+    copy = db.query(JamCopy).one()
+    _post(client, token, maya["session"], "a comment for everyone")
+    fifth = _post(client, token, maya["session"], "@site-helper fifth").json()["data"]
+    db.query(JamCopyRun).filter_by(trigger_event_id=fifth["id"]).delete()
+    db.commit()
+    earlier = next(e for e in db.query(EventRecord).all() if (e.payload or {}).get("content") == "@site-helper fourth")
+    seen = [m["text"] for m in copies.thread_context(db, copy, earlier.id)]
+    assert not any("fifth" in text for text in seen) and "a comment for everyone" in seen
 
 
 def test_no_credits_is_explained_to_the_asker_and_nothing_runs(client, db, cloud, no_push):
