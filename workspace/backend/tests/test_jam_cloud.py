@@ -293,10 +293,12 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     assert _callback(client, run, {"event": "started", "run_id": run["run_id"]}).status_code == 200
     assert _callback(client, run, {"event": "progress", "run_id": run["run_id"], "lines": ["Edit › index.html", ""]}).status_code == 200
     key = run["workspace"]["put_url"].split("bucket.test/")[1].split("?")[0]
-    cloud.bucket.objects[key] = _archive({"index.html": b"<h1>Hello</h1>", "node_modules/x.js": b"x", ".jam/state.json": b"{}"})
+    cloud.bucket.objects[key] = _archive({"index.html": b"<h1>Hello</h1>", "about/team.html": b"<p>Us</p>", "node_modules/x.js": b"x", ".jam/state.json": b"{}"})
     report = {"uploaded": True, "bytes": 123, "sha256": "c" * 64,
               "changed": [{"path": "index.html", "bytes": 14, "sha256": "d" * 64}, {"path": ".jam/state.json", "bytes": 2, "sha256": "e" * 64},
-                          {"path": "node_modules/x.js", "bytes": 1, "sha256": "f" * 64}]}
+                          {"path": "about/team.html", "bytes": 9, "sha256": "b" * 64}, {"path": "node_modules/x.js", "bytes": 1, "sha256": "f" * 64}]}
+    original = db.query(FileRecord).filter(FileRecord.workspace_id == network, FileRecord.filename.like("%index.html")).one()
+    original_id, original_size = original.id, original.size
     assert _finish(client, run, output="Done: the title in index.html is now Hello.", workspace=report, cost=2280).status_code == 200
     messages = _messages(client, token)
     reply = messages[-1]
@@ -304,11 +306,17 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     assert reply["metadata"]["jam_run"] == {"id": run["run_id"], "status": "done", "costMicros": 2280, "paidBy": "Maya", "seconds": 4}
     statuses = [m["payload"]["content"] for m in messages if m["payload"].get("message_type") == "status"]
     assert statuses == ["Working on it…", "Edit › index.html"]
-    # The changed page is one of the jam's files now; hidden and dependency files are not.
-    files = db.query(FileRecord).filter_by(workspace_id=network, uploaded_by="openagents:site-helper").all()
-    mine = [f for f in files if f.filename.startswith("jam/")]
-    assert [f.filename for f in mine] == ["jam/site-helper/index.html"] and mine[0].size == 14
-    assert reply["payload"]["attachments"][0]["filename"] == "index.html"
+    # The page the owner handed over is still one file in the jam, now with the copy's change (so a pin on
+    # it shows the current page). A file the copy made is added. Hidden and dependency files are not.
+    db.expire_all()
+    files = db.query(FileRecord).filter_by(workspace_id=network, status="active").all()
+    assert sorted(f.filename.rsplit("/", 1)[-1][-10:] for f in files) == ["index.html", "team.html"]
+    page = db.get(FileRecord, original_id)
+    assert (original_size, page.size) == (12, 14)
+    made = [f for f in files if f.filename.startswith("jam/")]
+    assert [f.filename for f in made] == ["jam/site-helper/about/team.html"]
+    assert [a["filename"] for a in reply["payload"]["attachments"]] == ["index.html", "about/team.html"]
+    assert reply["payload"]["attachments"][0]["file_id"] == original_id
     row = db.query(JamCopyRun).filter_by(id=run["run_id"]).one()
     assert (row.state, row.cost_micros, row.payer_email, row.job) == ("done", 2280, "maya@guest-acct.test", None)
     version = db.query(JamWorkspaceVersion).one()
@@ -321,8 +329,12 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     cloud.bucket.objects[key2] = _archive({"index.html": b"<h1 style='color:blue'>Hello</h1>"})
     _finish(client, second, output="Blue now.", workspace={"uploaded": True, "bytes": 1, "changed": [{"path": "index.html", "bytes": 33, "sha256": "a" * 64}]})
     db.expire_all()
-    mine = db.query(FileRecord).filter(FileRecord.workspace_id == network, FileRecord.filename.like("jam/%")).all()
-    assert len(mine) == 1 and mine[0].size == 33, "same file, updated in place"
+    assert db.get(FileRecord, original_id).size == 33, "same file, updated in place"
+    assert db.query(FileRecord).filter_by(workspace_id=network, status="active").count() == 2
+    # A rebuilt pack takes the page as it is in the jam now, and never the copy's own subfolder files.
+    copy = db.query(JamCopy).one()
+    names = [name for name, _ in copies._selected_file_bytes(db, copy, db.get(svc.Workspace, network), copies._channel(db, copy))]
+    assert names == ["index.html"]
 
 
 def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push):
@@ -333,7 +345,7 @@ def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push)
     _post(client, token, sam["session"], "@site-helper second")
     assert len(cloud.started) == 2, "readiness + the first request; the second waits"
     queued = [m for m in _messages(client, token) if (m["metadata"] or {}).get("queued_message")]
-    assert len(queued) == 1 and queued[0]["metadata"]["queued_message"] == "second" and queued[0]["payload"]["message_type"] == "status"
+    assert len(queued) == 1 and queued[0]["metadata"]["queued_message"] == "@site-helper second" and queued[0]["payload"]["message_type"] == "status"
     first = cloud.started[-1]
     _finish(client, first, output="First done.")
     second = cloud.started[-1]
@@ -343,6 +355,17 @@ def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push)
     assert second["run_id"] in [m["metadata"]["queue_id"] for m in processed]
     # The thread the second run sees includes the first answer.
     assert ("agent_self", "First done.") in [(m["kind"], m["text"]) for m in second["prompt"]["thread"]]
+    # A request still waiting its turn is not shown to the run before it: it is answered, and paid for, once.
+    _post(client, token, maya["session"], "@site-helper third")
+    _post(client, token, sam["session"], "@site-helper fourth")
+    _finish(client, second, output="Second done.")
+    third = cloud.started[-1]
+    seen = [m["text"] for m in third["prompt"]["thread"]]
+    assert third["prompt"]["text"] == "third" and not any("fourth" in text for text in seen)
+    assert any("second" in text for text in seen)            # answered requests are part of the conversation
+    _finish(client, third, output="Third done.")
+    fourth = cloud.started[-1]
+    assert fourth["prompt"]["text"] == "fourth" and any("third" in m["text"] for m in fourth["prompt"]["thread"])
 
 
 def test_no_credits_is_explained_to_the_asker_and_nothing_runs(client, db, cloud, no_push):
@@ -587,6 +610,10 @@ def test_with_approval_on_a_request_runs_only_after_the_owner_approves_and_the_a
     # A declined request never runs.
     _finish(client, run, output="Blue now.")
     _post(client, token, maya["session"], "@site-helper delete everything")
+    # While it waits for the owner (and after a decline), no other run is shown it as background either.
+    copy = db.query(JamCopy).one()
+    assert not any("delete everything" in m["text"] for m in copies.thread_context(db, copy, None))
+    assert any("make the title blue" in m["text"] for m in copies.thread_context(db, copy, None))   # the approved one is
     pending = [r for r in _requests(client, data, owner) if r["status"] == "pending"]
     url = f"/v1/guest-links/jam/requests/{pending[0]['id']}?network={data['jam']['slug']}"
     assert client.post(url, json={"decision": "decline"}, headers=owner).status_code == 200

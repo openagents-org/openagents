@@ -38,10 +38,14 @@ import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import type { GuestIdentity, GuestThreadAgent, GuestThreadInfo, PinnedArtifact } from '@/lib/guest-thread-api';
+import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
 import {
   agentDisplayName,
   agentTypeLabel,
   composeOutgoing,
+  copyState,
+  isCloudCopy,
+  jamRunOf,
   defaultAskAgent,
   guestAvatarSeed,
   humanSeed,
@@ -116,6 +120,8 @@ interface GuestThreadViewProps {
   launcherCommand?: string;
   /** Owner page: "Invite people" (opens the link settings at who can open the jam). */
   onInvite?: () => void;
+  /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
+  loadCredits?: LoadCredits | null;
 }
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
@@ -144,7 +150,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn, loadCredits }: GuestThreadViewProps) {
   const t = useT();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
@@ -216,6 +222,14 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // two strips don't stack: an offline agent shows as its lead, all-well hides.
   const waiting = onDecide && requests && requests.length > 0 ? requests : null;
   const offline = !!statusAgent && !statusAgent.online;
+  // A cloud copy's answers run on the asker's credits: say so by the composer, with what they have left.
+  // Read again after each of the copy's replies (one was just paid for).
+  const askingCopy = !!statusAgent && isCloudCopy(statusAgent) && info.canPost && !removed && !preview && !guestAsksOff;
+  const copyReplies = useMemo(
+    () => (askingCopy ? messages.filter((m) => m.senderType === 'agent' && m.senderName === statusAgent?.name && !!jamRunOf(m)).length : 0),
+    [askingCopy, messages, statusAgent?.name],
+  );
+  const credits = useJamCredits(loadCredits, askingCopy, copyReplies);
   const statusFolds = !!waiting && (!!statusAgent && (offline || statusAgent.acceptsGuests !== false));
   const identity = isOwner
     ? { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') }
@@ -446,6 +460,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 <AlertDescription>{t('guestThread.removedNotice')}</AlertDescription>
               </Alert>
             ) : info.canPost ? (
+              <>
+              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} onSignIn={signInKeepingDraft} />}
               <GuestComposer
                 agents={info.agents}
                 askAgent={askTarget}
@@ -456,6 +472,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 approvalOwner={needsApproval && !isOwner ? info.owner.name : null}
                 askBlocked={guestAsksOff && statusAgent ? t('guestThread.askDisabled', { owner: info.owner.name, agent: agentDisplayName(statusAgent) }) : null}
               />
+              </>
             ) : (
               <Alert role="note" className="bg-muted/40">
                 <AlertDescription>{t('guestThread.readOnlyNotice')}</AlertDescription>
@@ -538,11 +555,27 @@ export function isCloudAgent(agent: Pick<GuestThreadAgent, 'type'>): boolean {
 function useAgentPlace() {
   const t = useT();
   return (agent: GuestThreadAgent, ownerName: string, viewerIsOwner = false) => {
+    if (isCloudCopy(agent)) return { cloud: true, label: t('jamCopy.label'), title: t('jamCopy.labelTitle') };
     if (isCloudAgent(agent)) return { cloud: true, label: t('jamAgents.runsInCloud'), title: t('jamAgents.runsInCloudTitle') };
     // The viewer's own agent: the owner's (not brought by a guest), or the one this guest brought.
     if (agent.broughtBy ? agent.mine : viewerIsOwner) return { cloud: false, label: t('jamAgents.runsOnYourComputer'), title: t('jamAgents.runsOnYourComputerTitle') };
     const name = agent.broughtBy || ownerName;
     return { cloud: false, label: t('jamAgents.runsOnComputer', { name }), title: t('jamAgents.runsOnComputerTitle', { name }) };
+  };
+}
+
+/** "Online" / "Offline", or for a cloud copy that can't answer yet its real state
+ * (setting up, couldn't be set up, switched off): there is no computer to be offline. */
+function useAgentAvailability() {
+  const t = useT();
+  return (agent: GuestThreadAgent): string => {
+    if (isCloudCopy(agent)) {
+      const state = copyState(agent);
+      if (state === 'setting_up') return t('jamCopy.stateSettingUp');
+      if (state === 'failed') return t('jamCopy.stateFailed');
+      if (state === 'off') return t('jamCopy.stateOff');
+    }
+    return agent.online ? t('guestThread.online') : t('guestThread.offline');
   };
 }
 
@@ -565,10 +598,11 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
     try { await onRemove(); } catch { setFailed(true); } finally { setBusy(false); setConfirming(false); }
   };
   const name = agentDisplayName(agent);
+  const availability = useAgentAvailability()(agent);
   return (
     <SidebarMenuItem className="group/agent" data-agent-row={agent.name}>
       <SidebarMenuButton asChild className={cn(rowClass, 'h-auto py-1', onRemove && 'pr-8')}>
-        <div title={agent.online ? t('guestThread.online') : t('guestThread.offline')}>
+        <div title={availability}>
           <AgentAvatar name={agent.name} size={20} showStatus status={agent.online ? 'online' : 'offline'} className="[&_svg]:size-full!" />
           <span className="grid min-w-0 flex-1 leading-tight">
             <span className="truncate">{name}</span>
@@ -577,7 +611,7 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
               <span className="truncate">
                 {agent.broughtBy && <><span data-agent-brought-by="">{t('jamAgents.broughtBy', { name: agent.broughtBy })}</span>{' · '}</>}
                 {place.label}
-                {!agent.online && <>{' · '}<span data-agent-offline="">{t('guestThread.offline')}</span></>}
+                {!agent.online && <>{' · '}<span data-agent-offline="">{availability}</span></>}
               </span>
             </span>
             {failed && <span className="truncate text-xs text-destructive" role="alert">{t('jamAgents.removeFailed')}</span>}
@@ -742,6 +776,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
 /** The workspace thread header's people / agents counters, each opening its list. */
 function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addAgent }: { agents: GuestThreadAgent[]; people: ThreadPerson[]; ownerName: string; viewerIsOwner: boolean; invite: InviteAction | null; addAgent: { label: string; onClick: () => void } | null }) {
   const t = useT();
+  const availabilityOf = useAgentAvailability();
   const placeOf = useAgentPlace();
   // Phones: the menu lists people and agents; the title gets the room.
   return (
@@ -787,7 +822,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addA
               media: <AgentAvatar name={agent.name} size={28} showStatus status={agent.online ? 'online' : 'offline'} />,
               title: agentDisplayName(agent),
               // The name is the handle; the runtime ("Claude Code") is the secondary label.
-              description: [agent.broughtBy ? t('jamAgents.broughtBy', { name: agent.broughtBy }) : null, placeOf(agent, ownerName, viewerIsOwner).label, isCloudAgent(agent) ? null : agentTypeLabel(agent.type), agent.online ? t('guestThread.online') : t('guestThread.offline')].filter(Boolean).join(' · '),
+              description: [agent.broughtBy ? t('jamAgents.broughtBy', { name: agent.broughtBy }) : null, placeOf(agent, ownerName, viewerIsOwner).label, isCloudAgent(agent) ? null : agentTypeLabel(agent.type), availabilityOf(agent)].filter(Boolean).join(' · '),
             }))}
             add={addAgent ? { label: addAgent.label, icon: <Plus />, onClick: addAgent.onClick } : null}
           />
@@ -804,8 +839,15 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addA
 function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
-  const warning = !agent.online || agent.acceptsGuests === false;
-  const status = isOwner
+  // A cloud copy has no computer or launcher: it is ready, being set up, failed or switched off.
+  const copy = isCloudCopy(agent) ? copyState(agent) : null;
+  const warning = copy ? copy !== 'ready' : !agent.online || agent.acceptsGuests === false;
+  const status = copy
+    ? copy === 'ready' ? t('jamCopy.bannerReady', params)
+      : copy === 'setting_up' ? t('jamCopy.bannerSettingUp', params)
+      : copy === 'failed' ? t(isOwner ? 'jamCopy.bannerFailedOwner' : 'jamCopy.bannerFailedGuest', params)
+      : t(isOwner ? 'jamCopy.bannerOffOwner' : 'jamCopy.bannerOffGuest', params)
+    : isOwner
     ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t('shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
   const notice = isOwner
@@ -817,9 +859,10 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
     <Alert
       role="status"
       data-agent-status={warning ? 'warning' : 'ok'}
+      data-copy-state={copy ?? undefined}
       className={cn(BANNER_STRIP, warning ? 'border-warning/30 bg-warning/10 text-warning' : 'bg-muted/30 text-muted-foreground', className)}
     >
-      {warning ? <AlertTriangle /> : <Laptop />}
+      {warning ? <AlertTriangle /> : copy ? <Cloud /> : <Laptop />}
       <AlertDescription className={cn('flex flex-wrap items-center gap-x-1.5 text-xs', warning ? 'text-warning' : 'text-muted-foreground')}>
         {/* On a phone the strip stays one line: the approval rule when all is
             well (it changes what a request does), else the agent's state; the
@@ -861,6 +904,24 @@ function StartAgentHelp({ command }: { command: string }) {
 }
 
 // ── Message list ──
+
+/** A notice's text with its web addresses as links (an out-of-credits notice says where to add credits).
+ * Only http(s) addresses; trailing punctuation stays outside the link. */
+export function linkifyNotice(text: string): ReactNode {
+  const parts = text.split(/(https?:\/\/[^\s<>"']+)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return part;
+    const trailing = part.match(/[.,;:!?)\]]+$/)?.[0] ?? '';
+    const href = trailing ? part.slice(0, -trailing.length) : part;
+    return (
+      <span key={index}>
+        <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline underline-offset-2 break-all">{href}</a>
+        {trailing}
+      </span>
+    );
+  });
+}
 
 /** A small system line: jam events ("Raphael approved Maya's request.") and the
  * workspace's notices (why a message didn't reach the agent), not a "System" message row. */
@@ -910,7 +971,8 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     const names = new Set(seed.filter((m) => m.senderType === 'agent').map((m) => m.senderName));
     return info.agents.find((a) => names.has(a.name)) ?? info.agents[0] ?? null;
   }, [seed, info.agents]);
-  const seedAgentType = agentTypeLabel(seedAgent?.type) ?? (seedAgent ? agentDisplayName(seedAgent) : null);
+  // A cloud copy's type says where the copy runs, not what the session it was shared from ran on.
+  const seedAgentType = isCloudCopy(seedAgent) ? null : agentTypeLabel(seedAgent?.type) ?? (seedAgent ? agentDisplayName(seedAgent) : null);
 
   const seen = useMemo(() => requestDecisions(messages), [messages]);
   const statusOf = (message: WorkspaceMessage): ShareRequestStatus | undefined => {
@@ -972,7 +1034,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   const row = (message: WorkspaceMessage, live: boolean) => isJamNotice(message) ? (
     // A system line, as the workspace marks thread events.
     <Marker key={message.messageId} className="justify-center py-1" data-share-notice={message.messageId}>
-      <MarkerContent className="max-w-2xl text-center text-xs text-balance">{message.content}</MarkerContent>
+      <MarkerContent className="max-w-2xl text-center text-xs text-balance">{linkifyNotice(message.content)}</MarkerContent>
     </Marker>
   ) : (
     <GuestMessageRow

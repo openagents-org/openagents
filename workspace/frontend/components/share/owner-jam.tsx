@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { cn } from '@/lib/utils';
 import type { PinnedArtifact } from '@/lib/guest-thread-api';
 import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPreviewUrl, useDismissed } from './owner-panel';
+import { OwnerCopyCard, ownerCopyClient } from './owner-copy';
 import { useGuestLinks } from '@/components/chat/guest-link-panel';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
@@ -15,7 +16,9 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 import { agentDisplayName } from '@/lib/guest-thread';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
-import { claimShare, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath } from '@/lib/jam-api';
+import { goToCentralLogin } from '@/lib/auth-redirects';
+import { claimShare, fetchJamCredits, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath } from '@/lib/jam-api';
+import { isCloudCopy } from '@/lib/guest-thread';
 import { liveLink } from '@/lib/guest-links';
 import { jamResourceSource } from '@/lib/share-resources';
 import { GuestLinkDialog, type GuestLinkSection } from './guest-link-dialog';
@@ -29,7 +32,7 @@ import { KeepConversationDialog, takeKeepIntent } from './keep-conversation-dial
  */
 export function OwnerJam({ slug, token, navigate }: { slug: string; token: string; navigate?: (href: string) => void }) {
   const t = useT();
-  const { user, idToken, loading } = useOpenAgentsAuth();
+  const { user, idToken, loading, signIn } = useOpenAgentsAuth();
   const idTokenRef = useRef(idToken);
   idTokenRef.current = idToken;
   const getIdToken = useCallback(() => idTokenRef.current, []);
@@ -56,6 +59,16 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const kept = !!data?.share?.keptAsWorkspace;
   const linksClient = useMemo(() => jamGuestLinksClient(jam.creds), [jam.creds]);
   const resourceSource = useMemo(() => jamResourceSource(jam.creds), [jam.creds]);
+  // Only a jam whose agent is a cloud copy has the "Cloud copy" block (and its calls).
+  const hasCopy = !!data?.agents.some((agent) => isCloudCopy(agent));
+  const copyClient = useMemo(() => (hasCopy ? ownerCopyClient(jam.creds) : null), [hasCopy, jam.creds]);
+  // The owner pays for their own requests to the copy, from their signed-in account's credits.
+  const loadCredits = useCallback(async () => {
+    const bearer = idTokenRef.current;
+    return bearer ? fetchJamCredits(bearer) : null;
+    // A new identity when the sign-in arrives or goes, so the line reads again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!idToken]);
   const guestLinks = useGuestLinks(threadName, jam.status === 'ready' && !!threadName, linksClient);
   // The approval mode follows the link as changed in the dialog, before the jam refreshes.
   const currentLink = guestLinks.links ? liveLink(guestLinks.links) : null;
@@ -114,7 +127,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   };
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
-      client={linksClient} setLinks={guestLinks.setLinks}
+      client={linksClient} setLinks={guestLinks.setLinks} copyCard={<OwnerCopyCard client={copyClient} />}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
   );
   // Phone: a one-time warning that this is the owner's link; then the save nudge. Desktop has the
@@ -193,6 +206,8 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         topBanner={topBanner}
         launcherCommand={data.launcherCommand}
         onInvite={() => openSettings('access')}
+        loadCredits={loadCredits}
+        onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
         onPinChange={changePin}
         agentActions={{
           canAdd: true,

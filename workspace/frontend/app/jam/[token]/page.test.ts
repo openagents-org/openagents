@@ -871,3 +871,151 @@ it('shows who brought an agent and lets a guest remove only their own', async ()
   await settle();
   expect(deletes).toEqual(['https://api.test/v1/guest-links/public/tok/agents/mine']);
 });
+
+// ── Cloud copies ──
+
+const COPY = { name: 'pr-reviewer', displayName: 'pr-reviewer', type: 'cloud:jam-copy', online: true, acceptsGuests: true, cloud: true, copyStatus: 'ready' };
+const copyInfo = (agent: Record<string, unknown> = {}) => ({ ...INFO, agents: [{ ...COPY, ...agent }] });
+const CREDITS = { available: true, trialMicros: 19_980_000, balanceMicros: 0, trialGranted: true, free: false, topUpUrl: 'https://acenta.ai/dashboard#balance', pricesPerMillion: null };
+
+function serveCopy(info: unknown, messages: unknown[], credits: (() => Response) | null = () => ok(CREDITS)) {
+  serve((url) => {
+    if (url.endsWith('/v1/jam/credits')) return credits ? credits() : new Response('{}', { status: 500 });
+    return url.includes('/messages') ? ok({ messages, hasMore: false }) : ok(info);
+  });
+}
+
+it('shows a cloud copy as a cloud copy that is always on, with what the asker has left', async () => {
+  serveCopy(copyInfo(), MESSAGES.slice(0, 1));
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('ok');
+  expect(banner.getAttribute('data-copy-state')).toBe('ready');
+  expect(banner.textContent).toContain('jamCopy.bannerReady:{"agent":"pr-reviewer","owner":"Alex"}');
+  expect(host.textContent).not.toContain('guestThread.runsOn');
+  expect(host.querySelector('[data-agent-place="cloud"]')?.textContent).toContain('jamCopy.label');
+  // The session it was shared from isn't called a "Cloud copy session".
+  expect(host.textContent).toContain('guestThread.seedDividerNoAgent:{"owner":"Alex"}');
+  const line = host.querySelector('[data-copy-credits]')!;
+  expect(line.getAttribute('data-copy-credits')).toBe('amount');
+  expect(line.textContent).toContain('jamCopy.creditsLine:{"agent":"pr-reviewer"}');
+  expect(line.textContent).toContain('jamCopy.creditsLeft:{"amount":"$19.98"}');
+  const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/v1/jam/credits'))!;
+  expect((call[1] as RequestInit).headers).toEqual({ Authorization: 'Bearer id-tok' });
+});
+
+it.each([
+  ['waiting_for_pack', 'jamCopy.bannerSettingUp', 'jamCopy.stateSettingUp'],
+  ['checking', 'jamCopy.bannerSettingUp', 'jamCopy.stateSettingUp'],
+  ['failed', 'jamCopy.bannerFailedGuest', 'jamCopy.stateFailed'],
+  ['off', 'jamCopy.bannerOffGuest', 'jamCopy.stateOff'],
+])('says what a cloud copy that is %s is doing instead of calling it offline', async (copyStatus, bannerKey, stateKey) => {
+  serveCopy(copyInfo({ online: false, copyStatus }), []);
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.getAttribute('data-agent-status')).toBe('warning');
+  expect(banner.textContent).toContain(bannerKey);
+  expect(host.querySelector('[data-agent-offline]')?.textContent).toBe(stateKey);
+  const text = host.textContent || '';
+  expect(text).not.toContain('guestThread.offlineNotice');
+  expect(text).not.toContain('guestThread.offline');
+  expect(host.querySelector('[data-start-agent-help]')).toBeNull();
+});
+
+it('does not charge-warn an account that is free, and says so', async () => {
+  serveCopy(copyInfo(), [], () => ok({ ...CREDITS, free: true }));
+  await open();
+  const line = host.querySelector('[data-copy-credits]')!;
+  expect(line.getAttribute('data-copy-credits')).toBe('free');
+  expect(line.textContent).toContain('jamCopy.creditsFree');
+  expect(line.textContent).not.toContain('$');
+});
+
+it('tells someone out of credits where to add them', async () => {
+  serveCopy(copyInfo(), [], () => ok({ ...CREDITS, trialMicros: 0, balanceMicros: 0 }));
+  await open();
+  const line = host.querySelector('[data-copy-credits]')!;
+  expect(line.getAttribute('data-copy-credits')).toBe('out');
+  expect(line.textContent).toContain('jamCopy.creditsOut:{"agent":"pr-reviewer"}');
+  const link = line.querySelector('a[data-copy-credits-add]') as HTMLAnchorElement;
+  expect(link.getAttribute('href')).toBe('https://acenta.ai/dashboard#balance');
+  expect(link.getAttribute('rel')).toContain('noopener');
+});
+
+it('keeps the credits line, without an amount, when the credits can’t be read', async () => {
+  serveCopy(copyInfo(), [], () => new Response(JSON.stringify({ code: 503, message: 'down' }), { status: 503 }));
+  await open();
+  const line = host.querySelector('[data-copy-credits]')!;
+  expect(line.getAttribute('data-copy-credits')).toBe('unknown');
+  expect(line.textContent).toContain('jamCopy.creditsLine');
+  expect(line.querySelector('[data-copy-credits-left]')).toBeNull();
+});
+
+it('tells a signed-out reader that answers run on the asker’s credits', async () => {
+  auth.value = { ...SIGNED_OUT };
+  serveCopy(copyInfo(), []);
+  await open();
+  const line = host.querySelector('[data-copy-credits]')!;
+  expect(line.getAttribute('data-copy-credits')).toBe('signed-out');
+  expect(line.textContent).toContain('jamCopy.creditsSignedOut');
+  expect(line.querySelector('[data-copy-credits-sign-in]')).not.toBeNull();
+  expect(urls().some((u) => u.endsWith('/v1/jam/credits'))).toBe(false);
+});
+
+it('shows no credits line for an agent on someone’s computer, or in the owner’s preview', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok(INFO)));
+  await open();
+  expect(host.querySelector('[data-copy-credits]')).toBeNull();
+  expect(urls().some((u) => u.endsWith('/v1/jam/credits'))).toBe(false);
+});
+
+it('shows what a cloud copy’s answer cost and who paid, and nothing for free or readiness replies', async () => {
+  const reply = (id: string, jam_run: unknown, at: number) => ({ id, type: 'workspace.message', source: 'openagents:pr-reviewer', target: 'channel/channel-1',
+    payload: { content: `answer ${id}` }, metadata: { jam_run }, timestamp: at, visibility: 'channel' });
+  serveCopy(copyInfo(), [
+    reply('r0', { id: 'run-0', kind: 'readiness' }, 10),
+    reply('r1', { id: 'run-1', status: 'done', costMicros: 4200, paidBy: 'Sam', seconds: 8 }, 11),
+    reply('r2', { id: 'run-2', status: 'done', costMicros: 0, paidBy: 'Sam', seconds: 3 }, 12),
+    reply('r3', { id: 'run-3', status: 'done', costMicros: 1_250_000, paidBy: 'Maya', seconds: 60 }, 13),
+  ]);
+  await open();
+  const costs = [...host.querySelectorAll('[data-run-cost]')];
+  expect(costs.map((el) => el.getAttribute('data-run-cost'))).toEqual(['run-1', 'run-3']);
+  expect(costs[0].textContent).toBe('jamCopy.runCost:{"amount":"$0.004"} · jamCopy.runPaidBy:{"name":"Sam"}');
+  // The viewer (Maya) paid for the last one.
+  expect(costs[1].textContent).toBe('jamCopy.runCost:{"amount":"$1.25"} · jamCopy.runPaidByYou');
+});
+
+it('reads the credits again after the copy answers', async () => {
+  const messages: unknown[] = [];
+  serveCopy(copyInfo(), messages);
+  await open();
+  const reads = () => urls().filter((u) => u.endsWith('/v1/jam/credits')).length;
+  const before = reads();
+  expect(before).toBeGreaterThan(0);
+  // Looking at the tab again re-reads (credits may have been added elsewhere).
+  await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise((r) => setTimeout(r, 0)); });
+  expect(reads()).toBe(before + 1);
+});
+
+it('makes the address in a notice from the copy a link', async () => {
+  serveCopy(copyInfo(), [{ id: 'n1', type: 'workspace.message', source: 'system:workspace', target: 'channel/channel-1',
+    payload: { content: 'Maya: you’re out of credits, so pr-reviewer wasn’t asked. Add credits to continue: https://acenta.ai/dashboard#balance.', sender_type: 'system', sender_name: 'System' },
+    metadata: { system_notice: 'jam_copy_refused' }, timestamp: 20, visibility: 'channel' }]);
+  await open();
+  const notice = host.querySelector('[data-share-notice="n1"]')!;
+  const link = notice.querySelector('a') as HTMLAnchorElement;
+  expect(link.getAttribute('href')).toBe('https://acenta.ai/dashboard#balance');
+  expect(link.getAttribute('target')).toBe('_blank');
+  expect(notice.textContent).toContain('Add credits to continue: https://acenta.ai/dashboard#balance.');
+});
+
+it('lists a request waiting for a busy cloud copy in the queue', async () => {
+  serveCopy(copyInfo(), [
+    { id: 'q1', type: 'workspace.message', source: 'guest:g-1', target: 'channel/channel-1', payload: { content: '@pr-reviewer check the footer', sender_name: 'Maya' }, metadata: { guest: { id: 'g-1', name: 'Maya' } }, timestamp: 30, visibility: 'channel' },
+    { id: 'q2', type: 'workspace.message', source: 'openagents:pr-reviewer', target: 'channel/channel-1', payload: { content: 'Queued: check the footer', message_type: 'status' }, metadata: { queue_id: 'run-9', queued_message: '@pr-reviewer check the footer' }, timestamp: 31, visibility: 'channel' },
+  ]);
+  await open();
+  const queue = host.querySelector('[data-jam-queue]')!;
+  expect(queue.querySelector('[data-jam-queued="q1"]')?.textContent).toContain('@pr-reviewer check the footer');
+});

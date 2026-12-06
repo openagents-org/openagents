@@ -21,7 +21,13 @@ export interface GuestThreadAgent {
   broughtBy?: string | null;
   /** Guest page: this guest brought it (and may remove it). */
   mine?: boolean;
+  /** A cloud copy: runs at a cloud provider from the pack its owner approved, paid by whoever asks. */
+  cloud?: boolean;
+  /** A cloud copy's state; it answers only when `ready`. */
+  copyStatus?: CopyStatus | null;
 }
+
+export type CopyStatus = 'waiting_for_pack' | 'checking' | 'ready' | 'failed' | 'off';
 
 export interface GuestIdentity {
   id: string;

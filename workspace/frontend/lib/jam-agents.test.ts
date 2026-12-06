@@ -15,7 +15,9 @@ describe('jam agents', () => {
   it('knows the runtimes and that only Claude Code and Codex take others’ requests', () => {
     expect(JAM_AGENT_TYPES[0]).toBe('claude');
     expect(JAM_AGENT_TYPES).toContain('goose');
-    expect(GUEST_CAPABLE_TYPES).toEqual(['claude', 'codex']);
+    // …and a cloud copy, which runs in the cloud and holds nothing of its owner's.
+    expect(GUEST_CAPABLE_TYPES).toEqual(['claude', 'codex', 'cloud:jam-copy']);
+    expect(JAM_AGENT_TYPES).not.toContain('cloud:jam-copy');
   });
 
   it('builds one paragraph to paste into a coding agent', () => {

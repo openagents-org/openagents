@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   auth: { user: null as null | { email: string }, idToken: null as null | string, loading: false, signIn: vi.fn() },
 }));
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
-const formatters = { formatTime: () => 'T', formatDate: () => 'D', formatDateTime: () => 'DT', weekdayLabels: () => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
+const formatters = { formatTime: () => 'T', formatDate: () => 'D', formatDateTime: () => 'DT', formatFileSize: (n: number) => `${n} B`, weekdayLabels: () => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => state.auth }));
@@ -599,4 +599,45 @@ it('still opens every setting from "All settings"', async () => {
   await wait(100);
   expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();
   expect(host.querySelector('[data-allow-agents-switch]')).not.toBeNull();
+});
+
+// ── Cloud copy ──
+
+const COPY_AGENT = { name: 'pr-reviewer', displayName: 'pr-reviewer', type: 'cloud:jam-copy', online: false, acceptsGuests: true, cloud: true, copyStatus: 'failed' };
+const COPY_VIEW = {
+  id: 'c1', status: 'failed', error: 'The copy didn’t answer its readiness check.', provider: 'acenta', agentName: 'pr-reviewer', packVersion: 1,
+  pack: { instructions_chars: 900, knowledge_chars: 0, excerpts: 1, skills: [], files: [], bytes: 900 },
+  progress: { missingFiles: [], missingSkills: [], knowledge: false, wantsKnowledge: false }, selected: { files: [], skills: [], knowledge: false }, hasSavedFiles: false,
+};
+
+it('shows the owner the cloud copy’s state and retry, and never launcher instructions for it', async () => {
+  const jam = { ...JAM, agents: [COPY_AGENT], launcherCommand: 'npx -y @openagents-org/agent-launcher@latest' };
+  const base = jamServer(jam);
+  let sealed = 0;
+  serve((url, init) => {
+    if (url.includes('/v1/jam/copy/pack/seal')) { sealed += 1; return ok({ copy: { ...COPY_VIEW, status: 'checking', error: null } }); }
+    if (url.includes('/v1/jam/copy?')) return ok({ copy: COPY_VIEW, available: true });
+    return base(url, init);
+  });
+  await open();
+  const banner = host.querySelector('[data-agent-status]')!;
+  expect(banner.textContent).toContain('jamCopy.bannerFailedOwner:{"agent":"pr-reviewer","owner":"Alex"}');
+  expect(host.querySelector('[data-start-agent-help]')).toBeNull();
+  expect(host.textContent).not.toContain('shareJam.offlineNotice');
+  const card = host.querySelector('[data-owner-copy="failed"]')!;
+  expect(card.textContent).toContain('The copy didn’t answer its readiness check.');
+  const call = fetchMock.mock.calls.find((c) => String(c[0]).includes('/v1/jam/copy?'))!;
+  expect(String(call[0])).toBe('https://api.test/v1/jam/copy?network=alex-share');
+  expect((call[1] as RequestInit).headers).toEqual({ 'X-Workspace-Token': 'ws-token' });
+  await act(async () => { (card.querySelector('[data-owner-copy-retry]') as HTMLButtonElement).click(); });
+  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(sealed).toBe(1);
+  expect(host.querySelector('[data-owner-copy="checking"]')).not.toBeNull();
+});
+
+it('asks for no cloud copy when the jam’s agent runs on the owner’s computer', async () => {
+  serve(jamServer());
+  await open();
+  expect(host.querySelector('[data-owner-copy]')).toBeNull();
+  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/v1/jam/copy'))).toBe(false);
 });
