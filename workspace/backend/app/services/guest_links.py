@@ -35,7 +35,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -588,6 +588,29 @@ def guest_for_user(db: Session, link: ThreadGuestLink, email: str, name: Optiona
     return guest
 
 
+def jam_avatars(db: Session, workspace: Workspace, link_ids: list) -> dict:
+    """Profile pictures of the people in a jam: {"owner": url, "guests": {guest id: url}}, each
+    part only when there is one. A picture is the account's own (set by the person, or the
+    one their sign-in provider gave), which the people here already see next to its name."""
+    from app.models import User
+    owner_email = (workspace.creator_email or "").strip().lower()
+    guests = {gid: (email or "").strip().lower() for gid, email in db.execute(
+        select(ThreadGuest.id, ThreadGuest.email).where(ThreadGuest.link_id.in_(link_ids), ThreadGuest.email.isnot(None),
+                                                         ThreadGuest.revoked_at.is_(None))).all()} if link_ids else {}
+    emails = {e for e in [owner_email, *guests.values()] if e}
+    if not emails:
+        return {}
+    pictures = {email.lower(): url for email, url in db.execute(
+        select(User.email, User.avatar_url).where(func.lower(User.email).in_(emails), User.avatar_url.isnot(None))).all() if url}
+    out = {}
+    if pictures.get(owner_email):
+        out["owner"] = pictures[owner_email]
+    shown = {gid: pictures[email] for gid, email in guests.items() if email in pictures}
+    if shown:
+        out["guests"] = shown
+    return out
+
+
 def describe(db: Session, token: str, session: Optional[str], authorization: Optional[str] = None) -> dict:
     link, workspace, channel = live_link(db, token, authorization)
     guest = account_guest(db, link, session, authorization)
@@ -597,10 +620,12 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
     mine = set(db.execute(select(WorkspaceMember.agent_name).where(
         WorkspaceMember.workspace_id == str(workspace.id), WorkspaceMember.status != "removed",
         WorkspaceMember.owner_email == guest_address(guest.id))).scalars()) if guest else set()
+    avatars = jam_avatars(db, workspace, [l.id for l in links_for(db, str(workspace.id), channel.name)])
     return {
         "thread": {"name": channel.name, "title": channel.title},
         "workspace": {"name": workspace.name if is_share_ws else f"Shared by {link.owner_name or 'the owner'}"},
         "owner": {"name": link.owner_name or "Owner"},
+        **({"avatars": avatars} if avatars else {}),
         "agents": [{**a, "mine": a["name"] in mine} for a in channel_agents(db, workspace, channel)],
         "expiresAt": _aware(link.expires_at).isoformat() if link.expires_at else None,
         "canPost": bool(link.can_post),
@@ -1039,10 +1064,12 @@ def _launcher_command() -> str:
 def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     links = links_for(db, str(workspace.id), channel.name)
     owner_name = next((l.owner_name for l in reversed(links) if l.owner_name), None) or "Owner"
+    avatars = jam_avatars(db, workspace, [l.id for l in links])
     return {
         "workspace": {"id": str(workspace.id), "slug": workspace.slug, "name": workspace.name},
         "thread": {"name": channel.name, "title": channel.title},
         "owner": {"name": owner_name},
+        **({"avatars": avatars} if avatars else {}),
         "agents": channel_agents(db, workspace, channel),
         "link": serialize_link(links[0]) if links else None,
         "pinnedArtifact": pinned_for_share(db, workspace, channel),

@@ -1409,6 +1409,12 @@ export const messages = {
     lastSeen: 'Last seen {time}',
   },
 
+  jamAccount: {
+    myWorkspaces: 'My workspaces',
+    credits: 'Credits: {amount}',
+    ownerSignOutNote: 'This page stays open with your owner link. Signed out, you can’t ask a cloud copy.',
+  },
+
   theme: {
     label: 'Theme',
     system: 'System',

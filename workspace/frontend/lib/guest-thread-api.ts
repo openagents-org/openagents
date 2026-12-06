@@ -42,10 +42,14 @@ export interface PinnedArtifact {
   id: string;
 }
 
+export interface JamAvatars { owner?: string; guests?: Record<string, string> }
+
 export interface GuestThreadInfo {
   thread: { name: string; title: string | null };
   workspace: { name: string };
   owner: { name: string };
+  /** Profile pictures of the people here, where their account has one. */
+  avatars?: JamAvatars;
   agents: GuestThreadAgent[];
   expiresAt: string | null;
   canPost: boolean;

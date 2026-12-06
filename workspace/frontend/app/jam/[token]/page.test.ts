@@ -1044,3 +1044,27 @@ it('still warns when an agent that has been here is offline', async () => {
   expect(banner.getAttribute('data-agent-status')).toBe('warning');
   expect(banner.textContent).toContain('guestThread.offlineNotice');
 });
+
+it('shows real profile pictures and gives a signed-in guest an account menu', async () => {
+  auth.value = { ...auth.value, user: { email: 'maya@example.com', displayName: 'Maya', photoURL: 'https://img.test/maya-own.png' } as never, idToken: 'id-tok' };
+  try {
+    serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false })
+      : ok({ ...INFO, guest: { id: 'g1', name: 'Maya' }, avatars: { owner: 'https://img.test/alex.png', guests: { g1: 'https://img.test/maya.png' } } })));
+    await open();
+    const pictures = [...host.querySelectorAll('img')].map((img) => img.getAttribute('src') || '');
+    expect(pictures.some((src) => src.includes('alex.png'))).toBe(true);        // the owner, in the people list
+    expect(pictures.some((src) => src.includes('maya-own.png'))).toBe(true);    // the viewer's own, from their sign-in
+    const row = host.querySelector('[data-share-identity-menu]')!;
+    expect(row.textContent).toContain('maya@example.com');
+  } finally {
+    auth.value = { ...auth.value, user: null, idToken: null };
+  }
+});
+
+it('a guest who is not signed in has no account menu', async () => {
+  auth.value = { ...auth.value, user: null, idToken: null };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok({ ...INFO, guest: { id: 'g1', name: 'Maya' } })));
+  await open();
+  expect(host.querySelector('[data-share-identity]')).not.toBeNull();
+  expect(host.querySelector('[data-share-identity-menu]')).toBeNull();
+});

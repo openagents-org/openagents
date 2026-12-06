@@ -8,7 +8,7 @@
 import { getApiBaseUrl } from '@/lib/api-base';
 import type { ONMEvent } from '@/lib/types';
 import type { GuestLink, GuestLinksClient, ThreadGuestRecord } from '@/lib/guest-links';
-import { GuestThreadError, request, type AddedAgent, type CopyStatus, type GuestApiOptions, type GuestMessagesPage, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
+import { GuestThreadError, request, type AddedAgent, type CopyStatus, type GuestApiOptions, type GuestMessagesPage, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact, type JamAvatars } from '@/lib/guest-thread-api';
 
 export interface MovedTo {
   slug: string;
@@ -19,6 +19,7 @@ export interface ShareJam {
   workspace: { id: string; slug: string; name: string };
   thread: { name: string; title: string | null };
   owner: { name: string };
+  avatars?: JamAvatars;
   agents: GuestThreadAgent[];
   link: GuestLink | null;
   /** `claimed`: saved to someone's jams; `keptAsWorkspace`: made a full workspace. */
@@ -62,6 +63,7 @@ export function jamToThreadInfo(jam: ShareJam): GuestThreadInfo {
     thread: jam.thread,
     workspace: { name: jam.workspace.name },
     owner: jam.owner,
+    avatars: jam.avatars,
     agents: jam.agents || [],
     expiresAt: jam.link?.expiresAt ?? null,
     canPost: true,

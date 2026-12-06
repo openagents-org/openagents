@@ -1394,6 +1394,12 @@ export const messages: Messages = {
     lastSeen: '最后活跃于{time}',
   },
 
+  jamAccount: {
+    myWorkspaces: '我的工作区',
+    credits: '额度：{amount}',
+    ownerSignOutNote: '凭所有者链接，此页面仍可打开。退出登录后无法向云端副本提问。',
+  },
+
   theme: {
     label: '主题',
     system: '跟随系统',

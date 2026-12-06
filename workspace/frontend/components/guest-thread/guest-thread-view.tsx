@@ -2,7 +2,7 @@
 
 import { JamMark } from '@/components/jam/jam-logo';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bot, Check, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -49,6 +49,7 @@ import {
   defaultAskAgent,
   guestAvatarSeed,
   humanSeed,
+  formatMicros,
   isOptimistic,
   newPendingSend,
   splitSeed,
@@ -61,7 +62,8 @@ import {
 } from '@/lib/guest-thread';
 import { GuestComposer } from './guest-composer';
 import { arrangeQueuedMessages } from '@/components/chat/use-queued-messages';
-import { GuestMessageRow, PersonAvatar } from './guest-message-row';
+import { GuestMessageRow, JamAvatarsContext, PersonAvatar } from './guest-message-row';
+import { JamAccountMenu, type JamAccount } from '@/components/jam/jam-account-menu';
 import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
 import { ShareArtifactViewer, ShareResourceShelf, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
@@ -86,6 +88,9 @@ interface GuestThreadViewProps {
   guest?: GuestIdentity | null;
   nameRequest?: { reason: 'first-post' | 'session-expired' | 'sign-in' } | null;
   /** Guest page: sign in (a signed-in jam asks at the first post). */
+  /** The signed-in account of the person looking (their real picture, and the account menu). */
+  account?: JamAccount | null;
+  onSignOut?: () => void;
   /** Start a sign-in; `signup` sends a new visitor to create an account first. */
   onSignIn?: (mode?: 'signup' | 'signin') => void;
   sendTick: number;
@@ -151,8 +156,9 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn, loadCredits }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
+  const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
   const threadViewer = useMemo<ThreadViewer>(
     () => ({ guestId: guest?.id ?? null, isOwner, ownerName: info.owner.name }),
@@ -235,6 +241,18 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const identity = isOwner
     ? { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') }
     : guest ? { name: guest.name, seed: guestAvatarSeed(guest.id), role: t('guestThread.guestBadge') } : null;
+  // Real profile pictures, by avatar seed: the owner's and each guest's from the server, and the
+  // viewer's own from their sign-in (which the server may not have yet).
+  const avatars = useMemo(() => {
+    const map = new Map<string, string>();
+    if (info.avatars?.owner) map.set(humanSeed(info.owner.name), info.avatars.owner);
+    for (const [id, url] of Object.entries(info.avatars?.guests ?? {})) map.set(guestAvatarSeed(id), url);
+    if (account?.photoURL && identity) map.set(identity.seed, account.photoURL);
+    return map;
+  }, [info.avatars, info.owner.name, account?.photoURL, identity?.seed]);
+  const accountCredits = credits.kind === 'ready' && credits.credits.available && !credits.credits.free
+    ? { amount: formatMicros((credits.credits.trialMicros ?? 0) + (credits.credits.balanceMicros ?? 0), formatNumber), topUpUrl: credits.credits.topUpUrl }
+    : null;
 
   // The thread's artifacts and routines, re-read when an agent posts (it may have made a file).
   const agentPosts = useMemo(() => messages.filter((m) => m.senderType === 'agent').length, [messages]);
@@ -327,6 +345,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       agents={info.agents}
       people={people}
       identity={identity}
+      account={account}
+      accountCredits={accountCredits}
+      onSignOut={onSignOut}
       expiresAt={isOwner ? undefined : info.expiresAt}
       ownerPanel={ownerPanel}
       agentActions={agentActions}
@@ -337,6 +358,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   );
 
   return (
+    <JamAvatarsContext.Provider value={avatars}>
     <SidebarProvider
       open
       onOpenChange={() => {}}
@@ -520,6 +542,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} onSignIn={signInKeepingDraft} freeCredits={info.agents.some(isCloudCopy)} />
       )}
     </SidebarProvider>
+    </JamAvatarsContext.Provider>
   );
 }
 
@@ -631,7 +654,7 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
   );
 }
 
-function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel }: {
+function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, account, accountCredits, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel }: {
   workspaceName: string;
   ownerName: string;
   viewerIsOwner: boolean;
@@ -640,6 +663,9 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
   agents: GuestThreadAgent[];
   people: ThreadPerson[];
   identity: { name: string; seed: string; role: string } | null;
+  account?: JamAccount | null;
+  accountCredits?: { amount: string; topUpUrl?: string | null } | null;
+  onSignOut?: () => void;
   /** Guests: when the link stops working (null = never). */
   expiresAt?: string | null;
   /** What this viewer can do here. */
@@ -752,15 +778,27 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
         {identity && (
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton asChild size="lg" className={row}>
-                <div data-share-identity="">
-                  <PersonAvatar seed={identity.seed} className="size-8" />
-                  <span className="grid min-w-0 flex-1 leading-tight">
-                    <span className="truncate font-medium">{identity.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{identity.role}</span>
-                  </span>
-                </div>
-              </SidebarMenuButton>
+              {account
+                // Signed in: the row opens the account menu (other jams, credits, language, sign out).
+                ? <JamAccountMenu account={account} credits={accountCredits} ownerNote={viewerIsOwner} onSignOut={onSignOut}>
+                    <SidebarMenuButton size="lg" data-share-identity="" data-share-identity-menu="">
+                      <PersonAvatar seed={identity.seed} className="size-8" />
+                      <span className="grid min-w-0 flex-1 text-left leading-tight">
+                        <span className="truncate font-medium">{identity.name}</span>
+                        <span className="truncate text-xs text-muted-foreground">{identity.role} · {account.email}</span>
+                      </span>
+                      <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" aria-hidden="true" />
+                    </SidebarMenuButton>
+                  </JamAccountMenu>
+                : <SidebarMenuButton asChild size="lg" className={row}>
+                    <div data-share-identity="">
+                      <PersonAvatar seed={identity.seed} className="size-8" />
+                      <span className="grid min-w-0 flex-1 leading-tight">
+                        <span className="truncate font-medium">{identity.name}</span>
+                        <span className="truncate text-xs text-muted-foreground">{identity.role}</span>
+                      </span>
+                    </div>
+                  </SidebarMenuButton>}
             </SidebarMenuItem>
           </SidebarMenu>
         )}
