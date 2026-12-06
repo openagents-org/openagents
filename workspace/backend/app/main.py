@@ -532,6 +532,9 @@ async def database_unavailable(request: Request, exc: Exception):
 # headers (and OPTIONS preflight handling) are applied BEFORE gzip, so
 # CORS-aware responses still work when compressed.
 origins = [o.strip() for o in config.CORS_ORIGINS.split(",") if o.strip()]
+# The Jam setup page is shown on the Jam host and calls this API from there.
+if config.JAM_HOST and "*" not in origins and f"https://{config.JAM_HOST}" not in origins:
+    origins.append(f"https://{config.JAM_HOST}")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -711,7 +714,11 @@ class JamHostMiddleware:
                            about Jam (JAM_LANDING_URL, else the web app)
       /skills.md        -> the OpenAgents Jam skill (/skill.md is an alias)
       /llms.txt         -> a short overview for LLMs, linking to the above
-      /setup/<secret>   -> 302 to the private setup page, the secret moved after the #
+      /setup            -> the private setup page, shown here: the link is
+                           /setup#<secret> and the web app's page (with the files it
+                           loads) is passed through, so the address stays on this host
+      /setup/<secret>   -> 302 to /setup#<secret> (links handed out before the change)
+      /jams             -> 302 to "My jams" in the web app
       /<token>          -> 302 to the guest page in the web app
       /own/<slug>?token -> 302 to the owner page in the web app
       /mcp              -> the Jam MCP server (/jam/mcp), with its OAuth discovery:
@@ -735,6 +742,64 @@ class JamHostMiddleware:
         tools don't, so "read jam.openagents.org" keeps getting the instructions."""
         h = {k.lower(): v.decode("latin-1").lower() for k, v in scope.get("headers", [])}
         return h.get(b"sec-fetch-mode", "") == "navigate" and h.get(b"sec-fetch-dest", "") == "document"
+
+    # Web app pages shown on this host, and what those pages load from their own origin.
+    _WEB_PAGES = {"/setup": "/jam/setup"}
+    _WEB_PREFIXES = ("/_next/", "/icons/", "/images/")
+    _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
+                            "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",
+                            "/logo-icon.png", "/logo-black.png", "/logo-white.png", "/logo-color.png"})
+    _WEB_REDIRECTS = frozenset({"/jams"})
+    _WEB_REQUEST_HEADERS = (b"accept", b"accept-language", b"cookie", b"user-agent", b"rsc", b"next-router-state-tree",
+                            b"next-router-prefetch", b"next-router-segment-prefetch", b"next-url", b"if-none-match")
+    _WEB_RESPONSE_HEADERS = ("content-type", "cache-control", "etag", "last-modified", "vary", "content-security-policy")
+    _web_client = None
+
+    @classmethod
+    def _web_path(cls, path: str) -> str | None:
+        """The web app path behind a Jam-host path, or None when it isn't one of the web app's."""
+        if path in cls._WEB_PAGES:
+            return cls._WEB_PAGES[path]
+        if ".." in path or "//" in path or "\\" in path:
+            return None
+        return path if path in cls._WEB_FILES or path.startswith(cls._WEB_PREFIXES) else None
+
+    async def _from_web_app(self, scope, send, path: str, *, page: bool):
+        """Pass one GET through to the web app and stream its answer back."""
+        import httpx
+        from app.services.guest_links import frontend_base
+        base = frontend_base()
+        if not base:
+            await self._respond(send, 404, [(b"content-type", b"text/plain")], b"Not found")
+            return
+        cls = type(self)
+        if cls._web_client is None:
+            cls._web_client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0), follow_redirects=False)
+        query = scope.get("query_string", b"").decode("latin-1")
+        headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope.get("headers", [])
+                   if k.lower() in self._WEB_REQUEST_HEADERS}
+        started = False
+        try:
+            async with cls._web_client.stream("GET", base + path + (f"?{query}" if query else ""), headers=headers) as r:
+                out = [(k.encode("latin-1"), r.headers[k].encode("latin-1"))
+                       for k in self._WEB_RESPONSE_HEADERS if k in r.headers]
+                if page:  # the page carries a secret in its address: never cached, never framed
+                    out = [h for h in out if h[0] != b"cache-control"] + [
+                        (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"), (b"x-frame-options", b"DENY")]
+                await send({"type": "http.response.start", "status": r.status_code,
+                            "headers": [(b"referrer-policy", b"no-referrer"), *out]})
+                started = True
+                if scope.get("method") != "HEAD":
+                    async for chunk in r.aiter_bytes():
+                        await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                await send({"type": "http.response.body", "body": b""})
+        except httpx.HTTPError:
+            logger.warning("jam host: the web app did not answer for %s", path)
+            if not started:
+                await self._respond(send, 502, [(b"content-type", b"text/plain"), (b"cache-control", b"no-store")],
+                                    b"The setup page is unavailable right now. Try again in a moment.")
+            else:
+                await send({"type": "http.response.body", "body": b""})
 
     def __init__(self, app):
         self.app = app
@@ -761,11 +826,19 @@ class JamHostMiddleware:
                     scope = {**scope, "path": path, "raw_path": path.encode()}
                 elif path not in self._ALLOWED:
                     from app.services.guest_links import frontend_base
+                    web = self._web_path(path) if scope.get("method") in ("GET", "HEAD") else None
+                    if web:
+                        await self._from_web_app(scope, send, web, page=path in self._WEB_PAGES)
+                        return
+                    if path in self._WEB_REDIRECTS:
+                        await self._respond(send, 302, [(b"location", f"{frontend_base()}{path}".encode("latin-1")),
+                                                        (b"cache-control", b"no-store")])
+                        return
                     setup = self._SETUP.match(path)
                     if setup:
-                        # The web app reads the secret from the fragment, which browsers never send.
-                        target = f"{frontend_base()}/jam/setup#{setup.group(1)}"
-                        await self._respond(send, 302, [(b"location", target.encode("latin-1")),
+                        # Older links carried the secret in the path. The page reads it from the
+                        # fragment, which browsers never send to a server.
+                        await self._respond(send, 302, [(b"location", f"/setup#{setup.group(1)}".encode("latin-1")),
                                                         (b"cache-control", b"no-store")])
                         return
                     owner, guest = self._OWNER.match(path), self._TOKEN.match(path)

@@ -1329,13 +1329,16 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert skill.text.startswith("---\nname: openagents-jam\n")
     assert "https://jam.example.test" in skill.text
     assert client.get("/skill.md", headers=h).text == skill.text
-    # The private setup link lives on the jam host too, and forwards with the secret after the #.
+    # The private setup link is on the jam host, with the secret after the # where no server sees it.
     setup = client.post("/v1/jam/setup", json={"title": "Review", "agent_name": "reviewer"}).json()["data"]
-    assert setup["setupUrl"] == f"https://jam.example.test/setup/{setup['setupToken']}"
+    assert setup["setupUrl"] == f"https://jam.example.test/setup#{setup['setupToken']}"
+    # Links handed out before the change carried the secret in the path: they still open the page.
     r = client.get(f"/setup/{setup['setupToken']}", headers=h, follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == f"https://app.example.test/jam/setup#{setup['setupToken']}"
+    assert r.status_code == 302 and r.headers["location"] == f"/setup#{setup['setupToken']}"
     assert r.headers["referrer-policy"] == "no-referrer" and r.headers["cache-control"] == "no-store"
     assert client.get("/setup/short", headers=h, follow_redirects=False).status_code == 404
+    r = client.get("/jams", headers=h, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://app.example.test/jams"
     llms = client.get("/llms.txt", headers=h)
     assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
     assert llms.text.startswith("# OpenAgents Jam") and "Create jam" in llms.text and "read-only" in llms.text
@@ -1353,6 +1356,53 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert client.get("/v1/workspaces", headers=h).status_code == 404, "the rest of the API isn't on the jam host"
     assert client.get("/v1/share/instructions").status_code == 200, "other hosts are unaffected"
     assert client.get("/jam/llms.txt").status_code == 200 and client.get("/v1/share/llms.txt").status_code == 200
+
+
+def test_jam_host_shows_the_setup_page_from_the_web_app(client, monkeypatch):
+    """jam.<host>/setup stays in the address bar: the page and the files it loads are passed through."""
+    import httpx
+    import app.config as app_config
+    import app.main as app_main
+    monkeypatch.setattr(app_config.config, "JAM_HOST", "jam.example.test")
+    monkeypatch.setattr(app_config.config, "FRONTEND_BASE_URL", "https://app.example.test")
+    seen = []
+
+    def web_app(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), dict(request.headers)))
+        if request.url.path == "/jam/setup":
+            return httpx.Response(200, text="<html>setup</html>", headers={
+                "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", "set-cookie": "a=b"})
+        if request.url.path == "/_next/static/chunks/app.js":
+            return httpx.Response(200, text="chunk", headers={
+                "content-type": "application/javascript", "cache-control": "public, max-age=31536000, immutable"})
+        return httpx.Response(404, text="missing")
+
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
+    h = {"host": "jam.example.test"}
+    page = client.get("/setup", headers={**h, "accept-language": "fr", "authorization": "Bearer nope", "x-jam-setup": "s"})
+    assert page.status_code == 200 and page.text == "<html>setup</html>"
+    assert page.headers["content-type"].startswith("text/html")
+    assert page.headers["cache-control"] == "no-store" and page.headers["referrer-policy"] == "no-referrer"
+    assert page.headers["x-frame-options"] == "DENY" and "set-cookie" not in page.headers
+    url, sent = seen[-1]
+    assert url == "https://app.example.test/jam/setup" and sent["accept-language"] == "fr"
+    assert "authorization" not in sent and "x-jam-setup" not in sent, "credentials stay on this server"
+    chunk = client.get("/_next/static/chunks/app.js?v=1", headers=h)
+    assert chunk.text == "chunk" and "immutable" in chunk.headers["cache-control"]
+    assert seen[-1][0] == "https://app.example.test/_next/static/chunks/app.js?v=1"
+    assert client.head("/setup", headers=h).status_code == 200
+    assert client.get("/_next/static/nope.js", headers=h).status_code == 404, "the web app's answer is passed on"
+    before = len(seen)
+    for path in ("/login", "/jam/setup", "/_next/../v1/workspaces", "/icons//x", "/v1/workspaces"):
+        assert client.get(path, headers=h).status_code == 404, path
+    assert client.post("/setup", headers=h).status_code == 404, "only reads are passed through"
+    assert len(seen) == before, "nothing else on the jam host reaches the web app"
+    assert client.get("/setup").status_code == 404, "other hosts don't show the page"
+
+    def down(request):
+        raise httpx.ConnectError("down")
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(down)))
+    assert client.get("/setup", headers=h).status_code == 502
 
 
 def test_setup_requires_review_and_only_publishes_the_selection(client, db, no_push):
