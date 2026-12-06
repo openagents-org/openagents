@@ -201,6 +201,12 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
             aria-label={t('jamCopy.ownerPower')} data-owner-copy-power="" />
         </label>
       )}
+      {!!copy.blockedAttempts?.count && (
+        <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-warning" role="status" data-owner-copy-blocked={copy.blockedAttempts.count}>
+          {t('jamCopy.ownerBlocked', { count: copy.blockedAttempts.count })}
+          {copy.blockedAttempts.by.length > 0 && <> {t('jamCopy.ownerBlockedBy', { names: copy.blockedAttempts.by.join(', ') })}</>}
+        </p>
+      )}
       <p className="px-1 text-muted-foreground">{t('jamCopy.ownerPays')}</p>
       {error && <p role="alert" className="px-1 text-destructive" data-owner-copy-error="">{error}</p>}
     </div>

@@ -253,6 +253,8 @@ export interface JamCopy {
   progress: { missingFiles: string[]; missingSkills: string[]; knowledge: boolean; wantsKnowledge: boolean } | null;
   selected: { files: string[]; skills: string[]; knowledge: boolean };
   hasSavedFiles: boolean;
+  /** Requests whose reply or files carried a copy of what the copy was given, and were withheld. */
+  blockedAttempts?: { count: number; by: string[]; lastAt: string | null };
 }
 
 /** The jam's cloud copy, or null when its agent runs on the owner's computer (404). */

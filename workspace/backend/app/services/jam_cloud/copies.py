@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import config
 from app.models import Channel, CloudAgentConfig, EventRecord, FileRecord, ThreadGuest, User, Workspace, WorkspaceMember
-from app.services.jam_cloud import packs, provider, storage
+from app.services.jam_cloud import guard, packs, provider, storage
 from app.services.jam_cloud.models import JamCopy, JamCopyRun, JamPack, JamWorkspaceVersion, ensure_tables
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,11 @@ class CopyError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status, self.message = status, message
+
+
+# A run whose reply or files carried a copy of the copy's knowledge: recorded on the run, shown to the owner.
+BLOCKED = "knowledge_blocked"
+GUARD_FILE_BYTES, GUARD_FILES, GUARD_TOTAL_BYTES = 2 * 1024 * 1024, 200, 20 * 1024 * 1024
 
 
 def _now() -> datetime:
@@ -247,7 +252,16 @@ def describe(db, copy: JamCopy) -> dict:
         "selected": {"files": list((copy.draft or {}).get("files") or []), "skills": list((copy.draft or {}).get("selected_skills") or []),
                      "knowledge": (copy.draft or {}).get("include_knowledge") is not False},
         "hasSavedFiles": copy.workspace_version is not None,
+        # Requests whose reply or files carried a copy of what the copy was given, and were withheld.
+        "blockedAttempts": _blocked_attempts(db, copy),
     }
+
+
+def _blocked_attempts(db, copy: JamCopy) -> dict:
+    rows = db.execute(select(JamCopyRun.payer_name, JamCopyRun.finished_at).where(
+        JamCopyRun.copy_id == copy.id, JamCopyRun.error == BLOCKED).order_by(JamCopyRun.finished_at.desc()).limit(50)).all()
+    return {"count": len(rows), "by": list(dict.fromkeys(name for name, _ in rows if name))[:5],
+            "lastAt": rows[0][1].isoformat() if rows and rows[0][1] else None}
 
 
 def delete_objects(db, copy: JamCopy) -> None:
@@ -562,10 +576,25 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
         status = "failed"
     locked.cost_micros, locked.trial_micros = int(body.get("cost_micros") or 0), int(body.get("trial_micros") or 0)
     locked.usage = body.get("usage") or result.get("usage")
-    saved = _record_workspace(db, copy, locked, result.get("workspace") or {})
-    _end(db, locked, status, result.get("error") or body.get("error"))
-    db.commit()
+    report = dict(result.get("workspace") or {})
     output = (result.get("output") or "").strip()
+    # What the copy was given to work from stays with the copy: a reply or a saved file that
+    # carries a copy of it is not passed on (the copy's own rules say the same; this doesn't rely on them).
+    blocked = False
+    if locked.kind == "request":
+        protected = guard.protected_for(copy)
+        if protected and _files_carry_copy(locked, report, protected):
+            blocked = True
+            try:
+                storage.bucket().delete([locked.workspace_key])
+            except Exception:
+                logger.exception("jam cloud: could not delete the withheld files of run %s", locked.id)
+            report = {**report, "uploaded": False, "changed": [], "deleted": [], "note": "they carried a copy of what this agent was set up with"}
+        if protected and protected.copied_in(output):
+            blocked, output = True, guard.REFUSAL
+    saved = _record_workspace(db, copy, locked, report)
+    _end(db, locked, status, BLOCKED if blocked else (result.get("error") or body.get("error")))
+    db.commit()
     if locked.kind == "readiness":
         if status == "done" and output:
             _set_status(db, copy, "ready")
@@ -575,10 +604,10 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
             _set_status(db, copy, "failed", (locked.error or "The copy didn't answer its readiness check.")[:300])
             db.commit()
     else:
-        published = await _publish_artifacts(db, workspace, copy, locked, result.get("workspace") or {}) if saved else []
+        published = await _publish_artifacts(db, workspace, copy, locked, report) if saved else []
         if saved:
-            _remove_deleted(db, copy, result.get("workspace") or {})
-        note = _closing_note(copy, locked, status, result.get("workspace") or {}, saved)
+            _remove_deleted(db, copy, report)
+        note = _closing_note(copy, locked, status, report, saved)
         text = "\n\n".join(part for part in (output, note) if part) or f"{copy.agent_name} had nothing to say."
         await _reply(db, copy, text, status_kind="completed" if status == "done" else "error",
                      attachments=published or None,
@@ -586,6 +615,27 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
                                            "paidBy": locked.payer_name, "seconds": result.get("seconds")}})
     _advance(db, copy)
     return {"ok": True}
+
+
+def _files_carry_copy(run, report: dict, protected) -> bool:
+    """Whether a file this run changed holds a copy of the protected text (read from the saved archive, never unpacked)."""
+    if not report.get("uploaded") or not run.workspace_key:
+        return False
+    wanted = {}
+    for item in report.get("changed") or []:
+        path, size = (item or {}).get("path"), (item or {}).get("bytes")
+        if isinstance(path, str) and isinstance(size, int) and 0 < size <= GUARD_FILE_BYTES:
+            wanted[path] = size
+            if len(wanted) >= GUARD_FILES:
+                break
+    if not wanted:
+        return False
+    try:
+        found = packs.read_members(storage.bucket().open(run.workspace_key), wanted, max_file_bytes=GUARD_FILE_BYTES, max_total_bytes=GUARD_TOTAL_BYTES)
+    except Exception:
+        logger.exception("jam cloud: could not read the saved files of run %s to check them", run.id)
+        return False
+    return any(guard.looks_like_text(data) and protected.copied_in(data.decode("utf-8", "ignore")) for data in found.values())
 
 
 def _closing_note(copy, run, status, workspace_report, saved) -> str:
