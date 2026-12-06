@@ -70,17 +70,17 @@ def handle_message(db, user, credential, background_tasks, message) -> Optional[
             "protocolVersion": requested if requested in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": jam_mcp.SERVER_INFO,
-            "instructions": jam_mcp.INSTRUCTIONS,
+            "instructions": jam_mcp.instructions(),
         })
     if method == "ping":
         return _rpc_result(msg_id, {})
     if method == "tools/list":
-        return _rpc_result(msg_id, {"tools": jam_mcp.TOOLS})
+        return _rpc_result(msg_id, {"tools": jam_mcp.tools()})
     if method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(args, dict):
             return _rpc_error(msg_id, -32602, "arguments must be an object")
-        if name not in {t["name"] for t in jam_mcp.TOOLS}:
+        if name not in {t["name"] for t in jam_mcp.tools()}:
             return _rpc_error(msg_id, -32602, f"Unknown tool: {name}")
         via = credential.name if credential.kind == "oauth" else f"API key “{credential.name}”"
         try:

@@ -106,7 +106,8 @@ def create(db, workspace: Workspace, channel: Channel, agent_name: str, *, creat
 def set_parts(db, copy: JamCopy, *, knowledge=None, skills=None) -> dict:
     """The agent hands over the knowledge summary and the skills the owner selected (before sealing)."""
     if copy.status not in ("waiting_for_pack", "failed", "ready"):
-        raise CopyError(409, "The pack can't be changed while the copy is being checked.")
+        raise CopyError(409, "The pack can't be changed while the copy is switched off." if copy.status == "off"
+                        else "The pack can't be changed while the copy is being checked.")
     draft = dict(copy.draft or {})
     if knowledge is not None:
         if not isinstance(knowledge, str) or len(knowledge) > packs.MAX_KNOWLEDGE_CHARS:
@@ -130,6 +131,29 @@ def set_parts(db, copy: JamCopy, *, knowledge=None, skills=None) -> dict:
     copy.draft = draft
     db.flush()
     return pack_progress(db, copy)
+
+
+def complete(progress: dict) -> bool:
+    """Nothing the owner selected is still missing from the pack."""
+    return not progress["missingFiles"] and not progress["missingSkills"] and (progress["knowledge"] or not progress["wantsKnowledge"])
+
+
+def set_power(db, copy: JamCopy, on: bool) -> None:
+    """The owner switches the copy off (it stops taking requests; nothing is deleted) or back on."""
+    if not on:
+        if copy.status != "off":
+            _set_status(db, copy, "off")
+            db.commit()
+        return
+    if copy.status != "off":
+        return
+    if not copy.pack_version:
+        _set_status(db, copy, "waiting_for_pack")
+        db.commit()
+        return
+    _set_status(db, copy, "ready")   # its pack passed the readiness check before it was switched off
+    db.commit()
+    _advance(db, copy)
 
 
 def pack_progress(db, copy: JamCopy) -> dict:
@@ -182,6 +206,8 @@ def seal(db, copy: JamCopy) -> JamPack:
         raise CopyError(503, "Cloud copies aren't available on this server.")
     if copy.status == "checking":
         raise CopyError(409, "The copy is already being checked.")
+    if copy.status == "off":
+        raise CopyError(409, "The copy is switched off. Switch it on first.")
     workspace, channel = db.get(Workspace, copy.workspace_id), _channel(db, copy)
     if workspace is None or channel is None:
         raise CopyError(404, "This jam doesn't exist any more.")
@@ -290,8 +316,15 @@ def thread_context(db, copy: JamCopy, request_event_id: Optional[str]) -> list:
     query = select(EventRecord).where(
         EventRecord.network_id == copy.workspace_id, EventRecord.type == "workspace.message.posted",
         EventRecord.target == f"channel/{copy.channel_name}", EventRecord.visibility != "direct")
+    skip = {request_event_id} if request_event_id else set()
     if request_event_id:
-        query = query.where(EventRecord.id != request_event_id)
+        asked = db.get(EventRecord, request_event_id)
+        # A request the owner approved is posted again for the agent: the held original is the same message.
+        original = ((asked.metadata_ or {}).get("share_released_from") if asked is not None else None)
+        if original:
+            skip.add(original)
+    if skip:
+        query = query.where(EventRecord.id.notin_(skip))
     rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(THREAD_MESSAGES * 4)).scalars().all()
     out = []
     for record in rows:
@@ -648,12 +681,29 @@ async def _reply(db, copy, content: str, *, status_kind: str, metadata: dict, at
 
 # ── Runs that never reported back ──────────────────────────────────────────
 
+def reconcile_blocking() -> int:
+    """`reconcile` with its own database session, for the server's maintenance loop (run on a thread)."""
+    import asyncio
+    from app.database import SessionLocal
+    if not enabled():
+        return 0
+    db = SessionLocal()
+    try:
+        return asyncio.run(reconcile(db))
+    finally:
+        db.close()
+
+
 async def reconcile(db, limit: int = 20) -> int:
     """Ask the provider about runs that should have ended by now (a lost callback)."""
     ensure_tables(db)
     cutoff = _now() - timedelta(seconds=config.JAM_RUN_TIMEOUT_SECONDS + 300)
-    stuck = db.execute(select(JamCopyRun).where(JamCopyRun.state.in_(("starting", "queued", "running")),
-                                                JamCopyRun.started_at < cutoff).limit(limit)).scalars().all()
+    # "starting" is the moment between our record and the provider's answer: if it lasts, this server
+    # stopped mid-request, and the provider either never heard of the run or is running it.
+    unsent = _now() - timedelta(seconds=120)
+    stuck = db.execute(select(JamCopyRun).where(
+        ((JamCopyRun.state.in_(("queued", "running"))) & (JamCopyRun.started_at < cutoff))
+        | ((JamCopyRun.state == "starting") & (JamCopyRun.started_at < unsent))).limit(limit)).scalars().all()
     handled = 0
     for run in stuck:
         try:
@@ -664,6 +714,9 @@ async def reconcile(db, limit: int = 20) -> int:
             await on_event(db, run, {"event": "finished", "state": "failed", "result": {"status": "failed", "error": "The request was lost before it could run."}})
         elif remote.get("state") in FINAL:
             await on_event(db, run, {"event": "finished", **remote})
+        elif run.state == "starting":
+            run.state = "running" if remote.get("state") == "running" else "queued"   # it did reach the provider
+            db.commit()
         else:
             continue
         handled += 1

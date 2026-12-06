@@ -559,3 +559,175 @@ def test_credits_for_the_signed_in_person(client, db, cloud):
     maya = {"Authorization": f"Bearer {_account('Maya', 'maya@acme.test')}"}
     data = client.get("/v1/jam/credits", headers=maya).json()["data"]
     assert data["available"] is True and data["trialMicros"] == 20_000_000 and data["topUpUrl"].endswith("#balance")
+
+
+# ── Approval, the owner's switch, what the page is told ────────────────────
+
+def _requests(client, data, owner):
+    return client.get(f"/v1/guest-links/jam/requests?network={data['jam']['slug']}", headers=owner).json()["data"]["requests"]
+
+
+def test_with_approval_on_a_request_runs_only_after_the_owner_approves_and_the_asker_pays(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud, select={"guest_agent_access": "approval"})
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    before = len(cloud.started)
+    assert _post(client, token, maya["session"], "@site-helper make the title blue").status_code == 200
+    assert len(cloud.started) == before                      # held: nothing runs, nothing is charged
+    pending = [r for r in _requests(client, data, owner) if r["status"] == "pending"]
+    assert len(pending) == 1
+    url = f"/v1/guest-links/jam/requests/{pending[0]['id']}?network={data['jam']['slug']}"
+    assert client.post(url, json={"decision": "approve"}, headers=owner).status_code == 200
+    assert len(cloud.started) == before + 1
+    run = cloud.started[-1]
+    assert run["payer"]["email"] == "maya@guest-acct.test"    # the asker pays, not the owner who approved
+    assert run["prompt"]["text"] == "make the title blue"
+    # The approved request is the prompt; it isn't repeated in the conversation the copy is shown.
+    assert not any("make the title blue" in m["text"] for m in run["prompt"]["thread"])
+    # A declined request never runs.
+    _finish(client, run, output="Blue now.")
+    _post(client, token, maya["session"], "@site-helper delete everything")
+    pending = [r for r in _requests(client, data, owner) if r["status"] == "pending"]
+    url = f"/v1/guest-links/jam/requests/{pending[0]['id']}?network={data['jam']['slug']}"
+    assert client.post(url, json={"decision": "decline"}, headers=owner).status_code == 200
+    assert len(cloud.started) == before + 1
+
+
+def test_the_owner_can_switch_the_copy_off_and_on(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    before = len(cloud.started)
+    off = client.post(f"/v1/jam/copy/power?network={network}", json={"on": False}, headers=owner)
+    assert off.status_code == 200 and off.json()["data"]["copy"]["status"] == "off"
+    agent = client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    assert agent["cloud"] is True and agent["copyStatus"] == "off" and agent["online"] is False
+    _post(client, token, maya["session"], "@site-helper hi")
+    assert len(cloud.started) == before
+    assert any("switched off by its owner" in t for _, t in _texts(client, data["jam"]))
+    # The pack can't be changed or rebuilt while it is off.
+    assert client.post(f"/v1/jam/copy/pack/seal?network={network}", headers=owner).json()["code"] == 409
+    on = client.post(f"/v1/jam/copy/power?network={network}", json={"on": True}, headers=owner)
+    assert on.json()["data"]["copy"]["status"] == "ready"     # its pack was already checked: no second check
+    assert len(cloud.started) == before
+    agent = client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    assert agent["copyStatus"] == "ready" and agent["online"] is True and agent["acceptsGuests"] is True
+    _post(client, token, maya["session"], "@site-helper hi again")
+    assert len(cloud.started) == before + 1
+    # Only the owner has the switch.
+    assert client.post(f"/v1/jam/copy/power?network={network}", json={"on": False}, headers={"X-Workspace-Token": "nope"}).json()["code"] == 404
+    # A copy switched off before it ever had a pack goes back to waiting for it.
+    data2, owner2, network2, _ = _created(client, draft={"title": "Second", "agent_name": "second-helper"}, select={"title": "Second"})
+    client.post(f"/v1/jam/copy/power?network={network2}", json={"on": False}, headers=owner2)
+    assert client.post(f"/v1/jam/copy/power?network={network2}", json={"on": True}, headers=owner2).json()["data"]["copy"]["status"] == "waiting_for_pack"
+
+
+def test_a_live_agent_is_not_described_as_a_cloud_copy(client, db, cloud, no_push):
+    r, _ = _setup(client, draft={"hosting": "local"}, select={"hosting": "local", "guest_agent_access": "approval", "skills": []})
+    token = _token(r.json()["data"]["jam"])
+    agent = client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"][0]
+    assert "cloud" not in agent and "copyStatus" not in agent
+
+
+def test_a_run_this_server_never_sent_is_cleared_and_one_it_did_send_is_kept(client, db, cloud, monkeypatch, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    _post(client, token, maya["session"], "@site-helper first")
+    run = db.query(JamCopyRun).filter_by(kind="request").one()
+    # The server stopped between recording the run and hearing the provider's answer.
+    run.state, run.started_at = "starting", svc._now() - copies.timedelta(seconds=30)
+    db.commit()
+    monkeypatch.setattr(provider, "get_run", lambda run_id: None)
+    assert asyncio.run(copies.reconcile(db)) == 0             # too recent to judge
+    run.started_at = svc._now() - copies.timedelta(seconds=200)
+    db.commit()
+    # The provider knows it after all: it stays, as running.
+    monkeypatch.setattr(provider, "get_run", lambda run_id: {"run_id": run_id, "state": "running"})
+    assert asyncio.run(copies.reconcile(db)) == 1
+    db.expire_all()
+    assert db.query(JamCopyRun).filter_by(kind="request").one().state == "running"
+    # The provider never heard of it: the run ends, the jam says so, and the next request can start.
+    run = db.query(JamCopyRun).filter_by(kind="request").one()
+    run.state, run.started_at = "starting", svc._now() - copies.timedelta(seconds=200)
+    db.commit()
+    monkeypatch.setattr(provider, "get_run", lambda run_id: None)
+    assert asyncio.run(copies.reconcile(db)) == 1
+    db.expire_all()
+    assert db.query(JamCopyRun).filter_by(kind="request").one().state == "failed"
+    assert "lost before it could run" in _messages(client, token)[-1]["payload"]["content"]
+    before = len(cloud.started)
+    _post(client, token, maya["session"], "@site-helper second")
+    assert len(cloud.started) == before + 1
+
+
+def test_the_pack_reply_says_when_nothing_is_missing(client, db, cloud, no_push):
+    data, owner, network, _ = _created(client)
+    r = client.put(f"/v1/jam/copy/pack?network={network}", headers=owner, json={"skills": {"house-style": "---\nname: house-style\n---\nBe brief.\n"}})
+    assert r.json()["data"]["complete"] is False and r.json()["data"]["progress"]["missingFiles"] == ["index.html"]
+    r = _hand_over(client, data, owner, network, seal=False)
+    assert r.json()["data"]["complete"] is True
+
+
+# ── What agents are told ───────────────────────────────────────────────────
+
+def test_the_start_instructions_offer_a_cloud_copy_only_where_one_can_run(client, cloud, monkeypatch):
+    text = client.get("/jam").text
+    assert "Cloud copy" in text and '"hosting"' in text and "/v1/jam/copy/pack/seal?network=" in text
+    assert "{CLOUD" not in text and "{API}" not in text
+    assert text.count("## 4. ") == 2 and "## 5. Report back" in text
+    monkeypatch.setattr(config, "JAM_COPIES_ENABLED", False)
+    plain = client.get("/jam").text
+    assert "loud copy" not in plain and "{CLOUD" not in plain and "hosting" not in plain
+    assert plain.count("## 4. ") == 1 and "## 4. Start the shared agent on this computer" in plain
+    assert "\n\n\n" not in plain                             # the unused placeholders leave no gaps
+
+
+def test_the_mcp_server_hands_a_pack_to_a_cloud_copy(client, db, cloud, monkeypatch, no_push):
+    from tests.test_jam_mcp import _person, rpc
+
+    def tool(client, who, tool_name, **args):   # the shared helper's own `name` parameter clashes with add_jam_skill's
+        result = rpc(client, who, "tools/call", {"name": tool_name, "arguments": args})["result"]
+        return result.get("structuredContent"), result["isError"], result["content"][0]["text"]
+    monkeypatch.setattr(config, "WORKSPACE_SESSION_SECRET", "test-session-secret-at-least-32-bytes")
+    alex = _person(client, db, "alex@acme.test", "Alex")
+    names = [t["name"] for t in rpc(client, alex, "tools/list")["result"]["tools"]]
+    assert "add_jam_skill" in names and "finish_jam_copy" in names
+    prepare = next(t for t in rpc(client, alex, "tools/list")["result"]["tools"] if t["name"] == "prepare_jam")
+    assert {"hosting", "knowledge", "skills"} <= set(prepare["inputSchema"]["properties"])
+    draft, error, text = tool(client, alex, "prepare_jam", **{k: v for k, v in DRAFT.items() if k != "owner_name"})
+    assert not error, text
+    r = client.post("/v1/jam/setup/confirm", json=SELECT, headers={"X-Jam-Draft": draft["draft_id"], **alex["session"]})
+    assert r.status_code == 200, r.text
+    status, _, _ = tool(client, alex, "get_jam_setup_status", draft_id=draft["draft_id"])
+    assert status["copy"]["status"] == "waiting_for_pack" and status["copy"]["missing_files"] == ["index.html"]
+    assert status["copy"]["selected_skills"] == ["house-style"] and "add_jam_skill" in status["next"]
+    jam_id = status["jam"]["jam_id"]
+    # Finishing early says what is missing instead of building a thinner pack by surprise.
+    early, error, _ = tool(client, alex, "finish_jam_copy", jam_id=jam_id)
+    assert not error and early["finished"] is False and early["missing_skills"] == ["house-style"]
+    # Only what the person selected is accepted.
+    _, error, text = tool(client, alex, "add_jam_skill", jam_id=jam_id, name="seo-check", content="---\nname: seo-check\n---\nx")
+    assert error and "house-style" in text
+    _, error, text = tool(client, alex, "add_jam_file", jam_id=jam_id, filename="index.html", content="<h1>Old</h1>")
+    assert not error, text
+    added, error, text = tool(client, alex, "add_jam_skill", jam_id=jam_id, name="house-style", content="---\nname: house-style\n---\nBe brief.")
+    assert not error and added["missing_files"] == [] and added["missing_skills"] == []
+    done, error, text = tool(client, alex, "finish_jam_copy", jam_id=jam_id)
+    assert not error and done["finished"] is True, text
+    assert cloud.started[-1]["payer"] == {"system": True}
+    again, error, _ = tool(client, alex, "finish_jam_copy", jam_id=jam_id)   # a retried call doesn't build a second pack
+    assert not error and again["already"] is True and db.query(JamPack).count() == 1
+    _finish(client, cloud.started[-1])
+    status, _, _ = tool(client, alex, "get_jam_setup_status", draft_id=draft["draft_id"])
+    assert status["copy"]["status"] == "ready" and "ready" in status["next"]
+    # Someone else can't touch the copy.
+    maya = _person(client, db, "maya@acme.test", "Maya")
+    _, error, _ = tool(client, maya, "finish_jam_copy", jam_id=jam_id)
+    assert error
+    # Where cloud copies are off, the tools aren't offered and a draft can't ask for one.
+    monkeypatch.setattr(config, "JAM_COPIES_ENABLED", False)
+    names = [t["name"] for t in rpc(client, alex, "tools/list")["result"]["tools"]]
+    assert "add_jam_skill" not in names
+    prepare = next(t for t in rpc(client, alex, "tools/list")["result"]["tools"] if t["name"] == "prepare_jam")
+    assert "hosting" not in prepare["inputSchema"]["properties"]

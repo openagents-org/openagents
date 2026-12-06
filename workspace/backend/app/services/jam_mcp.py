@@ -177,6 +177,22 @@ TOOLS = [
 ]
 
 
+def _cloud():
+    """The cloud-copy additions (hosted), or None where cloud copies are off."""
+    from app.services.jam_cloud import copies, mcp_tools
+    return mcp_tools if copies.enabled() else None
+
+
+def tools() -> list:
+    cloud = _cloud()
+    return cloud.tools(TOOLS) if cloud else TOOLS
+
+
+def instructions() -> str:
+    cloud = _cloud()
+    return INSTRUCTIONS + (cloud.INSTRUCTIONS if cloud else "")
+
+
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 def _review_url(draft_id: str) -> str:
@@ -275,7 +291,8 @@ def prepare_jam(db, user, args: dict) -> dict:
     if len(mcp_drafts(db, user.id)) >= MAX_OPEN_DRAFTS:
         raise JamToolError(f"You already have {MAX_OPEN_DRAFTS} jam drafts waiting for review. Create or let them expire (an hour) first.")
     fields = {k: args[k] for k in ("title", "intro", "excerpts", "files", "agent_name", "agent_type",
-                                   "owner_name", "access", "invited_emails", "guest_agent_access") if args.get(k) is not None}
+                                   "owner_name", "access", "invited_emails", "guest_agent_access",
+                                   *(_cloud().PREPARE_FIELDS if _cloud() else ())) if args.get(k) is not None}
     fields.setdefault("owner_name", (user.display_name or user.email.split("@")[0])[:60])
     if fields.get("access") not in (None, "link", "invited"):
         raise JamToolError("access must be link or invited")
@@ -334,12 +351,16 @@ def get_jam_setup_status(db, user, args: dict) -> dict:
     jam = _summary(db, workspace, channel, link, "owner")
     selected = selected_files(workspace)
     online = any(a["online"] for a in jam["agents"])
-    return {"draft_id": draft_id, "status": "published", "jam": jam, "selected_files": selected,
-            "agent_online": online,
-            "next": ("Share jam.guest_url with the person's teammates. "
-                     + ("Upload each of selected_files with add_jam_file. " if selected else "")
-                     + ("" if online else "No agent is connected yet, so nobody will answer requests: the jam works "
-                        "for people until the person connects one from manage_url (Add agent).")).strip()}
+    reply = {"draft_id": draft_id, "status": "published", "jam": jam, "selected_files": selected,
+             "agent_online": online,
+             "next": ("Share jam.guest_url with the person's teammates. "
+                      + ("Upload each of selected_files with add_jam_file. " if selected else "")
+                      + ("" if online else "No agent is connected yet, so nobody will answer requests: the jam works "
+                         "for people until the person connects one from manage_url (Add agent).")).strip()}
+    cloud = _cloud()
+    if cloud:
+        reply.update(cloud.status(db, workspace, channel))   # a cloud copy: its state and what to hand over next
+    return reply
 
 
 def add_jam_file(db, user, args: dict) -> dict:
@@ -534,6 +555,12 @@ def call(db, user, name: str, args: dict, background_tasks: BackgroundTasks, via
         return get_jam_message(db, user, args)
     if name == "post_jam_message":
         return post_jam_message(db, user, args, background_tasks, via)
+    cloud = _cloud()
+    if cloud and name in {t["name"] for t in cloud.TOOLS}:
+        workspace, channel, _, role = _resolve(db, user, args.get("jam_id"))
+        if role != "owner":
+            raise JamToolError("Only the jam's owner can change its cloud copy.")
+        return cloud.call(db, name, args, workspace, channel, JamToolError)
     raise JamToolError(f"Unknown tool: {name}")
 
 

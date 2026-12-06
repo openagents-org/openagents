@@ -475,6 +475,7 @@ def channel_agents(db: Session, workspace: Workspace, channel: Channel) -> List[
     brought = brought_by(db, members)
     now = _now()
     out = []
+    copy_status = _cloud_copy_status(db, workspace, [m for m in members if (m.agent_type or "") == "cloud:jam-copy"])
     for m in members:
         online = effective_agent_status(m, now) == "online"
         out.append({
@@ -488,7 +489,21 @@ def channel_agents(db: Session, workspace: Workspace, channel: Channel) -> List[
             # Set for an agent a guest brought: that guest's display name.
             "broughtBy": brought.get(m.agent_name),
         })
+        if m.agent_name in copy_status:
+            # A cloud copy (hosted) runs at a provider, not on a computer: no launcher, and its own states.
+            out[-1].update(cloud=True, copyStatus=copy_status[m.agent_name])
     return out
+
+
+def _cloud_copy_status(db: Session, workspace: Workspace, members) -> dict:
+    """{agent name: status} of the jam's cloud copies (empty on servers without them)."""
+    if not members:
+        return {}
+    from app.services.jam_cloud.models import JamCopy, ensure_tables
+    ensure_tables(db)
+    rows = db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace.id),
+                                            JamCopy.agent_name.in_([m.agent_name for m in members]))).scalars().all()
+    return {row.agent_name: row.status for row in rows}
 
 
 def is_guest_email(email: Optional[str]) -> bool:

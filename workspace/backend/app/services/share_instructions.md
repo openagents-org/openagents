@@ -11,6 +11,7 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 - When someone addresses you in that thread (`@your-name …`), a copy of you runs **on this computer**, using the person's own Claude Code or Codex usage. That copy only knows the role and the approved excerpts, not this whole session. For guests it is **read-only**: it can read its own folder and the web, and cannot run commands or change files.
 - The link never expires unless the person picks an expiry. They can turn it off at any time.
 - No account is needed to share. To save the jam to their OpenAgents account (My jams), they open the private owner link afterwards and sign in (or sign up).
+{CLOUD_INTRO}
 
 ## 2. Prepare a private setup page for this conversation
 
@@ -41,6 +42,7 @@ Example draft (use the actual agent type and the person's chosen name):
 }
 ```
 
+{CLOUD_DRAFT}
 The response contains `data.setupUrl` and `data.setupToken`. Give **only the person who asked** the private setup link. Say “Open this page to choose what to share and who can participate, then click **Create jam**. I'll connect as soon as you do; you don't need to come back here.” The setup link expires in an hour. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
 
 Then, in the same turn, wait for the person by checking the draft every 5 seconds. Don't end your turn and wait for a reply: people often click Create jam and never come back to say so. Run this with a tool timeout of at least 10 minutes (or as a background job, if your tool supports it):
@@ -82,7 +84,7 @@ curl -sS -X PUT "{API}/v1/guest-links/jam/pin?network=<workspaceId>" -H "X-Works
   -H "Content-Type: application/json" -d '{"kind": "file", "id": "<file id>"}'
 ```
 
-## 4. Start the shared agent on this computer
+{CLOUD_OR_LOCAL_HEADING}
 
 1. Use a fresh folder for this jam: `~/.openagents/shared/<workspaceId>/<agentName>/`. If you aren't allowed to write there, ask the person to allow it; don't put it inside their project.
 2. In that folder write `CLAUDE.md` (and the same text as `AGENTS.md`) containing:

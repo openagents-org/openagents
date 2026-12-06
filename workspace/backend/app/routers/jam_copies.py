@@ -4,9 +4,10 @@ Owner calls use the jam's owner credential (the private owner link's token, or
 the signed-in owner), like the other owner routes. The callback is called by the
 provider with a secret made for that one run.
 """
+import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -48,7 +49,7 @@ def put_pack(body: PackParts, network: str = Query(...), db: Session = Depends(g
         copy = _owned_copy(db, network, x_workspace_token, authorization)
         progress = copies.set_parts(db, copy, knowledge=body.knowledge, skills=body.skills)
         db.commit()
-        return _ok({"progress": progress, "copy": copies.describe(db, copy)})
+        return _ok({"progress": progress, "complete": copies.complete(progress), "copy": copies.describe(db, copy)})
     except svc.LinkError as e:
         return _fail(e)
     except copies.CopyError as e:
@@ -71,6 +72,22 @@ def seal_pack(network: str = Query(...), db: Session = Depends(get_db), x_worksp
         return _fail(svc.LinkError(e.status, e.message))
 
 
+class Power(BaseModel):
+    on: bool
+
+
+@router.post("/copy/power")
+def power(body: Power, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+          authorization: Optional[str] = Header(None)):
+    """The owner switches the copy off (it stops answering; nothing is deleted) or back on."""
+    try:
+        copy = _owned_copy(db, network, x_workspace_token, authorization)
+        copies.set_power(db, copy, body.on)
+        return _ok({"copy": copies.describe(db, copy)})
+    except svc.LinkError as e:
+        return _fail(e)
+
+
 @router.get("/credits")
 def credits(db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """The signed-in person's credits for cloud copies (free trial + balance)."""
@@ -86,16 +103,12 @@ def credits(db: Session = Depends(get_db), authorization: Optional[str] = Header
 
 
 @router.post("/copy-runs/{run_id}/events")
-async def run_events(run_id: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+def run_events(run_id: str, body: dict = Body(...), db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """The provider reports on a run. A plain (threaded) route: handling it talks to the bucket and
+    the provider, which must not hold up the server's event loop."""
     token = (authorization or "").removeprefix("Bearer ").strip()
     run = copies.run_for_callback(db, run_id, token)
     if run is None:
         # 404 for unknown and wrong-secret alike; the provider stops retrying a run we don't have.
         return _fail(svc.LinkError(404, "Unknown run"))
-    try:
-        body = await request.json()
-    except ValueError:
-        return _fail(svc.LinkError(400, "Invalid body"))
-    if not isinstance(body, dict):
-        return _fail(svc.LinkError(400, "Invalid body"))
-    return _ok(await copies.on_event(db, run, body))
+    return _ok(asyncio.run(copies.on_event(db, run, body)))

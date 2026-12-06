@@ -427,6 +427,10 @@ async def _timer_loop():
         try:
             await _fire_due()
             cycle += 1
+            if cycle % 6 == 0:
+                # Hosted: cloud-copy runs whose result never arrived are asked about (about once a minute).
+                from app.services.jam_cloud import copies as jam_copies_service
+                await asyncio.to_thread(jam_copies_service.reconcile_blocking)
             if cycle % MAINTENANCE_EVERY_N_CYCLES == 0:
                 await asyncio.to_thread(_run_maintenance)
                 await asyncio.to_thread(_run_onboarding_reminders)
