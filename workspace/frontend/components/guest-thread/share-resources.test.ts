@@ -173,3 +173,33 @@ it('shows the shelf for a jam that only has topics', async () => {
   expect([...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(['jamShelf.knowledge1']);
   expect(host.querySelector('[data-share-topic="t1"]')).not.toBeNull();
 });
+
+it('shows a web page artifact as the page itself, small and inert, and keeps the icon for other files', async () => {
+  const page = { id: 'page', name: 'index.html', path: 'index.html', contentType: 'text/html', size: 2000, createdAt: null, uploadedBy: 'openagents:coder' };
+  const huge = { ...page, id: 'huge', name: 'huge.html', path: 'huge.html', size: 5_000_000 };
+  const src = source({ page: { body: '<h1>Bakery</h1>', type: 'text/html' } });
+  await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: { files: [page, huge, RESOURCES.files[0]], browsers: [], routines: [] }, agents: [], source: src, selected: null, onOpen: vi.fn() })));
+  await settle();
+  const thumb = host.querySelector('[data-share-page-thumbnail]')!;
+  expect(thumb.getAttribute('data-share-page-thumbnail')).toBe('ready');
+  const frame = thumb.querySelector('iframe')!;
+  expect(frame.getAttribute('srcdoc')).toBe('<h1>Bakery</h1>');
+  // Sandboxed without same-origin rights, and not something to click or tab into.
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  expect(frame.getAttribute('tabindex')).toBe('-1');
+  expect(frame.className).toContain('pointer-events-none');
+  // Only the page was fetched: a very large page and a Markdown file keep their icons.
+  expect(host.querySelectorAll('[data-share-page-thumbnail]').length).toBe(1);
+  expect(src.fetchFile.mock.calls.map((c: unknown[]) => c[0])).toEqual(['page']);
+});
+
+it('falls back to the file icon when a page cannot be read', async () => {
+  const page = { id: 'gone', name: 'index.html', path: 'index.html', contentType: 'text/html', size: 2000, createdAt: null, uploadedBy: 'openagents:coder' };
+  const src = source();
+  src.fetchFile.mockImplementation(async () => new Response('no', { status: 404 }));
+  await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: { files: [page], browsers: [], routines: [] }, agents: [], source: src, selected: null, onOpen: vi.fn() })));
+  await settle();
+  const thumb = host.querySelector('[data-share-page-thumbnail]')!;
+  expect(thumb.getAttribute('data-share-page-thumbnail')).toBe('failed');
+  expect(thumb.querySelector('iframe')).toBeNull();
+});

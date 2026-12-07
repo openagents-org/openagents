@@ -75,9 +75,63 @@ export function shareAttachmentSource(source: ShareResourceSource, open: (select
 
 // ── Tiles ──
 
+/** Web pages up to this size get a live thumbnail; larger ones keep their icon. */
+const PAGE_THUMBNAIL_BYTES = 1_500_000;
+// The page is laid out at a desktop width and scaled down to the tile (256 × 64).
+const PAGE_WIDTH = 1280, PAGE_HEIGHT = 320, PAGE_SCALE = 0.2;
+
+function isWebPage(file: ShareFile): boolean {
+  return (/text\/html/.test(file.contentType || '') || /\.html?$/i.test(file.path || file.name)) && file.size <= PAGE_THUMBNAIL_BYTES;
+}
+
+/**
+ * A web page artifact as it looks: the page itself, rendered small. It is loaded only once the
+ * tile is on screen, runs in a sandboxed frame without same-origin rights (as the full preview
+ * does), and can't be clicked or focused: the tile around it opens the real thing.
+ */
+function SharePageThumbnail({ file, source, fallback }: { file: ShareFile; source: ShareResourceSource; fallback: React.ReactNode }) {
+  const holder = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [page, setPage] = useState<{ key: string; html?: string; failed?: boolean }>({ key: '' });
+  const key = `${source.key}:${file.id}:${file.size}`;
+  useEffect(() => {
+    const el = holder.current;
+    if (!el || visible) return;
+    if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
+    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) setVisible(true); }, { rootMargin: '200px' });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  useEffect(() => {
+    if (!visible) return;
+    const abort = new AbortController();
+    sourceRef.current.fetchFile(file.id, abort.signal)
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(String(res.status)))))
+      .then((html) => { if (!abort.signal.aborted) setPage({ key, html }); })
+      .catch(() => { if (!abort.signal.aborted) setPage({ key, failed: true }); });
+    return () => abort.abort();
+  }, [visible, key, file.id]);
+  const html = page.key === key ? page.html : undefined;
+  return (
+    <span ref={holder} className="relative block h-16 w-full overflow-hidden rounded-md border border-border/70 bg-background" data-share-page-thumbnail={html ? 'ready' : page.key === key && page.failed ? 'failed' : 'waiting'}>
+      {html
+        ? <iframe srcDoc={html} sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" tabIndex={-1} aria-hidden="true" title=""
+            className="pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-white"
+            style={{ width: PAGE_WIDTH, height: PAGE_HEIGHT, transform: `scale(${PAGE_SCALE})` }} />
+        : fallback}
+    </span>
+  );
+}
+
 function ShareFileTile({ file, source, pressed, onOpen }: { file: ShareFile; source: ShareResourceSource; pressed: boolean; onOpen: () => void }) {
   const [broken, setBroken] = useState(false);
   const thumb = !broken && canThumbnail({ id: file.id, filename: file.path || file.name, contentType: file.contentType, size: file.size });
+  const icon = <FileTypeTile contentType={file.contentType} filename={file.name} className="h-16 w-full rounded-md shadow-none" />;
+  if (isWebPage(file)) {
+    return <ResourceTile label={file.name} hint={file.path || file.name} pressed={pressed} onOpen={onOpen} preview={<SharePageThumbnail file={file} source={source} fallback={icon} />} />;
+  }
   return (
     <ResourceTile label={file.name} hint={file.path || file.name} pressed={pressed} onOpen={onOpen} preview={
       thumb
