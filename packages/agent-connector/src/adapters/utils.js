@@ -292,9 +292,40 @@ const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credi
  * that sent users to replace a key nobody had looked at (daily errors
  * dashboard, 2026-11-24). Kept to wording about where the request came from:
  * "unsupported region us-west-9" in a cloud config is a setting, not a block.
+ *
+ * A 403 that comes back as a web page is the same thing. An API that rejects
+ * a key or a sign-in says so in JSON (chatgpt.com answers 401 {"detail":
+ * "Unauthorized"}); a page is a CDN, firewall or proxy in front of it turning
+ * the network away. Codex quotes such a page raw ("unexpected status 403
+ * Forbidden: <html>"), except Cloudflare's block page, which it words as
+ * "Access blocked by Cloudflare. This usually happens when connecting from a
+ * restricted region" (codex-cli 0.172). Cloudflare's country ban (error
+ * 1009) says the site "has banned the country or region your IP address is
+ * in". Each read as a rejected credential, and a Codex signed in with ChatGPT
+ * was told to run codex login, which cannot help (2026-12-07).
  * Match lower-cased text.
  */
-const REGION_BLOCKED = /request blocked before it reached|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
+const REGION_BLOCKED = /request blocked before it reached|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)|access blocked by cloudflare|connecting from a restricted region|banned the country or region|used cloudflare to restrict access|\b403\b[^\n<]{0,40}<(?:!doctype html|html)\b/;
+
+/**
+ * Each web page quoted in CLI output, cut down to its title:
+ * `<html><title>Just a moment...</title>…</html>`. Codex quotes the page an
+ * endpoint answered with in full, one line per line of markup, so the line
+ * that said why ("unexpected status 403 Forbidden: <html>") stopped where the
+ * page began, and the lines after it were markup. The `<html>` marker stays,
+ * so the text still reads as a page (REGION_BLOCKED). A page whose end is
+ * missing is cut at the end of its line.
+ */
+function summarizeHtmlPages(text) {
+  return String(text || '').replace(/<(?:!doctype html|html)\b(?:[\s\S]*?<\/html>|[^\n]*)/gi, (page) => {
+    const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(page);
+    const title = m
+      ? m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;/gi, "'")
+        .replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      : '';
+    return title ? `<html><title>${title}</title>…</html>` : '<html>…</html>';
+  });
+}
 
 /**
  * What a failed socket says went wrong. Node 20+ tries every address a host
@@ -349,6 +380,7 @@ module.exports = {
   BENIGN_CLI_OUTPUT,
   CREDIT_EXHAUSTED,
   REGION_BLOCKED,
+  summarizeHtmlPages,
   stripCliNoise,
   stripAnsi,
   decodeConsoleOutput,
