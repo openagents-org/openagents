@@ -93,7 +93,7 @@ export function HostedUsageBar({ usage, lowBalance }: { usage: AcentaUsage; lowB
   );
 }
 
-/** Acenta's running offer (e.g. Black Friday, Cyber Monday), for people who still qualify. Hidden once it ends. */
+/** Acenta's running offer (e.g. Black Friday, Cyber Monday, Christmas Special), for people who still qualify. Hidden once it ends. */
 export function HostedOfferBar({ offer, onViewPrices }: { offer: AcentaOffer; onViewPrices?: () => void }) {
   const t = useT();
   const { locale } = useI18n();
@@ -105,6 +105,7 @@ export function HostedOfferBar({ offer, onViewPrices }: { offer: AcentaOffer; on
   // Known offers have their own wording; any other name still reads "Name:" in each language.
   const name = offer.name === 'Black Friday' ? t('connect.acentaOfferBlackFriday')
     : offer.name === 'Cyber Monday' ? t('connect.acentaOfferCyberMonday')
+    : offer.name === 'Christmas Special' ? t('connect.acentaOfferChristmas')
     : t('connect.acentaOfferNamed', { name: offer.name });
   const prices = Object.entries(offer.monthlyPrices ?? {});
   return (
