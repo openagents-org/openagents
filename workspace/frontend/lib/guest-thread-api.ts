@@ -45,6 +45,11 @@ export interface PinnedArtifact {
 export interface JamAvatars { owner?: string; guests?: Record<string, string> }
 
 export interface GuestThreadInfo {
+  /** Public: read-only for people who weren't already in it; they fork it to ask the agent. */
+  published?: boolean;
+  /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
+  canFork?: boolean;
+  forkedFrom?: { title: string | null; owner: string | null } | null;
   thread: { name: string; title: string | null };
   workspace: { name: string };
   owner: { name: string };

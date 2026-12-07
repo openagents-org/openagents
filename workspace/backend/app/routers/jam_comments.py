@@ -147,3 +147,32 @@ def owner_delete_comment(network: str, comment_id: str, db: Session = Depends(ge
 def owner_sent_comments(network: str, body: SentComments, db: Session = Depends(get_db),
                         x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     return _run(db, lambda: comments.mark_sent(db, *_owner(db, network, x_workspace_token, authorization), body.ids, body.agent))
+
+
+# ── Forking and reporting a jam from its guest link (services/jam_fork) ────
+
+class ReportBody(BaseModel):
+    reason: str = Field(max_length=1000)
+
+
+@router.post("/public/{token}/fork-jam")
+def fork_jam(token: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """A signed-in guest makes a jam of their own from this one, with a sealed copy of its agent."""
+    from app.access import resolve_current_user
+    from app.services import jam_fork
+    from app.services.jam_cloud import copies as cloud
+
+    def work():
+        user = resolve_current_user(db, authorization) if authorization else None
+        try:
+            return jam_fork.fork(db, token, user, authorization)
+        except cloud.CopyError as e:
+            raise svc.LinkError(e.status, e.message)
+    return _run(db, work)
+
+
+@router.post("/public/{token}/report")
+def report_jam(token: str, body: ReportBody, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """Flag a published jam for the OpenAgents team."""
+    from app.services import jam_fork
+    return _run(db, lambda: jam_fork.report(db, token, body.reason, svc.viewer_email(db, authorization), authorization))

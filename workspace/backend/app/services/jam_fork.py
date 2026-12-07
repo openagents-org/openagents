@@ -1,0 +1,220 @@
+"""Forking and publishing a jam (hosted).
+
+**Fork.** A signed-in guest makes a new jam of their own from one whose owner allows it (or
+that is published). The fork gets the topics, the files and a *sealed* copy of the agent: its
+own cloud copy built from a snapshot of the original's knowledge and skills. The fork's owner
+uses that agent but can never read, edit or take away what it was given: only the original
+owner sees and edits the knowledge, on the original jam. The conversation is not copied.
+
+**Publish.** The owner of a jam whose agent runs as a cloud copy makes it public: anyone with
+the link reads it, nobody new can post, and visitors fork it to ask the agent. It can be
+unpublished at any time. (A gallery will list published jams later.)
+
+Flags live in the jam workspace's `settings.openagents_share`: `allow_fork`, `published_at`,
+`forked_from`, `forks`. No table.
+"""
+import base64
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select
+
+from app.models import EventRecord, FileRecord, ThreadGuestLink, Workspace
+from app.services import guest_links as svc
+
+logger = logging.getLogger(__name__)
+MAX_FORKS_LISTED = 200
+READ_ONLY = "This jam is public and read-only. Fork it to ask the agent in a jam of your own."
+
+
+def _share(workspace: Optional[Workspace]) -> dict:
+    return ((workspace.settings or {}).get("openagents_share") or {}) if workspace is not None else {}
+
+
+def is_published(workspace: Optional[Workspace]) -> bool:
+    return bool(_share(workspace).get("published_at"))
+
+
+def _copy(db, workspace, channel):
+    from app.services.jam_cloud import copies
+    copy = copies.cloud_copy_for(db, workspace.id, channel.name)
+    return copy if copy is not None and copy.agent_name == channel.master_agent else None
+
+
+def can_fork(db, workspace, channel) -> bool:
+    share = _share(workspace)
+    if not (share.get("allow_fork") or share.get("published_at")):
+        return False
+    copy = _copy(db, workspace, channel)
+    return copy is not None and copy.status == "ready" and bool(copy.pack_version)
+
+
+def guest_view(db, workspace, channel) -> dict:
+    """What a guest's page needs: is it public, may it be forked, was it forked from somewhere."""
+    share = _share(workspace)
+    origin = share.get("forked_from") or None
+    return {"published": bool(share.get("published_at")), "canFork": can_fork(db, workspace, channel),
+            "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None}
+
+
+def owner_view(db, workspace, channel) -> dict:
+    share = _share(workspace)
+    copy = _copy(db, workspace, channel)
+    origin = share.get("forked_from") or None
+    return {"published": bool(share.get("published_at")), "allowFork": bool(share.get("allow_fork")),
+            # Publishing and forking both need the agent to run as a cloud copy that is ready.
+            "cloudReady": copy is not None and copy.status == "ready",
+            "sealed": bool(copy is not None and (copy.draft or {}).get("sealed")),
+            "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
+            "forks": len(share.get("forks") or [])}
+
+
+def set_allow_fork(db, workspace, allow: bool) -> None:
+    svc._set_share_flag(db, workspace, allow_fork=bool(allow))
+    db.commit()
+
+
+def set_published(db, workspace, channel, on: bool) -> dict:
+    if on:
+        copy = _copy(db, workspace, channel)
+        if copy is None:
+            raise svc.LinkError(409, "Move the agent to the cloud to publish: a public jam's agent has to answer without your computer.")
+        svc._set_share_flag(db, workspace, published_at=datetime.now(timezone.utc).isoformat())
+        # Public means anyone with the link can open it.
+        for link in svc.links_for(db, str(workspace.id), channel.name):
+            if (link.access or "link") == "invited":
+                link.access = "link"
+    else:
+        svc._set_share_flag(db, workspace, published_at=None)
+    db.commit()
+    return owner_view(db, workspace, channel)
+
+
+def refuse_new_guest(db, link: ThreadGuestLink) -> None:
+    """A published jam takes no new participants (people already in it keep posting)."""
+    if is_published(db.get(Workspace, link.workspace_id)):
+        raise svc.LinkError(403, READ_ONLY, data={"published": True})
+
+
+def _topics_and_intro(db, workspace, channel) -> tuple:
+    rows = db.execute(select(EventRecord).where(
+        EventRecord.network_id == str(workspace.id), EventRecord.target == f"channel/{channel.name}",
+        EventRecord.type == "workspace.message.posted").order_by(EventRecord.timestamp, EventRecord.id).limit(300)).scalars().all()
+    intro, topics = "", []
+    for row in rows:
+        kind, text = (row.metadata_ or {}).get("share_seed_kind"), (row.payload or {}).get("content") or ""
+        if kind == "intro":
+            intro = text
+        elif kind == "topic" and text.strip():
+            topics.append({"author": "agent", "kind": "topic", "text": text})
+    return topics, intro
+
+
+def fork(db, token: str, user, authorization: Optional[str]) -> dict:
+    """Make `user` a jam of their own from the jam behind this guest link."""
+    from anyio.from_thread import run as run_async
+    from app.routers.files import Base64UploadRequest, upload_file_base64
+    from app.routers.guest_links import PublishRequest
+    from app.services.jam_cloud import copies
+    from app.storage import get_file_store
+
+    link, workspace, channel = svc.live_link(db, token, authorization)
+    if user is None:
+        raise svc.LinkError(401, "Sign up or sign in to fork this jam.")
+    if not can_fork(db, workspace, channel):
+        raise svc.LinkError(403, "This jam can't be forked: its owner hasn't allowed it, or its agent doesn't run as a cloud copy.")
+    origin = _copy(db, workspace, channel)
+    source = dict(origin.draft or {})
+    topics, intro = _topics_and_intro(db, workspace, channel)
+    owner_name = (user.display_name or user.email.split("@")[0])[:60]
+    title = (channel.title or "Jam")[:120]
+    made = svc.publish(db, PublishRequest(
+        idempotency_key=f"fork:{uuid.uuid4().hex}", title=title, agent_name=origin.agent_name, agent_type="cloud:jam-copy",
+        owner_name=owner_name, excerpts=topics, intro=intro or source.get("intro") or None,
+        guest_agent_access="open", access="link", guests_can_post=True, guests_can_bring_agents=True), user)
+    new_workspace = db.get(Workspace, made["workspaceId"])
+    new_channel = svc.share_thread(db, new_workspace)
+
+    # The files as they are now in the original.
+    store, names = get_file_store(), []
+    for path, record in copies._jam_files(db, origin).items():
+        name = path[len(copies._artifact_prefix(origin)):]
+        if not name or "/" in name or name in names:
+            continue
+        try:
+            data = store.read(record.storage_key)
+            body = Base64UploadRequest(filename=name, content_base64=base64.b64encode(data).decode(), content_type=record.content_type or "application/octet-stream",
+                                       channel_name=new_channel.name, network=str(new_workspace.id), source=f"openagents:{origin.agent_name}")
+            run_async(lambda: upload_file_base64(body, x_workspace_token=new_workspace.password_hash, authorization=None, db=db))
+            names.append(name)
+        except Exception:
+            db.rollback()
+            logger.exception("jam fork: a file could not be copied")
+
+    # The agent: a sealed copy, built from a snapshot of what the original was given.
+    selected = [n for n in (source.get("selected_skills") or []) if n in (source.get("skills") or {})]
+    forked_from = {"workspace_id": str(workspace.id), "copy_id": origin.id, "title": title, "owner": svc.owner_name_for(db, workspace, channel)}
+    copy = copies.create(db, new_workspace, new_channel, origin.agent_name, created_by=user.email, draft={
+        "intro": intro or source.get("intro") or "", "excerpts": topics, "files": names,
+        "selected_skills": selected, "skills": {n: source["skills"][n] for n in selected},
+        "skill_files": {n: v for n, v in (source.get("skill_files") or {}).items() if n in selected},
+        "include_knowledge": source.get("include_knowledge") is not False, "knowledge": source.get("knowledge") or "",
+        "sealed": True, "forked_from": forked_from,
+    })
+    svc._set_share_flag(db, new_workspace, forked_from=forked_from)
+    forks = list(_share(workspace).get("forks") or [])
+    forks.append({"workspace_id": str(new_workspace.id), "copy_id": copy.id, "owner": owner_name, "at": datetime.now(timezone.utc).isoformat()})
+    svc._set_share_flag(db, workspace, forks=forks[-MAX_FORKS_LISTED:])
+    db.commit()
+    try:
+        copies.seal(db, copy)
+    except copies.CopyError as e:
+        copy.status, copy.error = "failed", e.message
+        db.commit()
+    return {"ownerUrl": made["ownerUrl"], "guestUrl": made["guestUrl"], "slug": made.get("slug"), "copy": copies.describe(db, copy)}
+
+
+def forks_of(db, workspace) -> list:
+    """The forks made from this jam, for its owner: who, when, and whether their agent is still on."""
+    from app.services.jam_cloud.models import JamCopy
+    out = []
+    for item in reversed(_share(workspace).get("forks") or []):
+        copy = db.get(JamCopy, item.get("copy_id")) if item.get("copy_id") else None
+        if copy is None:
+            continue   # that fork was deleted
+        out.append({"id": copy.id, "owner": item.get("owner"), "at": item.get("at"), "status": copy.status,
+                    "revoked": bool((copy.draft or {}).get("revoked"))})
+    return out
+
+
+def revoke_fork(db, workspace, copy_id: str, revoked: bool) -> list:
+    """The original owner switches a fork's agent off (or back on): it is their knowledge it runs on."""
+    from app.services.jam_cloud import copies
+    from app.services.jam_cloud.models import JamCopy
+    if not any(item.get("copy_id") == copy_id for item in _share(workspace).get("forks") or []):
+        raise svc.LinkError(404, "That fork isn't one of this jam's.")
+    copy = db.get(JamCopy, copy_id)
+    if copy is None:
+        raise svc.LinkError(404, "That fork was deleted.")
+    copy.draft = {**(copy.draft or {}), "revoked": bool(revoked)}
+    db.commit()
+    copies.set_power(db, copy, not revoked, by_origin=True)
+    return forks_of(db, workspace)
+
+
+def report(db, token: str, reason: str, reporter: Optional[str], authorization: Optional[str]) -> dict:
+    """Someone flags a published jam. Stored with the jam for the OpenAgents team; never shown in it."""
+    link, workspace, channel = svc.live_link(db, token, authorization)
+    if not is_published(workspace):
+        raise svc.LinkError(400, "Only a published jam can be reported.")
+    text = (reason or "").replace("\x00", "").strip()[:1000]
+    if not text:
+        raise svc.LinkError(400, "Say what is wrong with this jam.")
+    reports = list(_share(workspace).get("reports") or [])
+    reports.append({"at": datetime.now(timezone.utc).isoformat(), "by": reporter, "reason": text})
+    svc._set_share_flag(db, workspace, reports=reports[-50:], reported_at=reports[-1]["at"])
+    db.commit()
+    logger.warning("jam report: workspace=%s slug=%s by=%s reason=%r", workspace.id, workspace.slug, reporter, text[:200])
+    return {"reported": True}

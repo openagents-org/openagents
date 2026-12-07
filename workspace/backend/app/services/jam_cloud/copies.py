@@ -227,6 +227,8 @@ def move_to_local(db, workspace: Workspace, channel: Channel, copy: JamCopy) -> 
     from app.services import guest_links as svc
     if mode(copy) == LOCAL:
         raise CopyError(409, f"{copy.agent_name} already runs on its owner's computer.")
+    if sealed(copy):
+        raise CopyError(403, SEALED)
     draft = dict(copy.draft or {})
     local_agent = draft.get("local_agent") or {}
     draft["mode"] = LOCAL
@@ -257,6 +259,8 @@ def move_to_local(db, workspace: Workspace, channel: Channel, copy: JamCopy) -> 
 
 def set_parts(db, copy: JamCopy, *, knowledge=None, skills=None) -> dict:
     """The agent hands over the knowledge summary and the skills the owner selected (before sealing)."""
+    if sealed(copy):
+        raise CopyError(403, SEALED)
     if copy.status not in ("waiting_for_pack", "failed", "ready"):
         raise CopyError(409, "The pack can't be changed while the copy is switched off." if copy.status == "off"
                         else "The pack can't be changed while the copy is being checked.")
@@ -291,6 +295,8 @@ def save_knowledge(db, copy: JamCopy, text: Optional[str]) -> JamCopy:
     A cloud copy is rebuilt from it at once (a new pack and a readiness check); for an agent on the
     owner's computer it is only kept for a later move to the cloud.
     """
+    if sealed(copy):
+        raise CopyError(403, SEALED)
     text = text or ""
     if len(text) > packs.MAX_KNOWLEDGE_CHARS:
         raise CopyError(400, "The knowledge summary is too long.")
@@ -321,8 +327,18 @@ def complete(progress: dict) -> bool:
     return not progress["missingFiles"] and not progress["missingSkills"] and (progress["knowledge"] or not progress["wantsKnowledge"])
 
 
-def set_power(db, copy: JamCopy, on: bool) -> None:
+SEALED = "This agent was forked from another jam. What it knows stays with the jam it came from, so it can't be read, changed or moved to a computer here."
+
+
+def sealed(copy: Optional[JamCopy]) -> bool:
+    """A fork's copy: its owner uses it but never gets what it was built from."""
+    return bool(copy is not None and (copy.draft or {}).get("sealed"))
+
+
+def set_power(db, copy: JamCopy, on: bool, by_origin: bool = False) -> None:
     """The owner switches the copy off (it stops taking requests; nothing is deleted) or back on."""
+    if on and not by_origin and (copy.draft or {}).get("revoked"):
+        raise CopyError(403, "The owner of the jam this was forked from switched this agent off.")
     if not on:
         if copy.status != "off":
             _set_status(db, copy, "off")
@@ -436,6 +452,8 @@ def describe(db, copy: JamCopy) -> dict:
         "hasSavedFiles": copy.workspace_version is not None,
         # `local`: the agent runs on its owner's computer and this record only keeps what a copy would be built from.
         "mode": mode(copy), "hasKnowledge": bool(((copy.draft or {}).get("knowledge") or "").strip()),
+        # A fork's copy: sealed (its knowledge can't be opened here), and possibly switched off by the original's owner.
+        "sealed": sealed(copy), "revoked": bool((copy.draft or {}).get("revoked")),
         # Requests whose reply or files carried a copy of what the copy was given, and were withheld.
         "blockedAttempts": _blocked_attempts(db, copy),
     }

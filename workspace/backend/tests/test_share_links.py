@@ -582,7 +582,8 @@ def test_owner_link_opens_the_light_room(client, no_push):
     assert jam["thread"]["name"] == data["channel"]["name"]
     assert jam["owner"]["name"] == "Alex"
     assert jam["link"]["id"] == data["link"]["id"]
-    assert jam["share"] == {"claimed": False, "movedTo": None, "keptAsWorkspace": False}
+    assert {k: jam["share"][k] for k in ("claimed", "movedTo", "keptAsWorkspace")} == {"claimed": False, "movedTo": None, "keptAsWorkspace": False}
+    assert jam["share"]["published"] is False and jam["share"]["allowFork"] is False
     assert _room(client, data, token=_token(data)).status_code == 404, "the guest token is not the owner link"
     msgs = client.get(f"/v1/guest-links/jam/messages?network={data['slug']}",
                       headers={"X-Workspace-Token": data["token"]}).json()["data"]["messages"]

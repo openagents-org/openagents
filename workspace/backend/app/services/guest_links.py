@@ -579,6 +579,8 @@ def guest_for_user(db: Session, link: ThreadGuestLink, email: str, name: Optiona
     guest = db.execute(select(ThreadGuest).where(ThreadGuest.link_id == link.id,
                                                  ThreadGuest.email == email)).scalar_one_or_none()
     if guest is None and create:
+        from app.services.jam_fork import refuse_new_guest
+        refuse_new_guest(db, link)   # a published jam is read-only for people who weren't in it already
         # A signed-in jam's link can be passed around like an open one: same cap on guests.
         if db.query(ThreadGuest).filter(ThreadGuest.link_id == link.id).count() >= MAX_GUESTS_PER_LINK:
             raise LinkError(429, "This link has reached its number of guests")
@@ -635,6 +637,7 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         "allowGuestAgents": bool(link.allow_guest_agents and link.can_post),
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
         "guest": {"id": guest.id, "name": guest.display_name} if guest else None,
+        **_fork_view(db, workspace, channel),
     }
 
 
@@ -1090,8 +1093,19 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         # For the owner's "How to start": the launcher to run (`up`, then `start <agent>`).
         "launcherCommand": _launcher_command(),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
-                  "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace"))},
+                  "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace")),
+                  **_fork_view(db, workspace, channel, owner=True)},
     }
+
+
+def _fork_view(db: Session, workspace: Workspace, channel: Channel, owner: bool = False) -> dict:
+    """Published / forkable / forked-from, where the hosted layer is present; nothing otherwise."""
+    try:
+        from app.services import jam_fork
+        return jam_fork.owner_view(db, workspace, channel) if owner else jam_fork.guest_view(db, workspace, channel)
+    except Exception:   # never keeps a jam from opening
+        logger.exception("jam: fork/publish state unavailable")
+        return {}
 
 
 def owner_name_for(db: Session, workspace: Workspace, channel: Channel) -> str:

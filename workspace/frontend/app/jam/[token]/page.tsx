@@ -4,6 +4,9 @@ import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
 import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
 import { SaveCard } from '@/components/share/owner-panel';
+import { ForkButton, ReportLink } from '@/components/share/jam-fork-publish';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useT } from '@/lib/i18n';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
@@ -26,6 +29,7 @@ export default function SharedThreadPage({ params, searchParams }: {
   const query = searchParams ? use(searchParams) : {};
   // `?preview=1`: the owner's preview — read only, no name prompt, nothing posts.
   const preview = (Array.isArray(query.preview) ? query.preview[0] : query.preview) === '1';
+  const t = useT();
   const { user, idToken, loading, signIn, signOut } = useOpenAgentsAuth();
   const idTokenRef = useRef(idToken);
   idTokenRef.current = idToken;
@@ -69,7 +73,12 @@ export default function SharedThreadPage({ params, searchParams }: {
   };
   // A signed-in guest who only reads can keep the jam in My jams (posting does it too; an invited
   // person has it there already).
-  const canSave = !preview && !!user && !thread.guest && !thread.removed && info.canPost && info.access !== 'invited';
+  const canSave = !preview && !!user && !thread.guest && !thread.removed && info.canPost && info.access !== 'invited' && !info.published;
+  // A published jam is read-only for someone who isn't in it already: they fork it to ask the agent.
+  const readOnly = !preview && !!info.published && !thread.guest;
+  const fork = (variant: 'outline' | 'default') => (
+    <ForkButton token={token} idToken={idToken} variant={variant} onSignUp={() => goToCentralLogin(() => { void signIn(); }, { signUp: true })} />
+  );
   const saveCard = canSave || savedNow
     ? <SaveCard saved={savedNow} signedIn onSave={() => {
         void thread.join(user?.displayName || user?.email?.split('@')[0] || 'Guest').then(() => setSavedNow(true)).catch(() => { /* the button stays */ });
@@ -91,8 +100,16 @@ export default function SharedThreadPage({ params, searchParams }: {
       cancelQueued={preview ? undefined : thread.cancelQueued}
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
-      headerActions={preview ? undefined : <ContinueInWorkspace token={token} />}
-      ownerPanel={saveCard}
+      headerActions={preview ? undefined : info.canFork ? fork('outline') : <ContinueInWorkspace token={token} />}
+      composerReplacement={readOnly ? (
+        <Alert role="note" className="bg-muted/40" data-jam-read-only="">
+          <AlertDescription className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1">{t('jamFork.readOnly', { agent: info.agents[0]?.name ?? '' })}</span>
+            {info.canFork && fork('default')}
+          </AlertDescription>
+        </Alert>
+      ) : undefined}
+      ownerPanel={saveCard || info.published ? <div className="flex flex-col gap-2">{saveCard}{info.published && !preview && <ReportLink token={token} idToken={idToken} />}</div> : undefined}
       commentsClient={preview ? undefined : thread.commentsClient}
       resourceSource={resourceSource}
       removed={!preview && thread.removed}

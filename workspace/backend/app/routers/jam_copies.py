@@ -90,6 +90,8 @@ def get_knowledge(network: str = Query(...), db: Session = Depends(get_db), x_wo
         copy = copies.for_jam(db, workspace.id, channel.name)
         if copy is None:
             return _fail(svc.LinkError(404, "Nothing was saved for this jam's agent."))
+        if copies.sealed(copy):
+            return _fail(svc.LinkError(403, copies.SEALED))
         return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status})
     except svc.LinkError as e:
         return _fail(e)
@@ -154,6 +156,9 @@ def power(body: Power, network: str = Query(...), db: Session = Depends(get_db),
         return _ok({"copy": copies.describe(db, copy)})
     except svc.LinkError as e:
         return _fail(e)
+    except copies.CopyError as e:
+        db.rollback()
+        return _fail(svc.LinkError(e.status, e.message))
 
 
 @router.get("/credits")
@@ -188,3 +193,70 @@ def run_events(run_id: str, body: dict = Body(...), db: Session = Depends(get_db
         # 404 for unknown and wrong-secret alike; the provider stops retrying a run we don't have.
         return _fail(svc.LinkError(404, "Unknown run"))
     return _ok(asyncio.run(copies.on_event(db, run, body)))
+
+
+# ── Forking and publishing (services/jam_fork) ─────────────────────────────
+
+class Toggle(BaseModel):
+    on: bool
+
+
+def _owned_jam(db, network, token, authorization):
+    return svc.owner_room(db, network, token, authorization)
+
+
+@router.put("/fork-setting")
+def fork_setting(body: Toggle, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                 authorization: Optional[str] = Header(None)):
+    """The owner allows guests to fork this jam, or stops allowing it."""
+    from app.services import jam_fork
+    try:
+        workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
+        jam_fork.set_allow_fork(db, workspace, body.on)
+        return _ok(jam_fork.owner_view(db, workspace, channel))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.post("/publish")
+def publish_jam(body: Toggle, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                authorization: Optional[str] = Header(None)):
+    """The owner makes the jam public (read-only, forkable) or takes that back. Needs a cloud copy."""
+    from app.services import jam_fork
+    try:
+        workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
+        return _ok(jam_fork.set_published(db, workspace, channel, body.on))
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+
+
+@router.get("/forks")
+def list_forks(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+               authorization: Optional[str] = Header(None)):
+    from app.services import jam_fork
+    try:
+        workspace, _channel = _owned_jam(db, network, x_workspace_token, authorization)
+        return _ok({"forks": jam_fork.forks_of(db, workspace)})
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+class Revoke(BaseModel):
+    revoked: bool
+
+
+@router.post("/forks/{copy_id}")
+def revoke_fork(copy_id: str, body: Revoke, network: str = Query(...), db: Session = Depends(get_db),
+                x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """The original's owner switches a fork's agent off, or back on."""
+    from app.services import jam_fork
+    try:
+        workspace, _channel = _owned_jam(db, network, x_workspace_token, authorization)
+        return _ok({"forks": jam_fork.revoke_fork(db, workspace, copy_id, body.revoked)})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+    except copies.CopyError as e:
+        db.rollback()
+        return _fail(svc.LinkError(e.status, e.message))

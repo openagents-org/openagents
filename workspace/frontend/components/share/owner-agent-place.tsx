@@ -29,7 +29,9 @@ export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
  * the button that switches. Moving to the cloud needs nothing from the computer (the knowledge
  * summary was saved at setup); moving back shows what changes before it happens.
  */
-export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { client: AgentPlaceClient | null; agentName: string; onMoved?: () => void;
+export function OwnerAgentPlace({ client, agentName, onMoved, onConnect, sealedFrom }: { client: AgentPlaceClient | null; agentName: string; onMoved?: () => void;
+  /** This jam is a fork: the agent's knowledge stays with the original owner (their name), so it can't be opened or moved here. */
+  sealedFrom?: string;
   /** Opens "Connect agent" (one sentence with a pairing code): offered for a local agent, and shown right after moving back. */
   onConnect?: () => void }) {
   const t = useT();
@@ -76,7 +78,11 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
         {cloud ? <Cloud className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <Laptop className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
         <span className="min-w-0 flex-1 font-medium">{t(cloud ? 'jamPlace.runsInCloud' : 'jamPlace.runsOnComputer', { agent: agentName })}</span>
       </div>
-      {!asking ? (
+      {sealedFrom !== undefined ? (
+        <p className="px-1 text-muted-foreground" data-owner-agent-sealed="">
+          {sealedFrom && <span className="font-medium text-foreground">{t('jamFork.forkedFrom', { owner: sealedFrom })}. </span>}{t('jamFork.sealed')}
+        </p>
+      ) : !asking ? (
         <div className="flex flex-wrap gap-1.5 px-1">
           {!cloud && onConnect && (
             <Button size="xs" variant="outline" className="bg-background" onClick={onConnect} data-owner-agent-connect="">
@@ -126,7 +132,7 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
         </div>
       )}
       {error && <p role="alert" className="px-1 text-destructive" data-owner-agent-place-error="">{error}</p>}
-      {canEditKnowledge && (
+      {canEditKnowledge && sealedFrom === undefined && (
         <OwnerKnowledgeDialog open={knowledgeOpen} onOpenChange={setKnowledgeOpen} agentName={agentName}
           load={client.loadKnowledge!} save={client.saveKnowledge!}
           onSaved={(saved) => { setPlace((prev) => (prev ? { ...prev, hasKnowledge: !!saved.knowledge.trim() } : prev)); onMoved?.(); }} />

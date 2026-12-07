@@ -2,7 +2,7 @@
 
 import { JamMark } from '@/components/jam/jam-logo';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bot, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelLeft, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelLeft, PanelRight, Plus, UserPlus, Users, X, Globe } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -141,6 +141,8 @@ interface GuestThreadViewProps {
   onInvite?: () => void;
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
   loadCredits?: LoadCredits | null;
+  /** Guest page of a published jam, for someone who isn't in it: shown where the message box would be ("read-only, fork it"). */
+  composerReplacement?: ReactNode;
   /** Comments on the jam's artifacts (absent: the feature isn't offered here). */
   commentsClient?: CommentsClient;
   /** Send the signed-in person's verification email again (the trial credits wait for it). */
@@ -177,7 +179,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -506,6 +508,11 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               <h1 className="font-heading min-w-0 truncate px-1 text-base font-medium text-foreground" title={title}>{title}</h1>
               <ThreadCounters agents={info.agents} people={people} ownerName={info.owner.name} viewerIsOwner={isOwner} invite={invite}
                 addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null} />
+              {info.published && (
+                <Badge variant="secondary" className="hidden shrink-0 gap-1 sm:inline-flex" data-jam-public-badge="">
+                  <Globe aria-hidden="true" />{t('jamFork.public')}
+                </Badge>
+              )}
               {info.access === 'invited' && (
                 <Badge variant="secondary" className="hidden shrink-0 gap-1 sm:inline-flex" data-invite-only-badge="">
                   <Lock aria-hidden="true" />{t('guestThread.inviteOnlyBadge')}
@@ -598,7 +605,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 {queueAgent && isCloudCopy(info.agents.find((x) => x.name === queueAgent)) && <p className="mt-1.5 text-xs text-muted-foreground" data-jam-queue-paid="">{t('jamShelf.queuePaid')}</p>}
               </section>
             )}
-            {preview ? (
+            {composerReplacement && !preview ? composerReplacement : preview ? (
               <div className="flex flex-col gap-2" data-guest-preview="">
                 <Alert role="note" className="border-primary/30 bg-primary/5">
                   <Eye />
