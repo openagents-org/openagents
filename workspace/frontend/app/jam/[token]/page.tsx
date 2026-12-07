@@ -93,6 +93,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       cancelName={preview ? undefined : thread.cancelName}
       headerActions={preview ? undefined : <ContinueInWorkspace token={token} />}
       ownerPanel={saveCard}
+      commentsClient={preview ? undefined : thread.commentsClient}
       resourceSource={resourceSource}
       removed={!preview && thread.removed}
       preview={preview}

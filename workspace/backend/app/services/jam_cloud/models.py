@@ -103,7 +103,32 @@ class JamCopyRun(Base):
     )
 
 
-TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, JamCopyRun.__table__]
+class JamComment(Base):
+    """A comment someone left on one of a jam's artifacts. Stays on the artifact for everyone in the jam."""
+    __tablename__ = "jam_comments"
+
+    id = Column(Text, primary_key=True, default=_uuid)
+    workspace_id = Column(Text, nullable=False)
+    channel_name = Column(Text, nullable=False)
+    # The artifact, by the name the jam shows it under: a newer version of the file keeps its comments.
+    artifact = Column(Text, nullable=False)
+    author_kind = Column(Text, nullable=False)           # owner | guest
+    guest_id = Column(Text, nullable=True)               # the guest who wrote it (None: the owner)
+    author_name = Column(Text, nullable=False)
+    body = Column(Text, nullable=False)
+    quote = Column(Text, nullable=True)                  # the part of the artifact it is about, in the author's words or a selection
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_by = Column(Text, nullable=True)
+    sent_to = Column(Text, nullable=True)                # the agent it was sent to as a request
+    sent_by = Column(Text, nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    __table_args__ = (Index("idx_jam_comment_artifact", "workspace_id", "channel_name", "artifact"),)
+
+
+TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, JamCopyRun.__table__, JamComment.__table__]
 _ensured = False
 
 
