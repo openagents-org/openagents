@@ -79,9 +79,10 @@ TOOLS = [
                     "description": ("What the conversation covered, as up to 10 topics, most recent first. Guests get these "
                                     "summaries and no raw messages. The person can edit each one and untick topics."),
                     "items": {"type": "object", "properties": {
-                        "title": {"type": "string", "maxLength": 120, "description": "A few words."},
-                        "summary": {"type": "string", "description": ("Markdown: what was asked for, what was built or decided, and the "
-                                                                      "result, in a few short paragraphs. Up to 7,000 characters.")},
+                        "title": {"type": "string", "maxLength": 120, "description": "A few words that name the thing itself, not a generic label."},
+                        "summary": {"type": "string", "description": ("The topic's full content in Markdown, for someone who wasn't there: what was asked "
+                                                                      "for, what was done, the decisions and why, the result and how to use it. "
+                                                                      "150-600 words; a sentence or two is too little. Up to 7,000 characters.")},
                         "files": {"type": "array", "items": {"type": "string"}, "description": "Names from `files` this topic produced."},
                     }, "required": ["title", "summary"]},
                 },

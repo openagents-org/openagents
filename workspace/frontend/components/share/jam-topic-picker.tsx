@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Check, Paperclip, Pencil } from 'lucide-react';
 import { MarkdownContent } from '@/components/chat/markdown-content';
+import { Clamped } from './clamped';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useT } from '@/lib/i18n';
@@ -56,7 +57,7 @@ export function JamTopicPicker({ topics, text, kept, toggle, change, readOnly = 
                     </div>
                   </div>
                 : <div className="break-words text-sm leading-relaxed [&_.markdown-content>*:last-child]:mb-0" data-jam-topic-summary={i}>
-                    {text[i].trim() ? <MarkdownContent content={text[i]} agentNames={NO_AGENTS} textOnlyImages /> : <p className="text-xs text-destructive">{t('jamSetup.topicEmpty')}</p>}
+                    {text[i].trim() ? <Clamped><MarkdownContent content={text[i]} agentNames={NO_AGENTS} textOnlyImages /></Clamped> : <p className="text-xs text-destructive">{t('jamSetup.topicEmpty')}</p>}
                   </div>}
               {!!topic.files?.length && (
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-jam-topic-files={i}>

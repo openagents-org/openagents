@@ -13,6 +13,10 @@ export const metadata: Metadata = {
   ...JAM_PREVIEW,
 };
 
+// The setup page is always light, whatever the system or the app's theme setting says. This runs
+// before the first paint, so a dark system doesn't flash dark; the page keeps it that way (JamSetupShell).
+const LIGHT = "document.documentElement.classList.remove('dark');document.documentElement.classList.add('light');document.documentElement.style.colorScheme='light';";
+
 export default function JamSetupLayout({ children }: { children: ReactNode }) {
-  return children;
+  return <><script dangerouslySetInnerHTML={{ __html: LIGHT }} />{children}</>;
 }
