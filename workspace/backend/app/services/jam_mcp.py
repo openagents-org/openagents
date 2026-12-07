@@ -76,13 +76,14 @@ TOOLS = [
                 "intro": {"type": "string", "description": "Opening message guests see: what the jam is for and how to ask the agent."},
                 "topics": {
                     "type": "array", "maxItems": 10,
-                    "description": ("What the conversation covered, as up to 10 topics, most recent first. Guests get these "
-                                    "summaries and no raw messages. The person can edit each one and untick topics."),
+                    "description": ("What the conversation produced, as up to 10 topics, most recent first: one per question that "
+                                    "got an answer, each carrying that answer itself. The person can edit each one and untick topics."),
                     "items": {"type": "object", "properties": {
                         "title": {"type": "string", "maxLength": 120, "description": "A few words that name the thing itself, not a generic label."},
-                        "summary": {"type": "string", "description": ("The topic's full content in Markdown, for someone who wasn't there: what was asked "
-                                                                      "for, what was done, the decisions and why, the result and how to use it. "
-                                                                      "150-600 words; a sentence or two is too little. Up to 7,000 characters.")},
+                        "summary": {"type": "string", "description": ("Markdown. One or two sentences on what was asked, then the answer as you gave it "
+                                                                      "in the conversation: tables with their rows, lists, identifiers, links, code. "
+                                                                      "Copy the result over, don't describe it. In the conversation's language. "
+                                                                      "One topic per question answered. Up to 7,000 characters.")},
                         "files": {"type": "array", "items": {"type": "string"}, "description": "Names from `files` this topic produced."},
                     }, "required": ["title", "summary"]},
                 },

@@ -1562,6 +1562,7 @@ export const messages = {
   },
 
   jamFork: {
+    publicNotice: 'This jam is public. You can read it; fork it to ask the agent.',
     fork: 'Fork',
     title: 'Fork this jam',
     lead: 'You get a jam of your own, with the same topics, files and agent.',

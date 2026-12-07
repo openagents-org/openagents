@@ -1,9 +1,24 @@
 # Share this agent with OpenAgents (start a jam)
 
-You are reading this because the person you are working with asked to share you: the role you have been playing in this session (for example, a PR reviewer), so their teammates can use you on their own work. Follow these steps in order. Talk to the person in their language. Keep it short.
+This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to share the role you have been playing in this session (for example, a PR reviewer), so their teammates can use you on their own work. They asked for it in their own message; this page only describes how. Talk to the person in their language. Keep it short.
 
-OpenAgents API: `{API}` · Web app: `{APP}`
+OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{JAM}/agents`
 
+## 0. Pick the way that works for you
+
+Check these in order and take the first that applies. Do not mix them.
+
+1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 2 below, give the person the review link it returns, and follow what each tool's reply says next. You run no commands and nothing is installed. Skip the rest of this document except step 2's description of topics.
+2. **You can run shell commands that reach the internet.** Test it once with a harmless request:
+
+   ```sh
+   curl -sS -m 20 {API}/health
+   ```
+
+   If it prints a status, follow steps 1 to 5 below. They use `curl` and, to connect an agent on this computer, `npx`. If your environment asks the person to approve commands, tell them now that a few approvals are coming and what they are for. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
+3. **Neither.** The request above hangs, is blocked, or you cannot run commands at all. Do not retry and do not work around it. Tell the person: "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode." Then stop.
+
+{CLOUD_ROUTING}
 ## 1. Explain what will happen (once, in 3–4 short lines)
 
 - An OpenAgents **jam** is started: one shared thread (like a GitHub Gist, it lives outside their workspaces until they keep it). It holds only the parts of this conversation the person approves, plus a short introduction from you.
@@ -16,7 +31,19 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 
 ## 2. Prepare a private setup page for this conversation
 
-Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions. Prepare a title, the person's name as guests should see it (ask them if you don't know it; never send a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and **topic summaries**: what this session covered, as up to 10 topics, most recent first. Do not send the conversation's messages, and do not ask the person which part to include: read back over the session yourself and write the topics. Each topic has a `title`, a `summary` and the `files` it produced (names from the files list). The `title` names the thing itself in a few words ("Mobile app mock for OpenAgents Jam", not "Design work"). The `summary` is the topic's full content, in Markdown, for someone who wasn't there: what was asked for, what was done and in what order, the decisions made and why, the result, and how to use it. Aim for 150 to 600 words per topic; a sentence or two is not enough for a guest to work from. Use headings inside a long summary, and lists, tables, code and links where they help. Prefer fewer, fuller topics: when a topic has little to say, merge it into a neighbour. Summarise only what actually happened; leave out dead ends unless they explain a decision. Up to 7,000 characters per topic. The page shows the start of each summary and opens the rest on request, so length costs the reader nothing. The person can edit each summary and untick topics on the setup page. Leave out credentials, private paths, personal data, and anything the person hasn't indicated can be staged on OpenAgents. Ask if unsure. Keep the agent's role on this computer.
+Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions.
+
+Prepare a title, the person's name as guests should see it (ask them if you don't know it; never send a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
+
+**A topic carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these topics, so anything left out is gone. For each question in the session that got an answer, write one topic:
+
+- `title`: names the thing itself in a few words ("PRs waiting for merge: all three merged", "Mobile app mock for OpenAgents Jam"), not a generic label ("Design work", "Status").
+- `summary`: Markdown. Start with one or two sentences on what was asked and what came out. Then give the answer **as you gave it in the session**: if you produced a table, the table goes here, with its rows; the same for lists, numbers, issue and PR identifiers, names, links, commands and code. Copy your own answer over and tidy it; do not paraphrase a table into a sentence. Add what a newcomer needs to use it: the decisions made and why, how to check or continue the work, what is still open.
+- `files`: the files this topic produced (names from the files list).
+
+Write in the language the session was held in. One topic per result: three questions answered means three topics, not one topic that mentions all three. A topic is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per topic; the page shows the start and opens the rest on request, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
+
+What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. The person reads every topic on the setup page, can edit or untick it, and nothing is shared until they click Create jam: that review is the safeguard, so do not thin the topics out on their behalf. Ask if you are unsure about something specific. Keep the agent's role on this computer.
 
 List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. List them in the draft by their unique filenames. Keep the mapping to local files private. {DRAFT_FILES_NOTE}
 
@@ -117,4 +144,4 @@ Tell the person, briefly:
 - **Keep this private:** the `ownerUrl`. It is full control of the jam. Opening it and signing in (or creating a free account) saves it to their OpenAgents account (My jams); until then it exists only behind that link.
 - From the owner link they can copy the guest link again, change its expiry or turn it off, and add more of their own agents to the jam (**Add agent**).
 - The shared agent answers while this computer is on and the launcher is running. Stop it with `npx -y {LAUNCHER} stop <agentName>`.
-- Next time they can paste "Start a jam: read {JAM}", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
+- Next time they can paste "Start an OpenAgents Jam for this conversation by following {JAM}/agents", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).

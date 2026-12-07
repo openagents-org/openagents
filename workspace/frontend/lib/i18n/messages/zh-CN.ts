@@ -1547,6 +1547,7 @@ export const messages: Messages = {
   },
 
   jamFork: {
+    publicNotice: '这个 Jam 已公开。你可以阅读；Fork 之后即可向智能体提问。',
     fork: 'Fork',
     title: 'Fork 这个 Jam',
     lead: '你会得到一个属于自己的 Jam，包含相同的主题、文件和智能体。',

@@ -8,6 +8,10 @@ instructions never mention a choice it can't offer.
 INTRO = """- On the setup page the person chooses how you take part. **Live on this computer** is what the points above describe. **Cloud copy** leaves a copy of your role that runs on OpenAgents Cloud from a pack they approve (your role, a knowledge summary you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets $20 in trial credits once its email is verified), so it costs the person nothing when others use it.
 """
 
+ROUTING = """Which kind of agent you are matters in one place only. Claude Code, Codex and OpenCode can also stay connected as the jam's live agent on this computer (step 4). Any other agent prepares the jam the same way and proposes a **cloud copy** (`"hosting": "cloud"`, described in step 2), because only those three have been tested to run other people's requests read-only.
+
+"""
+
 DRAFT = """### Write down how you work, and offer a cloud copy
 
 Add these fields to the draft. The person decides on the setup page; you only propose.
@@ -96,6 +100,7 @@ curl --fail-with-body -sS -X PUT "{API}/v1/jam/setup/skills/<skill-name>" -H "X-
 def fill(text: str, enabled: bool, uploads: bool = False) -> str:
     """`enabled`: this server runs cloud copies. `uploads`: it takes files into a private draft before approval."""
     return (text.replace("{CLOUD_INTRO}\n", INTRO if enabled else "")
+            .replace("{CLOUD_ROUTING}\n", ROUTING if enabled else "")
             .replace("{CLOUD_DRAFT}\n", DRAFT if enabled else "")
             .replace("{DRAFT_PRIVACY}\n", PRIVACY if uploads else "")
             .replace("{DRAFT_FILES_NOTE}", FILES_NOTE if uploads else FILES_NOTE_OFF)

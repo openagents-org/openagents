@@ -715,6 +715,8 @@ class JamHostMiddleware:
       /                 -> how an agent starts a jam (the share instructions);
                            a person opening it in a browser goes to the page
                            about Jam (JAM_LANDING_URL, else the web app)
+      /agents           -> the same instructions, always (also for a browser): the fixed
+                           address for agents
       /skills.md        -> the OpenAgents Jam skill (/skill.md is an alias)
       /llms.txt         -> a short overview for LLMs, linking to the above
       /setup            -> the private setup page, shown here: the link is
@@ -732,7 +734,9 @@ class JamHostMiddleware:
     _TOKEN = re.compile(r"^/([A-Za-z0-9_-]{8,64})/?$")
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
     _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
-    _REWRITE = {"/": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
+    # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
+    # the landing page gives an agent that arrived there by browser.
+    _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
                 "/mcp": "/jam/mcp",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",

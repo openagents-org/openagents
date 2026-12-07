@@ -1308,7 +1308,7 @@ def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push)
     notes = r.json()["data"]["notes"]
     assert any('"Landing page"' in note and "150-600 words" in note for note in notes) and any("knowledge_summary" in note for note in notes)
     full = {**thin, "knowledge_summary": "How the page is built and the owner's copy rules.",
-            "topics": [{"title": "Landing page for the bakery", "summary": "The owner asked for a one-page site. " * 20, "files": ["index.html"]}]}
+            "topics": [{"title": "Landing page for the bakery", "summary": "The owner asked for a one-page site.\n\n- Hero with the opening hours\n- Price list from prices.json\n\n" + "More about it. " * 30, "files": ["index.html"]}]}
     r = client.post("/v1/jam/setup", json=full)
     assert r.json()["data"]["notes"] == []
     state = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]
@@ -1492,3 +1492,16 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     # Unpublished: new people can join again.
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner).json()["data"]["published"] is False
     assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Late"}, headers=late).status_code == 200
+
+
+def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_in_topics(client, cloud, no_push):
+    text = client.get("/v1/share/instructions").text
+    assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "/health" in text and "Then stop." in text
+    assert "A topic carries the result itself" in text and "the table goes here" in text and "language the session was held in" in text
+    assert "{CLOUD" not in text and "/agents" in text
+    # A draft that only describes the work gets told to bring the results over.
+    prose = {**DRAFT, "excerpts": [], "knowledge_summary": "x", "topics": [{"title": "Status of the fixes", "summary": "The three fixes had all merged and the report was updated. " * 12}]}
+    notes = client.post("/v1/jam/setup", json=prose).json()["data"]["notes"]
+    assert any("table" in n and "don't describe them" in n for n in notes)
+    table = {**prose, "topics": [{"title": "PRs waiting for merge: all merged", "summary": "All three merged.\n\n| PR | Issue | Merged |\n|---|---|---|\n| #1282 | Model switching | Dec 1 |\n" + "More detail. " * 30}]}
+    assert client.post("/v1/jam/setup", json=table).json()["data"]["notes"] == []
