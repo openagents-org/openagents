@@ -1090,3 +1090,24 @@ it('marks a cloud copy\'s reply as a cloud copy\'s, whatever the agent is now', 
   await open();
   expect(host.querySelector('[data-reply-place="cloud"]')?.textContent).toBe('jamCopy.label');
 });
+
+it('keeps what the session covered under Knowledge, with one line in the conversation that opens it', async () => {
+  const topic = (id: string, title: string, body: string, ts: number) => ({ id, type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1',
+    payload: { content: `## ${title}\n\n${body}` }, metadata: { share_seed: true, share_seed_kind: 'topic' }, timestamp: ts, visibility: 'channel' });
+  const intro = { id: 'i1', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'Ask me about the page.' },
+    metadata: { share_seed: true, share_seed_kind: 'intro' }, timestamp: 5, visibility: 'channel' };
+  serve((url) => {
+    if (url.includes('/resources')) return ok({ files: [], browsers: [], routines: [] });
+    return url.includes('/messages') ? ok({ messages: [topic('t1', 'Winter hours', 'Open **8am to 2pm**.', 1), topic('t2', 'Prices', 'In prices.json.', 2), intro], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  await settle();
+  // The summaries are not messages in the conversation; one line says they exist.
+  expect(host.querySelector('[data-guest-message="t1"]')).toBeNull();
+  const line = host.querySelector('[data-jam-topics-line]')!;
+  expect(line.textContent).toContain('jamShelf.topicsLine:{"owner":"Alex","count":2}');
+  expect(host.textContent).toContain('Ask me about the page.');
+  expect([...host.querySelectorAll('[role="tab"]')].some((el) => el.textContent === 'jamShelf.knowledge2')).toBe(true);
+  await act(async () => { (line.querySelector('[data-jam-topics-open]') as HTMLElement).click(); });
+  expect([...host.querySelectorAll('[data-share-topic]')].map((el) => el.querySelector('span span')?.textContent)).toEqual(['Winter hours', 'Prices']);
+});

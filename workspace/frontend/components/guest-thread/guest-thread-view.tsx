@@ -40,6 +40,8 @@ import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import type { GuestIdentity, GuestThreadAgent, GuestThreadInfo, PinnedArtifact } from '@/lib/guest-thread-api';
 import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
 import {
+  jamTopics,
+  type JamTopicSummary,
   agentDisplayName,
   agentTypeLabel,
   composeOutgoing,
@@ -187,6 +189,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const humanNames = useMemo(() => Object.fromEntries(peopleKey ? peopleKey.split('\n').map((n) => [n, n]) : []), [peopleKey]);
   const selfName = people.find((p) => p.isSelf)?.name;
   const [menuOpen, setMenuOpen] = useState(false);
+  // What the session covered sits under the shelf's Knowledge tab; the conversation points there.
+  const topics = useMemo(() => jamTopics(messages), [messages]);
+  const [shelfShow, setShelfShow] = useState<{ section: string; nonce: number } | null>(null);
   // What the guest typed survives the sign-in round trip (a signed-in jam asks at the first post).
   const draftKey = `oa-jam-draft:${info.thread.name}`;
   const [draft, setDraft] = useState(() => {
@@ -424,11 +429,13 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           )}
 
           {resourceSource && (
-            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection} defaultCollapsed={!wide}
+            <ShareResourceShelf resources={resources} agents={info.agents} source={resourceSource} selected={openSelection} defaultCollapsed={!wide} topics={topics} show={shelfShow}
               onOpen={(next) => (selectionKey(openSelection) === selectionKey(next) ? closeArtifact() : openArtifact(next))} />
           )}
 
           <GuestMessageList
+            topics={resourceSource ? topics : NO_TOPIC_LIST}
+            onShowTopics={() => setShelfShow((prev) => ({ section: 'knowledge', nonce: (prev?.nonce ?? 0) + 1 }))}
             attachmentSource={attachmentSource}
             fileRefs={fileRefs}
             humanNames={humanNames}
@@ -458,13 +465,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   {queueAgent && <span className="font-normal">· {t('guestThread.queueHint', { agent: (() => { const found = info.agents.find((x) => x.name === queueAgent); return found ? agentDisplayName(found) : queueAgent; })() })}</span>}
                 </p>
                 <ul className="mt-1.5 flex flex-col gap-1">
-                  {queuedMessages.map((m) => (
-                    <li key={m.messageId} className="flex min-w-0 items-baseline gap-2 text-xs" data-jam-queued={m.messageId}>
+                  {queuedMessages.map((m, position) => (
+                    <li key={m.messageId} className="flex min-w-0 items-baseline gap-2 text-xs" data-jam-queued={m.messageId} data-jam-queue-position={position + 1}>
+                      {/* In the order they will be answered. */}
+                      <span className="shrink-0 tabular-nums text-muted-foreground">{t('jamShelf.queuePosition', { position: position + 1 })}</span>
                       <span className="shrink-0 font-medium">{guestOf(m)?.id && guestOf(m)?.id === guest?.id ? t('guestThread.you') : m.senderName}</span>
                       <span className="min-w-0 truncate text-muted-foreground" title={m.content}>{m.content}</span>
                     </li>
                   ))}
                 </ul>
+                {queueAgent && isCloudCopy(info.agents.find((x) => x.name === queueAgent)) && <p className="mt-1.5 text-xs text-muted-foreground" data-jam-queue-paid="">{t('jamShelf.queuePaid')}</p>}
               </section>
             )}
             {preview ? (
@@ -968,7 +978,12 @@ function isJamNotice(message: WorkspaceMessage): boolean {
   return isShareNotice(message) || message.senderType === 'system' || !!message.senderAddress?.startsWith('system:');
 }
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName }: {
+const NO_TOPIC_LIST: JamTopicSummary[] = [];
+
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, onShowTopics }: {
+  /** The session's topics, when they are shown under the shelf's Knowledge tab instead of in the conversation. */
+  topics?: JamTopicSummary[];
+  onShowTopics?: () => void;
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -1004,7 +1019,9 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   }, [messages]);
 
   // The opening message is seeded too, but it opens the jam rather than belonging to the history.
-  const history = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind !== 'intro'), [seed]);
+  // Topic summaries are read under Knowledge (one line here points to them); without the shelf they stay in the conversation.
+  const tucked = topics.length > 0;
+  const history = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind !== 'intro' && !(tucked && m.metadata?.share_seed_kind === 'topic')), [seed, tucked]);
   const opening = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind === 'intro'), [seed]);
   const seedAgent = useMemo(() => {
     const names = new Set(seed.filter((m) => m.senderType === 'agent').map((m) => m.senderName));
@@ -1127,6 +1144,14 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             </Button>
             {olderState === 'error' && <p className="text-xs text-destructive" role="alert">{t('guestThread.loadEarlierFailed')}</p>}
           </div>
+        )}
+        {tucked && (
+          <Marker className="justify-center py-2" data-jam-topics-line="">
+            <MarkerContent className="max-w-2xl text-center text-xs text-balance">
+              {t('jamShelf.topicsLine', { owner: info.owner.name, count: topics.length })}{' '}
+              <button type="button" className="font-medium underline underline-offset-2 hover:text-foreground" onClick={onShowTopics} data-jam-topics-open="">{t('jamShelf.topicsRead')}</button>
+            </MarkerContent>
+          </Marker>
         )}
         {history.length > 0 && (
           <section aria-label={t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}>
