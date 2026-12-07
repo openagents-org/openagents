@@ -15,7 +15,7 @@ Check these in order and take the first that applies. Do not mix them.
    curl -sS -m 20 {API}/health
    ```
 
-   If it prints a status, follow steps 1 to 5 below. They use `curl` and, to connect an agent on this computer, `npx`. If your environment asks the person to approve commands, tell them now that a few approvals are coming and what they are for. If you would rather make the requests from Python or another client, that works too: send the same method, headers and body.
+   If it prints a status, follow steps 1 to 5 below. They use `curl` and, to connect an agent on this computer, `npx`. If your environment asks the person to approve commands, tell them now that a few approvals are coming and what they are for. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
 3. **Neither.** The request above hangs, is blocked, or you cannot run commands at all. Do not retry and do not work around it. Tell the person: "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode." Then stop.
 
 {CLOUD_ROUTING}
