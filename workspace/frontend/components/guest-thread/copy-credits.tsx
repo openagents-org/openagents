@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Coins } from 'lucide-react';
+import { Coins, MailCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useFormatters, useT } from '@/lib/i18n';
 import { formatMicros } from '@/lib/guest-thread';
@@ -53,9 +53,12 @@ export function creditsLeft(credits: JamCredits): number {
  * By the composer, when the agent a message would ask is a cloud copy: its
  * answers run on the asker's own credits, and how much they have left.
  */
-export function CopyCreditsLine({ agent, state, onSignIn }: { agent: string; state: CreditsState; onSignIn?: (mode?: 'signup' | 'signin') => void }) {
+export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification }: { agent: string; state: CreditsState; onSignIn?: (mode?: 'signup' | 'signin') => void;
+  /** Send the verification email again; resolves to whether the address turned out to be verified already. */
+  onResendVerification?: () => Promise<{ alreadyVerified: boolean }> }) {
   const t = useT();
   const { formatNumber } = useFormatters();
+  const [resend, setResend] = useState<'idle' | 'busy' | 'sent' | 'verified' | 'failed'>('idle');
   const className = 'mb-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-1 text-xs text-muted-foreground';
   if (state.kind === 'signed_out') {
     return (
@@ -72,6 +75,23 @@ export function CopyCreditsLine({ agent, state, onSignIn }: { agent: string; sta
     return <p className={className} data-copy-credits="free"><Coins className="size-3.5 shrink-0" aria-hidden="true" /><span>{t('jamCopy.creditsFree', { agent })}</span></p>;
   }
   const left = credits ? creditsLeft(credits) : null;
+  if (credits && left === 0 && credits.needsVerification) {
+    // Not "out of credits": one click on the link in their inbox brings the trial credits.
+    return (
+      <p className={`${className} text-warning`} role="status" data-copy-credits="verify">
+        <MailCheck className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{t(resend === 'sent' ? 'jamCopy.creditsVerifySent' : resend === 'verified' ? 'jamCopy.creditsVerifyDone' : 'jamCopy.creditsVerify', { agent })}</span>
+        {onResendVerification && resend !== 'sent' && resend !== 'verified' && (
+          <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs font-medium text-current underline underline-offset-2" disabled={resend === 'busy'}
+            onClick={() => {
+              setResend('busy');
+              onResendVerification().then((r) => setResend(r.alreadyVerified ? 'verified' : 'sent')).catch(() => setResend('failed'));
+            }} data-copy-credits-resend="">{t(resend === 'failed' ? 'jamCopy.creditsVerifyRetry' : 'jamCopy.creditsVerifyResend')}</Button>
+        )}
+        {credits.topUpUrl && <a href={credits.topUpUrl} target="_blank" rel="noopener noreferrer" className="text-muted-foreground underline underline-offset-2" data-copy-credits-add="">{t('jamCopy.creditsAdd')}</a>}
+      </p>
+    );
+  }
   if (credits && left === 0) {
     return (
       <p className={`${className} text-warning`} role="status" data-copy-credits="out">

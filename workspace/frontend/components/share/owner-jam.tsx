@@ -1,5 +1,6 @@
 'use client';
 
+import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, ExternalLink, LayoutList, Share2, ShieldAlert } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -236,6 +237,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onConnectAgent={openConnect}
         onInvite={() => openSettings('access')}
         loadCredits={loadCredits}
+        onResendVerification={idToken ? () => resendVerificationEmail(idToken) : undefined}
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
         account={user ? { name: user.displayName || user.email, email: user.email, photoURL: user.photoURL } : null}
         onSignOut={() => { void goToCentralLogout(signOut); }}

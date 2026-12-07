@@ -349,6 +349,8 @@ export interface JamCredits {
   trialGranted: boolean;
   /** This account isn't charged. */
   free: boolean;
+  /** The account's email isn't verified yet: verifying it brings the trial credits. */
+  needsVerification?: boolean;
   topUpUrl: string | null;
   pricesPerMillion?: Record<string, number> | null;
 }

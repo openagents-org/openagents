@@ -406,6 +406,7 @@ def test_no_credits_is_explained_to_the_asker_and_nothing_runs(client, db, cloud
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     guest = _guest(client, token, "Maya")
+    _verified(db, "maya@guest-acct.test")   # with a verified email this really is "out of credits"
     cloud.answers.append(provider.ProviderRefused("no_credits", "out", {"topup_url": "https://acenta.test/dashboard#balance"}, 402))
     _post(client, token, guest["session"], "@site-helper hello")
     texts = [text for _, text in _texts(client, data["jam"])]
@@ -1336,3 +1337,27 @@ def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, 
                     headers={**owner, "Authorization": f"Bearer {alex}"})
     assert r.status_code == 200, r.text
     assert len(cloud.started) == started + 2 and cloud.started[-1]["payer"]["email"] == "alex.owner@guest-acct.test"
+
+
+def test_an_unverified_account_is_asked_to_verify_its_email_not_to_pay(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    guest = _guest(client, token, "Maya")
+    user = db.query(User).filter_by(email="maya@guest-acct.test").one()
+    bearer = {"Authorization": f"Bearer {_account('Maya')}"}
+    # The credits line knows why there is nothing to spend.
+    user.email_verified_at = None
+    db.commit()
+    assert client.get("/v1/jam/credits", headers=bearer).json()["data"]["needsVerification"] is True
+    # Asking anyway: the provider refuses (no trial without a verified email), and the notice says what to do.
+    cloud.answers.append(provider.ProviderRefused("no_credits", "out", {"topup_url": "https://acenta.test/dashboard#balance"}, 402))
+    _post(client, token, guest["session"], "@site-helper hello")
+    assert cloud.started[-1]["payer"]["trial_eligible"] is False
+    texts = [text for _, text in _texts(client, data["jam"])]
+    assert any(t.startswith("Maya: verify your email address to get $20 in trial credits") and "https://acenta.test/dashboard#balance" in t for t in texts)
+    assert not any("out of credits" in t for t in texts)
+    # Verified: nothing to ask for.
+    import datetime
+    user.email_verified_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    assert client.get("/v1/jam/credits", headers=bearer).json()["data"]["needsVerification"] is False
