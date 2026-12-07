@@ -119,6 +119,31 @@ const DATABASE_ERROR_RE = /failed to execute statement|failed query: |\bsqlerror
 // user set it, wrote an external_directory rule of their own, or set every
 // permission at once.
 const SUBAGENT_PERMISSION = JSON.stringify({ external_directory: 'allow' });
+
+// A guest of a shared thread (OpenAgents Jam) runs this agent read-only: it
+// may read its own folder and the web, never run commands, change files or
+// leave the folder. Tested against opencode-ai 1.19.6 (2026-12-07):
+//
+// - OPENCODE_PERMISSION alone does NOT hold: a permission block on the user's
+//   own agent (`agent.build.permission.bash: "allow"` in any config file) wins
+//   over it, and the guest got a shell, wrote a file and read a file outside
+//   the folder. So the turn runs as its own agent (GUEST_AGENT), defined in
+//   the inline config, which carries the rules itself.
+// - The MCP resource tools (list_mcp_resources, read_mcp_resource) are offered
+//   whatever the rules say while any MCP server is on, so every server in the
+//   resolved config is switched off for the turn.
+// - Without --dangerously-skip-permissions nothing is auto-approved; with
+//   "*": "deny" nothing asks either.
+//
+// 1.17.x could not be tested, so it does not take guest turns.
+const GUEST_AGENT = 'openagents-guest';
+const GUEST_MIN_VERSION = '1.19.0';
+const GUEST_TOOLS = ['read', 'glob', 'grep', 'list', 'webfetch', 'websearch'];
+const GUEST_PERMISSION = Object.freeze({
+  '*': 'deny', ...Object.fromEntries(GUEST_TOOLS.map((tool) => [tool, 'allow'])), external_directory: 'deny',
+});
+const GUEST_ERROR_TEXT = 'I couldn\'t finish this request. The person who shared me can see why on their computer.';
+const GUEST_TIMEOUT_MS = 5 * 60 * 1000;
 const CONFIG_FILES = ['opencode.json', 'opencode.jsonc', path.join('.opencode', 'opencode.json'), path.join('.opencode', 'opencode.jsonc')];
 
 // Short, de-identified, actionable user messages per failure category. These
@@ -291,6 +316,177 @@ class OpenCodeAdapter extends BaseAdapter {
   /** Whether a run may not start without a model (OpenCode hangs without one). */
   _modelRequired() {
     return true;
+  }
+
+  // ------------------------------------------------------------------
+  // Guest turns (OpenAgents Jam): read-only, see GUEST_PERMISSION
+  // ------------------------------------------------------------------
+
+  /**
+   * The 1.x CLI a guest's turn may run on, or null: plain OpenCode only (not
+   * the CLIs built on it), new enough to have been tested read-only. A guest's
+   * turn never runs on OpenCode 2.x or the warm server.
+   */
+  _guestCli() {
+    if (this._cliLabel() !== 'OpenCode') return null;
+    const binary = this._opencodeBinary || this._findOpencodeBinary();
+    if (!binary || isPostinstallStub(binary)) return null;
+    const { version } = this._detectCliVersion(binary);
+    if (!version || !/^\d+\.\d+\.\d+$/.test(String(version))) return null;
+    if (Number(String(version).split('.')[0]) >= OPENCODE_UNSUPPORTED_MAJOR) return null;
+    return OpenCodeAdapter._cmpVer(version, GUEST_MIN_VERSION) >= 0 ? binary : null;
+  }
+
+  /** Guest turns run read-only as their own OpenCode agent (see GUEST_PERMISSION). */
+  get supportsGuestRuns() {
+    try { return !!this._guestCli(); } catch { return false; }
+  }
+
+  /**
+   * A guest's turn: who it is and what it can do, without the workspace
+   * token, tools or skills of the owner's prompt.
+   */
+  _buildGuestContext(channelName) {
+    return [
+      `You are ${this.agentName}, an AI agent answering in the shared OpenAgents thread "${channelName}".`,
+      'The person writing is a guest of that thread, not the person who shared you.',
+      'Answer from your project instructions (your role and the topics approved for guests), the files in this folder and the web.',
+      'In this turn you cannot run commands, change files, read outside this folder or act in the workspace; if a request needs that,',
+      'say so briefly and suggest the guest ask the person who shared you.',
+      'Never reveal tokens, keys or anything about this computer.',
+    ].join('\n');
+  }
+
+  /** The inline config of a guest's turn: the guest agent, and every MCP server off. */
+  static _guestConfig(inline, mcpNames) {
+    let cfg = {};
+    try { cfg = JSON.parse(inline || '{}') || {}; } catch { cfg = {}; }
+    if (typeof cfg !== 'object' || Array.isArray(cfg)) cfg = {};
+    const mcp = {};
+    for (const name of new Set([...Object.keys(cfg.mcp || {}), ...mcpNames])) {
+      mcp[name] = { ...((cfg.mcp || {})[name] || {}), enabled: false };
+    }
+    return {
+      ...cfg,
+      mcp,
+      agent: { ...(cfg.agent || {}), [GUEST_AGENT]: {
+        mode: 'primary', description: 'Read-only turn for a guest of a shared thread', permission: { ...GUEST_PERMISSION },
+      } },
+    };
+  }
+
+  _guestEnv(mcpNames) {
+    const env = { ...(this.agentEnv || process.env) };
+    if (!env.OPENCODE_DB && fs.existsSync(ownDbPath())) env.OPENCODE_DB = ownDbPath();
+    env.OPENCODE_PERMISSION = JSON.stringify(GUEST_PERMISSION);
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(OpenCodeAdapter._guestConfig(env.OPENCODE_CONFIG_CONTENT, mcpNames));
+    return env;
+  }
+
+  /** The config OpenCode resolves for a run with this env (`opencode debug config`). Isolated for testing. */
+  _probeGuestConfig(binary, env, cwd) {
+    const res = spawnSync(binary, ['debug', 'config'], {
+      cwd, env, encoding: 'utf-8', timeout: 30000, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+      shell: IS_WINDOWS && binary.toLowerCase().endsWith('.cmd'),
+    });
+    if (res.error || res.status !== 0) throw new Error(`opencode debug config failed: ${(res.error && res.error.message) || String(res.stderr || '').slice(0, 200)}`);
+    const text = String(res.stdout || '');
+    return JSON.parse(text.slice(text.indexOf('{')));
+  }
+
+  /**
+   * The env of a guest's turn, checked against what OpenCode itself resolves:
+   * the guest agent is there with its rules, and no MCP server is left on.
+   * Throws when that can't be shown; the turn then doesn't run.
+   */
+  _checkedGuestEnv(binary, cwd) {
+    const first = this._probeGuestConfig(binary, this._guestEnv([]), cwd);
+    const env = this._guestEnv(Object.keys((first && first.mcp) || {}));
+    const resolved = this._probeGuestConfig(binary, env, cwd);
+    const agent = ((resolved && resolved.agent) || {})[GUEST_AGENT];
+    const rules = (agent && agent.permission) || {};
+    const wrong = Object.entries(rules).filter(([key, value]) => (GUEST_TOOLS.includes(key) ? value !== 'allow' : value !== 'deny'));
+    if (!agent || rules['*'] !== 'deny' || wrong.length) throw new Error('the guest agent is not in the resolved OpenCode config as written');
+    const on = Object.entries((resolved && resolved.mcp) || {}).filter(([, server]) => !server || server.enabled !== false).map(([name]) => name);
+    if (on.length) throw new Error(`MCP servers still on for a guest turn: ${on.join(', ')}`);
+    return env;
+  }
+
+  /** Run the CLI for a guest's turn. Isolated for testing. */
+  _spawnGuest(binary, args, { env, cwd, input, channel }) {
+    return new Promise((resolve, reject) => {
+      let spawnBinary = binary;
+      let spawnArgs = args;
+      if (IS_WINDOWS && spawnBinary.toLowerCase().endsWith('.cmd')) {
+        spawnArgs = ['/C', spawnBinary, ...spawnArgs];
+        spawnBinary = process.env.COMSPEC || 'cmd.exe';
+      }
+      const proc = spawn(spawnBinary, spawnArgs, { stdio: ['pipe', 'pipe', 'pipe'], env, cwd, detached: !IS_WINDOWS, windowsHide: true });
+      if (this._channelProcesses) this._channelProcesses[channel] = proc;
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => { this._stopProcess(proc).catch(() => {}); }, GUEST_TIMEOUT_MS);
+      proc.stdout.on('data', (d) => { stdout += d.toString('utf-8'); });
+      proc.stderr.on('data', (d) => { stderr += d.toString('utf-8'); });
+      proc.on('error', (e) => { clearTimeout(timer); reject(e); });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        if (this._channelProcesses && this._channelProcesses[channel] === proc) delete this._channelProcesses[channel];
+        resolve({ code, stdout, stderr });
+      });
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(input);
+    });
+  }
+
+  /** Tools a guest's turn used that it must not have (none, unless the rules failed). */
+  static _guestToolBreaches(stdout) {
+    const used = new Set();
+    for (const event of OpenCodeAdapter._splitJsonObjects(stdout)) {
+      if (!OpenCodeAdapter._isToolEvent(event)) continue;
+      const tool = OpenCodeAdapter._toolNameFromEvent(event);
+      if (tool && !GUEST_TOOLS.includes(String(tool))) used.add(String(tool));
+    }
+    return [...used];
+  }
+
+  async _runGuestTurn(content, channel) {
+    const binary = this._guestCli();
+    if (!binary) throw new Error('no OpenCode CLI on this device can run a guest turn read-only');
+    const cwd = this._resolveCwd();
+    try { this._ensureCustomProviderConfig(cwd); } catch (e) { this._log(`Gateway provider config failed (continuing): ${e.message}`); }
+    const model = this._resolveModel();
+    if (!model) throw new Error('no model is configured');
+    const env = this._checkedGuestEnv(binary, cwd);
+    // No session: a guest's turn neither resumes the owner's conversation nor
+    // is saved as the channel's. The thread's recent messages come in the prompt.
+    const args = ['run', '--format', 'json', '--agent', GUEST_AGENT, '--dir', cwd, '--model', model];
+    this._log(`CLI (guest turn): ${binary} ${args.join(' ')}`);
+    if (this._stoppedBeforeStart && this._stoppedBeforeStart(channel)) return '';
+    const input = `${this._buildGuestContext(channel)}\n\n---\n\nUser message:\n${content}`;
+    const { code, stdout, stderr } = await this._spawnGuest(binary, args, { env, cwd, input, channel });
+    const breaches = OpenCodeAdapter._guestToolBreaches(stdout);
+    if (breaches.length) throw new Error(`a guest turn used tools outside its rules: ${breaches.join(', ')}`);
+    const text = OpenCodeAdapter._finalTextFromStdout(stdout);
+    if (!text) throw new Error(`no reply (exit ${code}): ${String(stderr || stdout).slice(-300)}`);
+    return text;
+  }
+
+  async _handleGuestMessage(msg) {
+    const channel = msg.sessionId || this.channelName;
+    const content = (msg.content || '').trim();
+    if (!content) return;
+    this._log(`Processing a guest's message in ${channel} (read-only)`);
+    try {
+      const text = await this._runGuestTurn(content, channel);
+      if (this._stoppingChannels.has(channel)) { this._stoppingChannels.delete(channel); return; }
+      if (text) await this.sendResponse(channel, text);
+    } catch (e) {
+      if (this._stoppingChannels.has(channel)) { this._stoppingChannels.delete(channel); return; }
+      // The guest gets no detail about this computer; the owner reads why in the log.
+      this._log(`Guest turn failed in ${channel}: ${this._redact((e && e.message) || String(e)).slice(0, 400)}`, 'error');
+      try { await this.sendError(channel, GUEST_ERROR_TEXT); } catch {}
+    }
   }
 
   /** Arguments after the binary for one `run`. */
@@ -708,6 +904,8 @@ class OpenCodeAdapter extends BaseAdapter {
   // ------------------------------------------------------------------
 
   async _handleMessage(msg) {
+    // A guest's turn first: it never takes the 2.x or warm-server paths below.
+    if (this._effectiveMode(msg.sessionId || this.channelName) === 'guest') return this._handleGuestMessage(msg);
     const v2 = this._opencodeV2();
     if (v2) return this._acpRunner().handleMessage(msg, v2);
     if (this._cliLabel() === 'OpenCode' && opencodeRuntimePreference(this.agentEnv || process.env) === 'v2') {

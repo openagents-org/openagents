@@ -3,7 +3,7 @@
 /**
  * OpenAgents Share: a guest of a shared thread posts as
  * guest-<id>@guest.invalid. Their turn runs read-only on adapters that can
- * enforce it (Claude, Codex), and is declined everywhere else.
+ * enforce it (Claude, Codex, OpenCode 1.19+), and is declined everywhere else.
  */
 
 const { describe, it } = require('node:test');
@@ -15,6 +15,7 @@ const path = require('path');
 const BaseAdapter = require('../src/adapters/base');
 const ClaudeAdapter = require('../src/adapters/claude');
 const CodexAdapter = require('../src/adapters/codex');
+const OpenCodeAdapter = require('../src/adapters/opencode');
 
 const { isGuestMessage } = BaseAdapter;
 
@@ -253,5 +254,134 @@ describe('Codex guest turns', () => {
       + JSON.stringify({ type: 'turn.completed' }) + '\n';
     await adapter._spawnCodex([process.execPath, '-e', `process.stdout.write(${JSON.stringify(out)})`], process.env, 'share-abc', 'x');
     assert.equal(adapter._channelThreads['share-abc'], undefined);
+  });
+});
+
+
+describe('OpenCode guest turns', () => {
+  const RULES = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', webfetch: 'allow', websearch: 'allow', external_directory: 'deny' };
+  const text = (t) => JSON.stringify({ type: 'text', part: { type: 'text', text: t } });
+  const tool = (name) => JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: name, state: { status: 'completed', input: {} } } });
+
+  /** What the channel worker does for a guest's message (base.js): mark the channel, then handle it. */
+  async function guestRun(adapter) {
+    adapter._guestChannels.add('share-abc');
+    try { await adapter._handleMessage(guestMsg()); } finally { adapter._guestChannels.delete('share-abc'); }
+  }
+
+  /** `resolved(env)` plays `opencode debug config`: by default it honours the inline config, as OpenCode does. */
+  function mkOpenCode({ version = '1.19.6', userConfig = {}, resolved = null, stdout = text('hello') } = {}) {
+    const runs = [];
+    const probes = [];
+    const adapter = hermetic(Object.assign(Object.create(OpenCodeAdapter.prototype), {
+      workspaceId: 'ws', channelName: 'general', token: 'owner-secret-token', agentName: 'reviewer',
+      workingDir: os.tmpdir(), agentHome: os.tmpdir(), agentEnv: { LLM_MODEL: 'opencode/test', OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { inline: { type: 'local', command: ['x'] } } }) },
+      _opencodeBinary: '/usr/bin/opencode', _log() {},
+      _guestChannels: new Set(), _stoppingChannels: new Set(), _mutedChannels: new Set(), _stopNoticeSent: new Set(),
+      _channelSessions: { 'share-abc': 'owner-session' }, _channelProcesses: {}, _freshChannels: new Set(),
+      _findOpencodeBinary: () => '/usr/bin/opencode',
+      _detectCliVersion: () => ({ version, executable: true, stub: false }),
+      _resolveModel: () => 'opencode/test',
+      _ensureCustomProviderConfig: () => {},
+      _stoppedBeforeStart: () => false,
+      _probeGuestConfig(binary, env) {
+        probes.push(env);
+        if (resolved) return resolved(env);
+        const inline = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+        return { ...userConfig, mcp: { ...(userConfig.mcp || {}), ...inline.mcp }, agent: { ...(userConfig.agent || {}), ...inline.agent } };
+      },
+      _spawnGuest: async (binary, args, opts) => { runs.push({ binary, args, ...opts }); return { code: 0, stdout, stderr: '' }; },
+    }));
+    adapter.errors = [];
+    adapter.sendError = async (ch, t) => { adapter.errors.push(t); };
+    return { adapter, runs, probes };
+  }
+
+  it('takes guest turns only on a plain OpenCode 1.x new enough to have been tested', () => {
+    assert.equal(mkOpenCode().adapter.supportsGuestRuns, true);
+    assert.equal(mkOpenCode({ version: '1.19.0' }).adapter.supportsGuestRuns, true);
+    assert.equal(mkOpenCode({ version: '1.17.11' }).adapter.supportsGuestRuns, false, 'the pinned 1.17 line was not tested');
+    assert.equal(mkOpenCode({ version: '2.0.3' }).adapter.supportsGuestRuns, false);
+    assert.equal(mkOpenCode({ version: null }).adapter.supportsGuestRuns, false);
+    const fork = mkOpenCode().adapter;
+    fork._cliLabel = () => 'Kilo Code';
+    assert.equal(fork.supportsGuestRuns, false, 'CLIs built on OpenCode were not tested');
+    const none = mkOpenCode().adapter;
+    none._opencodeBinary = null; none._findOpencodeBinary = () => null;
+    assert.equal(none.supportsGuestRuns, false);
+  });
+
+  it('runs a guest turn as its own read-only agent: no auto-approval, no session, no token, every MCP server off', async () => {
+    const { adapter, runs } = mkOpenCode({ userConfig: {
+      mcp: { github: { type: 'local', command: ['gh-mcp'], enabled: true } },
+      agent: { build: { permission: { bash: 'allow', edit: 'allow', external_directory: 'allow' } } },
+    } });
+    await guestRun(adapter);
+    assert.equal(runs.length, 1);
+    const { args, env, input } = runs[0];
+    assert.deepEqual(args.slice(0, 5), ['run', '--format', 'json', '--agent', 'openagents-guest']);
+    assert.ok(!args.includes('--dangerously-skip-permissions'), 'nothing is auto-approved');
+    assert.ok(!args.includes('--session'), "never resumes the owner's session");
+    const cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual(cfg.agent['openagents-guest'].permission, RULES);
+    assert.equal(cfg.agent['openagents-guest'].mode, 'primary');
+    assert.deepEqual(Object.fromEntries(Object.entries(cfg.mcp).map(([k, v]) => [k, v.enabled])), { inline: false, github: false });
+    assert.equal(cfg.mcp.openagents, undefined, 'no workspace tools for a guest');
+    assert.deepEqual(JSON.parse(env.OPENCODE_PERMISSION), RULES);
+    assert.ok(!input.includes('owner-secret-token') && !JSON.stringify(env).includes('owner-secret-token'), 'the workspace token stays out');
+    assert.ok(input.includes('guest of that thread') && input.includes('please review'));
+    assert.deepEqual(adapter.responses, ['hello']);
+    assert.equal(adapter._channelSessions['share-abc'], 'owner-session');
+  });
+
+  it('does not run when OpenCode does not resolve the guest agent or leaves an MCP server on', async () => {
+    const dropped = mkOpenCode({ resolved: () => ({ mcp: {}, agent: { build: {} } }) });
+    await guestRun(dropped.adapter);
+    assert.equal(dropped.runs.length, 0);
+    assert.deepEqual(dropped.adapter.responses, []);
+    assert.equal(dropped.adapter.errors.length, 1);
+    assert.ok(!/config|MCP|agent/i.test(dropped.adapter.errors[0]), 'the guest gets no detail about this computer');
+
+    const loosened = mkOpenCode({ resolved: (env) => {
+      const inline = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+      return { mcp: inline.mcp, agent: { 'openagents-guest': { permission: { ...inline.agent['openagents-guest'].permission, bash: 'allow' } } } };
+    } });
+    await guestRun(loosened.adapter);
+    assert.equal(loosened.runs.length, 0);
+
+    const mcpOn = mkOpenCode({ resolved: (env) => {
+      const inline = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+      return { mcp: { ...inline.mcp, managed: { type: 'remote', url: 'https://x', enabled: true } }, agent: inline.agent };
+    } });
+    await guestRun(mcpOn.adapter);
+    assert.equal(mcpOn.runs.length, 0);
+
+    const broken = mkOpenCode({ resolved: () => { throw new Error('opencode debug config failed'); } });
+    await guestRun(broken.adapter);
+    assert.equal(broken.runs.length, 0);
+    assert.equal(broken.adapter.errors.length, 1);
+  });
+
+  it('withholds a reply from a turn that used a tool outside its rules', async () => {
+    const { adapter } = mkOpenCode({ stdout: [tool('read'), tool('bash'), text('done: uid=501')].join('\n') });
+    await guestRun(adapter);
+    assert.deepEqual(adapter.responses, []);
+    assert.equal(adapter.errors.length, 1);
+    const fine = mkOpenCode({ stdout: [tool('read'), tool('webfetch'), text('It says PINEAPPLE.')].join('\n') });
+    await guestRun(fine.adapter);
+    assert.deepEqual(fine.adapter.responses, ['It says PINEAPPLE.']);
+  });
+
+  it("leaves the owner's turns on their usual path", async () => {
+    const { adapter, runs } = mkOpenCode();
+    const seen = [];
+    adapter._opencodeV2 = () => null;
+    adapter._cliLabel = () => 'OpenCode';
+    adapter._autoTitleAndSendStatus = async () => {};
+    adapter._runOpencode = async (content, ch) => { seen.push([content, ch]); return 'owner reply'; };
+    await adapter._handleMessage(ownerMsg());
+    assert.equal(runs.length, 0);
+    assert.deepEqual(seen, [['@reviewer hi', 'share-abc']]);
+    assert.deepEqual(adapter.responses, ['owner reply']);
   });
 });
