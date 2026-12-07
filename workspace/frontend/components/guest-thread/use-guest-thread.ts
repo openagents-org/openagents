@@ -1,5 +1,6 @@
 'use client';
 
+import { guestCommentsClient } from '@/lib/jam-comments';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GuestThreadError,
@@ -298,10 +299,12 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     setNameRequest(null);
   }, []);
 
+  const commentsClient = useMemo(() => guestCommentsClient(token, () => sessionRef.current), [token]);
+
   return {
     status, info, messages: feed.messages, hasOlder: feed.hasOlder, olderState: feed.olderState, loadOlder: feed.loadOlder,
     needsName, requestName, bringAgent, mintAgentCode, refreshInfo, removeAgent, renameAgent,
-    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, cancelQueued, join, cancelName, endWith, removed,
+    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, cancelQueued, join, cancelName, endWith, removed, commentsClient,
   };
 }
 

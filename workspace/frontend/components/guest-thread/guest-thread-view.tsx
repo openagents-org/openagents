@@ -42,6 +42,8 @@ import { GuestThreadError, type GuestIdentity, type GuestThreadAgent, type Guest
 import { AgentPlacePopover, type AgentPlaceKind } from './agent-place-popover';
 import { Clamped } from '@/components/share/clamped';
 import { MarkdownContent } from '@/components/chat/markdown-content';
+import type { ArtifactCommentsSetup } from './artifact-comments';
+import type { CommentsClient } from '@/lib/jam-comments';
 import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
 import {
   jamTopics,
@@ -139,6 +141,8 @@ interface GuestThreadViewProps {
   onInvite?: () => void;
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
   loadCredits?: LoadCredits | null;
+  /** Comments on the jam's artifacts (absent: the feature isn't offered here). */
+  commentsClient?: CommentsClient;
   /** Send the signed-in person's verification email again (the trial credits wait for it). */
   onResendVerification?: () => Promise<{ alreadyVerified: boolean }>;
 }
@@ -173,7 +177,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -382,6 +386,19 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       },
     };
   }, [resourceSource, imageKey]);
+  // Comments on artifacts: the owner and signed-in guests write; everyone reads. Sending one to the
+  // agent posts a normal request here, under the usual rules (who pays, the owner's approval).
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const commentAgent = info.agents[0] ?? null;
+  const canAskAgent = !!commentAgent && (isOwner || info.approvalMode !== 'off');
+  const commentsSetup = useMemo<ArtifactCommentsSetup | null>(() => (commentsClient ? {
+    client: commentsClient,
+    canComment: !preview && !removed && (isOwner || (info.canPost && (!!guest || !!account))),
+    onSignUp: !isOwner && !preview && onSignIn ? () => onSignIn('signup') : undefined,
+    agent: canAskAgent && commentAgent ? { name: commentAgent.name, label: agentDisplayName(commentAgent) } : null,
+    sendToAgent: (text: string) => sendRef.current(newPendingSend(text)) === 'sent',
+  } : null), [commentsClient?.key, preview, removed, isOwner, info.canPost, !!guest, !!account, canAskAgent, commentAgent?.name]); // eslint-disable-line react-hooks/exhaustive-deps
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
   // The owner's open artifact opens here too (desktop only; on a phone a banner offers it).
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
@@ -635,7 +652,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   const now = panelRef.current?.getBoundingClientRect();
                   if (now) { resizePanel(now.left + (e.key === 'ArrowLeft' ? -24 : 24)); storePanelWidth(); }
                 }} />
-              <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact}
+              <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact} comments={commentsSetup}
                 {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : null) } : {})} />
             </aside>
           )}
@@ -651,7 +668,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               <SheetTitle>{openSelection ? (openSelection.kind === 'file' ? openSelection.name : openSelection.title) : t('artifactPanel.title')}</SheetTitle>
               <SheetDescription>{t('artifactPanel.title')}</SheetDescription>
             </SheetHeader>
-            {openSelection && <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact}
+            {openSelection && <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact} comments={commentsSetup}
                 {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : null) } : {})} />}
           </SheetContent>
         </Sheet>

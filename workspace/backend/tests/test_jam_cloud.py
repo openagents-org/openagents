@@ -1361,3 +1361,47 @@ def test_an_unverified_account_is_asked_to_verify_its_email_not_to_pay(client, d
     user.email_verified_at = datetime.datetime.now(datetime.timezone.utc)
     db.commit()
     assert client.get("/v1/jam/credits", headers=bearer).json()["data"]["needsVerification"] is False
+
+
+# ── Comments on artifacts ──────────────────────────────────────────────────
+
+def test_comments_stay_on_an_artifact_with_who_wrote_them(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    maya, sam = _guest(client, token, "Maya"), _guest(client, token, "Sam")
+    from tests.test_share_links import _SESSION_BEARER
+
+    def as_guest(g):
+        return {"X-Guest-Session": g["session"], "Authorization": f"Bearer {_SESSION_BEARER[g['session']]}"}
+    base, own = f"/v1/guest-links/public/{token}/comments", f"/v1/guest-links/jam/comments?network={network}"
+    # Signed out: read, never write.
+    assert client.get(base).json()["data"] == {"comments": [], "counts": {}, "available": True}
+    assert client.post(base, json={"artifact": "index.html", "body": "Hi"}).status_code == 401
+    r = client.post(base, json={"artifact": "index.html", "body": "The title is too long.", "quote": "Welcome to the bakery"}, headers=as_guest(maya))
+    assert r.status_code == 200, r.text
+    first = r.json()["data"]
+    assert first["author"] == {"kind": "guest", "guestId": maya["guest"]["id"], "name": "Maya"} and first["mine"] and first["quote"] == "Welcome to the bakery"
+    second = client.post(own, json={"artifact": "index.html", "body": "Agreed, shorten it."}, headers=owner).json()["data"]
+    assert second["author"]["kind"] == "owner" and second["author"]["name"] == "Alex"
+    client.post(base, json={"artifact": "notes.md", "body": "Typo in line 2."}, headers=as_guest(sam))
+    # Everyone sees them, per artifact, with counts for the tiles.
+    seen = client.get(base + "?artifact=index.html", headers=as_guest(sam)).json()["data"]
+    assert [c["body"] for c in seen["comments"]] == ["The title is too long.", "Agreed, shorten it."] and seen["counts"] == {"index.html": 2, "notes.md": 1}
+    assert [c["mine"] for c in seen["comments"]] == [False, False] and not any(c["canDelete"] for c in seen["comments"])
+    # Edit and delete: your own. The owner may delete anyone's, never edit them.
+    assert client.patch(f"{base}/{first['id']}", json={"body": "Sam's rewrite"}, headers=as_guest(sam)).status_code == 403
+    assert client.patch(f"{base}/{first['id']}", json={"body": "The title is far too long."}, headers=as_guest(maya)).json()["data"]["body"] == "The title is far too long."
+    assert client.delete(f"{base}/{second['id']}", headers=as_guest(maya)).status_code == 403
+    assert client.patch(f"/v1/guest-links/jam/comments/{first['id']}?network={network}", json={"body": "Owner's words"}, headers=owner).status_code == 403
+    # Anyone in the jam can resolve; a resolved comment leaves the count.
+    done = client.patch(f"{base}/{first['id']}", json={"resolved": True}, headers=as_guest(sam)).json()["data"]
+    assert done["resolved"] and done["resolvedBy"] == "Sam"
+    assert client.get(base).json()["data"]["counts"] == {"index.html": 1, "notes.md": 1}
+    # Sent to the agent: recorded on the comment, with who sent it.
+    sent = client.post(f"{base}/sent", json={"ids": [second["id"]], "agent": "site-helper"}, headers=as_guest(sam)).json()["data"]["comments"][0]
+    assert (sent["sentTo"], sent["sentBy"]) == ("site-helper", "Sam")
+    assert client.delete(f"/v1/guest-links/jam/comments/{first['id']}?network={network}", headers=owner).json()["data"]["deleted"] is True
+    assert [c["id"] for c in client.get(own, headers=owner).json()["data"]["comments"] if c["artifact"] == "index.html"] == [second["id"]]
+    # Another jam's comment can't be touched from this one.
+    other, other_owner, other_network = _ready(client, cloud, draft={"agent_name": "other-helper", "title": "Other"})
+    assert client.delete(f"/v1/guest-links/jam/comments/{second['id']}?network={other_network}", headers=other_owner).status_code == 404

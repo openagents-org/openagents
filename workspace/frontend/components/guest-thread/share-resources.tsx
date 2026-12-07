@@ -1,7 +1,8 @@
 'use client';
 
+import { ArtifactComments, useArtifactComments, type ArtifactCommentsSetup } from './artifact-comments';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X, MessageSquare } from 'lucide-react';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -298,9 +299,11 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
  * link-scoped bytes (HTML in a sandboxed frame without same-origin); a
  * browser session is a screenshot that refreshes while open, view only.
  */
-export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange }: {
+export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange, comments }: {
   source: ShareResourceSource;
   selection: ShareSelection;
+  /** Comments on the open file: shown under it, for everyone in the jam. */
+  comments?: ArtifactCommentsSetup | null;
   onClose: () => void;
   /** Owner page: guests see this artifact open. */
   guestsSee?: boolean;
@@ -312,6 +315,11 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   const download = selection.kind === 'file'
     ? () => { void downloadShareFile(source, selection.id, selection.name).catch(() => {}); }
     : null;
+  // Comments belong to the file by name, so a newer version of it keeps them.
+  const commentsOn = comments && selection.kind === 'file' ? selection.name : null;
+  const commentState = useArtifactComments(comments?.client, commentsOn);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const openCount = commentState.comments.filter((c) => !c.resolved).length;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-share-viewer={selection.kind}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -333,6 +341,13 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
             <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.showGuests')}</span>
           </Button>
         ))}
+        {commentsOn && (
+          <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
+            <MessageSquare data-icon="inline-start" />
+            <span className="hidden sm:inline">{openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}</span>
+            {openCount > 0 && <span className="tabular-nums sm:hidden">{openCount}</span>}
+          </Button>
+        )}
         {download && (
           <WithTooltip label={t('artifactPanel.download')}>
             <Button variant="ghost" size="icon-sm" onClick={download} aria-label={t('artifactPanel.download')} data-share-download=""><Download /></Button>
@@ -362,6 +377,11 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
             </div>
           )}
       </div>
+      {commentsOn && commentsOpen && comments && (
+        <div className="flex h-[44%] min-h-48 shrink-0 flex-col border-t bg-muted/20" data-artifact-comments-panel="">
+          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} />
+        </div>
+      )}
     </div>
   );
 }

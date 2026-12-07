@@ -1,5 +1,6 @@
 'use client';
 
+import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, ExternalLink, LayoutList, Share2, ShieldAlert } from 'lucide-react';
@@ -57,6 +58,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const [connectOpen, setConnectOpen] = useState(false);
   const openConnect = useCallback(() => setConnectOpen(true), []);
   const mintCode = useCallback(() => mintOwnerAgentCode(jam.creds), [jam.creds]);
+  const commentsClient = useMemo(() => ownerCommentsClient(jam.creds), [jam.creds]);
   const [guestCount, setGuestCount] = useState<number | null>(null);
   const [savedHere, setSavedHere] = useState(false);
   const [phoneWarned, dismissPhoneWarning] = useDismissed(`oa-owner-warned:${slug}`);
@@ -237,6 +239,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onConnectAgent={openConnect}
         onInvite={() => openSettings('access')}
         loadCredits={loadCredits}
+        commentsClient={commentsClient}
         onResendVerification={idToken ? () => resendVerificationEmail(idToken) : undefined}
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
         account={user ? { name: user.displayName || user.email, email: user.email, photoURL: user.photoURL } : null}
