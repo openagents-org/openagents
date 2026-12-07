@@ -98,6 +98,60 @@ describe('naming the agent', () => {
   });
 });
 
+describe('a session shared as topics', () => {
+  const topics = [
+    { title: 'Winter hours', summary: 'The page shows **8am to 2pm** in winter.', files: ['report.md'] },
+    { title: 'Prices', summary: 'Prices moved into prices.json.' },
+    { title: 'A dead end', summary: 'We tried a framework and dropped it.' },
+  ];
+  const topicDraft = () => draft({ excerpts: [], topics });
+
+  it('lists the topics, not messages, and sends the ones kept', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: topicDraft(), save })); });
+    expect(host.querySelectorAll('[data-jam-topic]').length).toBe(3);
+    expect(host.textContent).toContain('jamSetup.tabTopics');
+    expect(host.textContent).toContain('jamSetup.subheadingTopics');
+    expect(host.querySelector('[data-jam-topic-files="0"]')?.textContent).toContain('report.md');
+    await act(async () => { (host.querySelector('[data-jam-topic-keep="2"]') as HTMLInputElement).click(); });
+    expect(host.querySelector('[data-jam-topic="2"]')?.getAttribute('data-jam-topic-kept')).toBe('no');
+    await act(async () => { createButton().click(); });
+    // No raw messages go anywhere; an untouched summary is sent as "keep the agent's".
+    expect(save.mock.calls[0][0]).toMatchObject({ excerpts: [], topics: [{ index: 0 }, { index: 1 }] });
+    expect(save.mock.calls[0][0].topics![0]).not.toHaveProperty('summary');
+  });
+
+  it('lets the owner rewrite a summary, shows it as edited, and can go back to the agent\'s version', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: topicDraft(), save })); });
+    await act(async () => { (host.querySelector('[data-jam-topic-edit="1"]') as HTMLElement).click(); });
+    const box = host.querySelector('[data-jam-topic-text="1"]') as HTMLTextAreaElement;
+    const type = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, value);
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await type('Prices now live in prices.json, without currency symbols.');
+    expect(host.querySelector('[data-jam-topic="1"] [data-jam-topic-edited]')).not.toBeNull();
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0].topics).toEqual([{ index: 0 }, { index: 1, summary: 'Prices now live in prices.json, without currency symbols.' }, { index: 2 }]);
+    // An emptied summary can't be shared; going back to the agent's version clears the edit.
+    await type('   ');
+    expect(createButton().disabled).toBe(true);
+    expect(host.textContent).toContain('jamSetup.blockerTopicEmpty');
+    await act(async () => { (host.querySelector('[data-jam-topic-reset="1"]') as HTMLElement).click(); });
+    expect(createButton().disabled).toBe(false);
+    expect(host.querySelector('[data-jam-topic="1"] [data-jam-topic-edited]')).toBeNull();
+  });
+
+  it('still shows a session\'s messages when an older agent sent those', async () => {
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save: vi.fn() })); });
+    expect(host.querySelector('[data-jam-topics]')).toBeNull();
+    expect(host.textContent).toContain('jamSetup.tabMessages');
+  });
+});
+
 describe('live agent or cloud copy', () => {
   const render = async (over: Partial<Draft>, cloudCopies = true) => {
     const save = vi.fn(async (_: JamSelection) => {});
@@ -158,8 +212,47 @@ describe('live agent or cloud copy', () => {
     expect(await sent(save)).toMatchObject({ hosting: 'cloud', include_knowledge: false });
     act(() => root.unmount()); root = createRoot(host);
     const empty = await render({ hosting: 'cloud', knowledge: '  ' });
-    expect(host.querySelector('[data-jam-pack-knowledge]')).toBeNull();
-    expect(await sent(empty)).toMatchObject({ include_knowledge: false });
+    // Nothing was written: the page says so, offers the box to write one, and never claims a summary.
+    expect(host.querySelector('[data-jam-pack-no-knowledge]')).not.toBeNull();
+    expect(await sent(empty)).toMatchObject({ include_knowledge: false, knowledge: '' });
+  });
+
+  it('shows the knowledge summary first, lets the owner rewrite it, and sends what they left', async () => {
+    const save = await render({ hosting: 'cloud', knowledge: 'How the work is done.' });
+    const pack = host.querySelector('[data-jam-pack]')!;
+    expect(pack.getAttribute('data-jam-pack')).toBe('cloud');
+    expect(pack.querySelector('li')?.hasAttribute('data-jam-pack-knowledge')).toBe(true);   // first in the list
+    expect(host.textContent).not.toContain('jamSetup.packMessages');                         // no row about messages
+    expect(host.querySelector('[data-jam-pack-not-carried]')).not.toBeNull();
+    const box = host.querySelector('[data-jam-pack-knowledge-text]') as HTMLTextAreaElement;
+    expect(box.value).toBe('How the work is done.');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'How the work is done. Always sign off pages.');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(await sent(save)).toMatchObject({ include_knowledge: true, knowledge: 'How the work is done. Always sign off pages.' });
+  });
+
+  it('keeps the summary for an agent that stays on the owner\'s computer, without the cloud-only parts', async () => {
+    const save = await render({ hosting: 'local', knowledge: 'How the work is done.', skills: ['house-style'] });
+    const pack = host.querySelector('[data-jam-pack]')!;
+    expect(pack.getAttribute('data-jam-pack')).toBe('local');
+    expect(pack.textContent).toContain('jamSetup.packHeadingLocal');
+    expect(pack.querySelector('[data-jam-pack-knowledge-switch]')).toBeNull();
+    expect(pack.querySelector('[data-jam-pack-skills]')).toBeNull();
+    expect(await sent(save)).toMatchObject({ hosting: 'local', knowledge: 'How the work is done.' });
+  });
+
+  it('lists every skill with what it is for, ticks the ones the role relies on, and says when there are none', async () => {
+    const save = await render({ hosting: 'cloud', knowledge: 'x', skills: ['house-style', 'seo-check'], skills_recommended: ['house-style'],
+      skill_notes: { 'house-style': 'How this bakery writes.' } });
+    expect(host.querySelector('[data-jam-pack-skill-note="house-style"]')?.textContent).toBe('How this bakery writes.');
+    expect((host.querySelector('[data-jam-pack-skill="house-style"]') as HTMLInputElement).checked).toBe(true);
+    expect((host.querySelector('[data-jam-pack-skill="seo-check"]') as HTMLInputElement).checked).toBe(false);
+    expect(await sent(save)).toMatchObject({ skills: [0] });
+    act(() => root.unmount()); root = createRoot(host);
+    await render({ hosting: 'cloud', knowledge: 'x', skills: [] });
+    expect(host.querySelector('[data-jam-pack-no-skills]')?.textContent).toBe('jamSetup.packNoSkills');
   });
 
   it('a live agent open to anyone with the link asks for approval first, and says why', async () => {

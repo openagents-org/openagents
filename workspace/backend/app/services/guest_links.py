@@ -318,10 +318,11 @@ def publish(db: Session, body, owner, *, setup_draft=None) -> dict:
     agent_label = agent_name
     ts = int(time.time() * 1000) - (len(body.excerpts or []) + 2)
     for item in body.excerpts or []:
+        kind = "topic" if getattr(item, "kind", None) == "topic" else "excerpt"
         if item.author == "owner":
-            _seed(db, wid, channel_name, owner_source, owner_name, item.text, ts, "excerpt")
+            _seed(db, wid, channel_name, owner_source, owner_name, item.text, ts, kind)
         else:
-            _seed(db, wid, channel_name, f"openagents:{agent_name}", agent_label, item.text, ts, "excerpt")
+            _seed(db, wid, channel_name, f"openagents:{agent_name}", agent_label, item.text, ts, kind)
         ts += 1
     if (body.intro or "").strip():
         _seed(db, wid, channel_name, f"openagents:{agent_name}", agent_label, body.intro, ts, "intro")

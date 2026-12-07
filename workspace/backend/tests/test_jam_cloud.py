@@ -1056,3 +1056,26 @@ def test_only_the_owner_moves_the_agent(client, db, cloud, no_push):
     assert cloud.started == []
     # Without a knowledge summary the copy still starts, from what the jam already has.
     assert client.post(f"/v1/jam/copy/move?network={network}", json={"to": "cloud"}, headers=owner).json()["data"]["copy"]["hasKnowledge"] is False
+
+
+def test_the_owner_reads_and_edits_the_knowledge_summary_before_it_is_used(client, db, cloud, no_push):
+    edited = KNOWLEDGE + "- The owner added this line on the setup page.\n"
+    # A cloud copy is built from the summary as the owner left it.
+    data, owner, network = _ready(client, cloud, draft={"knowledge": KNOWLEDGE}, select={"knowledge": edited})
+    blob = cloud.bucket.objects[db.query(JamPack).one().object_key]
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
+        assert "The owner added this line" in archive.extractfile("KNOWLEDGE.md").read().decode()
+    # A local agent's saved summary is the edited one too.
+    data, owner, network, _ = _created(client, draft={"hosting": "local", "knowledge": KNOWLEDGE, "files": [], "skills": []},
+                                       select={**LIVE_SELECT, "knowledge": edited})
+    saved = db.query(JamCopy).filter_by(workspace_id=network).one()
+    assert copies.mode(saved) == "local" and "The owner added this line" in saved.draft["knowledge"]
+
+
+def test_the_draft_says_what_each_offered_skill_is_for(client, db, cloud, no_push):
+    r = client.post("/v1/jam/setup", json={**DRAFT, "skills": ["house-style", "seo-check"], "skills_recommended": ["house-style"],
+                                           "skill_notes": {"house-style": "How this bakery writes.", "seo-check": "x" * 500}})
+    assert r.status_code == 200, r.text
+    draft = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]["draft"]
+    assert draft["skills_recommended"] == ["house-style"] and draft["skill_notes"]["house-style"] == "How this bakery writes."
+    assert len(draft["skill_notes"]["seo-check"]) == 300, "a note is one line, not a document"

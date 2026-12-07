@@ -1580,3 +1580,48 @@ def test_a_jam_shows_the_real_pictures_of_its_owner_and_guests(client, db, no_pu
         f"Sam ({other['guest']['id']}) has no picture and is left out"
     room = client.get(f"/v1/guest-links/jam?network={data['workspaceId']}", headers={"X-Workspace-Token": data["token"]}).json()["data"]
     assert room["avatars"] == info["avatars"], "the owner page shows the same pictures"
+
+
+TOPIC_DRAFT = {"title": "Bakery page", "agent_name": "bakery-helper", "owner_name": "Alex", "intro": "Ask @bakery-helper about the page.",
+               "files": ["index.html", "prices.json"],
+               "topics": [
+                   {"title": "Winter opening hours", "summary": "The page now shows **8am to 2pm** from December to February.\n\n| Season | Hours |\n|---|---|\n| Winter | 8–2 |", "files": ["index.html"]},
+                   {"title": "Prices", "summary": "Prices moved into `prices.json`.", "files": ["prices.json"]},
+                   {"title": "A dead end", "summary": "We tried a framework and dropped it."}]}
+
+
+def _topic_confirm(client, **selection):
+    setup = client.post("/v1/jam/setup", json=TOPIC_DRAFT).json()["data"]
+    body = {"title": "Bakery page", "files": [0, 1], "guests_can_post": True, "guest_agent_access": "approval",
+            "guests_can_bring_agents": False, "access": "link", "expiry": "never", **selection}
+    return setup, client.post("/v1/jam/setup/confirm", json=body, headers={"X-Jam-Setup": setup["setupToken"]})
+
+
+def test_a_session_is_shared_as_topic_summaries_not_raw_messages(client, db, no_push):
+    setup, r = _topic_confirm(client, topics=[{"index": 1}, {"index": 0, "summary": "Winter hours are **8am to 2pm**, as the owner rewrote it."}])
+    assert r.status_code == 200, r.text
+    state = client.get("/v1/jam/setup", headers={"X-Jam-Setup": setup["setupToken"]}).json()["data"]
+    assert [t["title"] for t in state["draft"]["topics"]] == ["Winter opening hours", "Prices", "A dead end"], "the page is offered every topic"
+    messages = _messages(client, _token(r.json()["data"]["jam"]))
+    assert [m["payload"]["content"] for m in messages] == [
+        "## Winter opening hours\n\nWinter hours are **8am to 2pm**, as the owner rewrote it.",   # in the session's order, with the owner's edit
+        "## Prices\n\nPrices moved into `prices.json`.",
+        "Ask @bakery-helper about the page."]
+    assert [m["metadata"].get("share_seed_kind") for m in messages] == ["topic", "topic", "intro"]
+    assert all(m["source"] == "openagents:bakery-helper" for m in messages), "topics are the agent's summaries"
+    assert not any("dead end" in m["payload"]["content"] for m in messages), "a topic the owner left out is not shared"
+
+
+def test_topics_are_all_kept_by_an_older_page_and_checked(client, db, no_push):
+    _, r = _topic_confirm(client)   # a page that doesn't know topics keeps what the agent proposed
+    assert [m["metadata"].get("share_seed_kind") for m in _messages(client, _token(r.json()["data"]["jam"]))] == ["topic", "topic", "topic", "intro"]
+    for bad in ([{"index": 3}], [{"index": 0}, {"index": 0}]):
+        _, r = _topic_confirm(client, topics=bad)
+        assert r.json().get("code") in (400, 422) or r.status_code in (400, 422), (bad, r.text)
+    # No more than ten topics, each with a title and a summary.
+    too_many = {**TOPIC_DRAFT, "topics": [{"title": f"T{i}", "summary": "x"} for i in range(11)]}
+    assert client.post("/v1/jam/setup", json=too_many).status_code == 422
+    assert client.post("/v1/jam/setup", json={**TOPIC_DRAFT, "topics": [{"title": "", "summary": "x"}]}).status_code == 422
+    # A jam can share nothing but its opening message and files: every topic unticked.
+    _, r = _topic_confirm(client, topics=[])
+    assert [m["metadata"].get("share_seed_kind") for m in _messages(client, _token(r.json()["data"]["jam"]))] == ["intro"]

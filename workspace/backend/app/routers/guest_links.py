@@ -158,6 +158,7 @@ root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
 class Excerpt(BaseModel):
     author: str                     # "owner" | "agent"
     text: str
+    kind: Optional[str] = None      # "topic": a summary of one topic of the session, written by the agent
 
 
 class PublishRequest(BaseModel):

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Clock, Cloud, CreditCard, FolderLock, Laptop, LoaderCircle, MessagesSquare, Paperclip, RotateCcw, ShieldAlert, Sparkles, BookOpenText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { request } from '@/lib/guest-thread-api';
@@ -59,42 +60,58 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
   </div>;
 }
 
-/** Exactly what a cloud copy is given, with the parts the person can still leave out. */
-export function PackReview({ hasIntro, messages, files, knowledge, includeKnowledge, setIncludeKnowledge, skills, selectedSkills, toggleSkill, showMessages, showFiles }: {
-  hasIntro: boolean; messages: number; files: number;
-  knowledge: string; includeKnowledge: boolean; setIncludeKnowledge: (value: boolean) => void;
-  skills: string[]; selectedSkills: boolean[]; toggleSkill: (index: number) => void;
-  showMessages: () => void; showFiles: () => void;
+/**
+ * How the agent works, as it wrote it down, and for a cloud copy the skills and files it gets.
+ * The knowledge summary comes first: it is what makes a copy behave like the original. For an
+ * agent that stays on the owner's computer only the summary shows; it is kept so the agent can
+ * move to the cloud later.
+ */
+export function PackReview({ cloud, files, editable = true, knowledge, setKnowledge, includeKnowledge, setIncludeKnowledge, skills, skillNotes, skillsOffered, selectedSkills, toggleSkill, showFiles }: {
+  cloud: boolean; files: number; editable?: boolean;
+  knowledge: string; setKnowledge: (value: string) => void; includeKnowledge: boolean; setIncludeKnowledge: (value: boolean) => void;
+  skills: string[]; skillNotes: Record<string, string>;
+  /** The agent said which skills it has (an empty list then means it has none). */
+  skillsOffered: boolean;
+  selectedSkills: boolean[]; toggleSkill: (index: number) => void;
+  showFiles: () => void;
 }) {
   const t = useT();
   const row = 'flex items-start gap-2.5 py-2.5 text-sm';
-  return <section className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5" data-jam-pack="" aria-labelledby="jam-pack-heading">
-    <h2 id="jam-pack-heading" className="text-base font-semibold tracking-tight">{t('jamSetup.packHeading')}</h2>
-    <p className="mt-1 text-sm text-muted-foreground">{t('jamSetup.packBody')}</p>
+  const off = cloud && !includeKnowledge;
+  return <section className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5" data-jam-pack={cloud ? 'cloud' : 'local'} aria-labelledby="jam-pack-heading">
+    <h2 id="jam-pack-heading" className="text-base font-semibold tracking-tight">{t(cloud ? 'jamSetup.packHeading' : 'jamSetup.packHeadingLocal')}</h2>
+    <p className="mt-1 text-sm text-muted-foreground">{t(cloud ? 'jamSetup.packBody' : 'jamSetup.packBodyLocal')}</p>
     <ul className="mt-2 divide-y">
-      <li className={row}><MessagesSquare size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1">{t(hasIntro ? 'jamSetup.packOpening' : 'jamSetup.packNoOpening')} · <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={showMessages}>{t('jamSetup.packMessages', { count: messages })}</button></span></li>
-      <li className={row}><Paperclip size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
-        <button type="button" className="min-w-0 flex-1 text-left underline underline-offset-2 hover:text-foreground" onClick={showFiles}>{t('jamSetup.packFiles', { count: files })}</button></li>
-      {knowledge.trim() && <li className="py-2.5 text-sm" data-jam-pack-knowledge="">
-        <label className="flex items-start gap-2.5"><BookOpenText size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
+      <li className="py-2.5 text-sm" data-jam-pack-knowledge="">
+        <div className="flex items-start gap-2.5"><BookOpenText size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1">{t('jamSetup.packKnowledge')}<span className="block text-xs text-muted-foreground">{t('jamSetup.packKnowledgeHint')}</span></span>
-          <Switch checked={includeKnowledge} onCheckedChange={setIncludeKnowledge} /></label>
-        <details className="ml-6 mt-1.5 text-xs">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{t('jamSetup.packKnowledgeRead')}</summary>
-          <div className={`mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-3 leading-relaxed ${includeKnowledge ? '' : 'opacity-50'}`}>{knowledge.trim()}</div>
-        </details>
-      </li>}
-      {skills.length > 0 && <li className="py-2.5 text-sm">
+          {/* A cloud copy can go without it; for a local agent it is only being saved. */}
+          {cloud && <Switch checked={includeKnowledge} onCheckedChange={setIncludeKnowledge} aria-label={t('jamSetup.packKnowledge')} data-jam-pack-knowledge-switch="" />}
+        </div>
+        {knowledge.trim() || editable
+          ? <Textarea value={knowledge} onChange={e => setKnowledge(e.target.value)} readOnly={!editable} maxLength={100000} rows={8} disabled={off}
+              placeholder={t('jamSetup.packKnowledgePlaceholder')} aria-label={t('jamSetup.packKnowledge')}
+              className={`ml-6 mt-2 w-[calc(100%-1.5rem)] font-mono text-xs leading-relaxed ${off ? 'opacity-50' : ''}`} data-jam-pack-knowledge-text="" />
+          : null}
+        {!knowledge.trim() && <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-knowledge="">{t('jamSetup.packNoKnowledge')}</p>}
+      </li>
+      {cloud && <li className="py-2.5 text-sm" data-jam-pack-skills="">
         <span className="flex items-center gap-2.5"><Sparkles size={15} className="shrink-0 text-muted-foreground" />{t('jamSetup.packSkills')}</span>
-        <ul className="ml-6 mt-1.5 grid gap-1">
-          {skills.map((name, i) => <li key={name}><label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" className="size-4" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} /><span className="break-all font-mono">{name}</span></label></li>)}
-        </ul>
+        {skills.length > 0
+          ? <ul className="ml-6 mt-1.5 grid gap-1.5">
+              {skills.map((name, i) => <li key={name}><label className="flex items-start gap-2 text-xs">
+                <input type="checkbox" className="mt-0.5 size-4 shrink-0" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} />
+                <span className="min-w-0"><span className="break-all font-mono">{name}</span>
+                  {skillNotes[name] && <span className="block break-words text-muted-foreground" data-jam-pack-skill-note={name}>{skillNotes[name]}</span>}</span></label></li>)}
+            </ul>
+          : <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-skills="">{t(skillsOffered ? 'jamSetup.packNoSkills' : 'jamSetup.packSkillsNotListed')}</p>}
       </li>}
+      {cloud && <li className={row}><Paperclip size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
+        <button type="button" className="min-w-0 flex-1 text-left underline underline-offset-2 hover:text-foreground" onClick={showFiles}>{t('jamSetup.packFiles', { count: files })}</button></li>}
     </ul>
+    {cloud && <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-pack-not-carried="">{t('jamSetup.packNotCarried')}</p>}
     <p className="mt-2 flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" role="note">
-      <ShieldAlert size={14} className="mt-0.5 shrink-0" />{t('jamSetup.packWarning')}</p>
+      <ShieldAlert size={14} className="mt-0.5 shrink-0" />{t(cloud ? 'jamSetup.packWarning' : 'jamSetup.packWarningLocal')}</p>
   </section>;
 }
 

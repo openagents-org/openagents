@@ -27,6 +27,23 @@ SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 Email = Annotated[str, Field(max_length=320)]
 
 
+class Topic(BaseModel):
+    """One topic the session covered, summarised by the agent for guests (markdown)."""
+    title: str = Field(min_length=1, max_length=120)
+    summary: str = Field(min_length=1, max_length=svc.MAX_EXCERPT_CHARS - 200)
+    files: list[FileName] = Field(default_factory=list, max_length=40)   # files this topic produced (names from `files`)
+
+
+class TopicChoice(BaseModel):
+    index: int = Field(ge=0, lt=10)
+    summary: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS - 200)   # the owner's edit; None keeps the agent's
+
+
+def topic_text(title: str, summary: str) -> str:
+    """A topic as it is posted in the jam: its title as a heading, then the summary."""
+    return f"## {title.strip()}\n\n{summary.strip()}"
+
+
 class SetupDraft(PublishRequest):
     # The server replaces this with an independent key before validation.
     idempotency_key: str = ""
@@ -43,8 +60,19 @@ class SetupDraft(PublishRequest):
     # How the agent takes part (the person decides on the review page): "local" connects their own
     # agent from their computer; "cloud" leaves a copy that runs from a pack (hosted servers only).
     hosting: Literal["local", "cloud"] = "local"
-    knowledge: str | None = Field(default=None, max_length=100_000)   # what the agent knows that matters here, for a cloud copy
+    knowledge: str | None = Field(default=None, max_length=100_000)   # how the agent works, for a copy of it (kept privately)
     skills: list[SkillName] = Field(default_factory=list, max_length=20)  # skills the person may hand to a cloud copy (names)
+    # One line about each offered skill, and the ones this role relies on (ticked on the page; None: all of them).
+    skill_notes: dict[SkillName, str] = Field(default_factory=dict)
+    skills_recommended: list[SkillName] | None = Field(default=None, max_length=20)
+    # What the session covered, as up to 10 topics, newest first. With topics, guests get these summaries
+    # and no raw messages (`excerpts` is then left empty).
+    topics: list[Topic] = Field(default_factory=list, max_length=10)
+
+    @field_validator("skill_notes")
+    @classmethod
+    def short_notes(cls, notes):
+        return {name: str(text).strip()[:300] for name, text in list(notes.items())[:20]}
 
     @field_validator("files")
     @classmethod
@@ -65,8 +93,10 @@ class Selection(BaseModel):
     intro: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS)
     expiry: Literal["keep", "never", "1", "7", "30"] = "keep"
     title: str = Field(min_length=1, max_length=120)
-    excerpts: list[int] = Field(max_length=40)
+    excerpts: list[int] = Field(default_factory=list, max_length=40)
     files: list[int] = Field(max_length=40)
+    topics: list[TopicChoice] | None = Field(default=None, max_length=10)   # the topics kept, with the owner's edits
+    knowledge: str | None = Field(default=None, max_length=100_000)         # the knowledge summary as the owner edited it
     guest_agent_access: Literal["open", "approval", "off"]
     access: Literal["link", "signed_in", "invited"]
     invited_emails: list[Email] = Field(default_factory=list, max_length=100)
@@ -100,6 +130,7 @@ def new_draft(db, body: SetupDraft, mcp: dict | None = None, secret: str | None 
     now = svc._now()
     db.execute(delete(JamSetupDraft).where(JamSetupDraft.expires_at <= now))
     draft = body.model_dump(exclude={"workspace_name", "agent_display_name"})
+    draft["excerpts"] = [{k: v for k, v in item.items() if v is not None} for item in draft["excerpts"]]
     if mcp:
         draft[MCP_FIELD] = mcp
     row = JamSetupDraft(key_hash=svc._sha(secret), draft=draft, expires_at=now + DRAFT_TTL)
@@ -267,8 +298,23 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
                 # A live agent runs on the owner's computer: without their approval, only invited people may ask it.
                 raise svc.LinkError(400, "Requests that run without your approval need an invite-only jam, because this agent "
                                          "runs on your computer. Keep approval on, make the jam invite-only, or use a cloud copy.")
-            for field in ("files", "excerpts"):
-                selected[field] = _subset(row.draft[field], selected[field])
+            offered = row.draft.get("topics") or []
+            chosen_topics = selected.pop("topics")
+            edited_knowledge = selected.pop("knowledge")
+            if edited_knowledge is not None:
+                selected["knowledge"] = edited_knowledge.strip()   # the owner read it and may have changed it
+            selected["files"] = _subset(row.draft["files"], selected["files"])
+            if offered:
+                # The session is shared as topic summaries: the ones kept, each as the owner left it. No raw messages.
+                picks = chosen_topics if chosen_topics is not None else [{"index": i, "summary": None} for i in range(len(offered))]
+                if len({p["index"] for p in picks}) != len(picks) or any(p["index"] >= len(offered) for p in picks):
+                    raise svc.LinkError(400, "Invalid draft selection")
+                selected["excerpts"] = [
+                    {"author": "agent", "kind": "topic",
+                     "text": topic_text(offered[p["index"]]["title"], p["summary"] if (p.get("summary") or "").strip() else offered[p["index"]]["summary"])}
+                    for p in sorted(picks, key=lambda p: p["index"])]
+            else:
+                selected["excerpts"] = _subset(row.draft["excerpts"], selected["excerpts"])
             selected["skills"] = _subset(row.draft.get("skills") or [], selected["skills"]) if hosting == "cloud" else []
             if hosting == "cloud":
                 selected["agent_type"] = "cloud:jam-copy"
