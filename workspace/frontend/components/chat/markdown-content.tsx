@@ -1,5 +1,6 @@
 'use client';
 
+import { InlineImage } from './inline-images';
 import { memo, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -245,7 +246,8 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 
     // Inline
     img: ({ src, alt, title }) => (
-      textOnlyImages ? (alt || null) : <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
+      // Text-only pages still show an image the page itself holds by that file name (see InlineImage).
+      textOnlyImages ? <InlineImage src={typeof src === 'string' ? src : undefined} alt={alt} /> : <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
     ),
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     del: ({ children }) => <del className="text-muted-foreground">{children}</del>,

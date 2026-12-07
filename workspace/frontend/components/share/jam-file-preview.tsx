@@ -1,21 +1,48 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Eye, FolderOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { MarkdownContent } from '@/components/chat/markdown-content';
+import { InlineImagesContext, svgDataUrl } from '@/components/chat/inline-images';
 import { FileTypeTile } from '@/components/files/file-tiles';
 import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
 import { useT } from '@/lib/i18n';
 
-interface FileSource { sampleBase?: string; local: Map<string, File>; remember: (file: File) => void }
+interface FileSource {
+  sampleBase?: string; local: Map<string, File>; remember: (file: File) => void;
+  /** Files the agent uploaded to the private draft, and how to read one. */
+  uploaded: ReadonlySet<string>; load?: (file: string) => Promise<Blob>;
+}
 const Source = createContext<FileSource | null>(null);
+const NONE: ReadonlySet<string> = new Set();
 
-export function JamFileSource({ sampleBase, children }: { sampleBase?: string; children: ReactNode }) {
+export function JamFileSource({ sampleBase, uploaded = NONE, load, children }: {
+  sampleBase?: string; uploaded?: ReadonlySet<string>; load?: (file: string) => Promise<Blob>; children: ReactNode;
+}) {
   const [local, setLocal] = useState(() => new Map<string, File>());
   function remember(file: File) { setLocal(previous => new Map(previous).set(file.name, file)); }
-  return <Source.Provider value={{ sampleBase, local, remember }}>{children}</Source.Provider>;
+  // Read each uploaded file once, however many previews show it.
+  const cache = useRef(new Map<string, Promise<Blob>>());
+  const read = useCallback((file: string): Promise<Blob> => {
+    const picked = local.get(file);
+    if (picked) return Promise.resolve(picked);
+    if (!load || !uploaded.has(file)) return Promise.reject(new Error('not uploaded'));
+    let pending = cache.current.get(file);
+    if (!pending) {
+      pending = load(file);
+      cache.current.set(file, pending);
+      pending.catch(() => cache.current.delete(file));
+    }
+    return pending;
+  }, [load, local, uploaded]);
+  // A summary's `![…](chart.png)` shows the uploaded (or picked) file of that name.
+  const names = useMemo(() => new Set([...uploaded, ...local.keys()]), [uploaded, local]);
+  const inline = useMemo(() => ({ names, load: read }), [names, read]);
+  return <Source.Provider value={{ sampleBase, local, remember, uploaded, load: load ? read : undefined }}>
+    <InlineImagesContext.Provider value={inline}>{children}</InlineImagesContext.Provider>
+  </Source.Provider>;
 }
 
 type Preview = { kind: 'text'; text: string; clipped: boolean } | { kind: 'image' | 'pdf'; url: string } | { kind: 'error'; message: string };
@@ -27,16 +54,19 @@ function Contents({ file }: { file: string }) {
   const t = useT();
   const source = useContext(Source)!;
   const local = source.local.get(file);
+  // Uploaded to the private draft by the agent: read from there, nothing to pick.
+  const remote = source.load && source.uploaded.has(file) ? source.load : undefined;
   const [problem, setProblem] = useState('');
   const [preview, setPreview] = useState<Preview>();
   const ext = file.split('.').pop()?.toLowerCase() || '';
   useEffect(() => {
-    if (!local && !source.sampleBase) return;
+    if (!local && !remote && !source.sampleBase) return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
     async function read() {
       let blob: Blob;
       if (local) blob = local;
+      else if (remote) blob = await remote(file);
       else {
         const response = await fetch(source.sampleBase + '/' + encodeURIComponent(file), { signal: controller.signal });
         if (!response.ok) throw new Error(t('jamSetup.sampleFailed'));
@@ -62,9 +92,9 @@ function Contents({ file }: { file: string }) {
     }
     read().catch(e => { if (!controller.signal.aborted) setPreview({ kind: 'error', message: e.message || t('jamSetup.readFailed') }); });
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [ext, file, local, source.sampleBase, t]);
+  }, [ext, file, local, remote, source.sampleBase, t]);
 
-  if (!local && !source.sampleBase) {
+  if (!local && !remote && !source.sampleBase) {
     // The file name is bold inside the sentence, wherever the language puts it.
     const [before, after = ''] = t('jamSetup.chooseLocalCopy').split('{file}');
     return <div className="space-y-3 rounded-xl border border-dashed p-5">
@@ -88,19 +118,14 @@ function Contents({ file }: { file: string }) {
       : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</>;
 }
 
-/** An SVG as a data: URL: shown by <img> (no script), never openable as a page on this origin. */
-export async function svgDataUrl(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return 'data:image/svg+xml;base64,' + btoa(binary);
-}
+export { svgDataUrl };
 
 export function JamFileThumbnail({ file }: { file: string }) {
   const source = useContext(Source)!;
   const local = source.local.get(file);
   const ext = file.split('.').pop()?.toLowerCase() || '';
   const sample = source.sampleBase && source.sampleBase + '/' + encodeURIComponent(file);
+  const remote = !local && source.load && source.uploaded.has(file) ? source.load : undefined;
   const [image, setImage] = useState('');
   const [failed, setFailed] = useState(false);
   const [excerpt, setExcerpt] = useState('');
@@ -116,11 +141,23 @@ export function JamFileThumbnail({ file }: { file: string }) {
       setImage(url);
       return () => URL.revokeObjectURL(url);
     }
-    if (!texts.test(ext) || (!local && !sample)) return;
+    if (images.test(ext) && remote) {
+      let active = true;
+      let made: string | undefined;
+      remote(file).then(async blob => {
+        if (!active) return;
+        if (ext === 'svg') { const data = await svgDataUrl(blob); if (active) setImage(data); return; }
+        made = URL.createObjectURL(blob);
+        setImage(made);
+      }).catch(() => { if (active) setFailed(true); });
+      return () => { active = false; if (made) URL.revokeObjectURL(made); };
+    }
+    if (!texts.test(ext) || (!local && !sample && !remote)) return;
     const controller = new AbortController();
     async function read() {
       let blob = local as Blob | undefined;
-      if (!blob && sample) {
+      if (!blob && remote) blob = await remote(file);
+      else if (!blob && sample) {
         const response = await fetch(sample, { signal: controller.signal });
         if (!response.ok) return;
         blob = await response.blob();
@@ -130,7 +167,7 @@ export function JamFileThumbnail({ file }: { file: string }) {
     }
     read().catch(() => {});
     return () => controller.abort();
-  }, [ext, local, sample]);
+  }, [ext, file, local, remote, sample]);
   const src = images.test(ext) ? image || sample : ext === 'pdf' && sample ? sample + '.png' : undefined;
   if (src && !failed) return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
     className="h-full w-full object-contain p-2 transition-transform motion-safe:group-hover:scale-[1.03]" />;

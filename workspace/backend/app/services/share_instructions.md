@@ -10,6 +10,7 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 - Anyone with the link can read the thread. To post or ask the agent, they sign in to OpenAgents (free; the jam then stays in their My jams). Only the person and their teammates should get the link.
 - When someone addresses you in that thread (`@your-name …`), a copy of you runs **on this computer**, using the person's own Claude Code, Codex or OpenCode usage. That copy only knows the role and the approved topic summaries, not this whole session. For guests it is **read-only**: it can read its own folder and the web, and cannot run commands or change files.
 - The link never expires unless the person picks an expiry. They can turn it off at any time.
+{DRAFT_PRIVACY}
 - No account is needed to share. To save the jam to their OpenAgents account (My jams), they open the private owner link afterwards and sign in (or sign up).
 {CLOUD_INTRO}
 
@@ -17,7 +18,7 @@ OpenAgents API: `{API}` · Web app: `{APP}`
 
 Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions. Prepare a title, the person's name as guests should see it (ask them if you don't know it; never send a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and **topic summaries**: what this session covered, as up to 10 topics, most recent first. Do not send the conversation's messages, and do not ask the person which part to include: read back over the session yourself and write the topics. Each topic has a `title` (a few words), a `summary` and the `files` it produced (names from the files list). Write each summary in Markdown for someone who wasn't there: what was asked for, what was built or decided, and the result, in a few short paragraphs; use lists, tables, code and links where they help. Summarise only what actually happened; leave out dead ends unless they explain a decision. Up to 7,000 characters per topic. The person can edit each summary and untick topics on the setup page. Leave out credentials, private paths, personal data, and anything the person hasn't indicated can be staged on OpenAgents. Ask if unsure. Keep the agent's role on this computer.
 
-List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. Send only their unique filenames at this stage. Keep the mapping to local files private. A file's contents stay on the computer until it is approved.
+List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. List them in the draft by their unique filenames. Keep the mapping to local files private. {DRAFT_FILES_NOTE}
 
 Create a private draft on the configured server. Use a private temporary directory for request and response files. The response contains an owner credential.
 
@@ -44,6 +45,7 @@ Example draft (use the actual agent type and the person's chosen name):
 ```
 
 {CLOUD_DRAFT}
+{DRAFT_UPLOAD_STEP}
 The response contains `data.setupUrl` and `data.setupToken`. Give **only the person who asked** the private setup link. Say “Open this page to choose what to share and who can participate, then click **Create jam**. I'll connect as soon as you do; you don't need to come back here.” The setup link expires in an hour. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
 
 Then, in the same turn, wait for the person by checking the draft every 5 seconds. Don't end your turn and wait for a reply: people often click Create jam and never come back to say so. Run this with a tool timeout of at least 10 minutes (or as a background job, if your tool supports it):
@@ -71,14 +73,14 @@ If `data.status` is `draft`, the page is still waiting for them. If the link exp
 
 ### Add the approved files
 
-For each approved file (skip this if there are none), upload it into the thread; it appears in the thread's Artifacts for everyone with the link:
+`data.filesAdded` lists the approved files that are in the jam already (the ones you uploaded to the draft), each with its `name` and file `id`. For each approved file that is **not** in that list (skip this if there are none), upload it into the thread; it appears in the thread's Artifacts for everyone with the link:
 
 ```sh
 curl -sS -X POST "{API}/v1/files" -H "X-Workspace-Token: <token>" \
   -F "file=@<path>" -F "network=<workspaceId>" -F "channel_name=<channel.name>" -F "source=openagents:<agentName>"
 ```
 
-If one of them is the main result (for example the web page or report the work produced), open it for everyone so guests land on it — use the file `id` from the upload reply:
+If one of them is the main result (for example the web page or report the work produced), open it for everyone so guests land on it — use the file `id` from `data.filesAdded` or from the upload reply:
 
 ```sh
 curl -sS -X PUT "{API}/v1/guest-links/jam/pin?network=<workspaceId>" -H "X-Workspace-Token: <token>" \

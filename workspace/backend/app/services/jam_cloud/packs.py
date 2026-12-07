@@ -96,7 +96,7 @@ def instructions(*, agent_name: str, owner_name: str, title: str, intro: str, ex
 
 
 def build(*, agent_name: str, owner_name: str, title: str, intro: str, excerpts: list,
-          knowledge: Optional[str], skills: dict, files: list) -> tuple:
+          knowledge: Optional[str], skills: dict, files: list, skill_files: Optional[dict] = None) -> tuple:
     """(archive bytes, sha256, manifest). `files` is [(name, bytes)]. Raises PackError when over a limit."""
     skills = clean_skills(skills)
     if knowledge and len(knowledge) > MAX_KNOWLEDGE_CHARS:
@@ -109,6 +109,10 @@ def build(*, agent_name: str, owner_name: str, title: str, intro: str, excerpts:
         members.append(("KNOWLEDGE.md", knowledge.strip().encode("utf-8") + b"\n"))
     for name in sorted(skills):
         members.append((f"skills/{name}/SKILL.md", skills[name].encode("utf-8")))
+        # The rest of the skill's folder (references, scripts), where the owner handed it over whole.
+        for path, text in sorted(((skill_files or {}).get(name) or {}).items()):
+            if path != "SKILL.md" and safe_skill_path(path) and isinstance(text, str):
+                members.append((f"skills/{name}/{path}", text.encode("utf-8")))
     seen = set()
     for name, data in files:
         clean = safe_file_name(name)
@@ -138,6 +142,14 @@ def build(*, agent_name: str, owner_name: str, title: str, intro: str, excerpts:
         "bytes": total,
     }
     return blob, hashlib.sha256(blob).hexdigest(), manifest
+
+
+_SKILL_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}){0,4}$")
+
+
+def safe_skill_path(path) -> bool:
+    """A file inside a skill's folder: a short relative path, no parent steps, no hidden files."""
+    return isinstance(path, str) and bool(_SKILL_PATH.match(path)) and ".." not in path
 
 
 def safe_file_name(name) -> Optional[str]:

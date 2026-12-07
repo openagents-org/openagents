@@ -66,7 +66,9 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
  * agent that stays on the owner's computer only the summary shows; it is kept so the agent can
  * move to the cloud later.
  */
-export function PackReview({ cloud, files, editable = true, knowledge, setKnowledge, includeKnowledge, setIncludeKnowledge, skills, skillNotes, skillsOffered, selectedSkills, toggleSkill, showFiles }: {
+export function PackReview({ cloud, files, editable = true, knowledge, setKnowledge, includeKnowledge, setIncludeKnowledge, skills, skillNotes, skillsOffered, selectedSkills, toggleSkill, showFiles, skillFiles }: {
+  /** Skills handed to the draft as whole folders: the files each one carries. */
+  skillFiles?: Record<string, string[]>;
   cloud: boolean; files: number; editable?: boolean;
   knowledge: string; setKnowledge: (value: string) => void; includeKnowledge: boolean; setIncludeKnowledge: (value: boolean) => void;
   skills: string[]; skillNotes: Record<string, string>;
@@ -102,7 +104,9 @@ export function PackReview({ cloud, files, editable = true, knowledge, setKnowle
               {skills.map((name, i) => <li key={name}><label className="flex items-start gap-2 text-xs">
                 <input type="checkbox" className="mt-0.5 size-4 shrink-0" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} />
                 <span className="min-w-0"><span className="break-all font-mono">{name}</span>
-                  {skillNotes[name] && <span className="block break-words text-muted-foreground" data-jam-pack-skill-note={name}>{skillNotes[name]}</span>}</span></label></li>)}
+                  {skillNotes[name] && <span className="block break-words text-muted-foreground" data-jam-pack-skill-note={name}>{skillNotes[name]}</span>}
+                  {(skillFiles?.[name]?.length ?? 0) > 0 && <span className="block break-words text-muted-foreground" data-jam-pack-skill-files={name} title={skillFiles![name].join('\n')}>
+                    {t('jamSetup.packSkillFiles', { count: skillFiles![name].length })}{skillFiles![name].length > 1 ? `: ${skillFiles![name].filter(f => f !== 'SKILL.md').slice(0, 4).join(', ')}${skillFiles![name].length > 5 ? '…' : ''}` : ''}</span>}</span></label></li>)}
             </ul>
           : <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-skills="">{t(skillsOffered ? 'jamSetup.packNoSkills' : 'jamSetup.packSkillsNotListed')}</p>}
       </li>}
