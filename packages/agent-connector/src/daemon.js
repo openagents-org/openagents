@@ -113,6 +113,14 @@ function probeMaxAge(last, maxAgeMs) {
 }
 // Probe results a runtime reinstall fixes: tested again as soon as one succeeds.
 const REPROBE_AFTER_REPAIR = new Set(['version_incompatible', 'install_incomplete']);
+// What a connection test on a CLI that was out of date can have said; a key or
+// a sign-in it lacks is not fixed by updating it.
+const REPROBE_AFTER_UPDATE = new Set([...REPROBE_AFTER_REPAIR,
+  'not_installed', 'service_unavailable', 'cli_error', 'empty_response', 'timeout']);
+// How long an agent's start waits for an update of its CLI under way, and how
+// long after a failed update the next agent start tries again.
+const RUNTIME_UPDATE_START_WAIT_MS = 10 * 60 * 1000;
+const RUNTIME_UPDATE_RETRY_MS = 60 * 60 * 1000;
 
 /**
  * Mask an API key for display (same shape the workspace backend uses for
@@ -275,6 +283,8 @@ class Daemon {
     this._lifecycleSeq = 0;
     this._launchedAs = {};
     this._runtimeRepairs = new Map(); // agent type → in-flight reinstall of its supported version
+    this._runtimeUpgrades = new Map(); // agent type → in-flight background update of a runtime that still runs
+    this._runtimeUpgradeFailedAt = new Map(); // agent type → when its last background update failed
   }
 
   // ── Agent smoke tests (probes) ─────────────────────────────────────────
@@ -313,8 +323,17 @@ class Daemon {
    */
   async _probeAgent(name) {
     if (this._probeInFlight.has(name)) return this._probes[name] || null;
-    const agent = this.config.getAgent(name);
+    let agent = this.config.getAgent(name);
     if (!agent) return null;
+    // The test runs the agent's CLI: not while npm replaces it (a running
+    // opencode.exe fails the update on Windows), and not to report a CLI
+    // missing that is only being swapped. It runs on the new one after.
+    const updating = this._runtimeUpgrades.get(agent.type || 'openclaw');
+    if (updating) {
+      await this._waitForRuntimeUpdate(updating.job);
+      agent = this.config.getAgent(name);
+      if (!agent || this._probeInFlight.has(name)) return this._probes[name] || null;
+    }
     const type = agent.type || 'openclaw';
     this._probeInFlight.add(name);
     try {
@@ -391,9 +410,9 @@ class Daemon {
    * "<version> is not supported"; nothing tested it again until the hourly
    * sweep, so the device card kept that error for an agent that now worked.
    */
-  _reprobeAfterRepair(agentType) {
+  _reprobeAfterRepair(agentType, failed = (p) => REPROBE_AFTER_REPAIR.has(p.code)) {
     const due = this.config.getAgents().filter((a) => (a.type || 'openclaw') === agentType
-      && this._probes[a.name] && REPROBE_AFTER_REPAIR.has(this._probes[a.name].code));
+      && this._probes[a.name] && failed(this._probes[a.name]));
     if (!due.length) return;
     (async () => {
       for (const a of due) {
@@ -2438,6 +2457,61 @@ async _runNodeCommand(n, cmd) {
     return next;
   }
 
+  /**
+   * Update a runtime the launcher installed when the adapter reports it is
+   * older than the version the registry now pins, without stopping the agent.
+   * Unlike _repairRuntime the old version still works, so the agent starts at
+   * once; its messages wait for the update (holdForRuntimeUpgrade) and then
+   * run on the new version, and a failed update leaves the old one in place.
+   *
+   * OpenCode's free models stopped answering OpenCode 1.17.x ("Unexpected
+   * server error"), and only new installs got the version the pin moved to
+   * (daily errors dashboard, 2026-12-07). One update per agent type at a time;
+   * agents of that type starting meanwhile wait for it before their preflight
+   * (_adapterLoop), and so do connection tests (_probeAgent). After a failure
+   * a later start tries again, at most once an hour.
+   */
+  /** An update's job, or the start-wait deadline, whichever comes first. */
+  async _waitForRuntimeUpdate(job) {
+    let timer;
+    await Promise.race([job, new Promise((r) => { timer = setTimeout(r, RUNTIME_UPDATE_START_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
+  _upgradeRuntimeInBackground(name, agentType, adapter) {
+    // An agent starting while the update runs waits for it whatever its own
+    // check says: the CLI it would ask its version is the one being replaced.
+    let running = this._runtimeUpgrades.get(agentType);
+    if (!running) {
+      let wanted = null;
+      try { wanted = typeof adapter.runtimeUpgrade === 'function' ? adapter.runtimeUpgrade() : null; } catch {}
+      if (!wanted) return null;
+      // A failed update (offline at boot, a file in use on Windows) is tried
+      // again by a later start, not on every one.
+      const failedAt = this._runtimeUpgradeFailedAt.get(agentType);
+      if (failedAt && Date.now() - failedAt < RUNTIME_UPDATE_RETRY_MS) return null;
+      this._log(`${name}: ${agentType} ${wanted.from} is older than ${wanted.to}; updating it in the background`);
+      const { Installer } = require('./installer');
+      const installer = new Installer(this.registry, this.config.configDir);
+      const job = installer.installStreaming(agentType, () => {})
+        .then(() => {
+          this._runtimeUpgradeFailedAt.delete(agentType);
+          this._log(`${agentType} updated to ${wanted.to}`);
+          this._reprobeAfterRepair(agentType, (p) => REPROBE_AFTER_UPDATE.has(p.code));
+          return true;
+        }, (e) => {
+          this._runtimeUpgradeFailedAt.set(agentType, Date.now());
+          this._log(`${agentType} update failed, keeping ${wanted.from}: ${redactDiagnostic(String(e && e.message || e)).slice(0, 500)}`, 'warn');
+          return false;
+        })
+        .finally(() => this._runtimeUpgrades.delete(agentType));
+      running = { job, wanted };
+      this._runtimeUpgrades.set(agentType, running);
+    }
+    if (typeof adapter.holdForRuntimeUpgrade === 'function') adapter.holdForRuntimeUpgrade(running.job, running.wanted);
+    return running.job;
+  }
+
   async _adapterLoop(name, agentCfg, info, network) {
     const { createAdapter } = require('./adapters');
     const { skillsToDisabledModules } = require('./skill-catalog');
@@ -2502,6 +2576,14 @@ async _runNodeCommand(n, cmd) {
     const superseded = () => this._shuttingDown
       || this._stoppedAgents.has(name)
       || this._processes[name] !== info;
+    // An update of this type's CLI under way (_upgradeRuntimeInBackground):
+    // preflight would ask the half-replaced CLI its version, and could take
+    // it for missing or start a second install into the same folder.
+    const updating = this._runtimeUpgrades.get(agentType);
+    if (updating) {
+      await this._waitForRuntimeUpdate(updating.job);
+      if (superseded()) return;
+    }
     try {
       // Awaited: most adapters answer synchronously, but DeepSeek's check of a
       // newer harness preview runs a child process and must not block the
@@ -2526,6 +2608,7 @@ async _runNodeCommand(n, cmd) {
     }
     // Again here, for a preflight that threw: the catch above continues.
     if (superseded()) return;
+    this._upgradeRuntimeInBackground(name, agentType, adapter);
 
     // Store adapter reference for stop and duplicate detection
     this._adapters[name] = adapter;
