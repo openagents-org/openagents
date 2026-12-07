@@ -5,7 +5,7 @@ filled with these texts, elsewhere with nothing, so a self-hosted server's
 instructions never mention a choice it can't offer.
 """
 
-INTRO = """- On the setup page the person chooses how you take part. **Live on this computer** is what the points above describe. **Cloud copy** leaves a copy of your role that runs on OpenAgents Cloud from a pack they approve (your role, a knowledge summary you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets free credits), so it costs the person nothing when others use it.
+INTRO = """- On the setup page the person chooses how you take part. **Live on this computer** is what the points above describe. **Cloud copy** leaves a copy of your role that runs on OpenAgents Cloud from a pack they approve (your role, a knowledge summary you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets $20 in trial credits once its email is verified), so it costs the person nothing when others use it.
 """
 
 DRAFT = """### Write down how you work, and offer a cloud copy

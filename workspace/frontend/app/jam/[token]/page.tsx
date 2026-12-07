@@ -8,6 +8,7 @@ import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
 import { fetchJamCredits } from '@/lib/jam-api';
+import { resendVerificationEmail } from '@/lib/account-api';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
 import { ContinueInWorkspace } from '@/components/guest-thread/continue-in-workspace';
@@ -96,6 +97,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       removed={!preview && thread.removed}
       preview={preview}
       loadCredits={preview ? null : loadCredits}
+      onResendVerification={idToken ? () => resendVerificationEmail(idToken) : undefined}
       pinStorageKey={`oa-share-pin-closed:${token}`}
       onSignIn={(mode) => goToCentralLogin(() => { void signIn(); }, { signUp: mode === 'signup' })}
       account={!preview && user ? { name: user.displayName || user.email, email: user.email, photoURL: user.photoURL } : null}

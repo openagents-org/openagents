@@ -139,6 +139,8 @@ interface GuestThreadViewProps {
   onInvite?: () => void;
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
   loadCredits?: LoadCredits | null;
+  /** Send the signed-in person's verification email again (the trial credits wait for it). */
+  onResendVerification?: () => Promise<{ alreadyVerified: boolean }>;
 }
 
 const PANEL_WIDTH_KEY = 'oa-jam-artifact-width';
@@ -171,7 +173,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -596,7 +598,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
-              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} onSignIn={signInKeepingDraft} />}
+              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 agents={info.agents}
                 askAgent={askTarget}

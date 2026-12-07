@@ -506,13 +506,15 @@ def payer_of(db, event: dict) -> Optional[dict]:
         return None
     name = (event.get("payload") or {}).get("sender_name")
     return {"user_id": str(user.id), "email": email, "name": name or user.display_name or email.split("@")[0],
-            "subject": user.firebase_uid or email, "trial_eligible": _trial_eligible(user)}
+            "subject": user.firebase_uid or email, "trial_eligible": _trial_eligible(user), "verified": bool(user.email_verified_at)}
 
 
 def credits_for(db, user: User) -> dict:
     view = provider.credits(subject=user.firebase_uid or user.email, email=user.email, trial_eligible=_trial_eligible(user))
     return {"trialMicros": view.get("trial_micros", 0), "balanceMicros": view.get("balance_micros", 0),
             "trialGranted": bool(view.get("trial_granted")), "free": bool(view.get("free")), "topUpUrl": view.get("topup_url"),
+            # Trial credits ($20, once) go to accounts with a verified email: the page asks for that instead of saying "out of credits".
+            "needsVerification": not user.email_verified_at,
             "pricesPerMillion": view.get("prices_per_million")}
 
 
@@ -607,7 +609,7 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
         return _notice(db, workspace, copy, text + " Your message was posted as a comment.")
     payer = payer_of(db, event)
     if payer is None:
-        return _notice(db, workspace, copy, f"Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get free credits). Your message was posted as a comment.")
+        return _notice(db, workspace, copy, f"Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
     original = (event.get("payload") or {}).get("content") or ""
     content = _strip_mention(original, copy.agent_name)
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="request",
@@ -706,7 +708,7 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
         _end(db, run, "refused", refused.message)
         db.commit()
         if run.kind == "request":
-            _notice(db, workspace, copy, _refusal_text(copy, run, refused), notice="jam_copy_refused")
+            _notice(db, workspace, copy, _refusal_text(copy, run, refused, payer), notice="jam_copy_refused")
         else:
             _set_status(db, copy, "failed", refused.message)
             db.commit()
@@ -727,13 +729,17 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
     return True
 
 
-def _refusal_text(copy, run, refused) -> str:
+def _refusal_text(copy, run, refused, payer: Optional[dict] = None) -> str:
     who = run.payer_name or "You"
+    if refused.code == "no_credits" and payer and payer.get("verified") is False:
+        return (f"{who}: verify your email address to get $20 in trial credits, then ask {copy.agent_name} again. The link is in the "
+                "email OpenAgents sent when you signed up; the line above the message box sends it again. Or add credits to "
+                f"continue now: {refused.data.get('topup_url') or 'https://acenta.ai/dashboard#balance'}")
     if refused.code == "no_credits":
         return (f"{who}: you're out of credits, so {copy.agent_name} wasn't asked. Add credits to continue: "
                 f"{refused.data.get('topup_url') or 'https://acenta.ai/dashboard#balance'}")
     if refused.code == "trial_paused":
-        return f"{who}: free credits are paused for today, so {copy.agent_name} wasn't asked. Add credits to run it now, or try again tomorrow."
+        return f"{who}: trial credits are paused for today, so {copy.agent_name} wasn't asked. Add credits to run it now, or try again tomorrow."
     if refused.code == "daily_limit":
         return f"{who}: you've used today's free run time. Add credits to continue now, or try again tomorrow."
     if refused.code == "busy_payer":
