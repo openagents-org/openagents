@@ -1421,6 +1421,7 @@ export const messages = {
   },
 
   jamConnect: {
+    handBackNote: 'The cloud copy keeps answering until {agent} connects from your computer. The jam switches at that moment.',
     shownAs: 'Shown as (people still write @{agent} to ask it)',
     renameFailed: 'Couldn’t rename it. Try again.',
     connectAgent: 'Connect agent',
@@ -1454,6 +1455,9 @@ export const messages = {
   },
 
   jamPlace: {
+    toComputerNoGap: 'The cloud copy keeps answering until {agent} connects from your computer.',
+    connectFirst: 'Connect my agent',
+    switchNow: 'Switch off the cloud copy now',
     runsOnComputer: '{agent} runs on your computer',
     runsInCloud: '{agent} runs as a cloud copy',
     moveToCloud: 'Move to cloud',

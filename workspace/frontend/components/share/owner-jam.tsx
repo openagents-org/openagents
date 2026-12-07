@@ -239,6 +239,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         }}
       />
       <ConnectAgentDialog open={connectOpen} onOpenChange={setConnectOpen} viewer="owner" agentName={firstAgent?.name ?? null} mint={mintCode}
+        note={hasCopy ? t('jamConnect.handBackNote', { agent: firstAgent?.name ?? '' }) : undefined}
         onConnected={() => { void jam.refresh(); }} />
       <AddAgentDialog open={addAgentOpen} onOpenChange={setAddAgentOpen} viewer="owner" firstAgent={firstAgent?.name ?? null} onAdd={jam.addAgent} />
       <Sheet open={ownerSheetOpen} onOpenChange={setOwnerSheetOpen}>

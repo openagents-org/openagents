@@ -74,17 +74,26 @@ def mint_for_guest(db: Session, token: str, session: Optional[str], authorizatio
 
 def mint_for_owner(db: Session, network: str, token: Optional[str], authorization: Optional[str]) -> dict:
     workspace, channel = owner_room(db, network, token, authorization)
-    _local_master(db, workspace, channel)
+    # Also while it runs as a cloud copy: the copy keeps answering until the agent on the owner's
+    # computer redeems the code, and the jam switches then (no time with nobody answering).
+    _master(db, workspace, channel)
     return _mint(db, workspace, f"owner:{channel.name}")
 
 
-def _local_master(db: Session, workspace: Workspace, channel: Channel) -> WorkspaceMember:
+def _master(db: Session, workspace: Workspace, channel: Channel) -> WorkspaceMember:
+    """The jam's own agent: on its owner's computer, or (for now) a cloud copy of it."""
     member = db.get(WorkspaceMember, (str(workspace.id), channel.master_agent)) if channel.master_agent else None
     if member is None or member.status == "removed":
         raise LinkError(404, "This jam has no agent to connect")
-    if (member.agent_type or "").startswith("cloud:"):
-        raise LinkError(409, f"{member.agent_name} runs as a cloud copy. Choose \"Run on my computer\" on the jam page first.")
+    if (member.agent_type or "").startswith("cloud:") and _cloud_copy(db, workspace, channel) is None:
+        raise LinkError(409, f"{member.agent_name} is a cloud agent and can't be connected from a computer.")
     return member
+
+
+def _cloud_copy(db: Session, workspace: Workspace, channel: Channel):
+    from app.services.jam_cloud import copies
+    copy = copies.cloud_copy_for(db, workspace.id, channel.name)
+    return copy if copy is not None and copy.agent_name == channel.master_agent else None
 
 
 def _row(db: Session, code: str) -> NodePairingCode:
@@ -166,7 +175,7 @@ def instructions(db: Session, code: str) -> str:
             "neither needs action. If a reply has an error message, read it: it says what to change. "
             "The code works once and for 15 minutes.\n")
     if ctx["kind"] == "owner":
-        member = _local_master(db, workspace, channel)
+        member = _master(db, workspace, channel)
         folder = f"~/.openagents/shared/{workspace.id}/{member.agent_name}"
         return (f"# Connect {member.agent_name} to the OpenAgents Jam \"{title}\"\n\n"
                 f"The person you are working with owns this jam and asked you to connect its agent, `{member.agent_name}`, "
@@ -202,9 +211,18 @@ def redeem(db: Session, code: str, name: Optional[str], agent_type: Optional[str
     workspace, channel = ctx["workspace"], ctx["channel"]
     agent_type = (agent_type or "claude").strip().lower()
     if ctx["kind"] == "owner":
-        member = _local_master(db, workspace, channel)
+        member = _master(db, workspace, channel)
         if agent_type not in OWNER_TYPES:
             raise LinkError(400, "Use type claude (Claude Code), codex (Codex) or opencode (OpenCode) for a jam's own agent")
+        copy = _cloud_copy(db, workspace, channel)
+        if copy is not None:
+            # The agent on the owner's computer is about to start: the cloud copy hands over now.
+            from app.services.jam_cloud import copies
+            try:
+                copies.move_to_local(db, workspace, channel, copy)
+            except copies.CopyError as e:
+                raise LinkError(e.status, e.message)
+            db.refresh(member)
         launcher, api = room_agents._launcher(), room_agents._api()
         folder = f"~/.openagents/shared/{workspace.id}/{member.agent_name}"
         commands = [

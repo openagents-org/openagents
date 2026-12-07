@@ -17,7 +17,7 @@ import { POLL_MS, fetchAgentCodeStatus, pairingSentence, pairingStage, type Agen
  * waits and says "Connected as @name". A guest brings their own agent with
  * it; the owner connects the jam's agent from any of their computers.
  */
-export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected, onRename }: {
+export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected, onRename, note }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   viewer: 'owner' | 'guest';
@@ -31,6 +31,8 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
   onManual?: () => void;
   /** The agent has joined (the page refreshes its agent list). */
   onConnected?: (agent: string) => void;
+  /** A line under the three points (owner: "the cloud copy keeps answering until it connects"). */
+  note?: string;
   /** Guest: change the name their connected agent is shown under; resolves to the name now shown. */
   onRename?: (agent: string, displayName: string) => Promise<string>;
 }) {
@@ -136,6 +138,7 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
               </li>
             ))}
           </ul>
+          {note && <p className="rounded-lg bg-muted/40 px-3 py-2 text-sm" data-connect-agent-note="">{note}</p>}
 
           {error ? (
             <Alert variant="destructive" data-connect-agent-error="">

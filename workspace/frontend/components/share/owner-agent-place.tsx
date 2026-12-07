@@ -51,6 +51,8 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
   const canEditKnowledge = !!place.saved && !!client.loadKnowledge && !!client.saveKnowledge;
   if (!cloud && !place.available && !onConnect && !canEditKnowledge) return null;
   const to = cloud ? 'local' : 'cloud';
+  // Back to the owner's computer with a pairing code: the jam switches when the agent there connects.
+  const handBack = cloud && !!onConnect;
 
   const move = async () => {
     setBusy(true); setError(null);
@@ -101,13 +103,26 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
               : ['jamPlace.toCloud1', 'jamPlace.toCloud2', 'jamPlace.toCloud3'] as const
             ).map((key) => <li key={key}>{t(key, { agent: agentName })}</li>)}
             {!cloud && <li data-owner-agent-knowledge={place.hasKnowledge ? 'saved' : 'none'}>{t(place.hasKnowledge ? 'jamPlace.toCloudKnowledge' : 'jamPlace.toCloudNoKnowledge', { agent: agentName })}</li>}
+            {handBack && <li data-owner-agent-no-gap="">{t('jamPlace.toComputerNoGap', { agent: agentName })}</li>}
           </ul>
-          <div className="flex gap-1.5">
-            <Button size="xs" disabled={busy} onClick={() => void move()} data-owner-agent-confirm-move="">
-              {busy && <Spinner data-icon="inline-start" />}{t(cloud ? 'jamPlace.confirmToComputer' : 'jamPlace.confirmToCloud')}
-            </Button>
+          <div className="flex flex-wrap gap-1.5">
+            {handBack ? (
+              // Connecting first: the copy keeps answering until the agent on this computer takes over.
+              <Button size="xs" disabled={busy} onClick={() => { setAsking(false); onConnect?.(); }} data-owner-agent-connect-first="">
+                <Plug data-icon="inline-start" />{t('jamPlace.connectFirst')}
+              </Button>
+            ) : (
+              <Button size="xs" disabled={busy} onClick={() => void move()} data-owner-agent-confirm-move="">
+                {busy && <Spinner data-icon="inline-start" />}{t(cloud ? 'jamPlace.confirmToComputer' : 'jamPlace.confirmToCloud')}
+              </Button>
+            )}
             <Button size="xs" variant="outline" className="bg-background" disabled={busy} onClick={() => setAsking(false)}>{t('common.cancel')}</Button>
           </div>
+          {handBack && (
+            <Button variant="link" size="xs" className="h-auto self-start px-0 text-xs text-muted-foreground" disabled={busy} onClick={() => void move()} data-owner-agent-confirm-move="">
+              {busy && <Spinner data-icon="inline-start" />}{t('jamPlace.switchNow')}
+            </Button>
+          )}
         </div>
       )}
       {error && <p role="alert" className="px-1 text-destructive" data-owner-agent-place-error="">{error}</p>}
