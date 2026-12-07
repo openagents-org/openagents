@@ -164,6 +164,14 @@ def credits(db: Session = Depends(get_db), authorization: Optional[str] = Header
         return _fail(svc.LinkError(401, "Sign in to see your credits."))
     if not copies.enabled():
         return _ok({"available": False})
+    if not user.email_verified_at:
+        # They may have just clicked the link in their inbox: the sign-in they hold was made before
+        # that, so ask the account service. (Best effort; hosted layer.)
+        try:
+            from app.services.campaign import sync_email_verification
+            sync_email_verification(db, user, (authorization or "").removeprefix("Bearer ").strip())
+        except Exception:   # never keeps the credits line from loading
+            db.rollback()
     try:
         return _ok({"available": True, **copies.credits_for(db, user)})
     except provider.ProviderError as e:

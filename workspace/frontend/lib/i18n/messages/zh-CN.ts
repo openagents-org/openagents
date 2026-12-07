@@ -2248,7 +2248,7 @@ export const messages: Messages = {
     creditsVerifyResend: '重新发送链接',
     creditsVerifyRetry: '发送失败，请重试',
     creditsVerifySent: '已发送。打开邮箱中的链接后回到此页面。',
-    creditsVerifyDone: '邮箱已验证。刷新此页面即可获得试用额度。',
+    creditsVerifyDone: '邮箱已验证，试用额度已到账。',
     creditsOut: '你的额度已用完，{agent} 无法回答你。',
     creditsAdd: '充值',
     creditsSignedOut: '{agent} 的回答使用提问者的额度。新账户可获得 20 美元试用额度。',

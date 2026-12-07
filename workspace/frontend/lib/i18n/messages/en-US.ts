@@ -2277,7 +2277,7 @@ export const messages = {
     creditsVerifyResend: 'Send the link again',
     creditsVerifyRetry: 'Couldn’t send it. Try again',
     creditsVerifySent: 'Sent. Open the link in your inbox, then come back to this page.',
-    creditsVerifyDone: 'Your email is verified. Reload this page to get your trial credits.',
+    creditsVerifyDone: 'Your email is verified. Your trial credits are ready.',
     creditsOut: 'You’re out of credits, so {agent} can’t answer you.',
     creditsAdd: 'Add credits',
     creditsSignedOut: 'Answers from {agent} run on the asker’s credits. New accounts get $20 in trial credits.',
