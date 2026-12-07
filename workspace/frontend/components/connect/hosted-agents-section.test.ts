@@ -299,6 +299,11 @@ it('names the Cyber Monday offer, and any other offer by its own name', async ()
   expect(container.textContent).not.toContain('connect.acentaOfferBlackFriday');
   await act(async () => root.unmount());
   root = createRoot(container);
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, name: 'Christmas Special' } });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferChristmas');
+  await act(async () => root.unmount());
+  root = createRoot(container);
   api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, name: 'Holiday Sale' } });
   await render();
   expect(container.textContent).toContain('connect.acentaOfferNamed');
