@@ -243,6 +243,19 @@ function toRoutineItem(raw: Record<string, unknown>): RoutineItem {
   };
 }
 
+function toShareSummary(raw: Record<string, unknown>): ShareSummary {
+  return {
+    id: raw.id as string,
+    workspaceId: (raw.workspace_id || '') as string,
+    channelName: (raw.channel_name || '') as string,
+    title: (raw.title || null) as string | null,
+    shareToken: raw.share_token as string,
+    messageCount: (raw.message_count || 0) as number,
+    status: (raw.status || 'active') as string,
+    createdAt: (raw.created_at || null) as string | null,
+  };
+}
+
 class WorkspaceApi {
   private token: string = '';
   private bearerToken: string = '';
@@ -2591,18 +2604,17 @@ class WorkspaceApi {
         created_by: createdBy || 'human:user',
       }),
     });
-    return {
-      id: raw.id as string,
-      workspaceId: (raw.workspace_id || '') as string,
-      channelName: (raw.channel_name || '') as string,
-      title: (raw.title || null) as string | null,
-      shareToken: raw.share_token as string,
-      messageCount: (raw.message_count || 0) as number,
-      status: (raw.status || 'active') as string,
-      createdAt: (raw.created_at || null) as string | null,
-    };
+    return toShareSummary(raw);
   }
 
+  /** The thread's snapshots that are still public, newest first. */
+  async listShares(channelName: string): Promise<ShareSummary[]> {
+    const params = new URLSearchParams({ network: this.workspaceId, channel: channelName });
+    const raw = await this.request<Record<string, unknown>[]>(`/v1/shares?${params}`);
+    return (raw || []).map(toShareSummary);
+  }
+
+  /** Stop sharing a snapshot: its public link stops working. */
   async deleteShare(shareId: string): Promise<void> {
     await this.request<unknown>(`/v1/shares/${shareId}?network=${this.workspaceId}`, {
       method: 'DELETE',
