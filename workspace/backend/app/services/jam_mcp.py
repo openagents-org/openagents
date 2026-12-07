@@ -84,7 +84,7 @@ TOOLS = [
                 "files": {"type": "array", "maxItems": 40, "items": {"type": "string"},
                           "description": "Candidate file names (no paths) the person may choose to share."},
                 "agent_name": {"type": "string", "description": "Name of the agent in the jam (letters, digits, - or _). It answers once someone connects it; until then the jam works for people."},
-                "agent_type": {"type": "string", "description": "Runtime of that agent, e.g. claude or codex. Optional."},
+                "agent_type": {"type": "string", "description": "Runtime of that agent, e.g. claude, codex or opencode. Optional."},
                 "owner_name": {"type": "string", "maxLength": 60, "description": "How the person is shown. Defaults to their account name."},
                 "access": {"type": "string", "enum": ["link", "invited"], "description": "Proposed: anyone with the link can read (and post once signed in), or invited emails only. The person can change it."},
                 "invited_emails": {"type": "array", "items": {"type": "string"}, "maxItems": 100},

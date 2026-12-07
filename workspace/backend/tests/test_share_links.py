@@ -1700,6 +1700,11 @@ def test_the_owner_connects_the_jams_agent_with_a_pairing_code(client, db, no_pu
     assert client.post(f"/v1/jam/connect/{code}", json={"type": "gemini"}).status_code == 400
     r = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
     assert r.status_code == 200, r.text
+    # OpenCode is accepted too (its launcher runs guests' requests read-only on OpenCode 1.19+).
+    again = client.post(f"/v1/guest-links/jam/agent-codes?network={ws}", headers={"X-Workspace-Token": data["token"]}).json()["data"]["code"]
+    oc = client.post(f"/v1/jam/connect/{again}", json={"type": "opencode"})
+    assert oc.status_code == 200 and "--type opencode" in oc.json()["data"]["commands"][0]
+    client.post(f"/v1/jam/connect/{client.post(f'/v1/guest-links/jam/agent-codes?network={ws}', headers={'X-Workspace-Token': data['token']}).json()['data']['code']}", json={"type": "codex"})
     commands = r.json()["data"]["commands"]
     assert f"create pr-reviewer --type codex --path ~/.openagents/shared/{ws}/pr-reviewer" in commands[0]
     assert f"connect pr-reviewer {data['token']}" in commands[1] and commands[-1].endswith("start pr-reviewer")
