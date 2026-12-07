@@ -1,4 +1,3 @@
-import { guestDisplayName, isGuestMessage } from './guest-sender';
 
 export interface Workspace {
   /** Workspace-wide setup state; absent until a compatible backend responds. */
@@ -1162,10 +1161,7 @@ export interface DMConversation {
 export function eventToMessage(event: ONMEvent): WorkspaceMessage {
   const isHuman = event.source.startsWith('human:');
   const payload = (event.payload || {}) as Record<string, unknown>;
-  // A shared-thread guest's address (`guest-…@guest.invalid`) is never a name.
-  const senderName = isGuestMessage({ senderAddress: event.source, metadata: event.metadata })
-    ? guestDisplayName({ metadata: event.metadata }, payload.sender_name)
-    : (payload.sender_name as string) || event.source.replace(/^(openagents:|human:)/, '');
+  const senderName = (payload.sender_name as string) || event.source.replace(/^(openagents:|human:)/, '');
 
   return {
     messageId: event.id,
