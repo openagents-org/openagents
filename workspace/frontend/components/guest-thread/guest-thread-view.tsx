@@ -472,7 +472,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             <Logo size={24} />
             <span className="min-w-0 truncate text-sm font-medium">{info.workspace.name}</span>
           </div>
-          {identity && <PersonAvatar seed={identity.seed} className="size-8" />}
+          {identity && <PersonAvatar seed={identity.seed} name={identity.name} className="size-8" />}
         </div>
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:rounded-xl lg:border">
@@ -871,7 +871,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                 <SidebarMenuItem key={person.key}>
                   <SidebarMenuButton asChild className={row}>
                     <div>
-                      <PersonAvatar seed={person.avatarSeed} />
+                      <PersonAvatar seed={person.avatarSeed} name={person.name} />
                       <span className="flex min-w-0 items-center gap-1">
                         <span className="truncate">{person.name}</span>
                         {person.isSelf && <span className="shrink-0 text-xs text-muted-foreground">({t('guestThread.you')})</span>}
@@ -914,7 +914,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                 // Signed in: the row opens the account menu (other jams, credits, language, sign out).
                 ? <JamAccountMenu account={account} credits={accountCredits} ownerNote={viewerIsOwner} onSignOut={onSignOut}>
                     <SidebarMenuButton size="lg" data-share-identity="" data-share-identity-menu="">
-                      <PersonAvatar seed={identity.seed} className="size-8" />
+                      <PersonAvatar seed={identity.seed} name={identity.name} className="size-8" />
                       <span className="grid min-w-0 flex-1 text-left leading-tight">
                         <span className="truncate font-medium">{identity.name}</span>
                         <span className="truncate text-xs text-muted-foreground">{identity.role} · {account.email}</span>
@@ -924,7 +924,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                   </JamAccountMenu>
                 : <SidebarMenuButton asChild size="lg" className={row}>
                     <div data-share-identity="">
-                      <PersonAvatar seed={identity.seed} className="size-8" />
+                      <PersonAvatar seed={identity.seed} name={identity.name} className="size-8" />
                       <span className="grid min-w-0 flex-1 leading-tight">
                         <span className="truncate font-medium">{identity.name}</span>
                         <span className="truncate text-xs text-muted-foreground">{identity.role}</span>
@@ -964,7 +964,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addA
             empty={t('header.noThreadPeople')}
             items={people.map((person) => ({
               key: person.key,
-              media: <PersonAvatar seed={person.avatarSeed} />,
+              media: <PersonAvatar seed={person.avatarSeed} name={person.name} />,
               title: person.isSelf ? `${person.name} (${t('guestThread.you')})` : person.name,
               description: person.role === 'owner' ? t('guestThread.ownerBadge') : person.role === 'guest' ? t('guestThread.guestBadge') : undefined,
             }))}
