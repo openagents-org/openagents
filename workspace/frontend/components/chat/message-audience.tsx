@@ -32,10 +32,11 @@ function recipientsOf(message: WorkspaceMessage): string[] {
 
 /** The stored routing choice plus what was dispatched here since: agents from both, never fewer. */
 function withOverride(message: WorkspaceMessage, override: RoutingOverride): WorkspaceMessage {
-  const stored = (message.metadata.routing_choice || {}) as { status?: string; agent?: string; agents?: string[] };
+  const stored = (message.metadata.routing_choice || {}) as { status?: string; agent?: string; agents?: string[]; assignment_event_ids?: Record<string, string> };
   const agents = [...new Set([...(stored.agents || (stored.agent ? [stored.agent] : [])), ...(override.agents || [])])];
   return { ...message, metadata: { ...message.metadata, routing_choice: {
     ...stored, status: 'assigned', agent: stored.agent || override.agent || agents[0], agents,
+    assignment_event_ids: { ...(override.assignment_event_ids || {}), ...(stored.assignment_event_ids || {}) },
   } } };
 }
 

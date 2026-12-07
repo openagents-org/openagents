@@ -6,7 +6,7 @@
  * provided", with a link to the provider's own usage page where one is known.
  * Zero is a count; "not provided" is unknown. They never share a look.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -43,11 +43,17 @@ export function AgentUsageCard({ agent }: { agent: WorkspaceAgent }) {
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  // Only the newest request may answer: switching profiles fast, an older
+  // agent's late reply would otherwise land on the newer agent's card.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++latest.current;
     setLoading(true); setFailed(false);
-    try { setUsage(await workspaceApi.getAgentUsage(agent.agentName)); }
-    catch { setFailed(true); }
-    finally { setLoading(false); }
+    try {
+      const data = await workspaceApi.getAgentUsage(agent.agentName);
+      if (request === latest.current) setUsage(data);
+    } catch { if (request === latest.current) setFailed(true); }
+    finally { if (request === latest.current) setLoading(false); }
   }, [agent.agentName]);
   useEffect(() => { setUsage(null); void load(); }, [load]);
 

@@ -128,8 +128,11 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
       // One key for every attempt at this message: a retry after a reply
       // that was lost (not a send that failed) stores it once.
       const idempotencyKey = newIdempotencyKey();
-      // Uploaded on the first attempt that got that far, so a retry does not upload twice.
-      let attachments: { fileId: string; filename: string; contentType: string; url: string }[] | undefined;
+      // Each file is uploaded once across attempts: a retry after one upload of
+      // several failed uploads only the ones still missing.
+      type Attachment = { fileId: string; filename: string; contentType: string; url: string };
+      const uploads: (Attachment | undefined)[] = files.map(() => undefined);
+      let attachments: Attachment[] | undefined;
       const sessionId = currentSessionId;
 
       const deliver = async () => {
@@ -142,7 +145,9 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           // the viewer's own address, so follow it to the canonical session.
           const canonical = dmSessionId(myAddr, dmCounterpart);
           if (canonical !== sessionId) {
-            setOptimisticMessages((prev) => prev.filter((m) => m.sessionId !== sessionId));
+            // Other failed sends here move along with it rather than vanish with their Retry.
+            setOptimisticMessages((prev) => prev.flatMap((m) => m.sessionId !== sessionId ? [m]
+              : m.metadata?.send_status && m.messageId !== userOptimisticMsg.messageId ? [{ ...m, sessionId: canonical }] : []));
             setCurrentSessionId(canonical);
             return;
           }
@@ -152,15 +157,12 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
 
         // Upload files first, then send message with attachment metadata
         if (files.length > 0 && !attachments) {
-          const uploaded = await Promise.all(
-            files.map((pf) => workspaceApi.uploadFile(pf.file, sessionId))
-          );
-          attachments = uploaded.map((f) => ({
-            fileId: f.id,
-            filename: f.filename,
-            contentType: f.contentType,
-            url: workspaceApi.getFileUrl(f.id),
+          await Promise.all(files.map(async (pf, i) => {
+            if (uploads[i]) return;
+            const f = await workspaceApi.uploadFile(pf.file, sessionId);
+            uploads[i] = { fileId: f.id, filename: f.filename, contentType: f.contentType, url: workspaceApi.getFileUrl(f.id) };
           }));
+          attachments = uploads.filter((a): a is Attachment => !!a);
         }
 
         // Uploading is separate from classification. Start routing feedback

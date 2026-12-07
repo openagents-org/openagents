@@ -12,6 +12,8 @@ export interface RoutingOverride {
   status: string;
   agent?: string;
   agents?: string[];
+  /** Each agent's assignment event, so its state is timed from there. */
+  assignment_event_ids?: Record<string, string>;
 }
 
 const overrides = new Map<string, RoutingOverride>();

@@ -55,4 +55,22 @@ describe('deliveryState', () => {
     const finished = from('gpt', T0 - 1000, { content: 'Done earlier' });
     expect(deliveryState([finished, ask], ask, 'gpt', { busyHere: true, now: T0 + 1000 })).toBe('working');
   });
+
+  it('does not take a step that mentions stopping for the end of the run', () => {
+    const step = from('gpt', T0 + 1000, { messageType: 'status', content: 'Stopped the dev server, rerunning tests' });
+    expect(deliveryState([ask, step], ask, 'gpt', { now: T0 + 2000, busyHere: true })).toBe('working');
+    const oldStatus = from('gpt', T0 + 1000, { messageType: 'status', content: 'Stopped' });
+    expect(deliveryState([ask, oldStatus], ask, 'gpt', { now: T0 + 2000 })).toBe('stopped');
+  });
+
+  it('times an agent handed the message later from its own assignment', () => {
+    const earlierReply = from('beta', T0 + 5 * 60_000, { content: 'About something else' });
+    const assignment = msg({ at: T0 + 10 * 60_000, content: ask.content });
+    const thread = [ask, earlierReply, assignment];
+    const now = T0 + 10 * 60_000 + 5000;
+    // From the original message it would read done (the unrelated reply) or no response.
+    expect(deliveryState(thread, ask, 'beta', { now, anchor: assignment })).toBe('waiting');
+    const answer = from('beta', now + 1000, { content: 'Reviewed' });
+    expect(deliveryState([...thread, answer], ask, 'beta', { now: now + 2000, anchor: assignment })).toBe('done');
+  });
 });

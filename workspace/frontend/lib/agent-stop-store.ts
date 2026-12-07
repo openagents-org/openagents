@@ -10,6 +10,7 @@
 import { useSyncExternalStore } from 'react';
 import { workspaceApi } from './api';
 import type { WorkspaceMessage } from './types';
+import { stopNoticeOutcome } from './delivery-status';
 
 export type StopPhase = 'stopping' | 'stopped' | 'failed' | 'unconfirmed';
 
@@ -25,8 +26,6 @@ export interface StopRequest {
 export const STOP_CONFIRM_MS = 30_000;
 /** Messages stamped this much before the request still count (clock skew). */
 const SKEW_MS = 5_000;
-const FAILED_RE = /stopping failed/i;
-const STOPPED_RE = /stopped/i;
 
 const requests = new Map<string, StopRequest>();
 const listeners = new Set<() => void>();
@@ -68,9 +67,9 @@ export function settleStop(request: StopRequest, agent: string, messages: Worksp
     if (m.senderType !== 'agent' || m.senderName !== agent) continue;
     const at = m.createdAt ? Date.parse(m.createdAt) : NaN;
     if (Number.isFinite(at) && at < request.at - SKEW_MS) break;
-    const notice = m.metadata?.stop_notice === true || (m.messageType === 'status' && STOPPED_RE.test(m.content));
-    if (!notice) continue;
-    return FAILED_RE.test(m.content)
+    const outcome = stopNoticeOutcome(m);
+    if (!outcome) continue;
+    return outcome === 'failed'
       ? { ...request, phase: 'failed', reason: m.content }
       : { ...request, phase: 'stopped' };
   }

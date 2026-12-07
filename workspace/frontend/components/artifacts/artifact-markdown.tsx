@@ -41,13 +41,14 @@ export function ArtifactMarkdown({ file, revision }: { file: WorkspaceFile; revi
   const canEdit = useCanEditFile(file.id);
   const readOnly = canEdit === false || forbidden;
 
-  // The panel's refresh reads the file again, but never over an open draft.
+  // The panel's refresh reads the file again, but never over an open draft:
+  // it waits, and runs once the draft is saved or cancelled.
   const lastRevision = useRef(revision);
   const { fetchLatest } = preview;
   useEffect(() => {
-    if (lastRevision.current === revision) return;
+    if (lastRevision.current === revision || draft !== null) return;
     lastRevision.current = revision;
-    if (draft === null) void fetchLatest().catch(() => {});
+    void fetchLatest().catch(() => {});
   }, [revision, draft, fetchLatest]);
 
   if (error) return <p role="alert" className="p-6 text-sm text-muted-foreground">{error}</p>;

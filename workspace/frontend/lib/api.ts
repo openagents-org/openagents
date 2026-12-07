@@ -3175,6 +3175,7 @@ export interface RoutingAssignment {
   status: string;
   agent?: string;
   agents?: string[];
+  assignment_event_ids?: Record<string, string>;
   results?: Record<string, string>;
 }
 

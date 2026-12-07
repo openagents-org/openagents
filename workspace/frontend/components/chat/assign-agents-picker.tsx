@@ -76,7 +76,7 @@ export function AssignAgentsPicker({ message, assigned, addMore = false }: {
       const result = await workspaceApi.assignRoutingAgents(message.messageId, picked);
       const outcome = result.results || {};
       const failed = Object.fromEntries(Object.entries(outcome).filter(([, v]) => v !== 'assigned' && v !== 'already_assigned'));
-      if (result.status === 'assigned') heldOverride.current = { status: result.status, agent: result.agent, agents: result.agents };
+      if (result.status === 'assigned') heldOverride.current = { status: result.status, agent: result.agent, agents: result.agents, assignment_event_ids: result.assignment_event_ids };
       // Who went through is done; who did not stays picked, with the reason, for Retry.
       setPicked(previous => previous.filter(name => name in failed));
       setFailures(failed);

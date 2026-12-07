@@ -26,4 +26,9 @@ describe('settleStop', () => {
   it('a late notice still settles an unconfirmed stop', () => {
     expect(settleStop({ at: AT, phase: 'unconfirmed' }, 'gpt', [notice('gpt', AT + 40_000, 'Execution stopped by user.')]).phase).toBe('stopped');
   });
+
+  it('is not confirmed by a progress step that says it stopped something', () => {
+    const step = { ...notice('gpt', AT + 2000, 'Stopped the dev server'), messageType: 'status', metadata: {} } as WorkspaceMessage;
+    expect(settleStop(pending, 'gpt', [step])).toBe(pending);
+  });
 });

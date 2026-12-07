@@ -30,11 +30,21 @@ export const NO_PICKUP_MS = 3 * 60_000;
 export const STALE_RUN_MS = 10 * 60_000;
 
 const STEP_TYPES = new Set(['status', 'thinking', 'todos']);
-const TERMINAL_STATUS_RE = /stopped|stopping failed/i;
+/** The whole of an older connector's stop status — not any step that mentions "stopped". */
+const STOP_STATUS_RE = /^\s*(?:execution\s+)?stopped(?:\s+by\s+user)?\.?\s*$/i;
+const STOP_FAILED_RE = /^\s*stopping failed\b/i;
 
-/** The connector's "Execution stopped by user." / "Stopping failed …" notice, posted as a plain message. */
-export function isStopNotice(message: WorkspaceMessage): boolean {
-  return message.metadata?.stop_notice === true;
+/**
+ * Whether a message is an agent's notice that its run was stopped ("Execution
+ * stopped by user." / "Stopping failed …"), and which. The connector marks it
+ * with `stop_notice`; a progress step that merely says it stopped a dev server
+ * is not one.
+ */
+export function stopNoticeOutcome(message: WorkspaceMessage): 'stopped' | 'failed' | null {
+  const notice = message.metadata?.stop_notice === true
+    || (message.messageType === 'status' && (STOP_STATUS_RE.test(message.content) || STOP_FAILED_RE.test(message.content)));
+  if (!notice) return null;
+  return STOP_FAILED_RE.test(message.content) ? 'failed' : 'stopped';
 }
 
 function timeOf(message: WorkspaceMessage): number | null {
@@ -55,14 +65,20 @@ function queueReport(message: WorkspaceMessage): { text: string; processed: bool
 /**
  * The state of `message` with `agent`, given the thread's messages (oldest
  * first, `message` among them) and whether the agent is busy in the thread now.
+ *
+ * `anchor` is where the message reached this agent when that was later than
+ * the message itself: handed to more agents afterwards, each is timed and
+ * read from its own assignment, not from when the message was first sent.
+ * `index` is the anchor's position in `messages`, when the caller has it.
  */
 export function deliveryState(
   messages: WorkspaceMessage[],
   message: WorkspaceMessage,
   agent: string,
-  { busyHere = false, now = Date.now() }: { busyHere?: boolean; now?: number } = {},
+  { busyHere = false, now = Date.now(), anchor = message, index: knownIndex }:
+    { busyHere?: boolean; now?: number; anchor?: WorkspaceMessage; index?: number } = {},
 ): DeliveryState {
-  const index = messages.findIndex((m) => m.messageId === message.messageId);
+  const index = knownIndex ?? messages.findIndex((m) => m.messageId === anchor.messageId);
   const content = message.content.trim();
   let working = false;
   let queued = false;
@@ -81,7 +97,7 @@ export function deliveryState(
     // While this message waits in the agent's queue, what it posts is about the work before it.
     if (queued) continue;
     if (m.messageType === 'error') return 'failed';
-    if ((m.messageType === 'status' && TERMINAL_STATUS_RE.test(m.content)) || isStopNotice(m)) return 'stopped';
+    if (stopNoticeOutcome(m)) return 'stopped';
     if (STEP_TYPES.has(m.messageType)) {
       working = true;
       lastStepAt = timeOf(m) ?? lastStepAt;
@@ -102,11 +118,11 @@ export function deliveryState(
     for (let i = before.length - 1; i >= 0; i--) {
       const m = before[i];
       if (m.senderType !== 'agent' || m.senderName !== agent || m.messageType === 'loading' || queueReport(m)) continue;
-      return STEP_TYPES.has(m.messageType) && !TERMINAL_STATUS_RE.test(m.content) ? 'queued' : 'working';
+      return STEP_TYPES.has(m.messageType) && !stopNoticeOutcome(m) ? 'queued' : 'working';
     }
     return 'working';
   }
-  const sentAt = timeOf(message);
+  const sentAt = timeOf(anchor);
   if (sentAt !== null && now - sentAt > NO_PICKUP_MS) return 'no_response';
   return 'waiting';
 }
