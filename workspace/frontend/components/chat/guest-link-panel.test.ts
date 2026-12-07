@@ -24,6 +24,8 @@ vi.mock('@/lib/api', () => {
     ApiError,
     workspaceApi: {
       createShare: vi.fn(),
+      listShares: vi.fn(async () => []),
+      deleteShare: vi.fn(),
       getThreadLink: vi.fn(async (sessionId: string) => ({ id: 'thread-link-id', session_id: sessionId })),
       listGuestLinks: vi.fn(),
       createGuestLink: vi.fn(),
