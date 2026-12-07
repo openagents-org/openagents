@@ -82,6 +82,15 @@ describe('naming the agent', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ agent_name: 'pr-helper', intro: 'Ask @pr-helper about a pull request. @reviewer-two is someone else.' });
   });
 
+  it('keeps the opening message on the final name when the field is cleared and retyped', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ agent_name: 'delivery-tracker', intro: '@delivery-tracker 可以整理用户问题。' }), save })); });
+    // Deleted letter by letter down to nothing, then a new name typed letter by letter.
+    for (const value of ['delivery-tracke', 'deliv', 'd', '', 'f', 'fe', 'fee', 'feed', 'feedy']) await type(value);
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ agent_name: 'feedy', intro: '@feedy 可以整理用户问题。' });
+  });
+
   it('will not create a jam with a name guests cannot type, and offers a fixed one', async () => {
     const save = vi.fn(async (_: JamSelection) => {});
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save })); });

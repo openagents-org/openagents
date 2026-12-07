@@ -179,12 +179,17 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const [agentName, setAgentName] = useState(draft.agent_name);
   const nameProblem = agentNameProblem(agentName);
   const nameSuggestion = nameProblem && nameProblem !== 'empty' ? suggestAgentName(agentName) : null;
+  // The name the opening message currently mentions. It follows the field only through valid
+  // names: clearing the field on the way to a new name must not strand the message on a
+  // half-typed one ("@d").
+  const mentioned = useRef(draft.agent_name);
   function rename(next: string) {
-    const from = agentName;
     setAgentName(next);
-    if (from && !agentNameProblem(from) && next && !agentNameProblem(next) && from !== next) {
+    const from = mentioned.current;
+    if (from && next && !agentNameProblem(next) && from !== next) {
       const mention = new RegExp(`@${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g');
       setIntro(text => text.replace(mention, `@${next}`));
+      mentioned.current = next;
     }
   }
   // A session is shared as topic summaries the agent wrote; an older agent sends its messages instead.
