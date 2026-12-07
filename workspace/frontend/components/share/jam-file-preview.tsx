@@ -1,7 +1,7 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Eye, FolderOpen } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Code2, Eye, FolderOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { MarkdownContent } from '@/components/chat/markdown-content';
@@ -45,8 +45,43 @@ export function JamFileSource({ sampleBase, uploaded = NONE, load, children }: {
   </Source.Provider>;
 }
 
-type Preview = { kind: 'text'; text: string; clipped: boolean } | { kind: 'image' | 'pdf'; url: string } | { kind: 'error'; message: string };
+type Preview = { kind: 'text'; text: string; clipped: boolean } | { kind: 'page'; html: string } | { kind: 'image' | 'pdf'; url: string } | { kind: 'error'; message: string };
 const textLimit = 128 * 1024;
+// A web page is shown as the page, not its source, up to this size (the jam's own thumbnail has the same limit).
+const pageLimit = 1_500_000;
+const pages = /^html?$/i;
+const PAGE_WIDTH = 1024;
+
+/**
+ * A web page file, rendered. The frame is sealed: the page's own scripts run (so an interactive
+ * page works), but with no access to this page, the setup link or the sign-in.
+ */
+function PageFrame({ html, title, className, style, interactive = true }: { html: string; title: string; className?: string; style?: CSSProperties; interactive?: boolean }) {
+  return <iframe srcDoc={html} sandbox="allow-scripts" referrerPolicy="no-referrer" title={title} tabIndex={interactive ? 0 : -1} aria-hidden={interactive ? undefined : true}
+    className={className} style={style} data-jam-page-frame="" />;
+}
+
+/** The page scaled to its tile's width. */
+function PageThumbnail({ html }: { html: string }) {
+  const holder = useRef<HTMLSpanElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = holder.current;
+    if (!el) return;
+    const measure = () => setWidth(el.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const scale = width / PAGE_WIDTH;
+  return <span ref={holder} className="relative block h-full w-full overflow-hidden bg-white" data-jam-page-thumbnail="">
+    {scale > 0 && <PageFrame html={html} title="" interactive={false} className="pointer-events-none absolute left-0 top-0 origin-top-left border-0 bg-white"
+      style={{ width: PAGE_WIDTH, height: Math.ceil(PAGE_WIDTH / 1.9), transform: `scale(${scale})` }} />}
+  </span>;
+}
+
 const images = /^(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 const texts = /^(md|markdown|txt|json|jsonl|csv|tsv|log|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|sh|sql|rs|go|java|ini|conf|diff|patch)$/i;
 
@@ -58,6 +93,7 @@ function Contents({ file }: { file: string }) {
   const remote = source.load && source.uploaded.has(file) ? source.load : undefined;
   const [problem, setProblem] = useState('');
   const [preview, setPreview] = useState<Preview>();
+  const [source_, setSource] = useState(false);
   const ext = file.split('.').pop()?.toLowerCase() || '';
   useEffect(() => {
     if (!local && !remote && !source.sampleBase) return;
@@ -85,6 +121,9 @@ function Contents({ file }: { file: string }) {
         }
         objectUrl = URL.createObjectURL(blob.slice(0, blob.size, ext === 'pdf' ? 'application/pdf' : blob.type));
         setPreview({ kind: ext === 'pdf' ? 'pdf' : 'image', url: objectUrl });
+      } else if (pages.test(ext) && blob.size <= pageLimit) {
+        const html = await blob.text();
+        if (!controller.signal.aborted) setPreview({ kind: 'page', html });
       } else if (texts.test(ext) || blob.type.startsWith('text/')) {
         const text = await blob.slice(0, textLimit).text();
         if (!controller.signal.aborted) setPreview({ kind: 'text', text, clipped: blob.size > textLimit });
@@ -111,6 +150,12 @@ function Contents({ file }: { file: string }) {
   if (preview.kind === 'error') return <p role="alert">{preview.message}</p>;
   if (preview.kind === 'image') return <img src={preview.url} alt={file} className="mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain" onError={() => setPreview({ kind: 'error', message: t('jamSetup.imageFailed') })} />;
   if (preview.kind === 'pdf') return <iframe src={preview.url} title={file} className="h-[58dvh] w-full rounded-lg border" />;
+  if (preview.kind === 'page') return <div className="space-y-2" data-jam-page-preview={source_ ? 'source' : 'page'}>
+    <div className="flex justify-end"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setSource(v => !v)} data-jam-page-source-toggle="">
+      {source_ ? <Eye data-icon="inline-start" /> : <Code2 data-icon="inline-start" />}{t(source_ ? 'jamSetup.viewPage' : 'jamSetup.viewSource')}</Button></div>
+    {source_ ? <pre className="max-h-[62dvh] overflow-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.html.slice(0, textLimit)}</pre>
+      : <PageFrame html={preview.html} title={file} className="h-[62dvh] w-full rounded-lg border bg-white" />}
+  </div>;
   if (preview.kind !== 'text') return null;
   return <>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">{t('jamSetup.clipped')}</p>}
     {ext === 'csv' || ext === 'tsv' ? <div className="overflow-x-auto"><SheetStage content={preview.text} delimiter={ext === 'csv' ? ',' : '\t'} /></div>
@@ -129,6 +174,7 @@ export function JamFileThumbnail({ file }: { file: string }) {
   const [image, setImage] = useState('');
   const [failed, setFailed] = useState(false);
   const [excerpt, setExcerpt] = useState('');
+  const [page, setPage] = useState('');
   useEffect(() => {
     setFailed(false);
     if (images.test(ext) && local) {
@@ -162,6 +208,11 @@ export function JamFileThumbnail({ file }: { file: string }) {
         if (!response.ok) return;
         blob = await response.blob();
       }
+      if (blob && pages.test(ext) && blob.size <= pageLimit) {
+        const html = await blob.text();
+        if (!controller.signal.aborted) setPage(html);
+        return;
+      }
       const text = await blob?.slice(0, 2400).text();
       if (!controller.signal.aborted) setExcerpt(text || '');
     }
@@ -171,6 +222,7 @@ export function JamFileThumbnail({ file }: { file: string }) {
   const src = images.test(ext) ? image || sample : ext === 'pdf' && sample ? sample + '.png' : undefined;
   if (src && !failed) return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
     className="h-full w-full object-contain p-2 transition-transform motion-safe:group-hover:scale-[1.03]" />;
+  if (page) return <PageThumbnail html={page} />;
   if (excerpt) {
     if (ext === 'csv' || ext === 'tsv') return <span className="block w-full overflow-hidden rounded border bg-background text-[9px]">
       {parseDelimited(excerpt, ext === 'csv' ? ',' : '\t').slice(0, 5).map((row, i) => <span key={i} className={`grid grid-cols-3 border-b last:border-0 ${i === 0 ? 'bg-muted font-semibold' : ''}`}>

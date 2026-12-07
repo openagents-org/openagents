@@ -61,6 +61,7 @@ class SetupDraft(PublishRequest):
     # agent from their computer; "cloud" leaves a copy that runs from a pack (hosted servers only).
     hosting: Literal["local", "cloud"] = "local"
     knowledge: str | None = Field(default=None, max_length=100_000)   # how the agent works, for a copy of it (kept privately)
+    knowledge_summary: str | None = Field(default=None, max_length=300)  # one sentence on what that covers, shown before it is expanded
     skills: list[SkillName] = Field(default_factory=list, max_length=20)  # skills the person may hand to a cloud copy (names)
     # One line about each offered skill, and the ones this role relies on (ticked on the page; None: all of them).
     skill_notes: dict[SkillName, str] = Field(default_factory=dict)
@@ -111,6 +112,23 @@ def _subset(items, indices):
     return [v for i, v in enumerate(items) if i in selected]
 
 
+THIN_TOPIC_CHARS = 400
+
+
+def draft_notes(body: "SetupDraft") -> list[str]:
+    """What the agent should improve before handing over the link. Advice, never a refusal: a
+    short topic goes through when there is nothing more to say."""
+    notes = []
+    thin = [topic.title for topic in body.topics if len(topic.summary.strip()) < THIN_TOPIC_CHARS]
+    if thin:
+        notes.append("These topics are only a sentence or two: " + "; ".join(f'"{title}"' for title in thin) + ". Guests weren't in the session: "
+                     "say what was asked for, what was done, the decisions and why, the result and how to use it (150-600 words each), "
+                     "or merge a thin topic into a neighbour. Then create a new draft and use that one; this one can be left to expire.")
+    if (body.knowledge or "").strip() and not (body.knowledge_summary or "").strip():
+        notes.append('Add "knowledge_summary": one short sentence saying what the knowledge summary covers. The setup page shows it in place of the full text.')
+    return notes
+
+
 DRAFT_TTL = timedelta(hours=1)
 MCP_FIELD = "_mcp"  # {"draft_id", "user_id", "retry"}: a draft made through the Jam MCP server
 
@@ -154,7 +172,7 @@ def create(body: SetupDraft, db: Session = Depends(get_db)):
         secret, _ = new_draft(db, body)
     except svc.LinkError as e:
         return _fail(e)
-    return _ok({"setupUrl": svc.setup_url(secret), "setupToken": secret})
+    return _ok({"setupUrl": svc.setup_url(secret), "setupToken": secret, "notes": draft_notes(body)})
 
 
 def mcp_drafts(db, user_id: str, lock=False):

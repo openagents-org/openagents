@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, Clock, Cloud, CreditCard, FolderLock, Laptop, LoaderCircle, MessagesSquare, Paperclip, RotateCcw, ShieldAlert, Sparkles, BookOpenText } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Clock, Cloud, CreditCard, FolderLock, Laptop, LoaderCircle, MessagesSquare, Paperclip, RotateCcw, ShieldAlert, Sparkles, BookOpenText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
@@ -60,62 +60,62 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
   </div>;
 }
 
+/** The knowledge summary in one line: the agent's own sentence, or the first line that says something. */
+export function knowledgeGist(knowledge: string, sentence?: string | null): string {
+  const given = (sentence || '').replace(/\s+/g, ' ').trim();
+  if (given) return given.length > 200 ? given.slice(0, 199).trimEnd() + '…' : given;
+  const line = knowledge.split('\n').map(l => l.replace(/^[#>*\-\s]+/, '').replace(/[*_`]/g, '').trim())
+    .find(l => l.length > 12 && !/^(role|how the work is done|conventions|decisions already made|how the files fit together|pitfalls)\.?$/i.test(l)) || '';
+  return line.length > 160 ? line.slice(0, 159).trimEnd() + '…' : line;
+}
+
 /**
- * How the agent works, as it wrote it down, and for a cloud copy the skills and files it gets.
- * The knowledge summary comes first: it is what makes a copy behave like the original. For an
- * agent that stays on the owner's computer only the summary shows; it is kept so the agent can
- * move to the cloud later.
+ * What a cloud copy is built from: its knowledge summary, as one sentence that opens to the
+ * full text, and the skills by name. Shown only for a cloud copy. The files are chosen in the
+ * Artifacts gallery, so they aren't repeated here.
  */
-export function PackReview({ cloud, files, editable = true, knowledge, setKnowledge, includeKnowledge, setIncludeKnowledge, skills, skillNotes, skillsOffered, selectedSkills, toggleSkill, showFiles, skillFiles }: {
-  /** Skills handed to the draft as whole folders: the files each one carries. */
-  skillFiles?: Record<string, string[]>;
-  cloud: boolean; files: number; editable?: boolean;
-  knowledge: string; setKnowledge: (value: string) => void; includeKnowledge: boolean; setIncludeKnowledge: (value: boolean) => void;
+export function PackReview({ editable = true, knowledge, setKnowledge, gist, skills, skillNotes, skillsOffered, selectedSkills, toggleSkill }: {
+  editable?: boolean;
+  knowledge: string; setKnowledge: (value: string) => void;
+  /** The agent's one-sentence description of its knowledge summary. */
+  gist?: string | null;
   skills: string[]; skillNotes: Record<string, string>;
   /** The agent said which skills it has (an empty list then means it has none). */
   skillsOffered: boolean;
   selectedSkills: boolean[]; toggleSkill: (index: number) => void;
-  showFiles: () => void;
 }) {
   const t = useT();
-  const row = 'flex items-start gap-2.5 py-2.5 text-sm';
-  const off = cloud && !includeKnowledge;
-  return <section className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5" data-jam-pack={cloud ? 'cloud' : 'local'} aria-labelledby="jam-pack-heading">
-    <h2 id="jam-pack-heading" className="text-base font-semibold tracking-tight">{t(cloud ? 'jamSetup.packHeading' : 'jamSetup.packHeadingLocal')}</h2>
-    <p className="mt-1 text-sm text-muted-foreground">{t(cloud ? 'jamSetup.packBody' : 'jamSetup.packBodyLocal')}</p>
+  const [open, setOpen] = useState(false);
+  const line = knowledgeGist(knowledge, gist);
+  return <section className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5" data-jam-pack="cloud" aria-labelledby="jam-pack-heading">
+    <h2 id="jam-pack-heading" className="text-base font-semibold tracking-tight">{t('jamSetup.packHeading')}</h2>
     <ul className="mt-2 divide-y">
-      <li className="py-2.5 text-sm" data-jam-pack-knowledge="">
+      <li className="py-2.5 text-sm" data-jam-pack-knowledge={open ? 'open' : 'closed'}>
         <div className="flex items-start gap-2.5"><BookOpenText size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">{t('jamSetup.packKnowledge')}<span className="block text-xs text-muted-foreground">{t('jamSetup.packKnowledgeHint')}</span></span>
-          {/* A cloud copy can go without it; for a local agent it is only being saved. */}
-          {cloud && <Switch checked={includeKnowledge} onCheckedChange={setIncludeKnowledge} aria-label={t('jamSetup.packKnowledge')} data-jam-pack-knowledge-switch="" />}
+          <span className="min-w-0 flex-1">{t('jamSetup.packKnowledge')}
+            <span className="block break-words text-xs text-muted-foreground" data-jam-pack-knowledge-gist="">{knowledge.trim() ? line || t('jamSetup.packKnowledgeHint') : t('jamSetup.packNoKnowledge')}</span></span>
+          {(knowledge.trim() || editable) && <Button type="button" variant="ghost" size="xs" className="shrink-0 text-muted-foreground" aria-expanded={open}
+            onClick={() => setOpen(v => !v)} data-jam-pack-knowledge-toggle="">
+            {open ? <ChevronUp data-icon="inline-start" /> : <ChevronDown data-icon="inline-start" />}{t(open ? 'jamSetup.packCollapse' : 'jamSetup.packExpand')}</Button>}
         </div>
-        {knowledge.trim() || editable
-          ? <Textarea value={knowledge} onChange={e => setKnowledge(e.target.value)} readOnly={!editable} maxLength={100000} rows={8} disabled={off}
-              placeholder={t('jamSetup.packKnowledgePlaceholder')} aria-label={t('jamSetup.packKnowledge')}
-              className={`ml-6 mt-2 w-[calc(100%-1.5rem)] font-mono text-xs leading-relaxed ${off ? 'opacity-50' : ''}`} data-jam-pack-knowledge-text="" />
-          : null}
-        {!knowledge.trim() && <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-knowledge="">{t('jamSetup.packNoKnowledge')}</p>}
+        {open && <Textarea value={knowledge} onChange={e => setKnowledge(e.target.value)} readOnly={!editable} maxLength={100000} rows={10}
+          placeholder={t('jamSetup.packKnowledgePlaceholder')} aria-label={t('jamSetup.packKnowledge')}
+          className="ml-6 mt-2 w-[calc(100%-1.5rem)] font-mono text-xs leading-relaxed" data-jam-pack-knowledge-text="" />}
       </li>
-      {cloud && <li className="py-2.5 text-sm" data-jam-pack-skills="">
+      <li className="py-2.5 text-sm" data-jam-pack-skills="">
         <span className="flex items-center gap-2.5"><Sparkles size={15} className="shrink-0 text-muted-foreground" />{t('jamSetup.packSkills')}</span>
         {skills.length > 0
-          ? <ul className="ml-6 mt-1.5 grid gap-1.5">
-              {skills.map((name, i) => <li key={name}><label className="flex items-start gap-2 text-xs">
-                <input type="checkbox" className="mt-0.5 size-4 shrink-0" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} />
-                <span className="min-w-0"><span className="break-all font-mono">{name}</span>
-                  {skillNotes[name] && <span className="block break-words text-muted-foreground" data-jam-pack-skill-note={name}>{skillNotes[name]}</span>}
-                  {(skillFiles?.[name]?.length ?? 0) > 0 && <span className="block break-words text-muted-foreground" data-jam-pack-skill-files={name} title={skillFiles![name].join('\n')}>
-                    {t('jamSetup.packSkillFiles', { count: skillFiles![name].length })}{skillFiles![name].length > 1 ? `: ${skillFiles![name].filter(f => f !== 'SKILL.md').slice(0, 4).join(', ')}${skillFiles![name].length > 5 ? '…' : ''}` : ''}</span>}</span></label></li>)}
+          ? <ul className="ml-6 mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5">
+              {skills.map((name, i) => <li key={name}><label className="flex items-center gap-2 text-xs" title={skillNotes[name] || undefined}>
+                <input type="checkbox" className="size-4 shrink-0" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} />
+                <span className="break-all font-mono">{name}</span></label></li>)}
             </ul>
           : <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-skills="">{t(skillsOffered ? 'jamSetup.packNoSkills' : 'jamSetup.packSkillsNotListed')}</p>}
-      </li>}
-      {cloud && <li className={row}><Paperclip size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
-        <button type="button" className="min-w-0 flex-1 text-left underline underline-offset-2 hover:text-foreground" onClick={showFiles}>{t('jamSetup.packFiles', { count: files })}</button></li>}
+      </li>
     </ul>
-    {cloud && <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-pack-not-carried="">{t('jamSetup.packNotCarried')}</p>}
+    <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-pack-not-carried="">{t('jamSetup.packNotCarried')}</p>
     <p className="mt-2 flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" role="note">
-      <ShieldAlert size={14} className="mt-0.5 shrink-0" />{t(cloud ? 'jamSetup.packWarning' : 'jamSetup.packWarningLocal')}</p>
+      <ShieldAlert size={14} className="mt-0.5 shrink-0" />{t('jamSetup.packWarning')}</p>
   </section>;
 }
 

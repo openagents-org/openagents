@@ -1300,6 +1300,22 @@ def test_without_a_bucket_the_instructions_keep_files_on_the_computer(client, no
     assert "/v1/jam/setup/files/" not in text and "stay on the computer until it is approved" in text and "{DRAFT" not in text
 
 
+def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push):
+    thin = {**DRAFT, "excerpts": [], "topics": [{"title": "Landing page", "summary": "Built index.html.", "files": ["index.html"]}]}
+    r = client.post("/v1/jam/setup", json=thin)
+    assert r.status_code == 200 and r.json()["data"]["setupToken"]
+    notes = r.json()["data"]["notes"]
+    assert any('"Landing page"' in note and "150-600 words" in note for note in notes) and any("knowledge_summary" in note for note in notes)
+    full = {**thin, "knowledge_summary": "How the page is built and the owner's copy rules.",
+            "topics": [{"title": "Landing page for the bakery", "summary": "The owner asked for a one-page site. " * 20, "files": ["index.html"]}]}
+    r = client.post("/v1/jam/setup", json=full)
+    assert r.json()["data"]["notes"] == []
+    state = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]
+    assert state["draft"]["knowledge_summary"].startswith("How the page is built")
+    text = client.get("/v1/share/instructions").text
+    assert "knowledge_summary" in text and "150 to 600 words" in text and "data.notes" in text
+
+
 def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, db, cloud, no_push):
     """The page always sends a retry key, which gives the message its final id: the payer's stamp must be made after that."""
     data, owner, network = _ready(client, cloud)

@@ -9,6 +9,7 @@ import { agentTypeLabel } from '@/lib/guest-thread';
 import dynamic from 'next/dynamic';
 import { Switch } from '@/components/ui/switch';
 import { JamFilePreview, JamFileSource } from './jam-file-preview';
+import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { JamArtifactPicker } from './jam-artifact-picker';
 import { JamConversationPicker } from './jam-conversation-picker';
 import { plainPreview } from '@/lib/jam-exchanges';
@@ -53,6 +54,8 @@ export interface Draft {
   hosting?: Hosting;
   /** What the agent wrote down for a cloud copy (markdown). */
   knowledge?: string | null;
+  /** One sentence from the agent on what its knowledge summary covers. */
+  knowledge_summary?: string | null;
   /** Names of the skills the agent can hand to a cloud copy. */
   skills?: string[];
   /** One line about each offered skill, and the ones this role relies on (ticked; absent: all). */
@@ -205,7 +208,6 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const [knowledge, setKnowledge] = useState(draft.knowledge ?? '');
   const recommended = draft.skills_recommended;
   const [skills, setSkills] = useState(offeredSkills.map(name => !recommended || recommended.includes(name)));
-  const [includeKnowledge, setIncludeKnowledge] = useState(true);
   const cloud = hosting === 'cloud';
   // A live agent runs on the owner's computer: requests that skip their approval are for invited people only.
   const openAllowed = cloud || access === 'invited';
@@ -230,7 +232,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     return { title: title.trim(), intro: intro.trim(), excerpts: hasTopics ? [] : messageIds, files: fileIds,
       access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
       guests_can_post: post, guests_can_bring_agents: post && bring,
-      hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim() && includeKnowledge,
+      hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim(),
       agent_name: agentName.trim(),
       ...(hasTopics ? { topics: messageIds.map(index => ({ index, ...(topicText[index].trim() !== topics[index].summary.trim() ? { summary: topicText[index].trim() } : {}) })) } : {}),
       ...(draft.knowledge != null || knowledge.trim() ? { knowledge: knowledge.trim() } : {}) };
@@ -352,7 +354,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     <div className="max-w-xl space-y-1.5 lg:col-span-2" data-jam-agent-name-field="">
       <Label htmlFor={formId + '-agent-name'}>{t('jamSetup.agentName')}</Label>
       <div className="flex items-center gap-2">
-        <span className="text-sm text-muted-foreground" aria-hidden="true">@</span>
+        {/* The mascot guests will see for this name; it changes as the name is typed. */}
+        <span className="shrink-0" data-jam-agent-avatar=""><AgentAvatar name={agentName.trim() || draft.agent_name} size={36} /></span>
         <Input id={formId + '-agent-name'} value={agentName} onChange={e => rename(e.target.value)} maxLength={AGENT_NAME_MAX + 8}
           autoComplete="off" autoCapitalize="none" spellCheck={false} className="font-mono" aria-invalid={!!nameProblem}
           disabled={!save} data-jam-agent-name="" />
@@ -368,10 +371,10 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     {cloudCopies && <div className="space-y-4 lg:col-span-2" data-jam-hosting="">
       <HostingChoice value={hosting} change={setHosting} />
       {/* How the agent works: what a cloud copy is built from, and kept for a local agent so it can move later. */}
-      {(cloud || draft.knowledge != null) && <PackReview cloud={cloud} files={fileCount} editable={!!save}
-        knowledge={knowledge} setKnowledge={setKnowledge} includeKnowledge={includeKnowledge} setIncludeKnowledge={setIncludeKnowledge}
-        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills} skillFiles={uploads?.skills}
-        toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} showFiles={() => showEditor('Artifacts')} />}
+      {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
+      {cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
+        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
+        toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} />}
     </div>}
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
@@ -449,7 +452,24 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
 export function JamSetupShell({ children, status, wide = true }: {
   children: React.ReactNode; status?: string; wide?: boolean;
 }) {
-  return <main className="h-dvh overflow-y-auto bg-muted/35 text-foreground accent-violet-700">
+  // Always light: undo the app theme's dark class while this page is open, and put it back after.
+  useEffect(() => {
+    const root = document.documentElement;
+    const wasDark = root.classList.contains('dark');
+    const apply = () => {
+      if (root.classList.contains('dark')) root.classList.remove('dark');
+      if (!root.classList.contains('light')) root.classList.add('light');
+      if (root.style.colorScheme !== 'light') root.style.colorScheme = 'light';
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(root, { attributes: true, attributeFilter: ['class', 'style'] });
+    return () => {
+      observer.disconnect();
+      if (wasDark) { root.classList.remove('light'); root.classList.add('dark'); root.style.colorScheme = 'dark'; }
+    };
+  }, []);
+  return <main className="h-dvh overflow-y-auto bg-muted/35 text-foreground accent-violet-700" data-jam-setup-light="">
     <header className="border-b bg-background">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:px-8">
         <JamLogo size={24} />
