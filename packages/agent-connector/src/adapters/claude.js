@@ -25,7 +25,7 @@ const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise, CREDIT_EXHAUSTED, REGION_BLOCKED } = require('./utils');
 const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName } = require('./workspace-prompt');
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
-const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
+const { defaultAgentWorkdir, whichBinary, whereBinary, resolveManagedNpmBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
 const { claudeConfigDir, claudeProjectDir, findClaudeTranscript, stageTranscript } = require('../host-agent');
 const { pendingImport } = require('../session-imports');
@@ -472,18 +472,24 @@ class ClaudeAdapter extends BaseAdapter {
     return null;
   }
 
+  /** The Claude Code CLI this adapter runs, or null — what the installer's verifyCli() starts. */
+  static findBinary() {
+    return ClaudeAdapter.prototype._findClaudeBinary();
+  }
+
   _findClaudeBinary() {
     const home = os.homedir();
 
-    // Tier 0: Isolated runtime prefix (~/.openagents/runtimes/claude/)
     const ext = IS_WINDOWS ? '.cmd' : '';
-    const runtimeCandidate = path.join(home, '.openagents', 'runtimes', 'claude', 'node_modules', '.bin', `claude${ext}`);
-    if (fs.existsSync(runtimeCandidate)) return runtimeCandidate;
 
-    // Tier 0b: Legacy portable install at ~/.openagents/nodejs/node_modules/.bin/
-    const portableBin = path.join(home, '.openagents', 'nodejs', 'node_modules', '.bin');
-    const portableCandidate = path.join(portableBin, `claude${ext}`);
-    if (fs.existsSync(portableCandidate)) return portableCandidate;
+    // Tier 0: the copy OpenAgents installed — the isolated runtime prefix
+    // (~/.openagents/runtimes/claude/), then the legacy portable one. Looked up
+    // as the launcher looks it up: with no node_modules/.bin/claude link (npm
+    // with bin-links off), the package's own bin. Checking only the link sent
+    // the run on to PATH, to whatever copy was there, and the check after an
+    // install judged that copy instead of the one just installed.
+    const managed = resolveManagedNpmBinary('claude', '@anthropic-ai/claude-code', ['claude']);
+    if (managed) return managed;
 
     // Tier 1: PATH search via a codepage-safe lookup (whereBinary forces UTF-8
     // output + verifies existence, so a non-ASCII/Chinese username isn't mangled

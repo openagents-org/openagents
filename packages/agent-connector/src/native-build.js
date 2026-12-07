@@ -58,6 +58,21 @@ const NATIVE_BUILDS = {
  */
 const COPIED_INTO_BIN = new Set(['@anthropic-ai/claude-code', 'opencode-ai']);
 
+/**
+ * What a wrapper says when its native build is not where it looks.
+ *
+ * codex 0.133 and later check first and throw "Missing optional dependency
+ * @openai/codex-<platform>"; claude-code and opencode-ai leave a placeholder
+ * that says its postinstall did not run. codex up to 0.132 checks nothing: once
+ * the per-platform package's package.json resolves it spawns
+ * vendor/<triple>/codex/codex and dies with Node's "Error: spawn
+ * …/vendor/aarch64-apple-darwin/codex/codex ENOENT". That is the same broken
+ * install, and also what an old wrapper prints over a newer build, whose
+ * program is in vendor/<triple>/bin/ (pilot user, 2026-12-02). Paths can hold
+ * spaces (C:\Users\First Last), so the spawn form is not matched on \S.
+ */
+const NATIVE_BUILD_MISSING = /missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run|spawn [^\n]*node_modules[\\/][^\n]*[\\/]vendor[\\/][^\n]* enoent/i;
+
 /** musl libc, detected the way claude-code's install.cjs does it. */
 function isMusl() {
   if (process.platform !== 'linux') return false;
@@ -129,4 +144,4 @@ function nativeBuildFor(pkgDir, { platform = process.platform, arch = process.ar
   };
 }
 
-module.exports = { nativeBuildFor, findInstalled, isMusl, NATIVE_BUILDS, COPIED_INTO_BIN };
+module.exports = { nativeBuildFor, findInstalled, isMusl, NATIVE_BUILDS, COPIED_INTO_BIN, NATIVE_BUILD_MISSING };

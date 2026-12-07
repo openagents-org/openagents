@@ -7,6 +7,8 @@ function fixture(deferred?: DeferredCreateEvents) {
     getSupportedAgentTypes: vi.fn().mockResolvedValue(["claude"]),
     listAgents: vi.fn().mockResolvedValue([]),
     installAgentTypeStreaming: vi.fn().mockResolvedValue({ success: true }),
+    verifyAgentCli: vi.fn().mockResolvedValue({ ok: true, checked: true, binary: "/usr/local/bin/claude", version: "2.1.319", code: null, detail: "" }),
+    repairAgentTypeStreaming: vi.fn().mockResolvedValue({ success: true, version: "2.1.320" }),
     listPaths: vi.fn().mockResolvedValue({ home: "/home/review" }),
     addAgent: vi.fn().mockResolvedValue({ success: true }),
     saveAgentInstanceEnv: vi.fn().mockResolvedValue({ success: true }),
@@ -65,6 +67,51 @@ describe("shared agent setup local backend", () => {
     await vi.waitFor(() => expect(events.onFailed).toHaveBeenCalledWith("failing-helper", "Installation failed"))
     expect(api.addAgent).not.toHaveBeenCalled()
     expect(events.onCreated).not.toHaveBeenCalled()
+  })
+  // Pilot user, 2026-12-02: their own codex 0.132 was on PATH with its
+  // program missing, read as installed, and the agent's first message failed.
+  const BROKEN = { ok: false, checked: true, binary: "/Users/u/.nvm/bin/codex", version: null, code: "install_incomplete", detail: "Error: spawn …/codex/codex ENOENT" }
+  it("puts a fresh copy in place of an installed CLI that does not start, then creates the agent", async () => {
+    const { api, backend } = fixture()
+    api.verifyAgentCli.mockResolvedValueOnce(BROKEN)
+    await backend.enqueueNodeCommand("this-computer", "create_agent", { name: "helper", type: "claude" })
+    expect(api.verifyAgentCli).toHaveBeenCalledWith("claude")
+    expect(api.repairAgentTypeStreaming).toHaveBeenCalledExactlyOnceWith("claude")
+    expect(api.installAgentTypeStreaming).not.toHaveBeenCalled()
+    expect(api.addAgent).toHaveBeenCalledTimes(1)
+    expect(api.repairAgentTypeStreaming.mock.invocationCallOrder[0]).toBeLessThan(api.addAgent.mock.invocationCallOrder[0])
+  })
+  it("does not create the agent when that copy cannot be put in place", async () => {
+    const { api, backend } = fixture()
+    api.verifyAgentCli.mockResolvedValueOnce(BROKEN)
+    api.repairAgentTypeStreaming.mockResolvedValueOnce({ success: false, error: "npm error network ETIMEDOUT" })
+    await expect(backend.enqueueNodeCommand("this-computer", "create_agent", { name: "helper", type: "claude" })).rejects.toThrow("ETIMEDOUT")
+    expect(api.addAgent).not.toHaveBeenCalled()
+  })
+  it("runs that repair in the background when the form does not wait", async () => {
+    const events = { onCreated: vi.fn(), onFailed: vi.fn() }
+    const { api, backend } = fixture(events)
+    api.verifyAgentCli.mockResolvedValueOnce(BROKEN)
+    await expect(backend.enqueueNodeCommand("this-computer", "create_agent", { name: "helper", type: "claude" })).resolves.toEqual({ deferred: true })
+    await vi.waitFor(() => expect(events.onCreated).toHaveBeenCalledWith("helper"))
+    expect(api.repairAgentTypeStreaming).toHaveBeenCalledTimes(1)
+  })
+  it("goes ahead when the check cannot say (no answer in time, an older core, an error)", async () => {
+    const { api, backend } = fixture()
+    api.verifyAgentCli
+      .mockResolvedValueOnce({ ...BROKEN, ok: null, code: null })
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("No handler registered for 'agents:verify-cli'"))
+    for (const name of ["a", "b", "c"]) await backend.enqueueNodeCommand("this-computer", "create_agent", { name, type: "claude" })
+    expect(api.repairAgentTypeStreaming).not.toHaveBeenCalled()
+    expect(api.addAgent).toHaveBeenCalledTimes(3)
+  })
+  it("does not check a CLI it is about to install", async () => {
+    const { api, backend } = fixture()
+    api.getCatalog.mockResolvedValue([{ name: "claude", installed: false }])
+    await backend.enqueueNodeCommand("this-computer", "create_agent", { name: "helper", type: "claude" })
+    expect(api.verifyAgentCli).not.toHaveBeenCalled()
+    expect(api.installAgentTypeStreaming).toHaveBeenCalledTimes(1)
   })
   it("keeps saved credentials when changing the model and folder", async () => {
     const { api, config, backend } = fixture()

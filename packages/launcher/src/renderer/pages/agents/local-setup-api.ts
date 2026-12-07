@@ -1,6 +1,6 @@
 import { installErrorMessage, throwIfInstallFailed } from "@renderer/utils/installErrors"
 import type { AgentSetupApi } from "@/components/agents/agent-setup"
-import type { EnvField } from "@renderer/types"
+import type { AgentCliCheck, EnvField } from "@renderer/types"
 import { envForAuthTab } from "@renderer/lib/agent-auth"
 import i18n from "@renderer/i18n"
 
@@ -22,6 +22,15 @@ export interface LocalConfiguration {
 export interface DeferredCreateEvents {
   onCreated: (name: string) => void
   onFailed: (name: string, message: string) => void
+}
+
+/** Whether the agent's CLI starts; null when that cannot be asked, which reads as fine. */
+async function verifyCli(api: Window["api"], type: string): Promise<AgentCliCheck | null> {
+  try {
+    return await api.verifyAgentCli(type)
+  } catch {
+    return null
+  }
 }
 
 // Module-level, not per form: a create that waits on an install outlives the
@@ -67,17 +76,25 @@ export function createLocalSetupApi(api: Window["api"], configuration: () => Loc
             const home = (await api.listPaths()).home
             await api.addAgent({ name, type, path: String(args.workingDir || home), env: Object.fromEntries(Object.entries(values).filter(([, value]) => value !== "")) })
           }
-          if (!entry.installed && deferred) {
+          // Installed only means found. An old codex of the user's own whose
+          // program was gone read as installed, the agent was created on it,
+          // and its first message failed. A CLI that does not start gets a
+          // fresh copy where the agent looks first; the user's own is left alone.
+          const check = entry.installed ? await verifyCli(api, type) : null
+          const install = !entry.installed ? () => api.installAgentTypeStreaming(type)
+            : check?.ok === false ? () => api.repairAgentTypeStreaming(type)
+            : null
+          if (install && deferred) {
             // An install can take minutes. It runs in main and the global install
             // banner tracks it, so the form need not hold the user hostage: the
             // agent is added once the runtime lands, wherever they are by then.
             detached = true
-            void api.installAgentTypeStreaming(type).then(throwIfInstallFailed).then(add)
+            void install().then(throwIfInstallFailed).then(add)
               .then(() => deferred.onCreated(name), (err: unknown) => deferred.onFailed(name, installErrorMessage(err)))
               .finally(() => pending.delete(name))
             return { deferred: true }
           }
-          if (!entry.installed) throwIfInstallFailed(await api.installAgentTypeStreaming(type))
+          if (install) throwIfInstallFailed(await install())
           await add()
         } else {
           if (!existing || existing.type !== type) throw new Error("This agent has changed. Reopen its settings.")

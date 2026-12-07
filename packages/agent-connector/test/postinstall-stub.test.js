@@ -142,6 +142,9 @@ function scenario(body, extraEnv = {}) {
       : null) };
     const cfg = path.join(process.env.HOME, '.openagents');
     const inst = new Installer(registry, cfg);
+    // The files planted here are stand-ins that do not run; whether the CLI
+    // starts after an install is broken-native-cli.test.js's.
+    inst.verifyCli = async () => ({ ok: true, checked: false, binary: null, version: null, code: null, detail: '' });
     const prefix = path.join(cfg, 'runtimes', 'opencode');
     const pkgDir = path.join(prefix, 'node_modules', 'opencode-ai');
     const bin = path.join(pkgDir, 'bin', 'opencode.exe');

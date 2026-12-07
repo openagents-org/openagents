@@ -264,13 +264,28 @@ export interface AgentUpdateInfo {
 }
 
 /**
+ * Whether the CLI an agent would run starts (the core's verifyCli). `ok` null:
+ * it did not answer in time, which says nothing about the install. `checked`
+ * false: nothing was run, the agent has no native build to go missing.
+ */
+export interface AgentCliCheck {
+  ok: boolean | null
+  checked: boolean
+  binary: string | null
+  version: string | null
+  code: "not_installed" | "install_incomplete" | "cli_error" | null
+  detail: string
+}
+
+/**
  * Where "Update" puts the new version. `original`: the user's own npm install,
  * updated in its own prefix — `elevation` says whether that needs the macOS
  * admin prompt or a command the user runs themselves. `managed`: a copy under
- * ~/.openagents/.
+ * ~/.openagents/. `reason: "broken"`: the user's own copy does not start, so a
+ * fresh copy goes there instead and theirs is left alone.
  */
 export type AgentUpdateTarget =
-  | { kind: "managed" }
+  | { kind: "managed"; reason?: "broken" }
   | {
       kind: "original"
       prefix: string
@@ -636,6 +651,10 @@ declare global {
       clearLogsInRange(start: string, end: string): Promise<{ removed: number; remaining: number }>
       installAgentType(type: string): Promise<unknown>
       installAgentTypeStreaming(type: string): Promise<unknown>
+      /** Whether the agent's CLI starts (its version command, run now); null when the core cannot say. */
+      verifyAgentCli(type: string): Promise<AgentCliCheck | null>
+      /** A fresh managed copy of an agent whose CLI does not start. */
+      repairAgentTypeStreaming(type: string): Promise<{ success: boolean; version?: string | null; error?: string }>
       onInstallOutput(callback: (data: string) => void): void
       removeInstallOutputListener(): void
       onInstallProgress(callback: (ev: InstallProgressEvent) => void): void

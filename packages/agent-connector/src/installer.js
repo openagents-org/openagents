@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const { execSync, execFileSync, exec, execFile, spawnSync } = require('child_process');
@@ -18,7 +19,7 @@ const {
 } = require('./paths');
 const { isWslBinary, bridgedCommandString, wslHomeUnc } = require('./wsl');
 const { canBlock } = require('./probe-mode');
-const { EnvManager } = require('./env');
+const { EnvManager, stripForCliLogin } = require('./env');
 const { nodeDistUrls, installRegistry, userConfiguredRegistry } = require('./mirrors');
 const { resolveInstallableVersion, fetchPackument, unpinnedPackage } = require('./node-engines');
 const { readinessReason, REASON } = require('./adapters/health-status');
@@ -27,10 +28,11 @@ const { checkInstallPrereqs, missingPrereqError } = require('./install-preflight
 const { detectShadowedNodeShims, shadowedNodeWarning } = require('./node-shims');
 const { fixSpawnHelpers } = require('./node-pty-perms');
 const { isPostinstallStub } = require('./postinstall-stub');
-const { nativeBuildFor } = require('./native-build');
+const { nativeBuildFor, NATIVE_BUILDS, NATIVE_BUILD_MISSING } = require('./native-build');
 const { classifyClineAuth } = require('./adapters/cline-stream');
 const { compareDshVersions } = require('./adapters/deepseek-runtime');
 const { codebuddySessionState } = require('./adapters/codebuddy-stream');
+const { stripAnsi } = require('./adapters/utils');
 
 /**
  * OPENAGENTS_NO_SCRIPT_REPAIR=1: never run an install script npm skipped
@@ -191,9 +193,93 @@ const NPM_INSTALL_SPEED_FLAGS = ['--no-audit', '--no-fund'];
 // Version detection is comparatively expensive (spawns `<bin> --version`), so
 // results are cached briefly and invalidated on install/uninstall.
 const VERSION_CACHE_TTL_MS = 60000;
+// verifyCli()'s wait. A program macOS has not seen before is scanned on its
+// first start, and codex's is a few hundred megabytes; a check that runs out
+// of time says nothing about the install, so it is generous.
+const CLI_CHECK_TIMEOUT_MS = 30000;
+// The check after repairStreaming() has put a fresh copy in place. That one
+// has to answer: a copy that cannot be shown to start is not reported fixed.
+const REPAIR_CHECK_TIMEOUT_MS = 60000;
+// What a check run in a child process (see _verifyCliIn) gets on top of the
+// check's own wait: starting Node and loading the core.
+const CLI_CHECK_CHILD_SLACK_MS = 20000;
+// The CLI the child runs: this core's own, the same one this process loaded.
+const CORE_CLI = path.join(__dirname, 'cli.js');
+// The repair lock's holder touches it this often while it works. A holder
+// that has exited loses its lock at once; one whose pid is still there (or
+// reused) only after REPAIR_LOCK_STALE_MS without a touch. That is long: a
+// holder taken over while still alive goes on to write into the same prefix
+// (see _repairLocked), so a live one is given every benefit of the doubt.
+const REPAIR_LOCK_BEAT_MS = 30000;
+const REPAIR_LOCK_STALE_MS = 30 * 60 * 1000;
+const REPAIR_LOCK_POLL_MS = 2000;
+/** Repairs running in this process, by agent type (see repairStreaming). */
+const repairsInFlight = new Map();
 const versionCache = new Map();
 /** Version probes running in the background, by cache key. See probe-mode.js. */
 const versionRefresh = new Set();
+
+/**
+ * The line of a failed CLI's output that says why: Node's "Error: …" headline
+ * when there is one (codex's npm launcher throws before its program runs, and
+ * a stack follows), else the last line. Capped for a status line.
+ */
+function cliFailureHeadline(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const headline = lines.find((l) => /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/.test(l));
+  return (headline || lines[lines.length - 1] || '').slice(0, 500);
+}
+
+/**
+ * The CLI an agent's adapter will run, found the adapter's own way (its static
+ * findBinary()), or undefined when its adapter has no such lookup. The
+ * launcher's lookup and an adapter's can disagree: with no
+ * node_modules/.bin/codex link the launcher found the managed copy through its
+ * package's bin, codex's adapter went on to PATH, and a check of one said
+ * nothing about the other. Required here, not at the top: adapters require
+ * this module.
+ */
+function adapterBinary(agentType) {
+  let Adapter;
+  try { Adapter = require('./adapters').ADAPTER_MAP[agentType]; } catch { return undefined; }
+  // Own, not inherited: MiMo Code's adapter extends OpenCode's.
+  if (!Adapter || !Object.prototype.hasOwnProperty.call(Adapter, 'findBinary')) return undefined;
+  try { return Adapter.findBinary() || null; } catch { return null; }
+}
+
+/**
+ * How the agent's adapter starts its CLI — its static startCommand() — or
+ * undefined when it has none and the CLI is run as a command line. Same lookup
+ * rule as adapterBinary().
+ */
+function adapterStart(agentType, binary, args, opts) {
+  let Adapter;
+  try { Adapter = require('./adapters').ADAPTER_MAP[agentType]; } catch { return undefined; }
+  if (!Adapter || !Object.prototype.hasOwnProperty.call(Adapter, 'startCommand')) return undefined;
+  try { return Adapter.startCommand(binary, args, opts); } catch { return undefined; }
+}
+
+/** A repair lock's holder: "<pid> <token>", and when it last said it was alive. */
+function readRepairLock(lock) {
+  try {
+    const [pid, token] = fs.readFileSync(lock, 'utf-8').trim().split(/\s+/);
+    return { pid: Number.parseInt(pid, 10) || 0, token: token || '', mtimeMs: fs.statSync(lock).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a repair lock has lost its holder: that process is gone, or it has
+ * not touched the lock for REPAIR_LOCK_STALE_MS (it touches it every
+ * REPAIR_LOCK_BEAT_MS while it works, however long the download takes).
+ */
+function repairLockStale(held, now = Date.now()) {
+  if (!held) return false;
+  if (now - held.mtimeMs > REPAIR_LOCK_STALE_MS) return true;
+  if (!held.pid) return false;
+  try { process.kill(held.pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
 
 /** The version token in a `--version` output, or its first line. */
 function parseVersionOutput(raw) {
@@ -247,6 +333,8 @@ class Installer {
   constructor(registry, configDir) {
     this.registry = registry;
     this.configDir = configDir;
+    /** Per agent type, during repairStreaming(): whether its lock is still ours. */
+    this._repairGuards = new Map();
     this.markersFile = path.join(configDir, 'installed_agents.json');
     this.markersDir = path.join(configDir, 'installed');
     this.env = new EnvManager(configDir);
@@ -1624,7 +1712,7 @@ class Installer {
    * @param {function(string)} onData - called with each chunk of output
    * @returns {Promise<{success: boolean, command: string}>}
    */
-  async installStreaming(agentType, onData) {
+  async installStreaming(agentType, onData, { spec = null } = {}) {
     const { spawn } = require('child_process');
     const entry = this.registry.getEntry(agentType);
     if (!entry || !entry.install) {
@@ -1699,6 +1787,15 @@ class Installer {
         .trim()
         .split(/\s+/)
         .filter(Boolean);
+      // A version asked for (repairStreaming asks for latest) replaces whatever
+      // the registry command gives the package; held back below like any other.
+      if (spec) {
+        const pkgName = this._npmPackageFor(entry.install);
+        for (let i = 0; i < pkgArgs.length; i++) {
+          const m = /^(@[^/@\s]+\/[^@\s]+|[^@\s-][^@\s]*)(?:@.*)?$/.exec(pkgArgs[i]);
+          if (m && m[1] === pkgName) pkgArgs[i] = `${pkgName}@${spec}`;
+        }
+      }
       // Use --save so npm tracks the package in package.json (prevents pruning
       // on next install). --registry is added only when we'd be helping — see
       // installRegistry(); a user's own registry choice is never overridden.
@@ -2059,6 +2156,269 @@ class Installer {
   }
 
   /**
+   * Whether the CLI an agent would run starts at all, asked now: its version
+   * command, waited for and not cached. healthCheck() reads a version too, but
+   * from a cache, and where it may not block it answers null before anything
+   * has run — so "not asked yet" and "does not start" look the same there.
+   *
+   * Only the npm wrappers whose program is a per-platform native build
+   * (NATIVE_BUILDS) are run. With those the wrapper can be on PATH, and read
+   * as installed, while the program it starts is not on disk: a user's own
+   * @openai/codex 0.132 under nvm had no vendor/aarch64-apple-darwin/codex/codex,
+   * the agent was connected to it, and every message failed with "spawn
+   * …/codex ENOENT" (pilot user, 2026-12-02). Any other agent answers
+   * `checked: false` and counts as fine.
+   *
+   * @returns {Promise<{ ok: boolean|null, checked: boolean, binary: string|null,
+   *   version: string|null, code: string|null, detail: string }>}
+   *   ok is null when the CLI did not answer in time, which says nothing about
+   *   the install, so callers go ahead. code: 'not_installed',
+   *   'install_incomplete' (its native build is missing) or 'cli_error'.
+   */
+  async verifyCli(agentType, { timeoutMs = CLI_CHECK_TIMEOUT_MS, binary: only = null } = {}) {
+    const entry = this.registry.getEntry(agentType);
+    const pkgName = this._npmPackageFor(entry && entry.install);
+    const result = { ok: true, checked: false, binary: null, version: null, code: null, detail: '' };
+    if (!pkgName || !NATIVE_BUILDS[pkgName]) return result;
+    const runtime = this._cliRuntime();
+    if (runtime) return this._verifyCliIn(runtime, agentType, { timeoutMs, binary: only });
+    const fromAdapter = only || (this._adapterBinaryForTest || adapterBinary)(agentType);
+    const binary = fromAdapter === undefined ? this._whichBinary(agentType) : fromAdapter;
+    if (!binary) return { ...result, ok: false, checked: true, code: 'not_installed', detail: `${agentType} was not found` };
+    // Started as the adapter starts it, where it has its own way (codex); a
+    // CLI inside WSL goes through the bridge the command line knows.
+    const start = isWslBinary(binary) ? undefined
+      : (this._adapterStartForTest || adapterStart)(agentType, binary, ['--version'],
+        { node: process.versions.electron ? this._nodeBinary() : null });
+    const out = await this._runCliCheck(start || this._versionProbeCommand(binary), {
+      env: this._cliCheckEnv(agentType),
+      timeout: timeoutMs,
+    });
+    const said = stripAnsi(`${out.stdout}\n${out.stderr}`).trim();
+    if (!out.error) {
+      return { ...result, checked: true, binary, version: parseVersionOutput(out.stdout.trim() || said) || null };
+    }
+    const detail = cliFailureHeadline(said) || out.error.message || '';
+    if (NATIVE_BUILD_MISSING.test(said)) {
+      return { ...result, ok: false, checked: true, binary, code: 'install_incomplete', detail };
+    }
+    if (out.error.killed) return { ...result, ok: null, checked: true, binary, detail: `no answer within ${Math.round(timeoutMs / 1000)}s` };
+    return { ...result, ok: false, checked: true, binary, code: 'cli_error', detail };
+  }
+
+  /**
+   * Where an agent's CLI is found and run, for a process that is not the
+   * daemon: `cliRuntime()` → { node, env }, the Node and environment the
+   * daemon is started with. The launcher sets it; anywhere else it is unset
+   * and the check runs right here, in the daemon or an `agn` it started.
+   */
+  _cliRuntime() {
+    try {
+      const runtime = typeof this.cliRuntime === 'function' ? this.cliRuntime() : null;
+      return runtime && typeof runtime.node === 'string' && runtime.node ? runtime : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * verifyCli() in a child process started as the daemon is: its Node, its
+   * environment (`agn verify-cli`). Both where the CLI is found and how it
+   * starts depend on that. An npm CLI finds its Node on PATH (`#!/usr/bin/env
+   * node`), and the adapters' lookups read PATH and the Node they run on; a
+   * check that carried the daemon's PATH over one piece at a time passed on a
+   * copy the agent never ran (reproduced in review, three times). A child
+   * that cannot answer says nothing about the CLI: ok is null.
+   */
+  async _verifyCliIn(runtime, agentType, { timeoutMs, binary }) {
+    const args = [CORE_CLI, 'verify-cli', agentType, '--config', this.configDir, '--timeout', String(timeoutMs)];
+    if (binary) args.push('--binary', binary);
+    const run = this._verifyChildForTest || execFile;
+    const out = await new Promise((resolve) => {
+      run(runtime.node, args, {
+        encoding: 'utf-8',
+        env: runtime.env || process.env,
+        timeout: timeoutMs + CLI_CHECK_CHILD_SLACK_MS,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      }, (error, stdout, stderr) => resolve({ error, stdout: String(stdout || ''), stderr: String(stderr || '') }));
+    });
+    const line = out.stdout.trim().split(/\r?\n/).pop() || '';
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && 'ok' in parsed) return parsed;
+    } catch {}
+    const why = cliFailureHeadline(stripAnsi(`${out.stdout}\n${out.stderr}`)) || (out.error && out.error.message) || 'no answer';
+    return { ok: null, checked: true, binary: binary || null, version: null, code: null, detail: `the check could not run: ${why}` };
+  }
+
+  /**
+   * The environment an agent's CLI runs in, for a check run in this process:
+   * this process's own — the daemon's, in the daemon or an `agn` it started
+   * — with the type's saved settings over it, as the daemon builds an agent's
+   * (_buildAgentEnv). A launcher older than this core sets no cliRuntime and
+   * checks in its own process; that gets the enriched PATH the check used
+   * before, not a GUI app's bare one.
+   */
+  _cliCheckEnv(agentType) {
+    const base = process.versions.electron ? getEnhancedEnv() : process.env;
+    try {
+      const merged = this.env.getForAgent(agentType, this.registry, {});
+      return stripForCliLogin(agentType, { ...base, ...merged }, this.registry, {});
+    } catch {
+      return { ...base };
+    }
+  }
+
+  /** Run a version check: a command line, or { file, argv, … } from an adapter. */
+  _runCliCheck(command, { env, timeout }) {
+    const opts = { encoding: 'utf-8', env, timeout, windowsHide: true, maxBuffer: 1024 * 1024 };
+    return new Promise((resolve) => {
+      const done = (error, stdout, stderr) => resolve({ error, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      if (this._execForTest) return this._execForTest(command, opts, done);
+      if (typeof command === 'string') return exec(command, opts, done);
+      return execFile(command.file, command.argv, {
+        ...opts, shell: command.shell, windowsVerbatimArguments: command.windowsVerbatimArguments,
+      }, done);
+    });
+  }
+
+  /**
+   * A fresh copy of an agent's npm package in its runtime prefix
+   * (~/.openagents/runtimes/<type>), whatever is there now, checked with
+   * verifyCli(). For a CLI that check found broken.
+   *
+   * The prefix is the copy the adapters and the launcher look for first, so
+   * this also takes over from a broken install of the user's own, which is
+   * left where it is: updating that one runs npm in a directory we do not
+   * manage, and the user decides that (Update).
+   *
+   * What the prefix holds goes first. npm finds a package of the version it
+   * wants already there and leaves it, missing files and all, and a broken
+   * build nested under the wrapper is the one the wrapper loads even with a
+   * good one beside it. The version is npm's latest (held back for an older
+   * Node, as on any install), not the range the prefix's package.json saved.
+   *
+   * Resolves { success, binary, version }; rejects with what to tell the user.
+   */
+  repairStreaming(agentType, onData) {
+    // One at a time per runtime. A second repair started while one runs here
+    // waits for it: running its own would delete the copy the first had just
+    // put in place, and with its download failing leave none (reproduced in
+    // review).
+    const running = repairsInFlight.get(agentType);
+    if (running) {
+      if (onData) onData(`A reinstall of ${agentType} is already under way; waiting for it.\n`);
+      return running;
+    }
+    const run = this._repairLocked(agentType, onData).finally(() => repairsInFlight.delete(agentType));
+    repairsInFlight.set(agentType, run);
+    return run;
+  }
+
+  /**
+   * repairStreaming() under the runtime prefix's lock file, which another
+   * process (the launcher, or a daemon's `agn create --install`) may hold.
+   * Whoever waited for it checks again before reinstalling anything.
+   */
+  async _repairLocked(agentType, onData) {
+    const entry = this.registry.getEntry(agentType);
+    const label = (entry && entry.label) || agentType;
+    const pkgName = this._npmPackageFor(entry && entry.install);
+    if (!pkgName) throw new Error(`${label} is not installed with npm, so it cannot be reinstalled here.`);
+    const prefix = getRuntimePrefix(agentType);
+    fs.mkdirSync(prefix, { recursive: true });
+    const lock = path.join(prefix, '.repair.lock');
+    const token = `${process.pid} ${crypto.randomBytes(8).toString('hex')}`;
+    const ours = () => { const held = readRepairLock(lock); return !!held && `${held.pid} ${held.token}` === token; };
+    let waited = false;
+    let locked = false;
+    for (;;) {
+      try {
+        fs.writeFileSync(lock, token, { flag: 'wx' });
+        locked = true;
+        break;
+      } catch (e) {
+        // A lock that cannot be written at all (a read-only prefix) is no
+        // reason not to try; npm says what is wrong there.
+        if (!e || e.code !== 'EEXIST') break;
+        const held = readRepairLock(lock);
+        if (repairLockStale(held)) {
+          // Only the lock judged stale: another waiter may have taken it over
+          // since, and that one is live.
+          const now = readRepairLock(lock);
+          if (now && now.token === held.token) { try { fs.unlinkSync(lock); } catch {} }
+          continue;
+        }
+        if (!waited && onData) onData(`Another reinstall of ${label} is under way; waiting for it to finish.\n`);
+        waited = true;
+        await new Promise((r) => setTimeout(r, this._repairLockPollMs ?? REPAIR_LOCK_POLL_MS));
+      }
+    }
+    // Alive while this runs, however long the download takes.
+    // What _startsAfterInstall() asks before it takes a package back out.
+    if (locked) this._repairGuards.set(agentType, ours);
+    const beat = locked ? setInterval(() => {
+      if (!ours()) return;
+      try { const t = new Date(); fs.utimesSync(lock, t, t); } catch {}
+    }, this._repairLockBeatMs ?? REPAIR_LOCK_BEAT_MS) : null;
+    if (beat && typeof beat.unref === 'function') beat.unref();
+    try {
+      // Every time, not only after waiting: a repair asked for on a check made
+      // before another one finished would otherwise delete the copy that one
+      // just put in place (reproduced in review).
+      const now = await this.verifyCli(agentType);
+      if (now.ok === true) {
+        if (onData) onData(`${label} starts${waited ? ' now' : ''}: ${now.binary}\n`);
+        return { success: true, binary: now.binary, version: now.version };
+      }
+      // No answer is not a broken copy: it may be the one another repair
+      // just put in place, still being scanned on its first start. Deleting
+      // it on that left nothing when the new download failed (reproduced in
+      // review).
+      if (now.ok === null) {
+        const message = `${label} did not answer when checked again (${now.detail}), so it was left as it is. Try again.`;
+        if (onData) onData(`${message}\n`);
+        throw new Error(message);
+      }
+      // A lock taken over from us while we stalled: the prefix is the new
+      // holder's to change now, not ours. Checked before each step that
+      // writes to it.
+      const stillOurs = () => {
+        if (!locked || ours()) return;
+        const message = `Another reinstall of ${label} took over while this one was stalled; this one stopped without changing anything more.`;
+        if (onData) onData(`\n${message}\n`);
+        throw new Error(message);
+      };
+      stillOurs();
+      if (onData) onData(`Installing a fresh copy of ${pkgName} in ${prefix}.\n\n`);
+      for (const name of ['node_modules', 'package-lock.json']) {
+        try { fs.rmSync(path.join(prefix, name), { recursive: true, force: true }); } catch {}
+      }
+      try { clearBinaryLookupCache(); } catch {}
+      try { clearVersionCache(); } catch {}
+      await this.installStreaming(agentType, onData, { spec: 'latest' });
+      stillOurs();
+      const check = await this.verifyCli(agentType, { timeoutMs: REPAIR_CHECK_TIMEOUT_MS });
+      if (check.ok !== true) {
+        const message = check.ok === null
+          ? `${label} was installed again, but it did not answer within ${Math.round(REPAIR_CHECK_TIMEOUT_MS / 1000)}s, `
+            + 'so it is not known to start. Try again.'
+          : `${label} was installed again, but it still does not start: ${check.detail || check.code}`;
+        if (onData) onData(`\n${message}\n`);
+        throw new Error(message);
+      }
+      if (onData && check.version) onData(`${label} ${check.version} starts: ${check.binary}\n`);
+      return { success: true, binary: check.binary, version: check.version };
+    } finally {
+      if (beat) clearInterval(beat);
+      if (this._repairGuards.get(agentType) === ours) this._repairGuards.delete(agentType);
+      // Only our own: one taken over from us (we stalled) is someone else's now.
+      if (locked && ours()) { try { fs.unlinkSync(lock); } catch {} }
+    }
+  }
+
+  /**
    * The check install() and installStreaming() make once npm has exited 0, for
    * a caller that ran npm itself — the launcher installs a version-pinned agent
    * (opencode among them) with its own npm call. Resolves null when the CLI is
@@ -2077,7 +2437,63 @@ class Installer {
       nativeRestored = true;
     }
     const stub = this._findPostinstallStub(agentType);
-    return stub ? this._repairPostinstallStub(agentType, stub, onData, { nativeRestored }) : null;
+    const problem = stub ? await this._repairPostinstallStub(agentType, stub, onData, { nativeRestored }) : null;
+    return problem || this._startsAfterInstall(agentType, onData);
+  }
+
+  /**
+   * The last check of an npm install of ours: the CLI the agent will run
+   * starts (verifyCli). Everything above can pass with the program still not
+   * there — the check of the native build reads its package.json, and a
+   * package.json with no program beside it read as installed (reproduced in
+   * review). Null when it starts, when that cannot be told in time, and for an
+   * agent verifyCli does not run; otherwise the message, with the package
+   * taken back out as above.
+   */
+  async _startsAfterInstall(agentType, onData) {
+    // The prefix every install of ours goes into, and only that: with the CLI
+    // missing there, the legacy portable prefix's copy passed for it, and a
+    // failure here took that prefix's links out too (reproduced in review).
+    const entry = this.registry.getEntry(agentType);
+    const pkgName = this._npmPackageFor(entry && entry.install);
+    if (!pkgName) return null;
+    const prefix = getRuntimePrefix(agentType);
+    const modules = path.join(prefix, 'node_modules');
+    const pkgDir = path.join(modules, ...pkgName.split('/'));
+    if (!fs.existsSync(path.join(pkgDir, 'package.json'))) return null;
+    const label = (entry && entry.label) || agentType;
+    // The copy just installed, not whichever one an adapter would pick: with
+    // npm's bin links off, Claude's adapter used to go on to a broken copy on
+    // PATH, and that copy failing took this working one back out (reproduced
+    // in review). If none of it can be found, that is this install's failure.
+    const install = (entry && entry.install) || {};
+    const names = [install.binary || agentType, ...(Array.isArray(install.binary_aliases) ? install.binary_aliases : [])];
+    const binary = resolveManagedNpmBinary(agentType, pkgName, names, [modules]);
+    const check = binary
+      ? await this.verifyCli(agentType, { binary })
+      : { ok: false, code: 'not_installed', detail: `no ${names[0]} in ${pkgDir}` };
+    if (check.ok !== false) return null;
+    // A repair whose lock was taken over while it stalled leaves the prefix
+    // to the one that took it.
+    const guard = this._repairGuards.get(agentType);
+    if (guard && !guard()) {
+      const message = `${label} does not start (${check.detail || check.code}), and another reinstall has taken over; left as it is.`;
+      if (onData) onData(`\n${message}\n`);
+      return message;
+    }
+    try {
+      for (const name of names) {
+        for (const ext of ['', '.cmd', '.ps1']) {
+          try { fs.unlinkSync(path.join(modules, '.bin', name + ext)); } catch {}
+        }
+      }
+      fs.rmSync(pkgDir, { recursive: true, force: true });
+    } catch {}
+    try { clearBinaryLookupCache(); } catch {}
+    const message = `${label} was installed, but it does not start: ${check.detail || check.code}. `
+      + `The package was taken back out; install ${label} again.`;
+    if (onData) onData(`\n${message}\n`);
+    return message;
   }
 
   /**
