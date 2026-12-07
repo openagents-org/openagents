@@ -1314,3 +1314,25 @@ def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push)
     assert state["draft"]["knowledge_summary"].startswith("How the page is built")
     text = client.get("/v1/share/instructions").text
     assert "knowledge_summary" in text and "150 to 600 words" in text and "data.notes" in text
+
+
+def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, db, cloud, no_push):
+    """The page always sends a retry key, which gives the message its final id: the payer's stamp must be made after that."""
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    guest = _guest(client, token, "Maya")
+    started = len(cloud.started)
+    r = _post(client, token, guest["session"], "@site-helper from the page", key="retry-key-1")
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == started + 1 and cloud.started[-1]["payer"]["email"] == "maya@guest-acct.test"
+    assert not any("Sign up or sign in" in text for _, text in _texts(client, data["jam"]))
+    # The same key again is the same message: no second run, no conflict.
+    again = _post(client, token, guest["session"], "@site-helper from the page", key="retry-key-1")
+    assert again.status_code == 200 and again.json()["data"]["id"] == r.json()["data"]["id"] and len(cloud.started) == started + 1
+    _finish(client, cloud.started[-1], output="Hello Maya.")
+    # The owner, signed in, the same way.
+    alex = _account("Alex Owner")
+    r = client.post(f"/v1/guest-links/jam/messages?network={network}", json={"content": "@site-helper from the owner page", "idempotency_key": "owner-key-1"},
+                    headers={**owner, "Authorization": f"Bearer {alex}"})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == started + 2 and cloud.started[-1]["payer"]["email"] == "alex.owner@guest-acct.test"

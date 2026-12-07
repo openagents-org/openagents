@@ -450,12 +450,6 @@ def send_event(
         visibility=body.visibility or "channel",
         network=str(workspace.id),
     )
-    if metadata.get(ACTING_FOR):
-        # Hosted layer: a jam's cloud copy charges the signed-in person who asks it. The
-        # stamp is this server's word for who that is; a client can't supply one.
-        from app.services.jam_cloud.copies import stamp_payer
-        stamp_payer(event, metadata[ACTING_FOR])
-
     # Build pipeline context — extra kwargs become context.extra dict
     context = PipelineContext(
         network_id=str(workspace.id),
@@ -489,6 +483,13 @@ def send_event(
                 "target": receipt.target, "payload": receipt.payload,
                 "timestamp": receipt.timestamp, "metadata": receipt.metadata_,
             }))
+
+    if metadata.get(ACTING_FOR):
+        # Hosted layer: a jam's cloud copy charges the signed-in person who asks it. The
+        # stamp is this server's word for who that is; a client can't supply one. Made here,
+        # once an idempotency key has given the message its final id.
+        from app.services.jam_cloud.copies import stamp_payer
+        stamp_payer(event, metadata[ACTING_FOR])
 
     # Run through pipeline (fresh loop in this worker thread — pipeline is
     # async-shaped but contains only sync I/O, nothing bound to the main loop)
