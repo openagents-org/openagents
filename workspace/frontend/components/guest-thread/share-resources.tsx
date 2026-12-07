@@ -241,7 +241,12 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
           <ul ref={topicRow} aria-label={t('jamShelf.knowledge')} className={RESOURCE_ROW} data-share-topics="">
             {topics.map((topic) => (
               <li key={topic.id} className="w-64 shrink-0 snap-start">
-                <button type="button" className="flex h-full w-full flex-col gap-1 rounded-lg border bg-background p-2 text-left hover:bg-muted/50" onClick={() => setTopicOpen(topic)} data-share-topic={topic.id}>
+                <button type="button" className="flex h-full w-full flex-col gap-1 rounded-lg border bg-background p-2 text-left hover:bg-muted/50" onClick={() => {
+                  // The topic's content is in the conversation: go there. (Without it on the page, open it here.)
+                  const block = document.getElementById(`jam-topic-${topic.id}`);
+                  if (block) block.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  else setTopicOpen(topic);
+                }} data-share-topic={topic.id}>
                   <span className="flex items-center gap-1.5 text-xs font-medium leading-4"><BookOpen className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{topic.title}</span></span>
                   <span className="line-clamp-2 break-words text-xs leading-4 text-muted-foreground">{plainLine(topic.summary)}</span>
                 </button>

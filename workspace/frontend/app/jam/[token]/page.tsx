@@ -3,6 +3,7 @@
 import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
 import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
+import { SaveCard } from '@/components/share/owner-panel';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
@@ -43,6 +44,7 @@ export default function SharedThreadPage({ params, searchParams }: {
   }, [!!idToken]);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [savedNow, setSavedNow] = useState(false);
 
   if (thread.status !== 'ready' || !thread.info) {
     return (
@@ -64,6 +66,14 @@ export default function SharedThreadPage({ params, searchParams }: {
     if (thread.needsName()) thread.requestName(() => setConnectOpen(true));
     else setConnectOpen(true);
   };
+  // A signed-in guest who only reads can keep the jam in My jams (posting does it too; an invited
+  // person has it there already).
+  const canSave = !preview && !!user && !thread.guest && !thread.removed && info.canPost && info.access !== 'invited';
+  const saveCard = canSave || savedNow
+    ? <SaveCard saved={savedNow} signedIn onSave={() => {
+        void thread.join(user?.displayName || user?.email?.split('@')[0] || 'Guest').then(() => setSavedNow(true)).catch(() => { /* the button stays */ });
+      }} />
+    : undefined;
   return (
     <>
     <GuestThreadView
@@ -81,6 +91,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
       headerActions={preview ? undefined : <ContinueInWorkspace token={token} />}
+      ownerPanel={saveCard}
       resourceSource={resourceSource}
       removed={!preview && thread.removed}
       preview={preview}

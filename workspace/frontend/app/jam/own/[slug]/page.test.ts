@@ -427,7 +427,7 @@ it('opens the link settings at the part a policy line names', async () => {
   expect(host.querySelector('[data-guest-link-section="requests"]')?.hasAttribute('data-focused')).toBe(false);
 });
 
-it('nudges to save an unsaved jam: sign in when signed out, one click when signed in', async () => {
+it('an unsaved jam: asks a signed-out owner to sign in, and saves itself for a signed-in one', async () => {
   localStorage.clear();
   serve(ownerServer());
   await open();
@@ -447,10 +447,10 @@ it('nudges to save an unsaved jam: sign in when signed out, one click when signe
   state.auth.idToken = 'id-tok';
   serve(ownerServer(JAM, (url) => (url.endsWith('/v1/guest-links/claim') ? ok({ claimed: true }) : null)));
   await open();
-  expect(host.querySelector('[data-owner-save]')?.textContent).toBe('shareJam.saveToJamsShort');
-  await act(async () => { (host.querySelector('[data-owner-save]') as HTMLElement).click(); });
+  // Signed in: the jam is attached to the account on its own, with nothing to click.
   await wait(0);
   expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/v1/guest-links/claim'))).toBe(true);
+  expect(host.querySelector('[data-owner-save]')).toBeNull();
   expect(host.querySelector('[data-owner-saved] a')?.getAttribute('href')).toBe('/jams');
 });
 

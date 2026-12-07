@@ -1,8 +1,8 @@
 'use client';
 
 import { JamMark } from '@/components/jam/jam-logo';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bot, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, Bot, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, Menu, MessageSquare, PanelLeft, PanelRight, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -40,6 +40,8 @@ import { cn } from '@/lib/utils';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import { GuestThreadError, type GuestIdentity, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
 import { AgentPlacePopover, type AgentPlaceKind } from './agent-place-popover';
+import { Clamped } from '@/components/share/clamped';
+import { MarkdownContent } from '@/components/chat/markdown-content';
 import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
 import {
   jamTopics,
@@ -138,6 +140,10 @@ interface GuestThreadViewProps {
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
   loadCredits?: LoadCredits | null;
 }
+
+const PANEL_WIDTH_KEY = 'oa-jam-artifact-width';
+/** Below this window width an open artifact leaves too little for the conversation next to the sidebar. */
+const NARROW_WITH_ARTIFACT = 1300;
 
 /** Was the owner's open artifact closed by this guest (this tab, this link)? */
 function pinClosed(key?: string): boolean {
@@ -298,6 +304,43 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (isOwner) onPinChange?.(null);
     else setPinClosed(pinStorageKey, true);
   };
+  // ── Room on a desktop: put the sidebar away, and size the artifact panel ──
+  const sideKey = `oa-jam-sidebar:${isOwner ? 'owner' : 'guest'}`;
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  useEffect(() => { try { if (localStorage.getItem(sideKey) === 'closed') setSidebarOpen(false); } catch { /* ignore */ } }, [sideKey]);
+  const autoCollapsed = useRef(false);
+  const setSidebarShown = useCallback((open: boolean) => {
+    autoCollapsed.current = false;
+    setSidebarOpen(open);
+    try { localStorage.setItem(sideKey, open ? 'open' : 'closed'); } catch { /* ignore */ }
+  }, [sideKey]);
+  const panelRef = useRef<HTMLElement>(null);
+  const [panelWidth, setPanelWidth] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    try { const saved = Number(localStorage.getItem(PANEL_WIDTH_KEY)); if (saved >= 320) setPanelWidth(saved); } catch { /* ignore */ }
+  }, []);
+  const widthRef = useRef<number | null>(null);
+  widthRef.current = panelWidth;
+  const resizePanel = useCallback((pointerX: number) => {
+    const panel = panelRef.current;
+    const row = panel?.parentElement;
+    if (!panel || !row) return;
+    const box = row.getBoundingClientRect();
+    // Neither side narrower than it can be used at.
+    setPanelWidth(Math.round(Math.min(Math.max(box.right - pointerX, 320), Math.max(320, box.width - 360))));
+  }, []);
+  const storePanelWidth = useCallback(() => {
+    try { if (widthRef.current) localStorage.setItem(PANEL_WIDTH_KEY, String(widthRef.current)); } catch { /* ignore */ }
+  }, []);
+
+  // An artifact opened in a narrow window: put the sidebar away for it, and bring it back when the artifact closes.
+  const artifactOpen = !!openSelection && wide;
+  useEffect(() => {
+    if (artifactOpen && sidebarOpen && window.innerWidth < NARROW_WITH_ARTIFACT) { autoCollapsed.current = true; setSidebarOpen(false); }
+    else if (!artifactOpen && autoCollapsed.current) { autoCollapsed.current = false; setSidebarOpen(true); }
+  }, [artifactOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openRef = useRef(openArtifact);
   openRef.current = openArtifact;
   // A file named in a message (`report.md`) opens the jam's copy of it, once there is one.
@@ -405,17 +448,21 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     <InlineImagesContext.Provider value={inlineImages}>
     <JamAvatarsContext.Provider value={avatars}>
     <SidebarProvider
-      open
-      onOpenChange={() => {}}
+      // Desktop: the sidebar can be put away (the header button, or the sidebar shortcut) so the
+      // conversation and an open artifact share the width. Remembered per browser and per side.
+      open={sidebarOpen}
+      onOpenChange={setSidebarShown}
       className="h-dvh min-h-0 bg-background lg:bg-sidebar"
       // A little wider with the owner's sharing block, so its lines read in full.
       style={{ '--sidebar-width': ownerPanel ? '17rem' : '15rem' } as React.CSSProperties}
     >
-      <Sidebar collapsible="none" className="hidden h-full shrink-0 lg:flex" aria-label={info.workspace.name}>
-        {sidebar}
-      </Sidebar>
+      {sidebarOpen && (
+        <Sidebar collapsible="none" className="hidden h-full shrink-0 lg:flex" aria-label={info.workspace.name} data-jam-sidebar="">
+          {sidebar}
+        </Sidebar>
+      )}
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:py-2 lg:pe-2">
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col lg:py-2 lg:pe-2', !sidebarOpen && 'lg:ps-2')}>
         {/* Phone: the workspace's mobile top bar — menu, logo, workspace name. */}
         <div className="flex shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-sm lg:hidden" data-share-mobile-bar="">
           <div className="flex h-14 min-w-0 flex-1 items-center gap-2">
@@ -431,6 +478,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:rounded-xl lg:border">
           <header className="flex h-12 min-w-0 shrink-0 items-center gap-1 border-b px-2 sm:gap-1.5 sm:px-4">
             <div className="flex w-0 flex-1 items-center gap-1">
+              <WithTooltip label={t(sidebarOpen ? 'jamShelf.hideSidebar' : 'jamShelf.showSidebar')}>
+                <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground max-lg:hidden" aria-expanded={sidebarOpen}
+                  aria-label={t(sidebarOpen ? 'jamShelf.hideSidebar' : 'jamShelf.showSidebar')} onClick={() => setSidebarShown(!sidebarOpen)} data-jam-sidebar-toggle={sidebarOpen ? 'open' : 'closed'}>
+                  <PanelLeft />
+                </Button>
+              </WithTooltip>
               <h1 className="font-heading min-w-0 truncate px-1 text-base font-medium text-foreground" title={title}>{title}</h1>
               <ThreadCounters agents={info.agents} people={people} ownerName={info.owner.name} viewerIsOwner={isOwner} invite={invite}
                 addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null} />
@@ -474,8 +527,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           )}
 
           <GuestMessageList
-            topics={resourceSource ? topics : NO_TOPIC_LIST}
-            onShowTopics={() => setShelfShow((prev) => ({ section: 'knowledge', nonce: (prev?.nonce ?? 0) + 1 }))}
+            topics={topics}
             attachmentSource={attachmentSource}
             fileRefs={fileRefs}
             humanNames={humanNames}
@@ -565,7 +617,22 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           </div>
           {/* Desktop: the artifact beside the conversation, as the workspace's preview panel. */}
           {resourceSource && openSelection && wide && (
-            <aside className="flex w-[min(46%,720px)] min-w-80 shrink-0 flex-col border-l" aria-label={t('artifactPanel.title')} data-share-artifact-panel="">
+            <aside className={cn('relative flex min-w-80 shrink-0 flex-col border-l', panelWidth === null && 'w-[min(46%,720px)]')} style={panelWidth === null ? undefined : { width: panelWidth }}
+              aria-label={t('artifactPanel.title')} data-share-artifact-panel="" ref={panelRef}>
+              {/* Drag the edge to give the artifact more or less room; double-click goes back to the usual width. */}
+              <div role="separator" aria-orientation="vertical" aria-label={t('jamShelf.resizePanel')} tabIndex={0} title={t('jamShelf.resizePanel')}
+                className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none outline-none hover:bg-primary/20 focus-visible:bg-primary/30 data-[dragging=true]:bg-primary/30"
+                data-dragging={dragging} data-jam-panel-resize=""
+                onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); setDragging(true); }}
+                onPointerMove={(e) => { if (dragging) resizePanel(e.clientX); }}
+                onPointerUp={(e) => { if (!dragging) return; e.currentTarget.releasePointerCapture(e.pointerId); setDragging(false); storePanelWidth(); }}
+                onDoubleClick={() => { setPanelWidth(null); try { localStorage.removeItem(PANEL_WIDTH_KEY); } catch { /* ignore */ } }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                  e.preventDefault();
+                  const now = panelRef.current?.getBoundingClientRect();
+                  if (now) { resizePanel(now.left + (e.key === 'ArrowLeft' ? -24 : 24)); storePanelWidth(); }
+                }} />
               <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact}
                 {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : null) } : {})} />
             </aside>
@@ -1038,10 +1105,9 @@ function isJamNotice(message: WorkspaceMessage): boolean {
 
 const NO_TOPIC_LIST: JamTopicSummary[] = [];
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, onShowTopics }: {
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST }: {
   /** The session's topics, when they are shown under the shelf's Knowledge tab instead of in the conversation. */
   topics?: JamTopicSummary[];
-  onShowTopics?: () => void;
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -1080,7 +1146,9 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
   // Topic summaries are read under Knowledge (one line here points to them); without the shelf they stay in the conversation.
   const tucked = topics.length > 0;
   const history = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind !== 'intro' && !(tucked && m.metadata?.share_seed_kind === 'topic')), [seed, tucked]);
-  const opening = useMemo(() => seed.filter((m) => m.metadata?.share_seed_kind === 'intro'), [seed]);
+  // One opening message: a cloud copy introduces itself once it is ready, which replaces the line written at setup.
+  const selfIntroduced = useMemo(() => messages.some((m) => (m.metadata?.jam_run as { kind?: string } | undefined)?.kind === 'readiness' && m.messageType === 'chat'), [messages]);
+  const opening = useMemo(() => (selfIntroduced ? [] : seed.filter((m) => m.metadata?.share_seed_kind === 'intro')), [seed, selfIntroduced]);
   const seedAgent = useMemo(() => {
     const names = new Set(seed.filter((m) => m.senderType === 'agent').map((m) => m.senderName));
     return info.agents.find((a) => names.has(a.name)) ?? info.agents[0] ?? null;
@@ -1203,13 +1271,21 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             {olderState === 'error' && <p className="text-xs text-destructive" role="alert">{t('guestThread.loadEarlierFailed')}</p>}
           </div>
         )}
-        {tucked && (
-          <Marker className="justify-center py-2" data-jam-topics-line="">
-            <MarkerContent className="max-w-2xl text-center text-xs text-balance">
-              {t('jamShelf.topicsLine', { owner: info.owner.name, count: topics.length })}{' '}
-              <button type="button" className="font-medium underline underline-offset-2 hover:text-foreground" onClick={onShowTopics} data-jam-topics-open="">{t('jamShelf.topicsRead')}</button>
-            </MarkerContent>
-          </Marker>
+        {/* What the owner's session covered opens the conversation: each topic's title and its content. */}
+        {topics.length > 0 && (
+          <section aria-label={t('jamShelf.topicsFrom', { owner: info.owner.name })} data-jam-topic-blocks="">
+            <Marker variant="separator" className="py-2">
+              <MarkerContent className="text-xs">{t('jamShelf.topicsFrom', { owner: info.owner.name })}</MarkerContent>
+            </Marker>
+            {topics.map((topic) => (
+              <article key={topic.id} id={`jam-topic-${topic.id}`} className="mb-3 scroll-mt-4 rounded-xl border bg-card px-4 py-3" data-jam-topic-block={topic.id}>
+                <h3 className="break-words text-base font-semibold tracking-tight">{topic.title}</h3>
+                <Clamped lines={12} className="mt-1.5 break-words text-sm leading-relaxed">
+                  <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
+                </Clamped>
+              </article>
+            ))}
+          </section>
         )}
         {history.length > 0 && (
           <section aria-label={t('guestThread.seedDividerNoAgent', { owner: info.owner.name })}>
