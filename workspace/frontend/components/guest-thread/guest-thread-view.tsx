@@ -1070,6 +1070,11 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
     if (el && sendTick > 0) el.scrollTop = el.scrollHeight;
   }, [sendTick]);
 
+  // Each reply says where its agent runs, so nobody has to wonder where their request went.
+  const placeOf = useAgentPlace();
+  const placeKey = info.agents.map((a) => `${a.name}\u0000${placeOf(a, info.owner.name, !!viewer.isOwner).label}`).join('\u0001');
+  const agentPlaces = useMemo(() => Object.fromEntries(placeKey ? placeKey.split('\u0001').map((pair) => pair.split('\u0000') as [string, string]) : []), [placeKey]);
+
   const row = (message: WorkspaceMessage, live: boolean) => isJamNotice(message) ? (
     // A system line, as the workspace marks thread events.
     <Marker key={message.messageId} className="justify-center py-1" data-share-notice={message.messageId}>
@@ -1085,6 +1090,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
       currentGuestId={viewer.guestId}
       viewer={viewer}
       showTime={live}
+      agentPlaces={agentPlaces}
       showAudience={live}
       onRetry={onRetry}
       requestStatus={statusOf(message)}

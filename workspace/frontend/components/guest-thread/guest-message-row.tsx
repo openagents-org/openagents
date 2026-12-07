@@ -48,6 +48,8 @@ interface GuestMessageRowProps {
   onDecide?: DecideRequest;
   /** Who approves requests ("Waiting for Raphael's approval"). */
   ownerName?: string;
+  /** Where each agent runs now, by name ("On Alex’s computer", "Cloud copy"), shown on its replies. */
+  agentPlaces?: Record<string, string>;
   /** Link-scoped bytes for the message's attachments; without it attachments aren't shown. */
   attachmentSource?: AttachmentSource;
   /** File name → open it: inline code naming a jam file becomes a link to it. */
@@ -62,7 +64,7 @@ interface GuestMessageRowProps {
  * workspace's HumanMessageRow / AgentMessageRow (which need the workspace
  * context, reactions and roster a guest doesn't have).
  */
-export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, agentNames, agentLabels, currentGuestId, viewer, showTime = true, showAudience = false, onRetry, requestStatus, onDecide, ownerName = '', attachmentSource, fileRefs, humanNames, selfName }: GuestMessageRowProps) {
+export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, agentNames, agentLabels, currentGuestId, viewer, showTime = true, showAudience = false, onRetry, requestStatus, onDecide, ownerName = '', agentPlaces, attachmentSource, fileRefs, humanNames, selfName }: GuestMessageRowProps) {
   const t = useT();
   const { formatTime, formatNumber } = useFormatters();
   const who = senderIdentity(message, agents, viewer ?? currentGuestId);
@@ -78,6 +80,7 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
   // A cloud copy's reply: what the request cost and whose credits paid (nothing when it was free).
   const run = isAgent ? jamRunOf(message) : null;
   const paid = run && run.costMicros > 0 ? run : null;
+  const place = isAgent ? (run ? t('jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
 
   return (
     <Message className={cn('gap-3', isAgent ? 'py-2' : 'py-1.5', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
@@ -90,6 +93,8 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
         <MessageHeader className="flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="truncate text-sm font-semibold text-foreground">{who.isSelf ? t('guestThread.you') : who.name}</span>
           {isAgent && <Badge variant="secondary">{viewer?.isOwner ? t('messageAgentAccess.yours') : t('guestThread.agentBadge')}</Badge>}
+          {/* How this answer was produced: a cloud copy's run says so itself; otherwise where the agent runs now. */}
+          {isAgent && place && <span className="text-xs font-normal text-muted-foreground" data-reply-place={run ? 'cloud' : 'agent'}>{place}</span>}
           {who.kind === 'guest' && <Badge variant="secondary" data-guest-badge="">{t('guestThread.guestBadge')}</Badge>}
           {timestamp && <span className="font-normal">{timestamp}</span>}
         </MessageHeader>

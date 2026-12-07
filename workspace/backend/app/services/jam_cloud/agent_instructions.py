@@ -8,15 +8,15 @@ instructions never mention a choice it can't offer.
 INTRO = """- On the setup page the person chooses how you take part. **Live on this computer** is what the points above describe. **Cloud copy** leaves a copy of your role that runs on OpenAgents Cloud from a pack they approve (your role, a knowledge summary you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets free credits), so it costs the person nothing when others use it.
 """
 
-DRAFT = """### Offer a cloud copy
+DRAFT = """### Write down how you work, and offer a cloud copy
 
-Add these optional fields to the draft so the person can pick a cloud copy on the setup page (they decide there; you only propose):
+Add these fields to the draft. The person decides on the setup page; you only propose.
 
+- `"knowledge"` (always): markdown written for another agent, up to 100,000 characters. It is how a copy of you does this role without this session, so write **how you work**, not a record of what was done. Use these headings: *Role* (what you are here for and for whom), *How the work is done* (the steps you take and in what order), *Conventions* (naming, style, tools, what "done" means), *Decisions already made* (and why), *How the files fit together*, and *Pitfalls* (what went wrong or nearly did). Be specific and technical; a few hundred words at least when the session has that much to say. Leave out credentials, private paths, personal data and anything the person hasn't agreed to share. The person can read and edit it on the setup page. It is saved with the jam even when you stay on this computer, so they can move you to the cloud later with one click.
 - `"hosting"`: `"cloud"` when the person asked to publish the agent, leave a copy, or not depend on their computer; otherwise leave it out.
-- `"knowledge"`: markdown written for another agent (up to 100,000 characters): what a copy of you must know to do this role without this session. Cover the decisions made, conventions, how the work and files fit together, and known pitfalls. Leave out credentials, private paths, personal data and anything the person hasn't agreed to share. The person can read it on the setup page and leave it out.
 - `"skills"`: names of Agent Skills (folders with a `SKILL.md`) this role relies on and the person may want to hand over, as lowercase names with digits and hyphens. Names only at this stage.
 
-Everything in a cloud copy's pack can be read by the people who use the copy. Never put secrets in it.
+A cloud copy is told never to hand out what it was given, and replies or files that carry a copy of it are withheld. It is still not a place for secrets: never put passwords or keys in the knowledge or a skill.
 
 """
 

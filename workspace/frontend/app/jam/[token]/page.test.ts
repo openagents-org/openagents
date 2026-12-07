@@ -1067,3 +1067,18 @@ it('a guest who is not signed in has no account menu', async () => {
   await open();
   expect(host.querySelector('[data-share-identity-menu]')).toBeNull();
 });
+
+it('says on each reply where the agent that wrote it runs', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const local = host.querySelector('[data-reply-place="agent"]');
+  expect(local?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
+});
+
+it('marks a cloud copy\'s reply as a cloud copy\'s, whatever the agent is now', async () => {
+  const reply = { id: 'c1', type: 'workspace.message', source: 'openagents:pr-reviewer', target: 'channel/channel-1', payload: { content: 'Done.' },
+    metadata: { jam_run: { id: 'r1', status: 'done', costMicros: 0, paidBy: 'Maya' } }, timestamp: 9, visibility: 'channel' };
+  serveCopy(copyInfo(), [reply]);
+  await open();
+  expect(host.querySelector('[data-reply-place="cloud"]')?.textContent).toBe('jamCopy.label');
+});

@@ -1405,6 +1405,24 @@ export const messages: Messages = {
     lastSeen: '最后活跃于{time}',
   },
 
+  jamPlace: {
+    runsOnComputer: '{agent} 在你的电脑上运行',
+    runsInCloud: '{agent} 作为云端副本运行',
+    moveToCloud: '移到云端',
+    moveToComputer: '在我的电脑上运行',
+    confirmToCloud: '移到云端',
+    confirmToComputer: '在我的电脑上运行',
+    toCloud1: '{agent} 随时可以回答，你的电脑可以关机。',
+    toCloud2: '每位提问者使用自己的额度付费。此前它使用的是你的套餐。',
+    toCloud3: '它只处理这个 Jam 的文件，无法访问你的电脑。',
+    toCloudKnowledge: '它会从你创建 Jam 时保存的知识摘要开始。',
+    toCloudNoKnowledge: '这个 Jam 没有保存知识摘要，它只能从 Jam 的消息和文件开始。',
+    toComputer1: '只有在你的电脑开机并运行启动器时，{agent} 才会回答。',
+    toComputer2: '它重新使用你的套餐。对任何人都能打开的链接，每个请求都要等你批准。',
+    toComputer3: '云端副本及其文件会保留，之后可以再移回去。',
+    moveFailed: '切换失败，请重试。',
+  },
+
   jamAccount: {
     myWorkspaces: '我的工作区',
     credits: '额度：{amount}',

@@ -27,7 +27,7 @@ class PackParts(BaseModel):
 
 def _owned_copy(db, network, token, authorization):
     workspace, channel = svc.owner_room(db, network, token, authorization)
-    copy = copies.for_jam(db, workspace.id, channel.name)
+    copy = copies.cloud_copy_for(db, workspace.id, channel.name)
     if copy is None:
         raise svc.LinkError(404, "This jam's agent runs on its owner's computer, not as a cloud copy.")
     return copy
@@ -37,7 +37,12 @@ def _owned_copy(db, network, token, authorization):
 def get_copy(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
              authorization: Optional[str] = Header(None)):
     try:
-        return _ok({"copy": copies.describe(db, _owned_copy(db, network, x_workspace_token, authorization)), "available": copies.enabled()})
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        copy = copies.for_jam(db, workspace.id, channel.name)
+        if copy is None:
+            # A jam from before copies were remembered: its agent is local, and there is nothing saved for a copy yet.
+            return _ok({"copy": None, "mode": copies.LOCAL, "available": copies.enabled()})
+        return _ok({"copy": copies.describe(db, copy), "mode": copies.mode(copy), "available": copies.enabled()})
     except svc.LinkError as e:
         return _fail(e)
 
@@ -65,6 +70,32 @@ def seal_pack(network: str = Query(...), db: Session = Depends(get_db), x_worksp
         copy = _owned_copy(db, network, x_workspace_token, authorization)
         copies.seal(db, copy)
         return _ok({"copy": copies.describe(db, copy)})
+    except svc.LinkError as e:
+        return _fail(e)
+    except copies.CopyError as e:
+        db.rollback()
+        return _fail(svc.LinkError(e.status, e.message))
+
+
+class Move(BaseModel):
+    to: str = Field(pattern="^(cloud|local)$")
+
+
+@router.post("/copy/move")
+def move(body: Move, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+         authorization: Optional[str] = Header(None)):
+    """The owner switches where the jam's one agent runs: as a cloud copy, or on their computer."""
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        copy = copies.for_jam(db, workspace.id, channel.name)
+        if body.to == "cloud":
+            person = resolve_current_user(db, authorization) if authorization else None
+            copy = copies.move_to_cloud(db, workspace, channel, channel.master_agent, moved_by=person.email if person else None)
+        elif copy is None:
+            raise svc.LinkError(409, "This jam's agent already runs on its owner's computer.")
+        else:
+            copy = copies.move_to_local(db, workspace, channel, copy)
+        return _ok({"copy": copies.describe(db, copy), "mode": copies.mode(copy)})
     except svc.LinkError as e:
         return _fail(e)
     except copies.CopyError as e:

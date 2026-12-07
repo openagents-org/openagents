@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import type { PinnedArtifact } from '@/lib/guest-thread-api';
 import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPreviewUrl, useDismissed } from './owner-panel';
 import { OwnerCopyCard, ownerCopyClient } from './owner-copy';
+import { OwnerAgentPlace, agentPlaceClient } from './owner-agent-place';
 import { useGuestLinks } from '@/components/chat/guest-link-panel';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
@@ -68,6 +69,8 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   // Only a jam whose agent is a cloud copy has the "Cloud copy" block (and its calls).
   const hasCopy = !!data?.agents.some((agent) => isCloudCopy(agent));
   const copyClient = useMemo(() => (hasCopy ? ownerCopyClient(jam.creds) : null), [hasCopy, jam.creds]);
+  // Where the jam's one agent runs, with the switch between the owner's computer and the cloud.
+  const placeClient = useMemo(() => (jam.status === 'ready' ? agentPlaceClient(jam.creds) : null), [jam.status, jam.creds]);
   // The owner pays for their own requests to the copy, from their signed-in account's credits.
   const loadCredits = useCallback(async () => {
     const bearer = idTokenRef.current;
@@ -133,7 +136,10 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   };
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
-      client={linksClient} setLinks={guestLinks.setLinks} copyCard={<OwnerCopyCard client={copyClient} />}
+      client={linksClient} setLinks={guestLinks.setLinks} copyCard={<>
+        <OwnerAgentPlace key={hasCopy ? 'cloud' : 'local'} client={placeClient} agentName={data?.agents[0]?.name ?? ''} onMoved={() => { void jam.refresh(); }} />
+        <OwnerCopyCard client={copyClient} />
+      </>}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
   );
   // Phone: a one-time warning that this is the owner's link; then the save nudge. Desktop has the

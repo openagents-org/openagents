@@ -184,6 +184,22 @@ def _cloud_available() -> bool:
     return copies.enabled()
 
 
+def _remember_local(db, row, owner) -> None:
+    """The jam's agent runs on its owner's computer: keep the knowledge summary it wrote, so the owner
+    can move it to the cloud later with one click."""
+    from app.models import Workspace
+    from app.services.jam_cloud import copies
+    workspace = db.get(Workspace, row.published_workspace)
+    channel = svc.share_thread(db, workspace) if workspace is not None else None
+    if channel is None:
+        return
+    draft = row.draft
+    copies.remember_local(db, workspace, channel, draft["agent_name"], created_by=(owner.email if owner is not None else None),
+                          knowledge=draft.get("knowledge"), intro=draft.get("intro") or "", excerpts=list(draft.get("excerpts") or []),
+                          agent_type=draft.get("agent_type"))
+    db.commit()
+
+
 def _make_copy(db, row, owner) -> None:
     """The jam was created with a cloud copy: register it, and seal its pack at once when nothing is missing."""
     from app.models import Channel, Workspace
@@ -263,6 +279,8 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
             svc.publish(db, PublishRequest(**_publish_fields(row.draft)), owner, setup_draft=row)
             if row.draft.get("hosting") == "cloud" and row.published_workspace:
                 _make_copy(db, row, owner)
+            elif row.published_workspace and _cloud_available():
+                _remember_local(db, row, owner)
             if MCP_FIELD in row.draft and row.published_workspace:
                 # A remote client adds the chosen files' contents afterwards (add_jam_file): only these.
                 from app.models import Workspace

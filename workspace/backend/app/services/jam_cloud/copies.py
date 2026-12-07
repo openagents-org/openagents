@@ -71,6 +71,13 @@ def for_jam(db, workspace_id, channel_name) -> Optional[JamCopy]:
                       .order_by(JamCopy.created_at)).scalars().first()
 
 
+def cloud_copy_for(db, workspace_id, channel_name) -> Optional[JamCopy]:
+    """The jam's cloud copy, or None when its agent runs on its owner's computer (a record may still
+    exist then: it keeps what a copy would be built from)."""
+    found = for_jam(db, workspace_id, channel_name)
+    return found if found is not None and (found.draft or {}).get("mode") != "local" else None
+
+
 def for_agent(db, workspace_id, agent_name) -> Optional[JamCopy]:
     if not ensure_tables(db):
         return None
@@ -99,6 +106,13 @@ def create(db, workspace: Workspace, channel: Channel, agent_name: str, *, creat
     copy = JamCopy(workspace_id=str(workspace.id), channel_name=channel.name, agent_name=agent_name, provider=provider.NAME,
                    status="waiting_for_pack", created_by=created_by, draft=draft)
     db.add(copy)
+    _attach(db, workspace, agent_name)
+    db.flush()
+    return copy
+
+
+def _attach(db, workspace: Workspace, agent_name: str) -> Optional[WorkspaceMember]:
+    """The jam's agent is the cloud copy from now on: its member row and the cloud routing say so."""
     member = db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace.id,
                                                       WorkspaceMember.agent_name == agent_name)).scalar_one_or_none()
     if member is not None:
@@ -109,7 +123,135 @@ def create(db, workspace: Workspace, channel: Channel, agent_name: str, *, creat
                                                  CloudAgentConfig.agent_name == agent_name)).scalar_one_or_none() is None:
         db.add(CloudAgentConfig(workspace_id=str(workspace.id), agent_name=agent_name, provider=PROVIDER, model="standard",
                                 category=PROVIDER, api_key="-", status="active"))
+    return member
+
+
+# ── Local or cloud: one agent, switched by its owner ───────────────────────
+#
+# A jam has one agent of its owner's. It runs on the owner's computer or as a cloud copy, and the
+# owner can switch. The copy's record exists either way: for a local agent it only keeps what a
+# copy would be built from (the knowledge summary written at setup), so moving to the cloud is
+# one click and needs nothing more from the owner's computer.
+
+LOCAL, CLOUD = "local", "cloud"
+
+
+def mode(copy: Optional[JamCopy]) -> str:
+    return LOCAL if copy is None or (copy.draft or {}).get("mode") == LOCAL else CLOUD
+
+
+def remember_local(db, workspace: Workspace, channel: Channel, agent_name: str, *, created_by: Optional[str],
+                   knowledge: Optional[str], intro: str, excerpts: list, agent_type: Optional[str]) -> Optional[JamCopy]:
+    """A jam created with a local agent: keep its knowledge summary so it can move to the cloud later."""
+    if not ensure_tables(db) or for_jam(db, workspace.id, channel.name) is not None:
+        return None
+    knowledge = (knowledge or "")[:packs.MAX_KNOWLEDGE_CHARS]
+    copy = JamCopy(workspace_id=str(workspace.id), channel_name=channel.name, agent_name=agent_name, provider=provider.NAME,
+                   status="off", created_by=created_by,
+                   draft={"mode": LOCAL, "intro": intro or "", "excerpts": list(excerpts or []), "files": [], "selected_skills": [],
+                          "knowledge": knowledge, "include_knowledge": bool(knowledge.strip()), "local_agent": {"type": agent_type}})
+    db.add(copy)
     db.flush()
+    return copy
+
+
+def _jam_setup(db, workspace: Workspace, channel: Channel) -> dict:
+    """What the jam was shared with, read back from the conversation: the opening message and the excerpts."""
+    rows = db.execute(select(EventRecord).where(EventRecord.network_id == workspace.id, EventRecord.target == f"channel/{channel.name}",
+                                                EventRecord.type == "workspace.message.posted").order_by(EventRecord.timestamp).limit(200)).scalars().all()
+    intro, excerpts = "", []
+    for row in rows:
+        kind = (row.metadata_ or {}).get("share_seed_kind")
+        text = (row.payload or {}).get("content") or ""
+        if kind == "intro":
+            intro = text
+        elif kind == "excerpt" and text.strip():
+            excerpts.append({"author": "agent" if (row.source or "").startswith("openagents:") else "owner", "text": text})
+    return {"intro": intro, "excerpts": excerpts[:packs.MAX_EXCERPTS] if hasattr(packs, "MAX_EXCERPTS") else excerpts[:40]}
+
+
+def _current_file_names(db, copy_like_workspace_id: str, channel_name: str, agent_name: str) -> list:
+    """The jam's files as they are now, by the name a copy works on them under."""
+    prefix, names = f"jam/{agent_name}/", []
+    for record in db.execute(select(FileRecord).where(FileRecord.workspace_id == copy_like_workspace_id, FileRecord.channel_name == channel_name,
+                                                      FileRecord.status == "active").order_by(FileRecord.created_at.desc())).scalars():
+        name = record.filename[len(prefix):] if record.filename.startswith(prefix) else _STAMPED.sub("", record.filename.rsplit("/", 1)[-1])
+        if name and "/" not in name and name not in names and packs.safe_file_name(name):
+            names.append(name)
+    return names[:packs.MAX_FILES]
+
+
+def move_to_cloud(db, workspace: Workspace, channel: Channel, agent_name: str, *, moved_by: Optional[str]) -> JamCopy:
+    """The owner moves the jam's agent to the cloud: a copy built from the saved knowledge summary and
+    the jam's files replaces the agent on their computer, under the same name."""
+    from app.services import guest_links as svc
+    if not enabled():
+        raise CopyError(503, "Cloud copies aren't available on this server.")
+    copy = for_jam(db, workspace.id, channel.name)
+    if copy is not None and mode(copy) == CLOUD:
+        raise CopyError(409, f"{copy.agent_name} already runs as a cloud copy.")
+    member = db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace.id,
+                                                      WorkspaceMember.agent_name == agent_name)).scalar_one_or_none()
+    if member is None:
+        raise CopyError(404, "This jam's agent wasn't found.")
+    shared = _jam_setup(db, workspace, channel)
+    before = dict((copy.draft if copy is not None else None) or {})
+    knowledge = (before.get("knowledge") or "")[:packs.MAX_KNOWLEDGE_CHARS]
+    local_agent = before.get("local_agent") or {}
+    if (member.agent_type or "") != AGENT_TYPE:
+        local_agent = {"type": member.agent_type, "capabilities": list(member.capabilities or [])}
+    draft = {"mode": CLOUD, "intro": shared["intro"] or before.get("intro") or "", "excerpts": shared["excerpts"] or before.get("excerpts") or [],
+             "files": _current_file_names(db, str(workspace.id), channel.name, agent_name),
+             "selected_skills": [name for name in (before.get("selected_skills") or []) if name in (before.get("skills") or {})],
+             "skills": before.get("skills") or {}, "knowledge": knowledge, "include_knowledge": bool(knowledge.strip()),
+             "local_agent": local_agent}
+    if copy is None:
+        copy = JamCopy(workspace_id=str(workspace.id), channel_name=channel.name, agent_name=agent_name, provider=provider.NAME,
+                       status="waiting_for_pack", created_by=moved_by, draft=draft)
+        db.add(copy)
+    else:
+        copy.draft, copy.status, copy.error = draft, "waiting_for_pack", None
+    # Whatever is connected from the owner's computer under this name stops being the agent:
+    # a new session id makes its launcher's next call a revoked one.
+    member.session_id = uuid.uuid4().hex
+    _attach(db, workspace, agent_name)
+    db.commit()
+    seal(db, copy)
+    _notice(db, workspace, copy, f"{agent_name} now runs as a cloud copy. It can answer at any time, and each answer is paid from "
+                                 "the credits of the person who asks.", notice="jam_copy_moved")
+    return copy
+
+
+def move_to_local(db, workspace: Workspace, channel: Channel, copy: JamCopy) -> JamCopy:
+    """The owner takes the agent back to their computer. The copy's pack and saved files are kept for another move."""
+    from app.services import guest_links as svc
+    if mode(copy) == LOCAL:
+        raise CopyError(409, f"{copy.agent_name} already runs on its owner's computer.")
+    draft = dict(copy.draft or {})
+    local_agent = draft.get("local_agent") or {}
+    draft["mode"] = LOCAL
+    copy.draft, copy.status, copy.error = draft, "off", None
+    for run in db.execute(select(JamCopyRun).where(JamCopyRun.copy_id == copy.id, JamCopyRun.state == "waiting")).scalars():
+        _end(db, run, "cancelled", "The agent moved back to its owner's computer.")
+    member = _member(db, copy)
+    if member is not None:
+        member.agent_type = local_agent.get("type") or "claude"
+        member.capabilities = list(local_agent.get("capabilities") or [])
+        # Not here yet, and not "offline" either: its computer has to connect it (see guest_links.CONNECTING_GRACE).
+        member.status, member.last_heartbeat, member.joined_at, member.session_id = "offline", None, _now(), None
+        if (member.description or "") == "Cloud copy":
+            member.description = None
+    for config_row in db.execute(select(CloudAgentConfig).where(CloudAgentConfig.workspace_id == workspace.id, CloudAgentConfig.agent_name == copy.agent_name,
+                                                                CloudAgentConfig.provider == PROVIDER)).scalars():
+        db.delete(config_row)
+    # An agent on the owner's computer takes requests without approval only in an invite-only jam.
+    tightened = False
+    for link in svc.links_for(db, str(workspace.id), channel.name):
+        if (link.access or "link") != "invited" and (link.approval_mode or "none") == "none" and link.can_post:
+            link.approval_mode, tightened = "owner", True
+    db.commit()
+    _notice(db, workspace, copy, f"{copy.agent_name} now runs on its owner's computer. It answers while that computer is on"
+                                 + (", and each request waits for the owner's approval." if tightened else "."), notice="jam_copy_moved")
     return copy
 
 
@@ -252,6 +394,8 @@ def describe(db, copy: JamCopy) -> dict:
         "selected": {"files": list((copy.draft or {}).get("files") or []), "skills": list((copy.draft or {}).get("selected_skills") or []),
                      "knowledge": (copy.draft or {}).get("include_knowledge") is not False},
         "hasSavedFiles": copy.workspace_version is not None,
+        # `local`: the agent runs on its owner's computer and this record only keeps what a copy would be built from.
+        "mode": mode(copy), "hasKnowledge": bool(((copy.draft or {}).get("knowledge") or "").strip()),
         # Requests whose reply or files carried a copy of what the copy was given, and were withheld.
         "blockedAttempts": _blocked_attempts(db, copy),
     }
