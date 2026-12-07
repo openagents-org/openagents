@@ -375,7 +375,6 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
         visibility="channel",
         network=str(workspace.id),
     )
-    _stamp_payer(event, guest.email)   # the account this guest signed in with pays for what they ask a cloud copy
     key = (body.idempotency_key or "").strip()
     if key:
         if len(key) > 128:
@@ -393,6 +392,10 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
             # A retry of a message already delivered: same message, no second run, no charge.
             db.rollback()
             return _ok(svc.serialize_event(receipt))
+    # The account this guest signed in with pays for what they ask a cloud copy. Stamped once the
+    # message has its final id (a retry key replaces it), and after the retry check, which compares
+    # the message as the client sent it.
+    _stamp_payer(event, guest.email)
     try:
         svc.charge_post(db, link, guest)
     except svc.LinkError as e:
@@ -533,7 +536,6 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
     # The owner link alone names no account. When the owner is also signed in, that account
     # pays for what they ask a cloud copy; otherwise the copy asks them to sign in.
     person = resolve_current_user(db, authorization) if authorization else None
-    _stamp_payer(event, person.email if person is not None else None)
     key = (body.idempotency_key or "").strip()
     if key:
         if len(key) > 128:
@@ -548,6 +550,7 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
         if receipt is not None:
             db.rollback()
             return _ok(svc.serialize_event(receipt))
+    _stamp_payer(event, person.email if person is not None else None)   # after the retry key gave the message its final id
     posted = _emit_event_blocking(event, workspace, db, token=workspace.password_hash)
     if posted is None:
         db.rollback()

@@ -1298,3 +1298,25 @@ def test_the_instructions_tell_the_agent_to_hand_files_to_the_draft_only_where_t
 def test_without_a_bucket_the_instructions_keep_files_on_the_computer(client, no_push):
     text = client.get("/v1/share/instructions").text
     assert "/v1/jam/setup/files/" not in text and "stay on the computer until it is approved" in text and "{DRAFT" not in text
+
+
+def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, db, cloud, no_push):
+    """The page always sends a retry key, which gives the message its final id: the payer's stamp must be made after that."""
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    guest = _guest(client, token, "Maya")
+    started = len(cloud.started)
+    r = _post(client, token, guest["session"], "@site-helper from the page", key="retry-key-1")
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == started + 1 and cloud.started[-1]["payer"]["email"] == "maya@guest-acct.test"
+    assert not any("Sign up or sign in" in text for _, text in _texts(client, data["jam"]))
+    # The same key again is the same message: no second run, no conflict.
+    again = _post(client, token, guest["session"], "@site-helper from the page", key="retry-key-1")
+    assert again.status_code == 200 and again.json()["data"]["id"] == r.json()["data"]["id"] and len(cloud.started) == started + 1
+    _finish(client, cloud.started[-1], output="Hello Maya.")
+    # The owner, signed in, the same way.
+    alex = _account("Alex Owner")
+    r = client.post(f"/v1/guest-links/jam/messages?network={network}", json={"content": "@site-helper from the owner page", "idempotency_key": "owner-key-1"},
+                    headers={**owner, "Authorization": f"Bearer {alex}"})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == started + 2 and cloud.started[-1]["payer"]["email"] == "alex.owner@guest-acct.test"
