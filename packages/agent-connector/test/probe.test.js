@@ -1357,6 +1357,37 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
     assert.doesNotMatch(g, /key was rejected/);
   });
 
+  // codex-cli 0.172 against an endpoint answering 403 with a web page
+  // (2026-12-07: a ChatGPT sign-in told to run codex login). An API that
+  // rejects a credential answers in JSON; a page is the network turned away.
+  it('reads a 403 answered with a web page as a network block, not a bad sign-in', () => {
+    const entry = { name: 'codex', label: 'OpenAI Codex CLI', check_ready: { login_command: 'codex login' } };
+    const outputs = [
+      // ChatGPT sign-in: the model-list refresh, as the health check quoted it
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body>\n<center><h1>403 Forbidden</h1></center>\n<hr><center>cloudflare</center>\n</body>\n</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      // Cloudflare's block page, which Codex words itself
+      'ERROR: Access blocked by Cloudflare. This usually happens when connecting from a restricted region (status 403 Forbidden), url: https://chatgpt.com/backend-api/codex/responses, cf-ray: 8f1a2b3c4d5e6f70-HKG',
+      // Cloudflare's challenge page, quoted raw
+      'ERROR: unexpected status 403 Forbidden: <!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head>\n<body></body></html>, url: https://chatgpt.com/backend-api/codex/responses',
+      // Cloudflare's country ban (error 1009)
+      'The owner of this website (chatgpt.com) has banned the country or region your IP address is in (CN) from accessing this website.',
+    ];
+    for (const out of outputs) {
+      assert.equal(classifyFailure(out), CODE.REGION_BLOCKED, out);
+      assert.equal(classifyFailure(out, { timedOut: true }), CODE.REGION_BLOCKED, out);
+    }
+    const g = buildGuidance(CODE.REGION_BLOCKED, entry, {}).join(' ');
+    assert.match(g, /HTTPS_PROXY/);
+    assert.doesNotMatch(g, /codex login/);
+  });
+
+  it('still reads a 403 in JSON as a rejected credential', () => {
+    assert.equal(classifyFailure('unexpected status 403 Forbidden: {"error":{"message":"invalid api key"}}'), CODE.INVALID_API_KEY);
+    assert.equal(classifyFailure('HTTP 403 Forbidden'), CODE.INVALID_API_KEY);
+    // A page under another status is not a block of the network.
+    assert.notEqual(classifyFailure('unexpected status 502 Bad Gateway: <html><title>502</title></html>'), CODE.REGION_BLOCKED);
+  });
+
   it('reads a model the relay retired as a bad model', () => {
     assert.equal(
       classifyFailure('ERROR: unexpected status 404 Not Found: 模型 gpt-5.6-sol 已下线，请改用 gpt-6.1-sol；The model gpt-5.6-sol has been retired'),

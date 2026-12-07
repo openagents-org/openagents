@@ -748,6 +748,40 @@ describe('Codex — a device that cannot reach the model service', () => {
     assert.match(detail, /lost its connection/);
   });
 
+  // codex-cli 0.172 against an endpoint answering 403 with a web page
+  // (2026-12-07): a network turned away, which the advice above did not cover.
+  it('says the network was turned away when the service answered 403 with a web page', () => {
+    const page = '<html>\n<head><title>403 Forbidden</title></head>\n<body>\n<center>cloudflare</center>\n</body>\n</html>';
+    const raw = CodexAdapter._failureDetail({ errorMessage: `unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses`, exitCode: 1 });
+    assert.ok(raw.startsWith('unexpected status 403 Forbidden: <html><title>403 Forbidden</title>…</html>, url: https://chatgpt.com/'), raw);
+    assert.match(raw, /turned this device's network away/);
+    assert.match(raw, /HTTPS_PROXY/);
+    assert.doesNotMatch(raw, /<center>/);
+
+    const cloudflare = CodexAdapter._failureDetail({ errorMessage: 'Access blocked by Cloudflare. This usually happens when connecting from a restricted region (status 403 Forbidden), url: https://chatgpt.com/backend-api/codex/responses, cf-ray: 8f1a2b3c4d5e6f70-HKG', exitCode: 1 });
+    assert.match(cloudflare, /turned this device's network away/);
+  });
+
+  it('finds the page in the model-list refresh when a ChatGPT sign-in fails as routing discovery', () => {
+    const stderr = [
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>',
+      '<head><title>403 Forbidden</title></head>',
+      '</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      ...Array.from({ length: 10 }, (_, i) => `ERROR: Reconnecting... ${(i % 5) + 1}/5`),
+      'ERROR: workspace routing discovery failed',
+    ].join('\n');
+    const detail = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery failed', stderr, exitCode: 1 });
+    assert.ok(detail.startsWith('workspace routing discovery failed'), detail);
+    assert.match(detail, /turned this device's network away/);
+    assert.doesNotMatch(detail, /lost its connection/);
+  });
+
+  it('leaves a refusal of the run\'s own alone, with a blocked page logged beside it', () => {
+    const stderr = '2026-12-07T06:40:11Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html><title>403</title></html>';
+    const detail = CodexAdapter._failureDetail({ errorMessage: "You've hit your usage limit. Upgrade to Plus to continue.", stderr, exitCode: 1 });
+    assert.doesNotMatch(detail, /turned this device's network away/);
+  });
+
   it('reads a retry as a status, and anything else as nothing', () => {
     assert.equal(
       CodexAdapter._reconnectStatus('Reconnecting... 2/5 (workspace routing discovery failed)'),

@@ -8,6 +8,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { classifyFailure, failureMessage, CODE } = require('../src/probe');
+const { summarizeHtmlPages } = require('../src/adapters/utils');
 
 const msg = (res, code) => failureMessage({ code: 1, stdout: '', stderr: '', ...res }, code, 120000);
 
@@ -18,6 +19,38 @@ describe('connection test: the reason, not the notice before it', () => {
     assert.equal(code, CODE.NOT_LOGGED_IN);
     assert.match(msg({ stderr }, code), /^unexpected status 401 Unauthorized: Missing bearer/);
     assert.equal(classifyFailure('warning: Falling back from WebSockets to HTTPS transport. workspace routing discovery unauthorized (401)'), CODE.NOT_LOGGED_IN);
+  });
+
+  it('Codex: a web page it was answered with reads as its title, on the line that names the request', () => {
+    // codex-cli 0.172, signed in with ChatGPT, on a network chatgpt.com turns
+    // away: the page came a line per line of markup after "…403 Forbidden: <html>".
+    const stderr = [
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>',
+      '<head><title>403 Forbidden</title></head>',
+      '<body>',
+      '<center><h1>403 Forbidden</h1></center>',
+      '<hr><center>cloudflare</center>',
+      '</body>',
+      '</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      'ERROR: Reconnecting... 5/5',
+      'ERROR: workspace routing discovery failed',
+    ].join('\n');
+    const code = classifyFailure(stderr);
+    assert.equal(code, CODE.REGION_BLOCKED);
+    assert.equal(
+      msg({ stderr }, code),
+      'ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html><title>403 Forbidden</title>…</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+    );
+  });
+
+  it('cuts each web page down to its title, and leaves other text alone', () => {
+    assert.equal(summarizeHtmlPages('a <!DOCTYPE html><html><head><title> Access denied | chatgpt.com used Cloudflare to restrict access </title></head></html>, url: x'),
+      'a <html><title>Access denied | chatgpt.com used Cloudflare to restrict access</title>…</html>, url: x');
+    assert.equal(summarizeHtmlPages('403: <html><body>no title</body></html>'), '403: <html>…</html>');
+    // A page whose end was cut off ends at its line.
+    assert.equal(summarizeHtmlPages('403: <html><head><title>Blocked</title>\nnext line'), '403: <html><title>Blocked</title>…</html>\nnext line');
+    assert.equal(summarizeHtmlPages('use <b>bold</b> and an html file'), 'use <b>bold</b> and an html file');
+    assert.equal(summarizeHtmlPages(undefined), '');
   });
 
   it('Gemini: the error line, not the account record dumped before it', () => {
