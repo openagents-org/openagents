@@ -1,0 +1,49 @@
+{
+  "version": "1.1.20",
+  "date": "2026-12-07",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "Edit Markdown files in the artifact panel",
+        "zh": "在产物面板中直接编辑 Markdown 文件"
+      }
+    },
+    {
+      "type": "feature",
+      "title": {
+        "en": "Send a sent message to several agents at once",
+        "zh": "已发送的消息可一次补派给多个智能体"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Clearer agent status and progress",
+        "zh": "智能体状态与进度更清晰"
+      },
+      "description": {
+        "en": "See whether each agent is available, where each message stands with each agent, and stop one agent without stopping the others.",
+        "zh": "可查看每个智能体是否可用、每条消息在各智能体处的进度，并可单独停止某个智能体。"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Tidier update notices and notifications",
+        "zh": "更新提示与通知更简洁"
+      },
+      "description": {
+        "en": "Update offers now sit in the title bar, and notifications look the same on This Computer and in the Workspace.",
+        "zh": "更新提示移至标题栏，「此电脑」与工作区的通知样式保持一致。"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Recommended agent names no longer overlap their buttons",
+        "zh": "推荐智能体的名称不再与按钮重叠"
+      }
+    }
+  ]
+}

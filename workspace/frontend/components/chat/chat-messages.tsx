@@ -7,6 +7,7 @@ import { MessageReactionsProvider } from './message-reactions';
 import { ChatMessage } from './chat-message';
 import { IntermediateSteps } from './intermediate-steps';
 import { WorkingBubble } from './working-bubble';
+import { ThreadDeliveryProvider } from './thread-delivery';
 import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Spinner } from '@/components/ui/spinner';
@@ -103,6 +104,7 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   const { highlightedMessage } = target;
 
   return (
+    <ThreadDeliveryProvider messages={realMessages} agents={agents ?? []}>
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
@@ -220,6 +222,7 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
         </div>
       )}
     </div>
+    </ThreadDeliveryProvider>
   );
 }
 

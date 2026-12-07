@@ -15,6 +15,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { AgentOwnershipBadge, AgentSharingAction, useThreadCollaboration } from './agent-message-access';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
+import { availabilityLabel } from '@/lib/collab';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
 import { useT } from '@/lib/i18n';
@@ -34,6 +36,7 @@ const ROW = RESOURCE_ROW;
 /** A small, bounded shelf: conversation resources without taking over the chat. */
 export function ThreadResources({ messages = [], queueMessages = [], pendingQueue = [] }: { messages?: WorkspaceMessage[]; queueMessages?: WorkspaceMessage[]; pendingQueue?: PendingQueueEntry[] }) {
   const t = useT();
+  const availabilityOf = useAgentAvailability();
   const collaboration = useThreadCollaboration();
   const [saving, setSaving] = useState(false);
   const [reviewAfter, setReviewAfter] = useState<string | null>(null);
@@ -101,7 +104,7 @@ export function ThreadResources({ messages = [], queueMessages = [], pendingQueu
           <ul {...agentDrag} ref={agentRow} aria-label={t('threadResources.agents')} className={ROW}>
             {members.map(agent => <li key={agent.agentName} className="flex w-64 shrink-0 snap-start flex-col items-start gap-1 rounded-lg border bg-background p-2"><div className="flex w-full items-center gap-2">
               <button type="button" onClick={() => setSelectedAgentName(agent.agentName)} className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50">
-                <span className="shrink-0"><AgentAvatar name={agent.agentName} size={28} status={agent.status} showStatus /></span>
+                <span className="shrink-0" title={availabilityLabel(t, availabilityOf(agent), agent.queueDepth ?? 0)}><AgentAvatar name={agent.agentName} size={28} availability={availabilityOf(agent)} showStatus /></span>
                 <span className="min-w-0 flex-1 py-0.5">
                   <span className="block truncate text-xs font-medium leading-4">{agentLabel(agent)}</span><AgentOwnershipBadge agent={agent} compact />
                   <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">{collaboration.roles[agent.agentName]?.instructions ? <><span className="font-medium text-foreground/70">{t('threadResources.roleThisThread')}</span> {collaboration.roles[agent.agentName].instructions}</> : agent.description?.trim() ? <><span className="font-medium text-foreground/70">{t('threadResources.roleWorkspace')}</span> {agent.description.trim()}</> : t('threadResources.noRole')}</span>

@@ -36,6 +36,7 @@ import {
   type AgentAvailability,
 } from '@/lib/collab';
 import { useT } from '@/lib/i18n';
+import { useAgentHealth } from '@/lib/agent-health-store';
 
 const NO_OWNER = '__none__';
 
@@ -46,10 +47,14 @@ const AVAILABILITY_BADGE: Record<AgentAvailability, 'success' | 'info' | 'warnin
   waiting: 'warning',
   device_offline: 'destructive',
   offline: 'secondary',
+  unverified: 'secondary',
+  checking: 'info',
+  unavailable: 'destructive',
 };
 
 export function AgentRoster({ me, members }: { me: WorkspaceMe; members: TeamMember[] }) {
   const t = useT();
+  const health = useAgentHealth();
   const [agents, setAgents] = useState<WorkspaceAgent[] | null>(null);
   const [busyAgent, setBusyAgent] = useState<string | null>(null);
 
@@ -111,7 +116,7 @@ export function AgentRoster({ me, members }: { me: WorkspaceMe; members: TeamMem
           {agents.map((agent) => {
             const manage = canManageAgent(me, agent.ownerEmail);
             const claim = !manage && canClaimAgent(me, agent.ownerEmail);
-            const availability = agentAvailability(agent);
+            const availability = agentAvailability(agent, 0, health.get(agent.agentName));
             const isCloud = !!agent.agentType?.startsWith('cloud:');
             const busy = busyAgent === agent.agentName;
             const ownerOptions = Array.from(new Set([

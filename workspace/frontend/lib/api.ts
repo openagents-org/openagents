@@ -927,8 +927,11 @@ class WorkspaceApi {
     replyTo?: string,
     /** Extra event metadata, e.g. `yumi_setup` for a setup choice tapped in a Yumi message. */
     metadata?: Record<string, unknown>,
+    /** The same key on a retry stores the message once, however many attempts reach the server. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source: `human:${senderId || senderName}`,
       target: `channel/${channelName}`,
@@ -969,9 +972,12 @@ class WorkspaceApi {
     source = 'human:user',
     replyTo?: string,
     metadata?: Record<string, unknown>,
+    /** See sendMessage. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     const isAgent = counterpart.startsWith('openagents:');
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source,
       target: counterpart,
@@ -1880,6 +1886,17 @@ class WorkspaceApi {
     });
   }
 
+  /**
+   * Hand a sent message to several agents at once (a message sent without an
+   * @). Agents it already went to are skipped, so a retry after a partial
+   * failure dispatches each one once; `results` says how each went.
+   */
+  async assignRoutingAgents(messageId: string, agents: string[]): Promise<RoutingAssignment> {
+    return this.request(`/v1/events/${encodeURIComponent(messageId)}/routing?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'POST', body: JSON.stringify({ agents, reclassify: true }),
+    });
+  }
+
   /** Send an event through the mod pipeline. */
   async sendEvent(event: {
     type: string;
@@ -1888,11 +1905,14 @@ class WorkspaceApi {
     payload?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
     visibility?: string;
+    /** Messages only: a UUID that makes a resent message a no-op on the server. */
+    idempotencyKey?: string;
   }): Promise<ONMEvent> {
     const network = this.requireWorkspace();
+    const { idempotencyKey, ...rest } = event;
     return this.request<ONMEvent>('/v1/events', {
       method: 'POST',
-      body: JSON.stringify({ ...event, network }),
+      body: JSON.stringify({ ...rest, network, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) }),
     });
   }
 
@@ -2889,9 +2909,17 @@ class WorkspaceApi {
     return { items: raw?.items || [] };
   }
 
-  /** "Why can I see this?" for the caller. */
-  async explainAccess(resourceKind: ResourceKind, resourceId: string): Promise<AccessExplanation> {
+  /** What the workspace recorded of an agent's work (replies, threads) over the last 7 and 30 days. */
+  async getAgentUsage(agentName: string): Promise<AgentUsage> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    return this.request<AgentUsage>(`/v1/agents/${encodeURIComponent(agentName)}/usage?${params}`);
+  }
+
+  /** "Why can I see this?" for the caller — or, with `right`, whether they may
+   * do that (`act` is what editing a file's content takes). */
+  async explainAccess(resourceKind: ResourceKind, resourceId: string, right?: 'read' | 'act'): Promise<AccessExplanation> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), resource_kind: resourceKind, resource_id: resourceId });
+    if (right) params.set('right', right);
     return this.request<AccessExplanation>(`/v1/access/explain?${params}`);
   }
 
@@ -3132,6 +3160,22 @@ class WorkspaceApi {
     });
     return mapFileResponse(raw);
   }
+}
+
+/** GET /v1/agents/{agent}/usage. Times are unix ms. */
+export interface AgentUsage {
+  agent_name: string;
+  generated_at: number;
+  windows: { days: number; since: number; replies: number; threads: number }[];
+}
+
+/** POST /v1/events/{id}/routing with several agents. `results[agent]` is
+ * `assigned`, `already_assigned`, or why that agent was refused. */
+export interface RoutingAssignment {
+  status: string;
+  agent?: string;
+  agents?: string[];
+  results?: Record<string, string>;
 }
 
 export const workspaceApi = new WorkspaceApi();

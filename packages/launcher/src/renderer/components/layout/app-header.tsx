@@ -14,6 +14,8 @@ import { SidebarTrigger } from "@renderer/components/ui/sidebar"
 import { useUiStore } from "@renderer/store/ui"
 import { HeaderTooltip } from "./header-tooltip"
 import { NotificationBell } from "./notification-bell"
+import { LauncherUpdateBanner } from "@renderer/components/LauncherUpdateBanner"
+import { CoreUpdateBanner } from "@renderer/components/CoreUpdateBanner"
 import { LanguageMenu } from "./language-menu"
 import { ThemeMenu } from "./theme-menu"
 import { TopSearch } from "./top-search"
@@ -66,6 +68,12 @@ export function AppHeader(): React.JSX.Element {
         </BreadcrumbList>
       </Breadcrumb>
       <div className="titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 pr-3">
+        {/* Update offers sit here, in the bar, rather than floating over the
+            page's own title (see UpdatePill). */}
+        <span className="flex shrink-0 items-center gap-2 empty:hidden pr-1">
+          <LauncherUpdateBanner />
+          <CoreUpdateBanner />
+        </span>
         <TopSearch />
         <LanguageMenu />
         <ThemeMenu />

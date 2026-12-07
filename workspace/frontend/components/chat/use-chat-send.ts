@@ -1,11 +1,12 @@
 'use client';
 
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { toast } from 'sonner';
 import { ApiError, workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { dmSessionId } from '@/lib/dm';
+import { toast } from 'sonner';
 import { acknowledgeMessage } from '@/lib/optimistic-messages';
+import { forgetFailedSend, newIdempotencyKey, registerFailedSend } from '@/lib/send-retry';
 import { pendingResponderName, expectsAgentResponse, needsProactiveRouting } from '@/lib/pending-responder';
 import type { WorkspaceAgent, WorkspaceMessage, WorkspaceSession } from '@/lib/types';
 import type { PendingFile } from './chat-input';
@@ -117,23 +118,31 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         setPendingQueue((prev) => [...prev, { id: pendingId, sessionId: currentSessionId, content: userContent, sentAt: timestamp }]);
       }
       setOptimisticMessages((prev) => [
-        ...prev.filter((m) => m.sessionId !== currentSessionId),
+        // A send that failed stays, with its Retry and Edit, until the user acts on it.
+        ...prev.filter((m) => m.sessionId !== currentSessionId || !!m.metadata?.send_status),
         userOptimisticMsg,
         ...(expectResponse && !maybeQueued ? [loadingOptimisticMsg] : []),
       ]);
       setScrollKey((k) => k + 1);
 
-      try {
+      // One key for every attempt at this message: a retry after a reply
+      // that was lost (not a send that failed) stores it once.
+      const idempotencyKey = newIdempotencyKey();
+      // Uploaded on the first attempt that got that far, so a retry does not upload twice.
+      let attachments: { fileId: string; filename: string; contentType: string; url: string }[] | undefined;
+      const sessionId = currentSessionId;
+
+      const deliver = async () => {
         if (isDM && dmCounterpart) {
           // Direct message — targeted at the counterpart address, not a
           // channel. Attachments/mentions aren't supported in DMs yet.
-          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, ...(options.metadata ? [options.metadata] : []));
+          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, options.metadata, idempotencyKey);
           setOptimisticMessages(prev => acknowledgeMessage(prev, userOptimisticMsg.messageId, loadingOptimisticMsg.messageId, sent, loadingOptimisticMsg));
           // A legacy `human:user` conversation: the new message is stored under
           // the viewer's own address, so follow it to the canonical session.
           const canonical = dmSessionId(myAddr, dmCounterpart);
-          if (canonical !== currentSessionId) {
-            setOptimisticMessages((prev) => prev.filter((m) => m.sessionId !== currentSessionId));
+          if (canonical !== sessionId) {
+            setOptimisticMessages((prev) => prev.filter((m) => m.sessionId !== sessionId));
             setCurrentSessionId(canonical);
             return;
           }
@@ -142,10 +151,9 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         }
 
         // Upload files first, then send message with attachment metadata
-        let attachments: { fileId: string; filename: string; contentType: string; url: string }[] | undefined;
-        if (files.length > 0) {
+        if (files.length > 0 && !attachments) {
           const uploaded = await Promise.all(
-            files.map((pf) => workspaceApi.uploadFile(pf.file, currentSessionId))
+            files.map((pf) => workspaceApi.uploadFile(pf.file, sessionId))
           );
           attachments = uploaded.map((f) => ({
             fileId: f.id,
@@ -161,7 +169,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           message.messageId === userOptimisticMsg.messageId
             ? { ...message, metadata: { ...message.metadata, _routingPending: true } } : message));
         const sent = await workspaceApi.sendMessage(
-          currentSessionId,
+          sessionId,
           content || (attachments ? attachments.map((a) => a.filename).join(', ') : ''),
           currentUser.name,
           mentions.length > 0 ? mentions : undefined,
@@ -169,9 +177,10 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           currentUser.id,
           mentionedHumans.length > 0 ? mentionedHumans : undefined,
           replyingTo?.messageId,
-          ...(options.metadata ? [options.metadata] : []),
+          options.metadata,
+          idempotencyKey,
         );
-        if (sent.metadata?.thread_unarchived) markSessionUnarchived(currentSessionId);
+        if (sent.metadata?.thread_unarchived) markSessionUnarchived(sessionId);
         // Still queued only if routing picked a busy agent; otherwise show it now.
         const routedTo: string[] = Array.isArray(sent.metadata?.target_agents) ? sent.metadata.target_agents : [];
         const queuedNow = maybeQueued && routedTo.some((name) => busyHere.has(name));
@@ -179,36 +188,59 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         // The server can also suppress replies (for example, the director rule).
         setOptimisticMessages(prev => acknowledgeMessage(prev, userOptimisticMsg.messageId, loadingOptimisticMsg.messageId, sent, queuedNow ? undefined : loadingOptimisticMsg));
         forceRefresh();
-      } catch (err) {
-        if (replyingTo && fromComposer) setReplyTargets(previous => ({ ...previous, [currentSessionId]: previous[currentSessionId] || replyingTo }));
-        setPendingQueue((prev) => prev.filter((p) => p.id !== `pending-${timestamp}`));
-        // Remove optimistic messages on error
-        setOptimisticMessages((prev) =>
-          prev.filter(
-            (m) => m.messageId !== userOptimisticMsg.messageId && m.messageId !== loadingOptimisticMsg.messageId
-          )
-        );
-        // Surface the failure — silently dropping the message makes it look
-        // like it was sent and then vanished.
-        const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
-        if (err instanceof ApiError && err.status === 401) {
+      };
+
+      const markFailed = (err: unknown) => {
+        setPendingQueue((prev) => prev.filter((p) => p.id !== pendingId));
+        // The message stays where it was, marked as not sent, with Retry on it:
+        // dropping it made a failed send look like one that went through and
+        // then vanished. Only the "…" waiting bubble goes.
+        const detail = err instanceof ApiError && err.status === 401
           // Already retried with a refreshed sign-in (see WorkspaceApi.request):
           // this account may not post here, or its sign-in can't be renewed.
-          toast.error(t('chat.sendForbidden'));
-        } else {
-          toast.error(
-            files.length > 0
-              ? `Failed to send message — attachments could not be uploaded${detail}. Please re-attach and try again.`
-              : `Failed to send message${detail}. Please try again.`
-          );
+          ? t('chat.sendForbidden')
+          : err instanceof ApiError && err.serverMessage ? err.serverMessage
+          : err instanceof Error && err.message ? err.message : '';
+        setOptimisticMessages((prev) => prev.flatMap((m) => {
+          if (m.messageId === loadingOptimisticMsg.messageId) return [];
+          if (m.messageId !== userOptimisticMsg.messageId) return [m];
+          return [{ ...m, metadata: { ...m.metadata, _routingPending: undefined, send_status: 'failed', ...(detail ? { send_error: detail } : {}) } }];
+        }));
+        // In view, the row says it; sent from a thread the user has since left, nothing else would.
+        if (prevSessionIdRef.current !== sessionId) toast.error(t('delivery.sendFailedElsewhere'));
+        registerFailedSend(userOptimisticMsg.messageId, {
+          retry: async () => {
+            // Back to how the first attempt looked: routing feedback, and the queue entry for a busy agent.
+            setOptimisticMessages((prev) => prev.map((m) => m.messageId === userOptimisticMsg.messageId
+              ? { ...m, metadata: { ...m.metadata, send_status: 'sending', send_error: undefined,
+                ...(routingPending && !files.length ? { _routingPending: true } : {}) } } : m));
+            if (maybeQueued) setPendingQueue((prev) => prev.some((p) => p.id === pendingId) ? prev
+              : [...prev, { id: pendingId, sessionId, content: userContent, sentAt: Date.now() }]);
+            await attempt();
+          },
+          edit: () => {
+            forgetFailedSend(userOptimisticMsg.messageId);
+            setOptimisticMessages((prev) => prev.filter((m) => m.messageId !== userOptimisticMsg.messageId));
+            if (replyingTo && fromComposer) setReplyTargets(previous => ({ ...previous, [sessionId]: previous[sessionId] || replyingTo }));
+            // Back into this thread's composer, unless a new draft is already there.
+            if (content && !draftStore[sessionId]) {
+              draftStore[sessionId] = content;
+              if (prevSessionIdRef.current === sessionId) setCurrentDraft(content);
+            }
+          },
+        });
+      };
+
+      const attempt = async () => {
+        try {
+          await deliver();
+          forgetFailedSend(userOptimisticMsg.messageId);
+        } catch (err) {
+          markFailed(err);
         }
-        // Restore the typed text as this thread's draft, unless the user has
-        // already started a new draft in the meantime.
-        if (fromComposer && content && !draftStore[currentSessionId]) {
-          draftStore[currentSessionId] = content;
-          if (prevSessionIdRef.current === currentSessionId) setCurrentDraft(content);
-        }
-      }
+      };
+
+      await attempt();
     },
     [replyTarget, currentSessionId, currentUser.id, currentUser.name, forceRefresh, agents, displayMessages, isDM, dmCounterpart, myAddr, setCurrentSessionId, currentSession?.participants, currentSession?.master, currentSession?.responseMode, currentSession?.humanCount] // eslint-disable-line react-hooks/exhaustive-deps
   );
