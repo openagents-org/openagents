@@ -2436,7 +2436,7 @@ describe('Daemon._upgradeRuntimeInBackground', () => {
     assert.equal(daemon._runtimeUpgrades.size, 0);
   });
 
-  it('tries a failed update once per daemon run and keeps the old version', async () => {
+  it('keeps the old version when an update fails, and tries again an hour later', async () => {
     let installs = 0;
     Installer.prototype.installStreaming = async () => { installs += 1; throw new Error('EBUSY: resource busy or locked'); };
     const daemon = makeDaemon();
@@ -2445,6 +2445,31 @@ describe('Daemon._upgradeRuntimeInBackground', () => {
     assert.equal(daemon._upgradeRuntimeInBackground('a', 'opencode', later), null);
     assert.equal(later.held.length, 0, 'a restart does not wait on an update that is not running');
     assert.equal(installs, 1);
+
+    daemon._runtimeUpgradeFailedAt.set('opencode', Date.now() - 61 * 60 * 1000);
+    Installer.prototype.installStreaming = async () => { installs += 1; return { success: true }; };
+    assert.equal(await daemon._upgradeRuntimeInBackground('a', 'opencode', oldAdapter()), true);
+    assert.equal(installs, 2);
+    assert.equal(daemon._runtimeUpgradeFailedAt.has('opencode'), false);
+  });
+
+  it('runs a connection test only after an update of its CLI under way has ended', async () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'oc-probe', type: 'opencode' });
+    const daemon = makeDaemon();
+    daemon.config = config;
+    let finish;
+    daemon._runtimeUpgrades.set('opencode', { job: new Promise((r) => { finish = r; }), wanted: {} });
+    const ran = [];
+    daemon._runAgn = async (args) => { ran.push(args[1]); return { code: 0, stdout: JSON.stringify({ ok: true, code: 'ok', type: 'opencode' }), stderr: '' }; };
+    daemon._nodeHeartbeat = () => {};
+    const probe = daemon._probeAgent('oc-probe');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(ran, []);
+    daemon._runtimeUpgrades.delete('opencode');
+    finish(true);
+    await probe;
+    assert.deepEqual(ran, ['oc-probe']);
   });
 
   it('tests again the agents of that type whose connection test failed', async () => {

@@ -11,12 +11,35 @@
  * launcher install older than the pin is updated by the daemon.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const OpenCodeAdapter = require('../src/adapters/opencode');
+
+// The launcher's prefix lives under the home folder: a throwaway one here.
+const realHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-opencode-free-'));
+process.env.HOME = fakeHome;
+process.env.USERPROFILE = fakeHome;
+const PREFIX = path.join(fakeHome, '.openagents', 'runtimes', 'opencode');
+after(() => {
+  process.env.HOME = realHome.HOME;
+  if (realHome.USERPROFILE === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = realHome.USERPROFILE;
+  fs.rmSync(fakeHome, { recursive: true, force: true });
+});
+
+/** The opencode-ai package the launcher installed, at `version` (null: none). */
+function installed(version) {
+  const dir = path.join(PREFIX, 'node_modules', 'opencode-ai');
+  fs.rmSync(dir, { recursive: true, force: true });
+  if (version == null) return;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'opencode-ai', version }));
+}
 
 function makeAdapter(env = {}) {
   const adapter = new OpenCodeAdapter({
@@ -28,9 +51,10 @@ function makeAdapter(env = {}) {
   return adapter;
 }
 
-const MANAGED = path.join(os.homedir(), '.openagents', 'runtimes', 'opencode', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
+const MANAGED = path.join(PREFIX, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
 
 function withCli(adapter, binary, version) {
+  if (binary === MANAGED) installed(version);
   adapter._opencodeBinary = binary;
   adapter._findOpencodeBinary = () => binary;
   adapter._detectCliVersion = () => {
@@ -84,8 +108,9 @@ describe('OpenCode — free models on an old OpenCode', () => {
 });
 
 describe('OpenCode — updating the launcher\'s install', () => {
-  it('asks for the pinned version when the launcher\'s OpenCode is older', () => {
+  it('asks for the pinned version when the launcher\'s OpenCode is older, without running it', () => {
     const adapter = withCli(makeAdapter(), MANAGED, '1.17.11');
+    adapter._detectCliVersion = () => { throw new Error('must not run the CLI on the start path'); };
     assert.deepEqual(adapter.runtimeUpgrade(), { from: '1.17.11', to: '1.19.6' });
   });
 
@@ -93,13 +118,16 @@ describe('OpenCode — updating the launcher\'s install', () => {
     assert.equal(withCli(makeAdapter(), MANAGED, '1.19.6').runtimeUpgrade(), null);
     assert.equal(withCli(makeAdapter(), MANAGED, '1.20.1').runtimeUpgrade(), null);
     assert.equal(withCli(makeAdapter(), MANAGED, null).runtimeUpgrade(), null);
+    const odd = withCli(makeAdapter(), MANAGED, '1.17.11');
+    installed('not-a-version');
+    assert.equal(odd.runtimeUpgrade(), null);
   });
 
   it('never updates a copy the user installed', () => {
     const own = path.join(os.homedir(), '.npm-global', 'bin', 'opencode');
     assert.equal(withCli(makeAdapter(), own, '1.17.11').runtimeUpgrade(), null);
     // A sibling folder whose name merely starts the same way is not the runtime.
-    const lookalike = path.join(os.homedir(), '.openagents', 'runtimes', 'opencode-mine', 'opencode');
+    const lookalike = path.join(fakeHome, '.openagents', 'runtimes', 'opencode-mine', 'opencode');
     assert.equal(withCli(makeAdapter(), lookalike, '1.17.11').runtimeUpgrade(), null);
   });
 
@@ -123,12 +151,15 @@ describe('OpenCode — updating the launcher\'s install', () => {
 
     let waited = false;
     const wait = adapter._waitForRuntimeUpgrade('thread').then(() => { waited = true; });
+    const again = adapter._waitForRuntimeUpgrade('thread');
     await new Promise((r) => setImmediate(r));
     assert.equal(waited, false);
     assert.match(statuses[0], /Updating OpenCode to 1\.19\.6/);
+    assert.equal(statuses.length, 1, 'said once per thread');
 
     finish(true);
     await wait;
+    await again;
     await new Promise((r) => setImmediate(r));
     assert.equal(adapter._versionProbe, null, 'the old version is not reused');
     assert.equal(adapter._runtimeUpgrading, null);
@@ -168,12 +199,25 @@ describe('OpenCode — updating the launcher\'s install', () => {
     busy._server = null;
   });
 
+  it('does not hold an agent the update does not touch', () => {
+    const own = withCli(makeAdapter(), path.join(fakeHome, '.npm-global', 'bin', 'opencode'), '1.17.11');
+    own.holdForRuntimeUpgrade(new Promise(() => {}), { from: '1.17.11', to: '1.19.6' });
+    assert.equal(own._runtimeUpgrading, undefined);
+
+    const v2 = withCli(makeAdapter(), MANAGED, '1.17.11');
+    v2._findOpencodeV2Cli = () => ({ bin: '/Applications/OpenCode.app/opencode-cli', version: '2.4.4' });
+    v2.holdForRuntimeUpgrade(new Promise(() => {}), { from: '1.17.11', to: '1.19.6' });
+    assert.equal(v2._runtimeUpgrading, undefined);
+  });
+
   it('stops holding messages once the shared deadline has passed', async () => {
     const adapter = withCli(makeAdapter(), MANAGED, '1.17.11');
-    adapter.sendStatus = async () => {};
+    const statuses = [];
+    adapter.sendStatus = async (c, t) => { statuses.push(t); };
     adapter.holdForRuntimeUpgrade(new Promise(() => {}), { from: '1.17.11', to: '1.19.6' });
-    adapter._runtimeUpgradeDeadline = Date.now() + 5;
+    adapter._runtimeUpgradeDeadline = Date.now() - 1;
     await adapter._waitForRuntimeUpgrade('thread');
     assert.equal(adapter._runtimeUpgrading, null, 'later messages run at once');
+    assert.equal(statuses.length, 0, 'no "updating" line for a message that does not wait');
   });
 });

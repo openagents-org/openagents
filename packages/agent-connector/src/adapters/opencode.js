@@ -86,8 +86,9 @@ const managedPrefixes = () => [
   path.join(os.homedir(), '.openagents', 'nodejs'),
 ];
 // How long messages wait, all told, for an update of the CLI in progress
-// before they run on whatever is installed. The installer's own watchdog
-// stops an install that has said nothing for ten minutes.
+// before they run on whatever is installed (the daemon's own wait before an
+// agent's preflight uses the same). The installer's watchdog stops an install
+// that has said nothing for ten minutes.
 const RUNTIME_UPGRADE_WAIT_MS = 10 * 60 * 1000;
 
 // How long a detected CLI version / executability probe is cached on the
@@ -352,19 +353,40 @@ class OpenCodeAdapter extends BaseAdapter {
    * runs on OpenCode 2.x.
    */
   runtimeUpgrade() {
-    if (this._cliLabel() !== 'OpenCode') return null;
-    if (this._opencodeV2()) return null;
-    const binary = this._opencodeBinary || this._findOpencodeBinary();
-    if (!binary || !OpenCodeAdapter._isManagedBinary(binary) || isPostinstallStub(binary)) return null;
-    const { version } = this._detectCliVersion(binary);
-    if (!version || !/^\d+\.\d+\.\d+$/.test(String(version))) return null;
+    if (!this._onManagedCli()) return null;
+    // The installed package's own record, not `opencode --version`: this runs
+    // on the daemon's start path, where a spawn would hold up every agent.
+    const version = this._managedCliVersion();
+    if (!version || !/^\d+\.\d+\.\d+$/.test(version)) return null;
     if (OpenCodeAdapter._cmpVer(version, OPENCODE_PINNED_VERSION) >= 0) return null;
-    return { from: String(version), to: OPENCODE_PINNED_VERSION };
+    // Last, since it may ask other CLIs their version: only when an update is due.
+    if (this._opencodeV2()) return null;
+    return { from: version, to: OPENCODE_PINNED_VERSION };
   }
 
-  static _isManagedBinary(binary) {
+  /** Whether this agent's CLI is the launcher's install of plain OpenCode. */
+  _onManagedCli() {
+    if (this._cliLabel() !== 'OpenCode') return false;
+    const binary = this._opencodeBinary || this._findOpencodeBinary();
+    return !!binary && !!OpenCodeAdapter._managedPrefixOf(binary) && !isPostinstallStub(binary);
+  }
+
+  /** The opencode-ai version installed under the launcher's prefix, or null. */
+  _managedCliVersion() {
+    const prefix = OpenCodeAdapter._managedPrefixOf(this._opencodeBinary || this._findOpencodeBinary());
+    if (!prefix) return null;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(prefix, 'node_modules', 'opencode-ai', 'package.json'), 'utf8'));
+      return typeof pkg.version === 'string' ? pkg.version.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  static _managedPrefixOf(binary) {
+    if (!binary) return null;
     const file = path.resolve(String(binary));
-    return managedPrefixes().some((dir) => file === dir || file.startsWith(dir + path.sep));
+    return managedPrefixes().find((dir) => file.startsWith(dir + path.sep)) || null;
   }
 
   /**
@@ -373,7 +395,11 @@ class OpenCodeAdapter extends BaseAdapter {
    * is looked up again, so they run on the new version.
    */
   holdForRuntimeUpgrade(job, wanted = {}) {
+    // An agent on a copy the user installed, or on OpenCode 2.x, is not
+    // touched by the update and has no reason to wait for it.
+    if (!this._onManagedCli() || this._opencodeV2()) return;
     this._runtimeUpgradeTarget = wanted.to || null;
+    this._runtimeUpgradeNotified = new Set();
     // One deadline for every message: each one waiting the full time again
     // would hold the agent for as long as messages keep coming.
     this._runtimeUpgradeDeadline = Date.now() + RUNTIME_UPGRADE_WAIT_MS;
@@ -387,11 +413,16 @@ class OpenCodeAdapter extends BaseAdapter {
     const held = this._runtimeUpgrading;
     if (!held) return;
     const to = this._runtimeUpgradeTarget;
-    this._log(`Waiting for the ${this._cliLabel()} update${to ? ` to ${to}` : ''} before this message`);
-    try {
-      await this.sendStatus(channel, `Updating ${this._cliLabel()}${to ? ` to ${to}` : ''} — this message runs as soon as it finishes.`);
-    } catch {}
     const left = Math.max(0, (this._runtimeUpgradeDeadline || 0) - Date.now());
+    // Once per thread: every queued message saying so again is noise.
+    const notified = this._runtimeUpgradeNotified || new Set();
+    if (left > 0 && !notified.has(channel)) {
+      notified.add(channel);
+      this._log(`Waiting for the ${this._cliLabel()} update${to ? ` to ${to}` : ''} before messages in ${channel}`);
+      try {
+        await this.sendStatus(channel, `Updating ${this._cliLabel()}${to ? ` to ${to}` : ''} — this message runs as soon as it finishes.`);
+      } catch {}
+    }
     let timer;
     const timedOut = await Promise.race([
       held.then(() => false),
@@ -2499,3 +2530,4 @@ OpenCodeAdapter._NO_SERVER = NO_SERVER;
 module.exports = OpenCodeAdapter;
 module.exports.findOpencodeBinary = findOpencodeBinary;
 module.exports.SHARED_DB_MIGRATED_RE = SHARED_DB_MIGRATED_RE;
+module.exports.RUNTIME_UPGRADE_WAIT_MS = RUNTIME_UPGRADE_WAIT_MS;
