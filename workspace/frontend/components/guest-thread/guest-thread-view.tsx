@@ -899,7 +899,7 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
       : t(isOwner ? 'jamCopy.bannerOffOwner' : 'jamCopy.bannerOffGuest', params)
     : connecting ? t(isOwner ? 'shareJam.connectingNotice' : 'guestThread.connectingNotice', params)
     : isOwner
-    ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t('shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
+    ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t(agent.type === 'opencode' ? 'shareJam.noGuestRunsOpenCode' : 'shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
   const notice = isOwner
     ? (!guestsCanPost ? t('shareJam.ownerReadOnlyNotice') : asksOff ? t('shareJam.ownerAgentOffNotice', params) : needsApproval ? t('shareJam.ownerApprovalNotice') : t('shareJam.ownerNotice'))

@@ -12,11 +12,11 @@ describe('jam agents', () => {
     expect(agentNameProblem('a'.repeat(48))).toBeNull();
   });
 
-  it('knows the runtimes and that only Claude Code and Codex take others’ requests', () => {
+  it('knows the runtimes and that only Claude Code, Codex and OpenCode take others’ requests', () => {
     expect(JAM_AGENT_TYPES[0]).toBe('claude');
     expect(JAM_AGENT_TYPES).toContain('goose');
     // …and a cloud copy, which runs in the cloud and holds nothing of its owner's.
-    expect(GUEST_CAPABLE_TYPES).toEqual(['claude', 'codex', 'cloud:jam-copy']);
+    expect(GUEST_CAPABLE_TYPES).toEqual(['claude', 'codex', 'opencode', 'cloud:jam-copy']);
     expect(JAM_AGENT_TYPES).not.toContain('cloud:jam-copy');
   });
 
