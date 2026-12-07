@@ -1579,6 +1579,7 @@ export const messages: Messages = {
 
     navProfile: '个人资料',
     navConnectedApps: '已连接的应用',
+    navInviteFriends: '邀请好友',
     navGeneral: '常规',
     navMembers: '成员',
     navSecurity: '安全',
@@ -1791,6 +1792,20 @@ export const messages: Messages = {
     photoHint: '显示在你的名字旁边，建议使用正方形图片。',
     emailTitle: '邮箱',
     emailHint: '用于登录的邮箱，无法在此修改。',
+  },
+
+  referral: {
+    pageTitle: '邀请好友',
+    pageDescription: '把你的专属链接发给朋友，邀请他们加入 OpenAgents。',
+    linkTitle: '我的邀请链接',
+    linkDescription: '手机打开会进入手机落地页，电脑打开直接进入注册页。',
+    copy: '复制邀请链接',
+    showQr: '显示二维码',
+    hideQr: '收起二维码',
+    qrLabel: '邀请链接的二维码',
+    codeHint: '链接里是你的个人主页名；还没设置主页名时用一个随机地址。链接里不含你的邮箱。',
+    loadFailed: '邀请链接加载失败，请稍后再试。',
+    signInRequired: '登录后即可获取你的邀请链接。',
   },
 
   invitePage: {

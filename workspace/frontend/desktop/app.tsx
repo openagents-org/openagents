@@ -16,6 +16,7 @@ import SettingsConnectedApps from '@/app/[workspaceId]/settings/connected-apps/p
 import SettingsDevices from '@/app/[workspaceId]/settings/devices/page';
 import SettingsGeneral from '@/app/[workspaceId]/settings/general/page';
 import SettingsIntegrations from '@/app/[workspaceId]/settings/integrations/page';
+import SettingsInviteFriends from '@/app/[workspaceId]/settings/invite-friends/page';
 import SettingsMembers from '@/app/[workspaceId]/settings/members/page';
 import SettingsModelAccess from '@/app/[workspaceId]/settings/model-access/page';
 import SettingsPreferences from '@/app/[workspaceId]/settings/preferences/page';
@@ -152,6 +153,7 @@ const ROUTES: RouteTable = [
   settingsRoute('/:workspaceId/settings/devices', SettingsDevices),
   settingsRoute('/:workspaceId/settings/general', SettingsGeneral),
   settingsRoute('/:workspaceId/settings/integrations', SettingsIntegrations),
+  settingsRoute('/:workspaceId/settings/invite-friends', SettingsInviteFriends),
   settingsRoute('/:workspaceId/settings/members', SettingsMembers),
   settingsRoute('/:workspaceId/settings/model-access', SettingsModelAccess),
   settingsRoute('/:workspaceId/settings/preferences', SettingsPreferences),

@@ -5,7 +5,8 @@ import {
   CircleUser, ClipboardCheck, Globe, KeyRound, Lock, MonitorSmartphone, Plug, Settings2,
   ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
 } from 'lucide-react';
-import { canAccessSettingsSection } from '@/components/settings/admin-context';
+import { UserPlus } from 'lucide-react';
+import { canOpenSettingsSection } from '@/components/settings/admin-context';
 import type { WorkspaceMe } from '@/lib/types';
 import { useT, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -20,6 +21,7 @@ export const SETTINGS_GROUPS: { labelKey: MessageKey; sections: Section[] }[] = 
     sections: [
       { slug: 'profile', labelKey: 'admin.navProfile', icon: CircleUser },
       { slug: 'preferences', labelKey: 'admin.navPreferences', icon: SlidersHorizontal },
+      { slug: 'invite-friends', labelKey: 'admin.navInviteFriends', icon: UserPlus },
       { slug: 'connected-apps', labelKey: 'admin.navConnectedApps', icon: Plug },
     ],
   },
@@ -51,7 +53,7 @@ export function SettingsNav({
 }) {
   const t = useT();
   const groups = SETTINGS_GROUPS
-    .map((group) => ({ ...group, sections: group.sections.filter(({ slug }) => canAccessSettingsSection(me, slug)) }))
+    .map((group) => ({ ...group, sections: group.sections.filter(({ slug }) => canOpenSettingsSection(me, slug)) }))
     .filter((group) => group.sections.length > 0);
 
   return (
