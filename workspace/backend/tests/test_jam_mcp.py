@@ -274,3 +274,22 @@ def test_a_128_character_key_works_for_a_participant(client, alex, maya, no_push
     assert again["message_id"] == first["message_id"]
     other = tool(client, maya, "post_jam_message", jam_id=jam_id, content="hi", idempotency_key="k" * 127 + "j")[0]
     assert other["message_id"] != first["message_id"], "distinct keys never collapse into one"
+
+
+def test_prepare_takes_topic_summaries_and_the_jam_opens_with_them(client, db, alex):
+    topics = [{"title": "Keyboard review of PR 18", "summary": "Reviewed PR #18. **One issue:** focus is lost after saving.", "files": ["review.md"]},
+              {"title": "Test plan", "summary": "Agreed to add a Playwright test for the settings dialog."}]
+    draft = {k: v for k, v in DRAFT.items() if k != "excerpts"}
+    # Something to share is required: topics, or the older excerpts.
+    assert tool(client, alex, "prepare_jam", **draft)[1]
+    data, err, text = tool(client, alex, "prepare_jam", **draft, topics=topics)
+    assert not err, text
+    mine = client.get("/v1/jam/setup", headers={"X-Jam-Draft": data["draft_id"], **alex["session"]}).json()["data"]["draft"]
+    assert [t["title"] for t in mine["topics"]] == ["Keyboard review of PR 18", "Test plan"] and mine["excerpts"] == []
+    # The person keeps the first topic only; the jam opens with its summary and no raw messages.
+    r = client.post("/v1/jam/setup/confirm", json={**SELECT, "excerpts": [], "topics": [{"index": 0}]},
+                    headers={"X-Jam-Draft": data["draft_id"], **alex["session"]})
+    assert r.status_code == 200 and r.json()["code"] == 0, r.text
+    token = r.json()["data"]["jam"]["guestUrl"].rsplit("/", 1)[1]
+    seeds = [m for m in client.get(f"/v1/guest-links/public/{token}/messages").json()["data"]["messages"] if (m["metadata"] or {}).get("share_seed_kind") == "topic"]
+    assert [m["payload"]["content"].splitlines()[0] for m in seeds] == ["## Keyboard review of PR 18"]
