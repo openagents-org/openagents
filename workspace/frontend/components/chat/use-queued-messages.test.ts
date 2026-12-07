@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceMessage } from '@/lib/types';
-import { agentBusyInThread, arrangeQueuedMessages, deriveQueuedMessages, unresolvedPending } from './use-queued-messages';
+import { agentBusyInThread, arrangeQueuedMessages, deriveQueuedMessages, unresolvedPending, waitingRequests } from './use-queued-messages';
 
 const human = (id: string, content: string, messageType = 'chat'): WorkspaceMessage => ({
   messageId: id, senderId: 'me', senderAddress: 'human:me@example.com', sessionId: 't', senderType: 'human', senderName: 'me',
@@ -112,5 +112,28 @@ describe('agentBusyInThread', () => {
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:59:30Z')], now)).toBe(true);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:50:00Z')], now)).toBe(false);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [agent('a1', 'Done.')], now)).toBe(false);
+  });
+});
+
+describe('waitingRequests', () => {
+  it('pairs each waiting request with its queue id, in answer order', () => {
+    const messages = [
+      human('m1', '@a first'), status('s1', { queue_id: 'q1', queued_message: '@a first' }),
+      human('m2', '@a second'), status('s2', { queue_id: 'q2', queued_message: '@a second' }),
+    ];
+    expect(waitingRequests(messages).map((w) => [w.queueId, w.message.messageId])).toEqual([['q1', 'm1'], ['q2', 'm2']]);
+  });
+
+  it('leaves out requests the agent started on and requests taken back', () => {
+    const messages = [
+      human('m1', '@a first'), status('s1', { queue_id: 'q1', queued_message: '@a first' }),
+      human('m2', '@a second'), status('s2', { queue_id: 'q2', queued_message: '@a second' }),
+      human('m3', '@a third'), status('s3', { queue_id: 'q3', queued_message: '@a third' }),
+      status('s4', { queue_id: 'q1', queue_status: 'processed' }),
+      human('c1', '__queue_cancel:q2', 'queue_cancel'),
+    ];
+    expect(waitingRequests(messages).map((w) => w.queueId)).toEqual(['q3']);
+    // The cancelled request stays out of the thread too.
+    expect(arrangeQueuedMessages(messages).map((m) => m.messageId)).toEqual(['m1']);
   });
 });

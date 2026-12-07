@@ -77,6 +77,43 @@ def seal_pack(network: str = Query(...), db: Session = Depends(get_db), x_worksp
         return _fail(svc.LinkError(e.status, e.message))
 
 
+class Knowledge(BaseModel):
+    knowledge: Optional[str] = Field(default=None, max_length=100_000)
+
+
+@router.get("/copy/knowledge")
+def get_knowledge(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                  authorization: Optional[str] = Header(None)):
+    """The knowledge summary saved for the jam's agent. Its owner alone reads it; the agent never repeats it."""
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        copy = copies.for_jam(db, workspace.id, channel.name)
+        if copy is None:
+            return _fail(svc.LinkError(404, "Nothing was saved for this jam's agent."))
+        return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status})
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.put("/copy/knowledge")
+def put_knowledge(body: Knowledge, network: str = Query(...), db: Session = Depends(get_db),
+                  x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """The owner edits or deletes it. A cloud copy is rebuilt from the new text."""
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        copy = copies.for_jam(db, workspace.id, channel.name)
+        if copy is None:
+            return _fail(svc.LinkError(404, "Nothing was saved for this jam's agent."))
+        copy = copies.save_knowledge(db, copy, body.knowledge)
+        return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status,
+                    "copy": copies.describe(db, copy)})
+    except svc.LinkError as e:
+        return _fail(e)
+    except copies.CopyError as e:
+        db.rollback()
+        return _fail(svc.LinkError(e.status, e.message))
+
+
 class Move(BaseModel):
     to: str = Field(pattern="^(cloud|local)$")
 

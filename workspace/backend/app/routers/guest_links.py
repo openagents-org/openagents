@@ -429,6 +429,50 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
                 "timestamp": posted.timestamp})
 
 
+def _cancel_queued(db, workspace, channel, queue_id: str, source: str, is_sender):
+    """Take a waiting request out of an agent's queue (see services/jam_queue)."""
+    from app.services import jam_queue
+    try:
+        post = jam_queue.prepare_cancel(db, workspace, channel, queue_id, is_sender)
+    except jam_queue.QueueError as e:
+        return _fail(svc.LinkError(e.status, e.message))
+    if post:
+        event = Event(
+            type="workspace.message.posted", source=source, target=f"channel/{channel.name}",
+            payload={"content": f"{jam_queue.CANCEL_PREFIX}{queue_id}", "message_type": "queue_cancel"},
+            metadata={"queue_id": queue_id}, visibility="channel", network=str(workspace.id),
+        )
+        if _emit_event_blocking(event, workspace, db, token=workspace.password_hash) is None:
+            db.rollback()
+            return _fail(svc.LinkError(502, "The request couldn't be cancelled. Try again."))
+    return _ok({"cancelled": True, "queue_id": queue_id})
+
+
+@router.post("/guest-links/public/{token}/queue/{queue_id}/cancel")
+def guest_cancel_queued(token: str, queue_id: str, db: Session = Depends(get_db, scope="function"),
+                        x_guest_session: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """A guest takes back their own request while it waits behind the agent's current task."""
+    try:
+        link, workspace, channel = svc.live_link(db, token, authorization)
+        guest = svc.posting_guest(db, link, x_guest_session, authorization)
+    except svc.LinkError as e:
+        return _fail(e)
+    mine = lambda event: ((event.metadata_ or {}).get("guest") or {}).get("id") == guest.id   # noqa: E731
+    return _cancel_queued(db, workspace, channel, queue_id, f"human:{svc.guest_address(guest.id)}", mine)
+
+
+@router.post("/guest-links/jam/queue/{queue_id}/cancel")
+def owner_cancel_queued(network: str, queue_id: str, db: Session = Depends(get_db, scope="function"),
+                        x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """The owner takes back their own waiting request."""
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+    except svc.LinkError as e:
+        return _fail(e)
+    mine = lambda event: bool((event.metadata_ or {}).get("share_owner"))   # noqa: E731
+    return _cancel_queued(db, workspace, channel, queue_id, "human:owner", mine)
+
+
 # ---------------------------------------------------------------------------
 # The owner's light jam (owner link = the workspace token)
 # ---------------------------------------------------------------------------
@@ -940,6 +984,21 @@ def guest_remove_agent(token: str, name: str, db: Session = Depends(get_db),
     from app.services import room_agents
     try:
         return _ok(room_agents.remove_guest_agent(db, token, x_guest_session, authorization, name))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+class AgentRename(BaseModel):
+    display_name: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.patch("/guest-links/public/{token}/agents/{name}")
+def guest_rename_agent(token: str, name: str, body: AgentRename, db: Session = Depends(get_db),
+                       x_guest_session: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """A guest changes the name their own agent is shown under."""
+    from app.services import room_agents
+    try:
+        return _ok(room_agents.rename_guest_agent(db, token, x_guest_session, authorization, name, body.display_name))
     except svc.LinkError as e:
         return _fail(e)
 

@@ -1,20 +1,27 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Cloud, Laptop, Plug } from 'lucide-react';
+import { BookOpen, Cloud, Laptop, Plug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { GuestThreadError } from '@/lib/guest-thread-api';
-import { fetchJamAgentPlace, moveJamAgent, type JamAgentPlace, type JamCredentials } from '@/lib/jam-api';
+import { fetchJamAgentPlace, fetchJamKnowledge, moveJamAgent, saveJamKnowledge, type JamAgentPlace, type JamCredentials, type JamKnowledge } from '@/lib/jam-api';
+import { OwnerKnowledgeDialog } from './owner-knowledge-dialog';
 import { useT } from '@/lib/i18n';
 
 export interface AgentPlaceClient {
   load: () => Promise<JamAgentPlace>;
   move: (to: 'cloud' | 'local') => Promise<JamAgentPlace>;
+  /** The saved knowledge summary: read and edit (absent on a client that can't). */
+  loadKnowledge?: () => Promise<JamKnowledge>;
+  saveKnowledge?: (knowledge: string) => Promise<JamKnowledge>;
 }
 
 export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
-  return { load: () => fetchJamAgentPlace(creds), move: (to) => moveJamAgent(creds, to) };
+  return {
+    load: () => fetchJamAgentPlace(creds), move: (to) => moveJamAgent(creds, to),
+    loadKnowledge: () => fetchJamKnowledge(creds), saveKnowledge: (knowledge) => saveJamKnowledge(creds, knowledge),
+  };
 }
 
 /**
@@ -30,6 +37,7 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
 
   const load = useCallback(() => {
     if (!client) return;
@@ -40,7 +48,8 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
   if (!client || !place) return null;
   const cloud = place.mode === 'cloud';
   // A server that can't run cloud copies has nothing to offer for a local agent but connecting it.
-  if (!cloud && !place.available && !onConnect) return null;
+  const canEditKnowledge = !!place.saved && !!client.loadKnowledge && !!client.saveKnowledge;
+  if (!cloud && !place.available && !onConnect && !canEditKnowledge) return null;
   const to = cloud ? 'local' : 'cloud';
 
   const move = async () => {
@@ -78,6 +87,11 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
               {t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}
             </Button>
           )}
+          {canEditKnowledge && (
+            <Button size="xs" variant="outline" className="bg-background" onClick={() => setKnowledgeOpen(true)} data-owner-agent-knowledge-open="">
+              <BookOpen data-icon="inline-start" />{t('jamKnowledge.open')}
+            </Button>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-2 py-1.5" role="alertdialog" aria-label={t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')} data-owner-agent-confirm={to}>
@@ -97,6 +111,11 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { cli
         </div>
       )}
       {error && <p role="alert" className="px-1 text-destructive" data-owner-agent-place-error="">{error}</p>}
+      {canEditKnowledge && (
+        <OwnerKnowledgeDialog open={knowledgeOpen} onOpenChange={setKnowledgeOpen} agentName={agentName}
+          load={client.loadKnowledge!} save={client.saveKnowledge!}
+          onSaved={(saved) => { setPlace((prev) => (prev ? { ...prev, hasKnowledge: !!saved.knowledge.trim() } : prev)); onMoved?.(); }} />
+      )}
     </div>
   );
 }

@@ -13,8 +13,10 @@ import {
   joinAsGuest,
   loadGuestSession,
   postGuestMessage,
+  cancelGuestQueued,
   bringGuestAgent,
   removeGuestAgent,
+  renameGuestAgent,
   saveGuestSession,
   type GuestIdentity,
   type GuestThreadInfo,
@@ -244,6 +246,9 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     if (pending) void deliver(pending);
   }, [deliver]);
 
+  /** Take back the guest's own queued request; the thread's next poll removes it for everyone. */
+  const cancelQueued = useCallback((queueId: string) => cancelGuestQueued(token, sessionRef.current, queueId).then(() => undefined), [token]);
+
   // ── Agents the guest brings ──
   /** Run after the name prompt (e.g. "Add agent" asked for a name first). */
   const afterJoinRef = useRef<(() => void) | null>(null);
@@ -261,6 +266,11 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     return result;
   }, [token, refreshInfo]);
   const mintAgentCode = useCallback(() => mintGuestAgentCode(token, sessionRef.current), [token]);
+  const renameAgent = useCallback(async (name: string, displayName: string) => {
+    const result = await renameGuestAgent(token, sessionRef.current, name, displayName);
+    void refreshInfo();
+    return result.displayName;
+  }, [token, refreshInfo]);
   const removeAgent = useCallback(async (name: string) => {
     await removeGuestAgent(token, sessionRef.current, name);
     void refreshInfo();
@@ -290,8 +300,8 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
 
   return {
     status, info, messages: feed.messages, hasOlder: feed.hasOlder, olderState: feed.olderState, loadOlder: feed.loadOlder,
-    needsName, requestName, bringAgent, mintAgentCode, refreshInfo, removeAgent,
-    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, join, cancelName, endWith, removed,
+    needsName, requestName, bringAgent, mintAgentCode, refreshInfo, removeAgent, renameAgent,
+    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, cancelQueued, join, cancelName, endWith, removed,
   };
 }
 

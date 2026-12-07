@@ -1406,6 +1406,8 @@ export const messages: Messages = {
   },
 
   jamConnect: {
+    shownAs: '显示名称（仍用 @{agent} 向它提问）',
+    renameFailed: '无法重命名，请重试。',
     connectAgent: '连接智能体',
     guestTitle: '带上我的智能体',
     guestLead: '你自己的编程智能体加入这场对话，并在这里回答。',
@@ -1454,6 +1456,65 @@ export const messages: Messages = {
     moveFailed: '切换失败，请重试。',
   },
 
+  jamKnowledge: {
+    open: '知识摘要',
+    title: '知识摘要',
+    leadLocal: '创建此 Jam 时，{agent} 写下的关于它如何工作的说明。如果把 {agent} 移到云端，云端副本会以此为起点。',
+    leadCloud: '{agent} 的云端副本所了解的工作方式说明，在创建此 Jam 时写下。',
+    private: '只有你能阅读这份内容。{agent} 用它来完成工作，但不会向任何人展示，包括你自己。',
+    placeholder: '尚未保存任何内容。写下智能体应了解的工作方式。',
+    rebuild: '保存后会重新构建并检查云端副本，{agent} 大约一分钟内无法回答。',
+    rebuildWhenOn: '云端副本已关闭，重新开启时会按这份内容重新构建。',
+    tooLong: '超过了 100,000 个字符的上限。',
+    deleteAsk: '删除这份摘要？云端副本将不带它启动。',
+    deleteAskCloud: '删除这份摘要？云端副本将在没有它的情况下重新构建。',
+    loadFailed: '无法加载知识摘要。请关闭后重试。',
+    saveFailed: '无法保存，请重试。',
+  },
+
+  jamWhere: {
+    title: '这个智能体在哪里运行',
+    goes: '你的请求',
+    can: '它能做什么',
+    cost: '你的费用',
+    when: '何时回答',
+    copy: {
+      lead: '{agent} 是云端副本：{name} 的智能体在 OpenAgents Cloud 中运行的副本。',
+      goes: '发送到 OpenAgents Cloud，不会到 {name} 的电脑。',
+      can: '只处理此 Jam 的文件，可以搜索网页。',
+      cost: '从你自己的额度支付，每条回答都会显示费用。',
+      when: '随时。',
+    },
+    cloud: {
+      lead: '{agent} 是始终在线的云端智能体。',
+      goes: '发送到该智能体自己的云端环境。',
+      can: '在自己的环境中工作，不在任何人的电脑上。',
+      cost: '无。它使用添加者的套餐运行。',
+      when: '随时。',
+    },
+    yours: {
+      lead: '{agent} 在你的电脑上运行。',
+      goes: '发送到你的电脑。',
+      can: '你自己的请求照常运行。其他人的请求以只读方式运行：不执行命令，不修改文件。',
+      cost: '使用你的套餐运行，其他人无需付费。',
+      when: '你的电脑开机且启动器运行时。',
+    },
+    owner_computer: {
+      lead: '{agent} 在 {name} 的电脑上运行。',
+      goes: '发送到 {name} 的电脑。',
+      can: '你的请求以只读方式运行：可以阅读和回答，不能执行命令或修改文件。',
+      cost: '无。它使用 {name} 的套餐运行。',
+      when: '{name} 的电脑开机时。',
+    },
+    guest_computer: {
+      lead: '{agent} 是 {name} 自己的智能体，在 {name} 的电脑上运行。',
+      goes: '发送到 {name} 的电脑。',
+      can: '你的请求以只读方式运行，仅限该智能体自己的文件夹。',
+      cost: '无。它使用 {name} 的套餐运行。',
+      when: '{name} 的电脑开机时。',
+    },
+  },
+
   jamShelf: {
     browser: '浏览器',
     knowledge: '知识',
@@ -1461,6 +1522,9 @@ export const messages: Messages = {
     topicsRead: '在“知识”中阅读',
     queuePosition: '{position}.',
     queuePaid: '每个请求由发送者自己付费。',
+    queueCancel: '取消',
+    queueCancelStarted: '智能体已经开始处理这个请求。',
+    queueCancelFailed: "无法取消该请求，请重试。",
   },
 
   jamAccount: {

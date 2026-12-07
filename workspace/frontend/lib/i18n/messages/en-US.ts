@@ -1421,6 +1421,8 @@ export const messages = {
   },
 
   jamConnect: {
+    shownAs: 'Shown as (people still write @{agent} to ask it)',
+    renameFailed: 'Couldn’t rename it. Try again.',
     connectAgent: 'Connect agent',
     guestTitle: 'Bring my agent',
     guestLead: 'Your own coding agent joins this conversation and answers here.',
@@ -1469,6 +1471,65 @@ export const messages = {
     moveFailed: 'Couldn’t switch. Try again.',
   },
 
+  jamKnowledge: {
+    open: 'Knowledge summary',
+    title: 'Knowledge summary',
+    leadLocal: 'What {agent} wrote down about how it works when you set up this jam. A cloud copy would start from it if you move {agent} to the cloud.',
+    leadCloud: 'What the cloud copy of {agent} knows about how it works. It was written when you set up this jam.',
+    private: 'Only you can read this. {agent} uses it to do its work and never shows it to anyone, you included.',
+    placeholder: 'Nothing is saved. Write what the agent should know about how it works.',
+    rebuild: 'Saving rebuilds the cloud copy and checks it again. {agent} can’t answer for about a minute.',
+    rebuildWhenOn: 'The cloud copy is switched off. It is rebuilt from this text when you switch it on.',
+    tooLong: 'That is over the limit of 100,000 characters.',
+    deleteAsk: 'Delete the summary? A cloud copy would start without it.',
+    deleteAskCloud: 'Delete the summary? The cloud copy is rebuilt without it.',
+    loadFailed: 'Couldn’t load the knowledge summary. Close this and try again.',
+    saveFailed: 'Couldn’t save. Try again.',
+  },
+
+  jamWhere: {
+    title: 'Where this agent runs',
+    goes: 'Your request',
+    can: 'What it can do',
+    cost: 'Cost to you',
+    when: 'Answers',
+    copy: {
+      lead: '{agent} is a cloud copy: a copy of {name}’s agent that runs in OpenAgents Cloud.',
+      goes: 'Goes to OpenAgents Cloud, not to {name}’s computer.',
+      can: 'Works on this jam’s files only. It can search the web.',
+      cost: 'Paid from your own credits. Each answer shows what it cost.',
+      when: 'At any time.',
+    },
+    cloud: {
+      lead: '{agent} is a cloud agent that is always on.',
+      goes: 'Goes to the agent’s own cloud environment.',
+      can: 'Works in its own environment, not on anyone’s computer.',
+      cost: 'None. It runs on the plan of the person who added it.',
+      when: 'At any time.',
+    },
+    yours: {
+      lead: '{agent} runs on your computer.',
+      goes: 'Goes to your computer.',
+      can: 'Your own requests run as usual. Requests from other people run read-only: no commands, no file changes.',
+      cost: 'It runs on your plan. Other people pay nothing.',
+      when: 'While your computer is on and the launcher is running.',
+    },
+    owner_computer: {
+      lead: '{agent} runs on {name}’s computer.',
+      goes: 'Goes to {name}’s computer.',
+      can: 'Your request runs read-only: it can read and answer, not run commands or change files.',
+      cost: 'None. It runs on {name}’s plan.',
+      when: 'While {name}’s computer is on.',
+    },
+    guest_computer: {
+      lead: '{agent} is {name}’s own agent, running on {name}’s computer.',
+      goes: 'Goes to {name}’s computer.',
+      can: 'Your request runs read-only, in the agent’s own folder.',
+      cost: 'None. It runs on {name}’s plan.',
+      when: 'While {name}’s computer is on.',
+    },
+  },
+
   jamShelf: {
     browser: 'Browser',
     knowledge: 'Knowledge',
@@ -1476,6 +1537,9 @@ export const messages = {
     topicsRead: 'Read under Knowledge',
     queuePosition: '{position}.',
     queuePaid: 'Each request is paid by the person who sent it.',
+    queueCancel: 'Cancel',
+    queueCancelStarted: 'The agent already started on this request.',
+    queueCancelFailed: "Couldn't cancel that request. Try again.",
   },
 
   jamAccount: {

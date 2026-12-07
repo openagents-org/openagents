@@ -285,6 +285,37 @@ def set_parts(db, copy: JamCopy, *, knowledge=None, skills=None) -> dict:
     return pack_progress(db, copy)
 
 
+def save_knowledge(db, copy: JamCopy, text: Optional[str]) -> JamCopy:
+    """The owner edits (or, with nothing, deletes) the knowledge summary saved for the jam's agent.
+
+    A cloud copy is rebuilt from it at once (a new pack and a readiness check); for an agent on the
+    owner's computer it is only kept for a later move to the cloud.
+    """
+    text = text or ""
+    if len(text) > packs.MAX_KNOWLEDGE_CHARS:
+        raise CopyError(400, "The knowledge summary is too long.")
+    cloud = mode(copy) == CLOUD
+    if cloud and copy.status == "checking":
+        raise CopyError(409, "The copy is being checked. Try again in a moment.")
+    draft = dict(copy.draft or {})
+    if (draft.get("knowledge") or "") == text and draft.get("include_knowledge") is bool(text.strip()):
+        return copy
+    draft["knowledge"], draft["include_knowledge"] = text, bool(text.strip())
+    size = len(text) + sum(len(v) for v in (draft.get("skills") or {}).values())
+    if size > packs.MAX_DRAFT_CHARS:
+        raise CopyError(400, "The knowledge and skills together are too long.")
+    if cloud and copy.pack_version:
+        if copy.status == "off":
+            draft["pack_stale"] = True      # rebuilt when it is switched back on
+        elif not enabled():
+            raise CopyError(503, "Cloud copies aren't available on this server.")
+    copy.draft = draft
+    db.commit()
+    if cloud and copy.pack_version and copy.status in ("ready", "failed"):
+        seal(db, copy)
+    return copy
+
+
 def complete(progress: dict) -> bool:
     """Nothing the owner selected is still missing from the pack."""
     return not progress["missingFiles"] and not progress["missingSkills"] and (progress["knowledge"] or not progress["wantsKnowledge"])
@@ -302,6 +333,12 @@ def set_power(db, copy: JamCopy, on: bool) -> None:
     if not copy.pack_version:
         _set_status(db, copy, "waiting_for_pack")
         db.commit()
+        return
+    if (copy.draft or {}).get("pack_stale"):
+        # What the copy is built from was edited while it was off: build and check it again.
+        _set_status(db, copy, "waiting_for_pack")
+        db.commit()
+        seal(db, copy)
         return
     _set_status(db, copy, "ready")   # its pack passed the readiness check before it was switched off
     db.commit()
@@ -374,6 +411,8 @@ def seal(db, copy: JamCopy) -> JamPack:
     pack = JamPack(copy_id=copy.id, version=version, object_key=key, bytes=len(blob), sha256=digest, manifest=manifest)
     db.add(pack)
     copy.pack_version = version
+    if draft.get("pack_stale"):
+        copy.draft = {k: v for k, v in draft.items() if k != "pack_stale"}
     _set_status(db, copy, "checking")
     db.flush()
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="readiness",
@@ -506,6 +545,9 @@ def thread_context(db, copy: JamCopy, request_event_id: Optional[str]) -> list:
     # (and paid for) in its own run.
     skip.update(row for row in db.execute(select(JamCopyRun.trigger_event_id).where(
         JamCopyRun.copy_id == copy.id, JamCopyRun.state == "waiting")).scalars() if row)
+    # A request its sender took back before it ran is not part of the conversation.
+    skip.update(row for row in db.execute(select(JamCopyRun.trigger_event_id).where(
+        JamCopyRun.copy_id == copy.id, JamCopyRun.state == "cancelled", JamCopyRun.error == CANCELLED_BY_SENDER)).scalars() if row)
     if skip:
         query = query.where(EventRecord.id.notin_(skip))
     rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(THREAD_MESSAGES * 4)).scalars().all()
@@ -586,6 +628,30 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
                     metadata={"queue_id": run.id, "queued_message": original[:500]})
         return
     _advance(db, copy)
+
+
+CANCELLED_BY_SENDER = "Cancelled by the person who asked."
+
+
+def queued_run(db, workspace_id, channel_name: str, run_id: str) -> Optional[JamCopyRun]:
+    """A request run of this jam by its id (the id is also its queue id on the page)."""
+    if not ensure_tables(db):
+        return None
+    run = db.get(JamCopyRun, run_id)
+    if run is None or run.workspace_id != str(workspace_id) or run.channel_name != channel_name or run.kind != "request":
+        return None
+    return run
+
+
+def cancel_waiting(db, run: JamCopyRun) -> bool:
+    """End a run that is still waiting behind another one. False once it has started (it is being paid for)."""
+    locked = db.execute(select(JamCopyRun).where(JamCopyRun.id == run.id).with_for_update()).scalar_one()
+    if locked.state != "waiting":
+        db.rollback()
+        return locked.state == "cancelled" and locked.error == CANCELLED_BY_SENDER
+    _end(db, locked, "cancelled", CANCELLED_BY_SENDER)
+    db.commit()
+    return True
 
 
 def _advance(db, copy: JamCopy) -> None:

@@ -857,6 +857,19 @@ def prepare_guest_post(db: Session, token: str, session: Optional[str], content:
     return link, workspace, channel, guest, text
 
 
+def posting_guest(db: Session, link: ThreadGuestLink, session: Optional[str], authorization: Optional[str]) -> ThreadGuest:
+    """The guest behind a request that acts on their own earlier post. Never creates one."""
+    guest = guest_for_session(db, link, session)
+    if guest is not None and guest.email is None and (link.access or "link") in ACCOUNT_ACCESS:
+        guest = None
+    if guest is None and (link.access or "link") in ACCOUNT_ACCESS:
+        email = viewer_email(db, authorization)
+        guest = guest_for_user(db, link, email) if email else None
+    if guest is None or guest.revoked_at is not None:
+        raise LinkError(401, "Sign in to manage your requests in this jam.")
+    return guest
+
+
 def charge_post(db: Session, link: ThreadGuestLink, guest: ThreadGuest) -> None:
     if not _take_budget(db, ThreadGuest, guest.id, GUEST_POSTS_PER_HOUR):
         db.rollback()

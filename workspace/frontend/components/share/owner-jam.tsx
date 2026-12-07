@@ -214,6 +214,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         sendTick={jam.sendTick}
         send={jam.send}
         retry={jam.retry}
+        cancelQueued={jam.cancelQueued}
         headerActions={headerActions}
         requests={jam.requests}
         resourceSource={resourceSource}

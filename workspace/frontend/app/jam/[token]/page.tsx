@@ -77,6 +77,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       sendTick={thread.sendTick}
       send={thread.send}
       retry={thread.retry}
+      cancelQueued={preview ? undefined : thread.cancelQueued}
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
       headerActions={preview ? undefined : <ContinueInWorkspace token={token} />}
@@ -98,6 +99,7 @@ export default function SharedThreadPage({ params, searchParams }: {
     {canBring && (
       <ConnectAgentDialog open={connectOpen} onOpenChange={setConnectOpen} viewer="guest" mint={thread.mintAgentCode}
         onConnected={() => { void thread.refreshInfo(); }}
+        onRename={thread.renameAgent}
         onNeedName={() => { setConnectOpen(false); thread.requestName(() => setConnectOpen(true)); }}
         onManual={() => { setConnectOpen(false); setAddAgentOpen(true); }} />
     )}

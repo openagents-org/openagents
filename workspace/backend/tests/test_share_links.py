@@ -1712,3 +1712,64 @@ def test_the_owner_connects_the_jams_agent_with_a_pairing_code(client, db, no_pu
     assert db.get(WorkspaceMember, (ws, "pr-reviewer")).agent_type == "codex"
     st = client.get(f"/v1/jam/connect/{code}/status").json()["data"]
     assert st["redeemed"] is True and st["agent"] == "pr-reviewer" and st["online"] is False
+
+
+def test_a_guest_takes_back_their_own_queued_request(client, db, no_push):
+    """A request waiting in a launcher-run agent's queue: its sender cancels it, and only the agent holding it is told."""
+    from app.models import EventRecord
+    data = _published(client)
+    token, channel = _token(data), data["channel"]["name"]
+    maya, sam = _guest(client, token, "Maya"), _guest(client, token, "Sam")
+    assert _post(client, token, maya["session"], "@pr-reviewer look at PR 3").status_code == 200
+
+    def report(queue_id, text, **extra):
+        r = client.post("/v1/events", headers={"X-Workspace-Token": data["token"]}, json={
+            "network": data["workspaceId"], "type": "workspace.message.posted", "source": "openagents:pr-reviewer",
+            "target": f"channel/{channel}", "payload": {"content": "queued", "message_type": "status"},
+            "metadata": {"queue_id": queue_id, **({"queued_message": text} if text else {}), **extra}})
+        assert r.status_code == 200, r.text
+
+    def cancel(session, queue_id):
+        return client.post(f"/v1/guest-links/public/{token}/queue/{queue_id}/cancel",
+                           headers={"X-Guest-Session": session, "Authorization": f"Bearer {_SESSION_BEARER[session]}"})
+
+    report("q-7", "@pr-reviewer look at PR 3")
+    assert cancel(sam["session"], "q-7").status_code == 403, "someone else's request"
+    r = cancel(maya["session"], "q-7")
+    assert r.status_code == 200, r.text
+    sent = [e for e in db.query(EventRecord).all() if (e.payload or {}).get("message_type") == "queue_cancel"]
+    assert len(sent) == 1 and sent[0].payload["content"] == "__queue_cancel:q-7"
+    assert sent[0].metadata_["target_agents"] == ["pr-reviewer"], "delivered to the agent holding it, to nobody else"
+    # A request the agent already started on stays.
+    assert _post(client, token, maya["session"], "@pr-reviewer and PR 4").status_code == 200
+    report("q-8", "@pr-reviewer and PR 4")
+    report("q-8", None, queue_status="processed")
+    assert cancel(maya["session"], "q-8").status_code == 409
+    # The owner cancels their own the same way, and not a guest's.
+    owner = {"X-Workspace-Token": data["token"]}
+    assert client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", headers=owner, json={"content": "@pr-reviewer mine"}).status_code == 200
+    assert _post(client, token, sam["session"], "@pr-reviewer sam's").status_code == 200
+    report("q-9", "@pr-reviewer mine")
+    report("q-10", "@pr-reviewer sam's")
+    assert client.post(f"/v1/guest-links/jam/queue/q-10/cancel?network={data['slug']}", headers=owner).status_code == 403
+    assert client.post(f"/v1/guest-links/jam/queue/q-9/cancel?network={data['slug']}", headers=owner).status_code == 200
+
+
+def test_a_guest_renames_the_agent_they_brought(client, db, no_push):
+    from app.models import WorkspaceMember
+    data = _published(client)
+    token = _token(data)
+    g, other = _guest(client, token), _guest(client, token, name="Sam")
+    assert _bring(client, token, g["session"], name="maya-bot").status_code == 200
+    url = f"/v1/guest-links/public/{token}/agents/maya-bot"
+    mine, theirs = {"X-Guest-Session": g["session"]}, {"X-Guest-Session": other["session"]}
+    assert client.patch(url, json={"display_name": "Sam's now"}, headers=theirs).status_code == 404
+    assert client.patch(url, json={"display_name": "Maya's reviewer"}, headers=mine).json()["data"] == {"name": "maya-bot", "displayName": "Maya's reviewer"}
+    shown = {a["name"]: a["displayName"] for a in client.get(f"/v1/guest-links/public/{token}").json()["data"]["agents"]}
+    assert shown["maya-bot"] == "Maya's reviewer"
+    # Its address is unchanged, and it can't take the owner's agent's name.
+    assert db.get(WorkspaceMember, (data["workspaceId"], "maya-bot")) is not None
+    assert client.patch(url, json={"display_name": "PR-Reviewer"}, headers=mine).status_code == 409
+    # Nothing: back to its own name.
+    assert client.patch(url, json={"display_name": ""}, headers=mine).json()["data"]["displayName"] == "maya-bot"
+    assert client.patch(f"/v1/guest-links/public/{token}/agents/pr-reviewer", json={"display_name": "Mine"}, headers=mine).status_code == 404

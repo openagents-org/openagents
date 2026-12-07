@@ -359,6 +359,30 @@ def remove_guest_agent(db: Session, token: str, session: Optional[str], authoriz
     return {"name": name, "removed": True}
 
 
+def rename_guest_agent(db: Session, token: str, session: Optional[str], authorization: Optional[str], name: str,
+                       display_name: Optional[str]) -> dict:
+    """The guest who brought an agent changes the name it is shown under. Its address (`@name`) stays:
+    the launcher on their computer is connected under it."""
+    from app.services.guest_links import clean_name, has_unsafe_chars
+    link, workspace, channel = live_link(db, token, authorization)
+    guest = _guest_of(db, link, session, authorization)
+    member = db.get(WorkspaceMember, (str(workspace.id), name))
+    if member is None or member.status == "removed" or (member.owner_email or "").lower() != guest_address(guest.id):
+        raise LinkError(404, "Agent not found")
+    shown = clean_name(display_name, 40)
+    if has_unsafe_chars(shown):
+        raise LinkError(400, "Choose a name of 1-40 characters")
+    if shown and shown.lower() != name.lower():
+        # Not another agent's name: a guest's agent must not read as the owner's.
+        for other in db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == str(workspace.id),
+                                                              WorkspaceMember.status != "removed")).scalars():
+            if other.agent_name != name and shown.lower() in ((other.agent_name or "").lower(), (other.display_name or "").lower()):
+                raise LinkError(409, "Another agent in this jam already has that name.")
+    member.display_name = shown or None
+    db.commit()
+    return {"name": name, "displayName": member.display_name or name}
+
+
 def remove_agents_of_guest(db: Session, workspace: Workspace, channel: Channel, guest_id: str) -> None:
     """When the owner removes a guest, their agents leave with them (caller commits)."""
     for member in db.execute(select(WorkspaceMember).where(

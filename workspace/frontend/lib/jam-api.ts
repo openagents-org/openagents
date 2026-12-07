@@ -139,6 +139,13 @@ export function postJamMessage(creds: JamCredentials, content: string, idempoten
   }, options);
 }
 
+/** Take back the owner's own request while it waits in the agent's queue. */
+export function cancelJamQueued(creds: JamCredentials, queueId: string, options: GuestApiOptions = {}): Promise<unknown> {
+  return request(url(`/v1/guest-links/jam/queue/${encodeURIComponent(queueId)}/cancel?${q({ network: creds.slug })}`, options), {
+    method: 'POST', headers: jamHeaders(creds),
+  }, options);
+}
+
 // ── Guest link (owner token) ──
 
 export function jamGuestLinksClient(creds: JamCredentials, options: GuestApiOptions = {}): GuestLinksClient {
@@ -276,10 +283,30 @@ export interface JamAgentPlace {
   available: boolean;
   /** A knowledge summary was saved at setup, so a copy starts knowing how the agent works. */
   hasKnowledge: boolean;
+  /** Something is saved for this agent (older jams have nothing), so its knowledge summary can be opened. */
+  saved?: boolean;
+}
+
+/** The knowledge summary saved for the jam's agent, as its owner reads it. */
+export interface JamKnowledge {
+  knowledge: string;
+  mode: 'local' | 'cloud';
+  status: JamCopy['status'];
+}
+
+export function fetchJamKnowledge(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamKnowledge> {
+  return request<JamKnowledge>(url(`/v1/jam/copy/knowledge?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
+}
+
+/** Save the edited summary ('' deletes it). A cloud copy is rebuilt from it. */
+export function saveJamKnowledge(creds: JamCredentials, knowledge: string, options: GuestApiOptions = {}): Promise<JamKnowledge> {
+  return request<JamKnowledge>(url(`/v1/jam/copy/knowledge?${q({ network: creds.slug })}`, options), {
+    method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ knowledge }),
+  }, options);
 }
 
 function toPlace(data: { copy?: (JamCopy & { hasKnowledge?: boolean }) | null; mode?: 'local' | 'cloud'; available?: boolean } | null | undefined): JamAgentPlace {
-  return { mode: data?.mode ?? (data?.copy ? 'cloud' : 'local'), available: data?.available !== false, hasKnowledge: !!data?.copy?.hasKnowledge };
+  return { mode: data?.mode ?? (data?.copy ? 'cloud' : 'local'), available: data?.available !== false, hasKnowledge: !!data?.copy?.hasKnowledge, saved: !!data?.copy };
 }
 
 export async function fetchJamAgentPlace(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamAgentPlace> {
