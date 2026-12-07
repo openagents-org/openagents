@@ -1888,6 +1888,12 @@ export const messages: Messages = {
     searchPlaceholder: '搜索消息…',
     searchLabel: '搜索消息',
     clearSearch: '清除搜索',
+    searchingMessages: '正在搜索消息…',
+    searchedBackTo: '已搜索到 {date} 的消息',
+    searchOlder: '继续搜索更早',
+    searchTimeout: '消息搜索超时',
+    searchFailed: '消息搜索失败',
+    searchRetry: '重试',
 
     renameTitle: '重命名会话',
     renamePlaceholder: '会话名称',

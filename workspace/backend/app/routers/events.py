@@ -1283,6 +1283,55 @@ def _poll_events_impl(
 
 
 # ---------------------------------------------------------------------------
+# GET /v1/events/search — thread-list message search
+# ---------------------------------------------------------------------------
+
+@router.get("/events/search")
+def search_messages(
+    network: str = Query(..., description="Network (workspace) ID or slug"),
+    q: str = Query(..., min_length=1, max_length=200, description="Text to find in messages (case-insensitive substring)"),
+    cursor: Optional[str] = Query(None, max_length=300, description="next_cursor from the previous page, to search further back"),
+    limit: int = Query(30, ge=1, le=50, description="Max threads per page"),
+    db: Session = Depends(get_db),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Newest matching message per thread, searched newest-first in bounded
+    windows (see app/services/message_search.py). Applies the same read
+    rules as GET /v1/events: private threads the viewer is not in and other
+    people's DMs are never matched.
+    """
+    from app.services import message_search
+    from app.services.access_model import Principal
+    from app.services.visibility import hidden_channel_targets, resolve_viewer
+
+    query = q.strip()
+    if not query:
+        return json_response(ResponseCode.BAD_REQUEST, "q must not be blank")
+    try:
+        position = message_search.parse_cursor(cursor) if cursor else None
+    except ValueError:
+        return json_response(ResponseCode.BAD_REQUEST, "Invalid cursor")
+
+    # Jam guests' limited connections fail here: they read one thread only.
+    workspace_id, err, legacy_machine, resolved_workspace = _resolve_and_auth_cached(db, network, x_workspace_token, authorization)
+    if err is not None:
+        return err
+    viewer = (Principal("machine", workspace_id=workspace_id) if legacy_machine else
+              resolve_viewer(db, resolved_workspace if resolved_workspace is not None else str(workspace_id),
+                             x_workspace_token, authorization))
+    read_filters = []
+    hidden_targets = hidden_channel_targets(db, workspace_id, viewer) if viewer.is_human else set()
+    if hidden_targets:
+        read_filters.append(EventRecord.target.notin_(list(hidden_targets)))
+    if _dm_viewer_scope(viewer):
+        read_filters.append(_dm_privacy_clause(_dm_addresses(viewer)))
+
+    return success_response(message_search.search_messages(
+        db, workspace_id, query, cursor=position, limit=limit, read_filters=read_filters))
+
+
+# ---------------------------------------------------------------------------
 # GET /v1/events/conversations — discover agent-to-agent DM conversations
 # ---------------------------------------------------------------------------
 

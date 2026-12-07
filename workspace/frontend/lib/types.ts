@@ -1049,6 +1049,28 @@ export interface ONMEvent {
   visibility: string;
 }
 
+/** One thread-list search hit: the newest matching message in a thread. */
+export interface MessageSearchHit {
+  id: string;
+  /** Thread-list id: a channel's name, or `dm:<a>,<b>` for a direct message. */
+  thread: string;
+  target: string;
+  timestamp: number;
+  /** One-line excerpt around the match. */
+  snippet: string;
+}
+
+export interface MessageSearchPage {
+  hits: MessageSearchHit[];
+  /** Pass back to search further back while `has_more` (null = from the newest). */
+  next_cursor: string | null;
+  has_more: boolean;
+  /** Timestamp (ms) the search has covered back to. */
+  scanned_until: number | null;
+  /** The last slice took too long; `next_cursor` retries it. */
+  timed_out: boolean;
+}
+
 export interface EventPollResponse {
   events: ONMEvent[];
   has_more: boolean;
