@@ -11,7 +11,7 @@ the link reads it, nobody new can post, and visitors fork it to ask the agent. I
 unpublished at any time. (A gallery will list published jams later.)
 
 Flags live in the jam workspace's `settings.openagents_share`: `allow_fork`, `published_at`,
-`forked_from`, `forks`. No table.
+`forked_from`, `forks`, `reports` (with `reported_at`, `reports_reviewed_at`). No table.
 """
 import base64
 import logging
@@ -218,3 +218,59 @@ def report(db, token: str, reason: str, reporter: Optional[str], authorization: 
     db.commit()
     logger.warning("jam report: workspace=%s slug=%s by=%s reason=%r", workspace.id, workspace.slug, reporter, text[:200])
     return {"reported": True}
+
+
+# ── Reports, for the OpenAgents team ───────────────────────────────────────
+
+def is_team(email: Optional[str]) -> bool:
+    """One of the people who review reports (JAM_TEAM_EMAILS)."""
+    import app.config as app_config  # read at call time: settings can be reloaded
+    team = {e.strip() for e in (app_config.config.JAM_TEAM_EMAILS or "").lower().split(",") if e.strip()}
+    return bool(email) and email.strip().lower() in team
+
+
+def _reported(db, workspace) -> dict:
+    share = _share(workspace)
+    channel = svc.share_thread(db, workspace)
+    links = svc.links_for(db, str(workspace.id), channel.name) if channel is not None else []
+    live = next((l for l in links if l.revoked_at is None), None)
+    reviewed = share.get("reports_reviewed_at")
+    reports = list(reversed(share.get("reports") or []))
+    return {
+        "workspaceId": str(workspace.id), "title": (channel.title if channel is not None else None) or workspace.name,
+        "owner": {"name": svc.owner_name_for(db, workspace, channel) if channel is not None else None, "email": workspace.creator_email},
+        "url": svc.guest_url(live.token) if live is not None else None,
+        "published": bool(share.get("published_at")), "publishedAt": share.get("published_at"),
+        "deleted": workspace.status != "active",
+        "reports": reports, "reportedAt": share.get("reported_at"), "reviewedAt": reviewed,
+        # Waiting for the team: something was reported after the last review.
+        "open": bool(reports) and (not reviewed or (share.get("reported_at") or "") > reviewed),
+    }
+
+
+def reported_jams(db) -> list:
+    """Every jam somebody reported, the ones still waiting first, newest report first."""
+    # A text match on the settings (works on every database); the page is opened rarely.
+    from sqlalchemy import Text, cast
+    rows = db.execute(select(Workspace).where(cast(Workspace.settings, Text).like('%"reported_at"%')).limit(500)).scalars().all()
+    out = [_reported(db, w) for w in rows if _share(w).get("reports")]
+    out.sort(key=lambda j: j["reportedAt"] or "", reverse=True)
+    out.sort(key=lambda j: not j["open"])
+    return out
+
+
+def review_report(db, workspace_id: str, action: str, by: str) -> dict:
+    """The team's decision on a reported jam: `unpublish` it, or `dismiss` the reports (it stays public)."""
+    workspace = db.get(Workspace, workspace_id)
+    if workspace is None or not _share(workspace).get("reports"):
+        raise svc.LinkError(404, "No reported jam with that id.")
+    if action not in ("unpublish", "dismiss"):
+        raise svc.LinkError(400, "The action is `unpublish` or `dismiss`.")
+    now = datetime.now(timezone.utc).isoformat()
+    values = {"reports_reviewed_at": now, "reports_reviewed_by": by, "reports_decision": action}
+    if action == "unpublish":
+        values["published_at"] = None
+    svc._set_share_flag(db, workspace, **values)
+    db.commit()
+    logger.warning("jam report reviewed: workspace=%s action=%s by=%s", workspace.id, action, by)
+    return _reported(db, workspace)

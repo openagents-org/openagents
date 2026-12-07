@@ -18,6 +18,9 @@ const WEB_ONLY = new Set([
   '/jam/:token', // guest view of one shared thread, opened without an account
   '/jam/own/:slug', // owner page for a shared agent, opened from the owner link
   '/jams', // the signed-in owner's shared jams (web; jams open in the browser)
+  '/jams/reports', // the OpenAgents team's list of reported jams (web)
+  '/jam/setup', // the setup page an agent's link opens in the browser
+  '/design-preview/jam-session', // a design preview, opened by address
 ]);
 
 const APP_DIR = join(__dirname, '..', 'app');

@@ -505,3 +505,34 @@ export async function listMyWorkspaces(idToken: string, options: GuestApiOptions
     .map((w) => ({ workspaceId: w.workspaceId || w.workspace_id || w.id || '', slug: w.slug || '', name: w.name || w.slug || '' }))
     .filter((w) => w.workspaceId && w.slug);
 }
+
+
+// ── Reports of published jams, for the OpenAgents team ─────────────────────
+
+export interface JamReport { at: string; by: string | null; reason: string }
+export interface ReportedJam {
+  workspaceId: string;
+  title: string;
+  owner: { name: string | null; email: string | null };
+  url: string | null;
+  published: boolean;
+  deleted: boolean;
+  /** Something was reported after the last review. */
+  open: boolean;
+  reports: JamReport[];
+  reportedAt: string | null;
+  reviewedAt: string | null;
+}
+
+/** Reported jams, the ones still waiting first. A 404 means the person isn't a reviewer. */
+export async function listJamReports(idToken: string, options: GuestApiOptions = {}): Promise<ReportedJam[]> {
+  const data = await request<{ jams?: ReportedJam[] }>(url('/v1/jam/reports', options), { method: 'GET', headers: jamHeaders({}, idToken) }, options);
+  return data?.jams || [];
+}
+
+export async function decideJamReport(idToken: string, workspaceId: string, action: 'unpublish' | 'dismiss', options: GuestApiOptions = {}): Promise<ReportedJam> {
+  const data = await request<{ jam: ReportedJam }>(url(`/v1/jam/reports/${encodeURIComponent(workspaceId)}`, options), {
+    method: 'POST', headers: jamHeaders({}, idToken, true), body: JSON.stringify({ action }),
+  }, options);
+  return data.jam;
+}
