@@ -1163,3 +1163,33 @@ def test_the_owner_reads_and_edits_the_saved_knowledge(client, db, cloud, no_pus
     assert db.query(JamPack).count() == 3
     assert client.post(f"/v1/jam/copy/power?network={network}", json={"on": True}, headers=owner).json()["data"]["copy"]["status"] == "checking"
     assert packed() == (4, "Back again.")
+
+
+def test_the_copy_keeps_answering_until_the_owners_agent_connects(client, db, cloud, no_push):
+    """Handing back with a pairing code: the jam stays on its cloud copy until the code is redeemed."""
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    minted = client.post(f"/v1/guest-links/jam/agent-codes?network={network}", headers=owner)
+    assert minted.status_code == 200, minted.text
+    code = minted.json()["data"]["code"]
+    # Showing the code changes nothing: the copy still takes requests.
+    assert "site-helper" in client.get(f"/v1/jam/connect/{code}").text
+    assert client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]["mode"] == "cloud"
+    guest = _guest(client, token, "Maya")
+    _post(client, token, guest["session"], "@site-helper still there?")
+    assert cloud.started[-1]["prompt"]["text"] == "still there?"
+    _finish(client, cloud.started[-1], output="Yes.")
+    # The owner's agent redeems it: now the jam's agent is the one on their computer.
+    r = client.post(f"/v1/jam/connect/{code}", json={"type": "claude"})
+    assert r.status_code == 200, r.text
+    assert "create site-helper --type claude" in r.json()["data"]["commands"][0]
+    state = client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]
+    assert state["mode"] == "local"
+    db.expire_all()
+    member = db.query(WorkspaceMember).filter_by(workspace_id=network, agent_name="site-helper").one()
+    assert member.agent_type == "claude" and db.query(CloudAgentConfig).filter_by(workspace_id=network).count() == 0
+    info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert "cloud" not in info["agents"][0] or not info["agents"][0]["cloud"]
+    started = len(cloud.started)
+    _post(client, token, guest["session"], "@site-helper and now?")
+    assert len(cloud.started) == started, "nothing runs in the cloud any more"

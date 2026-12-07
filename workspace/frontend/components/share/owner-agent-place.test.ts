@@ -107,3 +107,29 @@ describe('the saved knowledge summary', () => {
     expect(host.querySelector('[data-owner-agent-knowledge-open]')).toBeNull();
   });
 });
+
+describe('handing a cloud copy back with a pairing code', () => {
+  it('opens Connect agent first and moves nothing, so the copy keeps answering', async () => {
+    const move = vi.fn(async () => local());
+    const onConnect = vi.fn();
+    await act(async () => { root.render(React.createElement(OwnerAgentPlace, { client: { load: async () => cloud, move }, agentName: 'site-helper', onConnect })); });
+    await act(async () => {});
+    await click('[data-owner-agent-move="local"]');
+    expect(host.querySelector('[data-owner-agent-no-gap]')).not.toBeNull();
+    await click('[data-owner-agent-connect-first]');
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(move).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-owner-agent-place]')?.getAttribute('data-owner-agent-place')).toBe('cloud');
+  });
+
+  it('can still switch the copy off at once', async () => {
+    const move = vi.fn(async () => local());
+    const onConnect = vi.fn();
+    await act(async () => { root.render(React.createElement(OwnerAgentPlace, { client: { load: async () => cloud, move }, agentName: 'site-helper', onConnect })); });
+    await act(async () => {});
+    await click('[data-owner-agent-move="local"]');
+    await click('[data-owner-agent-confirm-move]');
+    expect(move).toHaveBeenCalledWith('local');
+    expect(onConnect).toHaveBeenCalledTimes(1);   // moved back: it has to be connected from the computer
+  });
+});

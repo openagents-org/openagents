@@ -1406,6 +1406,7 @@ export const messages: Messages = {
   },
 
   jamConnect: {
+    handBackNote: '在 {agent} 从你的电脑连接之前，云端副本会继续回答，连接的那一刻 Jam 自动切换。',
     shownAs: '显示名称（仍用 @{agent} 向它提问）',
     renameFailed: '无法重命名，请重试。',
     connectAgent: '连接智能体',
@@ -1439,6 +1440,9 @@ export const messages: Messages = {
   },
 
   jamPlace: {
+    toComputerNoGap: '在 {agent} 从你的电脑连接之前，云端副本会继续回答。',
+    connectFirst: '连接我的智能体',
+    switchNow: '立即关闭云端副本',
     runsOnComputer: '{agent} 在你的电脑上运行',
     runsInCloud: '{agent} 作为云端副本运行',
     moveToCloud: '移到云端',
