@@ -220,6 +220,9 @@ class Config:
     # https://<host>/own/<slug>?token=…, and https://<host>/ is what an agent
     # reads to start a jam. Unset: links stay on FRONTEND_BASE_URL/jam/….
     JAM_HOST: str = os.environ.get("JAM_HOST", "").strip().lower()
+    # Who reviews reports of published jams (hosted): sign-in emails, comma-separated.
+    # They see the reports page (/jams/reports) and can unpublish a reported jam. Unset: nobody.
+    JAM_TEAM_EMAILS: str = os.environ.get("JAM_TEAM_EMAILS", "").strip().lower()
     # Where a person who opens the Jam host in a browser lands, and the "about"
     # link in its llms.txt (e.g. "https://openagents.org/jam"). Unset: this
     # server's own web app (FRONTEND_BASE_URL). Agents still get the instructions.

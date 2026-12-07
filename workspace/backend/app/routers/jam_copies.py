@@ -260,3 +260,42 @@ def revoke_fork(copy_id: str, body: Revoke, network: str = Query(...), db: Sessi
     except copies.CopyError as e:
         db.rollback()
         return _fail(svc.LinkError(e.status, e.message))
+
+
+# ── Reports of published jams, for the OpenAgents team (JAM_TEAM_EMAILS) ───
+
+class ReportDecision(BaseModel):
+    action: str   # unpublish | dismiss
+
+
+def _team_member(db, authorization):
+    from app.services import jam_fork
+    email = svc.viewer_email(db, authorization)
+    if not jam_fork.is_team(email):
+        # Not found, not "forbidden": the page is not something to advertise.
+        raise svc.LinkError(404, "Not found")
+    return email
+
+
+@router.get("/reports")
+def jam_reports(db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """Published jams that somebody reported, the ones still waiting first."""
+    from app.services import jam_fork
+    try:
+        _team_member(db, authorization)
+        return _ok({"jams": jam_fork.reported_jams(db)})
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.post("/reports/{workspace_id}")
+def decide_jam_report(workspace_id: str, body: ReportDecision, db: Session = Depends(get_db),
+                      authorization: Optional[str] = Header(None)):
+    """Unpublish a reported jam, or dismiss its reports."""
+    from app.services import jam_fork
+    try:
+        by = _team_member(db, authorization)
+        return _ok({"jam": jam_fork.review_report(db, workspace_id, body.action, by)})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)

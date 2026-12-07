@@ -1465,7 +1465,7 @@ def test_a_guest_forks_a_jam_and_gets_a_sealed_copy_of_its_agent(client, db, clo
     assert (back["status"], back["revoked"]) == ("ready", False)
 
 
-def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, cloud, no_push):
+def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, cloud, no_push, monkeypatch):
     # A live agent can't be published.
     live, live_owner, live_network, _ = _created(client, draft={"hosting": "local", "knowledge": None, "files": [], "skills": []}, select=LIVE_SELECT)
     assert client.post(f"/v1/jam/publish?network={live_network}", json={"on": True}, headers=live_owner).json()["code"] == 409
@@ -1489,6 +1489,27 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     # Reported: kept for the team, never shown in the jam.
     assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "This is spam."}, headers=late).json()["data"] == {"reported": True}
     assert not any("spam" in (m["payload"].get("content") or "") for m in _messages(client, token))
+    # The team's page lists it; nobody else can see that page.
+    import app.config as app_config
+    reviewer = {"Authorization": f"Bearer {_account('Team Reviewer')}"}
+    assert client.get("/v1/jam/reports", headers=reviewer).status_code == 404
+    assert client.get("/v1/jam/reports").status_code == 404
+    monkeypatch.setattr(app_config.config, "JAM_TEAM_EMAILS", "someone@else.test, Team.Reviewer@guest-acct.test")
+    listed = client.get("/v1/jam/reports", headers=reviewer).json()["data"]["jams"]
+    mine = next(j for j in listed if j["workspaceId"] == network)
+    assert mine["open"] and mine["published"] and mine["title"] and mine["url"].endswith(token)
+    assert mine["reports"][0]["reason"] == "This is spam." and mine["reports"][0]["by"]
+    assert client.get("/v1/jam/reports", headers=late).status_code == 404
+    kept = client.post(f"/v1/jam/reports/{network}", json={"action": "dismiss"}, headers=reviewer).json()["data"]["jam"]
+    assert kept["open"] is False and kept["published"] is True
+    client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "Still spam."}, headers=late)
+    again = client.get("/v1/jam/reports", headers=reviewer).json()["data"]["jams"][0]
+    assert again["open"] and [r["reason"] for r in again["reports"]] == ["Still spam.", "This is spam."]
+    gone = client.post(f"/v1/jam/reports/{network}", json={"action": "unpublish"}, headers=reviewer).json()["data"]["jam"]
+    assert gone["published"] is False and gone["open"] is False
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["published"] is False
+    assert client.post(f"/v1/jam/reports/{network}", json={"action": "delete"}, headers=reviewer).status_code == 400
+    client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
     # Unpublished: new people can join again.
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner).json()["data"]["published"] is False
     assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Late"}, headers=late).status_code == 200
