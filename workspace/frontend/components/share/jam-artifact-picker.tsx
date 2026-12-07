@@ -34,7 +34,10 @@ interface Props {
   showSource: (index: number) => void;
 }
 
-export function JamArtifactPicker({ active, files, messages, selected, change, showSource }: Props) {
+export function JamArtifactPicker({ active, files, messages, selected, change, showSource, hint }: Props & {
+  /** Where the files are now (in the private draft), replacing "uploaded after you create the jam". */
+  hint?: string;
+}) {
   const t = useT();
   const [layout, setLayout] = useState<'Gallery' | 'List'>('Gallery');
   const [query, setQuery] = useState('');
@@ -68,7 +71,7 @@ export function JamArtifactPicker({ active, files, messages, selected, change, s
           className="rounded-lg border bg-background px-2 text-xs font-medium"><option value={ALL_TYPES}>{t('jamSetup.allTypes')}</option>
           {available.map(group => <option key={group} value={group}>{t(kinds[group].label)}</option>)}</select>}
       </div>
-      <p className="text-xs leading-relaxed text-muted-foreground">{t('jamSetup.uploadHint')}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground" data-jam-files-hint="">{hint ?? t('jamSetup.uploadHint')}</p>
     </div>
     <div className="flex min-h-10 items-center justify-between border-y bg-muted/35 px-4 text-xs text-muted-foreground sm:px-5">
       <div className="mr-2 flex items-center gap-2">

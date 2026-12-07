@@ -9,7 +9,7 @@ from datetime import timedelta
 import secrets
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Body, Depends, Header, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -128,7 +128,9 @@ def new_draft(db, body: SetupDraft, mcp: dict | None = None, secret: str | None 
     svc._parse_expiry(body.link_expires_at)
     svc.normalize_emails(body.invited_emails)
     now = svc._now()
-    db.execute(delete(JamSetupDraft).where(JamSetupDraft.expires_at <= now))
+    # Drafts that ran out go, with everything that was uploaded to them.
+    from app.services.jam_cloud import draft_files
+    draft_files.purge_expired(db)
     draft = body.model_dump(exclude={"workspace_name", "agent_display_name"})
     draft["excerpts"] = [{k: v for k, v in item.items() if v is not None} for item in draft["excerpts"]]
     if mcp:
@@ -185,14 +187,22 @@ def _lookup(db, secret, lock=False, draft_id: str = "", authorization: str | Non
 
 
 def _publish_fields(draft: dict) -> dict:
-    return {k: v for k, v in draft.items() if k != MCP_FIELD}
+    from app.services.jam_cloud import draft_files
+    return {k: v for k, v in draft.items() if k != MCP_FIELD and k not in draft_files.PRIVATE}
 
 
 def _state(db, row):
+    from app.services.jam_cloud import draft_files
     draft = dict(row.draft)
     draft.pop(MCP_FIELD, None)
     key = draft.pop("idempotency_key")
-    data = {"status": "draft", "draft": draft}
+    uploaded, skill_folders, added = draft.pop(draft_files.UPLOADS, None) or {}, draft.pop(draft_files.SKILLS, None) or {}, draft.pop("_added", None) or []
+    data = {"status": "draft", "draft": draft,
+            # What the agent has handed to the private draft so far: the page previews the files, and
+            # Create jam adds the ones kept. `filesAdded` (after Create jam): already in the jam, with ids.
+            "draftUploads": draft_files.available(),
+            "uploads": {"files": uploaded, "skills": {name: sorted(folder) for name, folder in skill_folders.items()}},
+            "filesAdded": added}
     if row.published_workspace:
         link = db.execute(select(ThreadGuestLink).where(
             ThreadGuestLink.publish_key_hash == svc._sha("share-publish:" + key),
@@ -231,6 +241,42 @@ def _remember_local(db, row, owner) -> None:
     db.commit()
 
 
+def _add_draft_files(db, row) -> None:
+    """Create jam: the files the person kept, already uploaded to the draft, become the jam's files.
+    Whatever was uploaded is then deleted from the draft, kept or not."""
+    import base64
+    from anyio.from_thread import run as run_async
+    from app.models import Workspace
+    from app.routers.files import Base64UploadRequest, upload_file_base64
+    from app.services.jam_cloud import draft_files
+    uploaded = draft_files.uploads(row.draft)
+    if not uploaded:
+        return
+    workspace = db.get(Workspace, row.published_workspace)
+    channel = svc.share_thread(db, workspace) if workspace is not None else None
+    added = []
+    for name in (row.draft.get("files") or []) if channel is not None else []:
+        if name not in uploaded:
+            continue
+        try:
+            data, kind = draft_files.read_file(row, name)
+            body = Base64UploadRequest(filename=name, content_base64=base64.b64encode(data).decode(), content_type=kind,
+                                       channel_name=channel.name, network=str(workspace.id), source=f"openagents:{row.draft['agent_name']}")
+            response = run_async(lambda: upload_file_base64(body, x_workspace_token=workspace.password_hash, authorization=None, db=db))
+            import json as _json
+            result = response if isinstance(response, dict) else _json.loads(bytes(response.body).decode())
+            file_id = (result.get("data") or {}).get("id")
+            if file_id:
+                added.append({"name": name, "id": file_id})
+        except Exception:   # the agent still has the file: it uploads what is missing after Create jam
+            db.rollback()
+            import logging
+            logging.getLogger(__name__).exception("jam setup: a draft file could not be added to the jam")
+    row.draft = {**{k: v for k, v in row.draft.items() if k != draft_files.UPLOADS}, "_added": added}
+    db.commit()
+    draft_files.purge(row.key_hash)
+
+
 def _make_copy(db, row, owner) -> None:
     """The jam was created with a cloud copy: register it, and seal its pack at once when nothing is missing."""
     from app.models import Channel, Workspace
@@ -241,10 +287,15 @@ def _make_copy(db, row, owner) -> None:
         return
     draft = row.draft
     include = draft.get("include_knowledge") is not False
+    # Skills handed to the draft before approval: the ones kept go into the copy whole (the folder's files).
+    from app.services.jam_cloud import draft_files
+    folders = {name: folder for name, folder in draft_files.skills(draft).items() if name in (draft.get("skills") or [])}
     copy = copies.create(db, workspace, channel, draft["agent_name"], created_by=(owner.email if owner is not None else None), draft={
         "intro": draft.get("intro") or "", "excerpts": list(draft.get("excerpts") or []), "files": list(draft.get("files") or []),
         "selected_skills": list(draft.get("skills") or []), "include_knowledge": include,
         "knowledge": (draft.get("knowledge") or "") if include else "",
+        "skills": {name: folder["SKILL.md"] for name, folder in folders.items()},
+        "skill_files": {name: folder for name, folder in folders.items() if len(folder) > 1},
     })
     db.commit()
     progress = copies.pack_progress(db, copy)
@@ -323,6 +374,8 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
                 raise svc.LinkError(400, "Enter at least one invited email address.")
             row.draft = {**row.draft, **selected}
             svc.publish(db, PublishRequest(**_publish_fields(row.draft)), owner, setup_draft=row)
+            if row.published_workspace:
+                _add_draft_files(db, row)
             if row.draft.get("hosting") == "cloud" and row.published_workspace:
                 _make_copy(db, row, owner)
             elif row.published_workspace and _cloud_available():
@@ -338,3 +391,67 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)
+
+
+# ── Files and skills handed to the draft before approval (services/jam_cloud/draft_files) ──
+
+def _draft_error(e):
+    return _fail(svc.LinkError(e.status, e.message))
+
+
+@router.put("/files/{name}")
+async def put_draft_file(name: str, request: Request, x_jam_setup: str = Header(""), db: Session = Depends(get_db)):
+    """The agent uploads one listed file to the private draft (raw body). Only the person with the setup link can open it."""
+    from app.services.jam_cloud import draft_files
+    if int(request.headers.get("content-length") or 0) > draft_files.MAX_FILE_BYTES:
+        return _draft_error(draft_files.DraftFileError(413, f"Files are limited to {draft_files.MAX_FILE_BYTES // (1024 * 1024)} MB each."))
+    data = await request.body()
+
+    def store():
+        row = _lookup(db, x_jam_setup, lock=True)
+        return draft_files.put_file(db, row, name, data, request.headers.get("content-type"))
+    import asyncio
+    try:
+        return _ok({"name": name, **(await asyncio.to_thread(store))})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+    except draft_files.DraftFileError as e:
+        db.rollback()
+        return _draft_error(e)
+
+
+@router.get("/files/{name}")
+def get_draft_file(name: str, x_jam_setup: str = Header(""), x_jam_draft: str = Header(""), authorization: str | None = Header(None),
+                   db: Session = Depends(get_db)):
+    """An uploaded file, for the setup page's preview. Served as a download that no browser renders as a page."""
+    from app.services.jam_cloud import draft_files
+    try:
+        row = _lookup(db, x_jam_setup, draft_id=x_jam_draft, authorization=authorization)
+        data, kind = draft_files.read_file(row, name)
+    except svc.LinkError as e:
+        return _fail(e)
+    except draft_files.DraftFileError as e:
+        return _draft_error(e)
+    return Response(content=data, media_type=kind, headers={
+        "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+
+class SkillFolder(BaseModel):
+    files: dict[str, str]   # relative path → text; `SKILL.md` required
+
+
+@router.put("/skills/{name}")
+def put_draft_skill(name: str, body: SkillFolder, x_jam_setup: str = Header(""), db: Session = Depends(get_db)):
+    """The agent hands one offered skill's folder (its text files) to the private draft."""
+    from app.services.jam_cloud import draft_files
+    try:
+        row = _lookup(db, x_jam_setup, lock=True)
+        return _ok(draft_files.put_skill(db, row, name, body.files))
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+    except draft_files.DraftFileError as e:
+        db.rollback()
+        return _draft_error(e)

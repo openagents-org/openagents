@@ -203,7 +203,7 @@ def move_to_cloud(db, workspace: Workspace, channel: Channel, agent_name: str, *
     draft = {"mode": CLOUD, "intro": shared["intro"] or before.get("intro") or "", "excerpts": shared["excerpts"] or before.get("excerpts") or [],
              "files": _current_file_names(db, str(workspace.id), channel.name, agent_name),
              "selected_skills": [name for name in (before.get("selected_skills") or []) if name in (before.get("skills") or {})],
-             "skills": before.get("skills") or {}, "knowledge": knowledge, "include_knowledge": bool(knowledge.strip()),
+             "skills": before.get("skills") or {}, "skill_files": before.get("skill_files") or {}, "knowledge": knowledge, "include_knowledge": bool(knowledge.strip()),
              "local_agent": local_agent}
     if copy is None:
         copy = JamCopy(workspace_id=str(workspace.id), channel_name=channel.name, agent_name=agent_name, provider=provider.NAME,
@@ -400,6 +400,7 @@ def seal(db, copy: JamCopy) -> JamPack:
             intro=draft.get("intro") or "", excerpts=draft.get("excerpts") or [],
             knowledge=draft.get("knowledge") if draft.get("include_knowledge") is not False else None,
             skills={k: v for k, v in (draft.get("skills") or {}).items() if k in set(draft.get("selected_skills") or [])},
+            skill_files=draft.get("skill_files") or {},
             files=_selected_file_bytes(db, copy, workspace, channel),
         )
     except packs.PackError as e:

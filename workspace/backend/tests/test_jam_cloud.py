@@ -1193,3 +1193,108 @@ def test_the_copy_keeps_answering_until_the_owners_agent_connects(client, db, cl
     started = len(cloud.started)
     _post(client, token, guest["session"], "@site-helper and now?")
     assert len(cloud.started) == started, "nothing runs in the cloud any more"
+
+
+# ── Files and skills handed to the private draft before approval ───────────
+
+def _draft(client, **over):
+    r = client.post("/v1/jam/setup", json={**DRAFT, **over})
+    assert r.status_code == 200, r.text
+    return {"X-Jam-Setup": r.json()["data"]["setupToken"]}
+
+
+def test_files_uploaded_to_the_draft_are_previewed_and_become_the_jams_files(client, db, cloud, no_push):
+    setup = _draft(client)
+    assert client.get("/v1/jam/setup", headers=setup).json()["data"]["draftUploads"] is True
+    page = b"<h1>Bakery</h1>"
+    r = client.put("/v1/jam/setup/files/index.html", content=page, headers={**setup, "Content-Type": "text/html"})
+    assert r.status_code == 200 and r.json()["data"] == {"name": "index.html", "bytes": len(page), "contentType": "text/html"}, r.text
+    assert client.put("/v1/jam/setup/files/notes.md", content=b"# Private notes", headers=setup).status_code == 200
+    # Only listed files, only with the setup secret, never empty.
+    assert client.put("/v1/jam/setup/files/other.txt", content=b"x", headers=setup).status_code == 400
+    assert client.put("/v1/jam/setup/files/index.html", content=b"x", headers={"X-Jam-Setup": "wrong"}).status_code == 404
+    assert client.put("/v1/jam/setup/files/index.html", content=b"", headers=setup).status_code == 400
+    state = client.get("/v1/jam/setup", headers=setup).json()["data"]
+    assert set(state["uploads"]["files"]) == {"index.html", "notes.md"} and "_uploads" not in state["draft"]
+    # The page reads it back as a download: a stranger can't, and a browser never renders it as a page.
+    got = client.get("/v1/jam/setup/files/index.html", headers=setup)
+    assert got.content == page and got.headers["content-disposition"] == "attachment" and got.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/v1/jam/setup/files/index.html").status_code == 404
+    assert len(cloud.bucket.objects) == 2 and all(key.startswith("drafts/") for key in cloud.bucket.objects)
+
+    # Create jam with index.html kept and notes.md left out (SELECT keeps file 0).
+    r = client.post("/v1/jam/setup/confirm", json=SELECT, headers=setup)
+    assert r.status_code == 200 and r.json()["code"] == 0, r.text
+    data = r.json()["data"]
+    assert [f["name"] for f in data["filesAdded"]] == ["index.html"]
+    network = data["jam"]["workspaceId"]
+    records = db.query(FileRecord).filter_by(workspace_id=network).all()
+    assert len(records) == 1 and records[0].id == data["filesAdded"][0]["id"] and records[0].uploaded_by == "openagents:site-helper"
+    # Nothing is left in the draft's storage, kept or not.
+    assert not [key for key in cloud.bucket.objects if key.startswith("drafts/")]
+    # The copy has its file already: only the skill is still to come.
+    assert data["copy"]["progress"]["missingFiles"] == [] and data["copy"]["progress"]["missingSkills"] == ["house-style"]
+    assert client.put("/v1/jam/setup/files/index.html", content=b"late", headers=setup).status_code == 409
+
+
+def test_skills_handed_to_the_draft_go_into_the_copy_whole_and_it_starts_at_once(client, db, cloud, no_push):
+    setup = _draft(client, files=[])
+    folder = {"SKILL.md": "---\nname: house-style\n---\nWrite short sentences in the house voice.", "reference/tone.md": "Warm, never cute. Prefer verbs."}
+    r = client.put("/v1/jam/setup/skills/house-style", json={"files": folder}, headers=setup)
+    assert r.status_code == 200 and r.json()["data"]["files"] == ["SKILL.md", "reference/tone.md"], r.text
+    client.put("/v1/jam/setup/skills/seo-check", json={"files": {"SKILL.md": "Check titles."}}, headers=setup)
+    # Not a skill that wasn't offered, not without SKILL.md, not a path that leaves the folder.
+    assert client.put("/v1/jam/setup/skills/other", json={"files": folder}, headers=setup).status_code == 400
+    assert client.put("/v1/jam/setup/skills/house-style", json={"files": {"notes.md": "x"}}, headers=setup).status_code == 400
+    assert client.put("/v1/jam/setup/skills/house-style", json={"files": {"SKILL.md": "x", "../../etc/passwd": "x"}}, headers=setup).status_code == 400
+    state = client.get("/v1/jam/setup", headers=setup).json()["data"]
+    assert state["uploads"]["skills"] == {"house-style": ["SKILL.md", "reference/tone.md"], "seo-check": ["SKILL.md"]}
+    assert "tone" not in str(state["draft"]), "the page lists a skill's files, not their text"
+
+    r = client.post("/v1/jam/setup/confirm", json={**SELECT, "files": []}, headers=setup)
+    assert r.json()["code"] == 0, r.text
+    # Nothing to wait for: the pack is sealed and the readiness check started with Create jam.
+    assert r.json()["data"]["copy"]["status"] == "checking" and len(cloud.started) == 1
+    pack = db.query(JamPack).one()
+    with tarfile.open(fileobj=io.BytesIO(cloud.bucket.objects[pack.object_key]), mode="r:gz") as archive:
+        names = archive.getnames()
+        assert "skills/house-style/SKILL.md" in names and "skills/house-style/reference/tone.md" in names
+        assert not any(n.startswith("skills/seo-check") for n in names), "the skill the person unticked stays out"
+    # A reply that copies the skill's reference file out is withheld like the skill itself.
+    from app.services.jam_cloud import guard
+    copy = db.query(JamCopy).one()
+    assert "Warm, never cute. Prefer verbs." in copy.draft["skill_files"]["house-style"]["reference/tone.md"]
+    assert any("Prefer verbs" in t for t in [copy.draft["skill_files"]["house-style"]["reference/tone.md"]]) and guard.protected_for(copy) is not None
+
+
+def test_a_draft_that_runs_out_takes_its_files_with_it(client, db, cloud, no_push):
+    import datetime
+    from app.models import JamSetupDraft
+    from app.services.jam_cloud import draft_files
+    setup = _draft(client)
+    assert client.put("/v1/jam/setup/files/index.html", content=b"<h1>x</h1>", headers=setup).status_code == 200
+    assert cloud.bucket.objects
+    row = db.query(JamSetupDraft).one()
+    row.expires_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)
+    db.commit()
+    assert draft_files.purge_expired(db) == 1
+    assert cloud.bucket.objects == {} and db.query(JamSetupDraft).count() == 0
+    assert client.get("/v1/jam/setup/files/index.html", headers=setup).status_code == 404
+
+
+def test_without_a_bucket_files_stay_on_the_computer_until_the_jam_is_created(client, db, no_push):
+    setup = _draft(client)
+    assert client.get("/v1/jam/setup", headers=setup).json()["data"]["draftUploads"] is False
+    assert client.put("/v1/jam/setup/files/index.html", content=b"x", headers=setup).status_code == 503
+
+
+def test_the_instructions_tell_the_agent_to_hand_files_to_the_draft_only_where_the_server_takes_them(client, cloud, no_push):
+    text = client.get("/v1/share/instructions").text
+    assert "/v1/jam/setup/files/<filename>" in text and "/v1/jam/setup/skills/<skill-name>" in text
+    assert "deleted if they don't create it within an hour" in text and "stay on the computer until it is approved" not in text
+    assert "{DRAFT" not in text and "data.filesAdded" in text
+
+
+def test_without_a_bucket_the_instructions_keep_files_on_the_computer(client, no_push):
+    text = client.get("/v1/share/instructions").text
+    assert "/v1/jam/setup/files/" not in text and "stay on the computer until it is approved" in text and "{DRAFT" not in text

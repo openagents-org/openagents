@@ -107,8 +107,8 @@ def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8
     jam = f"https://{svc.jam_host()}" if svc.jam_host() else f"{api}/jam"
     if "{CLOUD_" in text:
         # Hosted: the instructions offer a cloud copy only where this server can run one.
-        from app.services.jam_cloud import agent_instructions, copies
-        text = agent_instructions.fill(text, copies.enabled())
+        from app.services.jam_cloud import agent_instructions, copies, draft_files
+        text = agent_instructions.fill(text, copies.enabled(), draft_files.available())
     text = (text.replace("{JAM}", jam).replace("{API}", api)
             .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
             .replace("{LANDING}", svc.jam_landing()))

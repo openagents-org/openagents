@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil, PanelBottomOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AgentIcon } from '@/components/icons/agent-icons';
@@ -70,7 +70,14 @@ interface Published {
 }
 type Review = ({ status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published; copy?: CopyView | null })
   // cloudCopies: this server can run cloud copies, so the page offers the choice.
-  & { cloudCopies?: boolean };
+  & { cloudCopies?: boolean } & DraftUploads;
+
+/** What the agent has handed to the private draft so far (files to preview, each skill's files). */
+export interface DraftUploads {
+  /** This server takes files into the draft before approval. */
+  draftUploads?: boolean;
+  uploads?: { files?: Record<string, { bytes: number; contentType: string }>; skills?: Record<string, string[]> };
+}
 
 const section = 'space-y-4 rounded-2xl border bg-card p-5 sm:p-6';
 // Same limit the backend applies to the shared messages plus the opening message.
@@ -142,14 +149,19 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
   knowledge?: string;
 };
 
-export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
+export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile }: {
   draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void>;
+  /** Files and skills already in the private draft, and how to read a file for its preview. */
+  uploads?: DraftUploads['uploads']; draftUploads?: boolean; loadFile?: (file: string) => Promise<Blob>;
   /** This server can run cloud copies: offer the choice between a live agent and a cloud copy. */
   cloudCopies?: boolean;
 }) {
   const t = useT();
   const { formatDate, formatDateTime, formatNumber } = useFormatters();
   const formId = useId();
+  const uploadedKey = Object.keys(uploads?.files ?? {}).sort().join('\n');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const uploadedFiles = useMemo(() => new Set(Object.keys(uploads?.files ?? {})), [uploadedKey]);
   const editor = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<JamSelection | null>(null);
   const returnTo = useRef<HTMLElement | null>(null);
@@ -328,7 +340,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
     </div>
   </>;
 
-  return <JamFileSource sampleBase={sampleBase}>{preview && <JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
+  return <JamFileSource sampleBase={sampleBase} uploaded={uploadedFiles} load={loadFile}>{preview && <JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
     setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
   }} />}<div hidden={!!preview}><form id={formId} onSubmit={confirm} onKeyDown={event => {
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
@@ -358,7 +370,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
       {/* How the agent works: what a cloud copy is built from, and kept for a local agent so it can move later. */}
       {(cloud || draft.knowledge != null) && <PackReview cloud={cloud} files={fileCount} editable={!!save}
         knowledge={knowledge} setKnowledge={setKnowledge} includeKnowledge={includeKnowledge} setIncludeKnowledge={setIncludeKnowledge}
-        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
+        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills} skillFiles={uploads?.skills}
         toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} showFiles={() => showEditor('Artifacts')} />}
     </div>}
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
@@ -386,6 +398,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
       </div>
       <div hidden={pane !== 'Artifacts'}>
         <JamArtifactPicker active={pane === 'Artifacts'} files={draft.files} messages={items} selected={selected.files}
+          hint={draftUploads ? t(draft.files.every(name => uploadedFiles.has(name)) ? 'jamSetup.draftFilesHint' : 'jamSetup.draftFilesArriving') : undefined}
           change={(ids, value) => choose('files', ids, value)} showSource={i => showEditor('Messages', i)} />
       </div>
     {pane === 'Settings' && <div className="divide-y"><section className="space-y-4 p-5">
@@ -495,6 +508,29 @@ export function JamSetup() {
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secret, attempt, draftId ? idToken : null]);
+  // The agent uploads the listed files while the person is already reading the page: pick them
+  // up as they arrive (only the list of uploads changes; nothing the person edited is touched).
+  const waitingForFiles = state?.status === 'draft' && !!state.draftUploads
+    && (state.draft.files.some(name => !state.uploads?.files?.[name]) || (state.draft.skills ?? []).some(name => !state.uploads?.skills?.[name]));
+  useEffect(() => {
+    if (!waitingForFiles) return;
+    let active = true;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > 10 * 60_000) { clearInterval(timer); return; }
+      request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' })
+        .then(next => { if (active) setState(now => (now?.status === 'draft' && next.status === 'draft' ? { ...now, uploads: next.uploads } : now)); })
+        .catch(() => { /* the next tick tries again */ });
+    }, 4000);
+    return () => { active = false; clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingForFiles, secret, draftId ? idToken : null]);
+  const loadFile = useCallback(async (file: string): Promise<Blob> => {
+    const response = await fetch(`${setupApi()}/files/${encodeURIComponent(file)}`, { headers: draftHeaders(), cache: 'no-store', credentials: 'omit' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.blob();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [secret, draftId ? idToken : null]);
   return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
       {needsSignIn ? <div className={section} data-setup-sign-in=""><p>{t('jamSetup.signInToReview')}</p>
           <Button onClick={() => goToCentralLogin(() => { void signIn(); })}>{t('jamSetup.signInButton')}</Button></div>
@@ -508,7 +544,7 @@ export function JamSetup() {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
             return next.status === 'published' ? next.copy ?? null : null;
           }} />
-        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} save={async selection => {
+        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} uploads={state.uploads} draftUploads={!!state.draftUploads} loadFile={loadFile} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
             headers: { 'Content-Type': 'application/json', ...draftHeaders(), ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
             body: JSON.stringify(selection) });

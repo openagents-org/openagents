@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/sidebar';
 import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
+import { InlineImagesContext, isImageName, type InlineImages } from '@/components/chat/inline-images';
 import { isControlMessage } from '@/lib/control-messages';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -316,6 +317,26 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     for (const file of resources.files) if (file.name && !refs[file.name]) refs[file.name] = openNamed(file.name);
     return refs;
   }, [resourceSource, resources.files]);
+  // A summary's `![chart](chart.png)` shows the jam's file of that name (read with this viewer's access).
+  const imageKey = resources.files.filter((f) => isImageName(f.name)).map((f) => f.name).sort().join('\n');
+  const inlineImages = useMemo<InlineImages | null>(() => {
+    if (!resourceSource || !imageKey) return null;
+    const cache = new Map<string, Promise<Blob>>();
+    return {
+      names: new Set(imageKey.split('\n')),
+      load: (name) => {
+        const file = filesRef.current.find((f) => f.name === name);
+        if (!file) return Promise.reject(new Error('gone'));
+        let pending = cache.get(file.id);
+        if (!pending) {
+          pending = resourceSource.fetchFile(file.id).then((res) => res.blob());
+          cache.set(file.id, pending);
+          pending.catch(() => cache.delete(file.id));
+        }
+        return pending;
+      },
+    };
+  }, [resourceSource, imageKey]);
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
   // The owner's open artifact opens here too (desktop only; on a phone a banner offers it).
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
@@ -381,6 +402,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   );
 
   return (
+    <InlineImagesContext.Provider value={inlineImages}>
     <JamAvatarsContext.Provider value={avatars}>
     <SidebarProvider
       open
@@ -581,6 +603,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       )}
     </SidebarProvider>
     </JamAvatarsContext.Provider>
+    </InlineImagesContext.Provider>
   );
 }
 

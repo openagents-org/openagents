@@ -431,6 +431,9 @@ async def _timer_loop():
                 # Hosted: cloud-copy runs whose result never arrived are asked about (about once a minute).
                 from app.services.jam_cloud import copies as jam_copies_service
                 await asyncio.to_thread(jam_copies_service.reconcile_blocking)
+                # Setup drafts that ran out (an hour) are deleted with the files uploaded to them.
+                from app.services.jam_cloud import draft_files as jam_draft_files
+                await asyncio.to_thread(jam_draft_files.purge_expired_blocking)
             if cycle % MAINTENANCE_EVERY_N_CYCLES == 0:
                 await asyncio.to_thread(_run_maintenance)
                 await asyncio.to_thread(_run_onboarding_reminders)

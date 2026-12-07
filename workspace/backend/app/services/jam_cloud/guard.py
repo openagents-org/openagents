@@ -97,6 +97,8 @@ def protected_for(copy) -> Protected:
     for name, text in skills.items() if isinstance(skills, dict) else []:
         if chosen is None or name in chosen:
             texts.append(text)
+            # The rest of a skill handed over as a whole folder is the owner's too.
+            texts.extend(t for path, t in ((draft.get("skill_files") or {}).get(name) or {}).items() if path != "SKILL.md" and isinstance(t, str))
     return Protected(texts)
 
 
