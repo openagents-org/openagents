@@ -87,7 +87,7 @@ function buildPresenceFields(busyChannels, channelQueues) {
  * has reviewed a shared instruction set (v1.1 M4). `ctx` is the
  * /shared-context response. Returns '' when nothing applies.
  */
-function buildSharedContextBlock(ctx) {
+function buildSharedContextBlock(ctx, { guest = false } = {}) {
   if (!ctx || !ctx.apply) return '';
   const lines = [
     'OWNER-REVIEWED SHARED INSTRUCTIONS (this request comes from a teammate, not your owner; ' +
@@ -95,9 +95,16 @@ function buildSharedContextBlock(ctx) {
     'them pause and ask for clarification in the thread):',
   ];
   const who = [];
-  if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
-  if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
-  if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  // A guest of a shared thread (OpenAgents Jam) knows the owner by name only:
+  // the owner's account address stays out of a prompt the guest can ask about.
+  // (A reply once told a guest to "ask the person who shared me (<owner's email>)".)
+  if (guest) {
+    who.push('Requester: a guest of this shared thread');
+  } else {
+    if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
+    if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
+    if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  }
   if (who.length) lines.push(who.join(' · '));
   const instructions = (ctx.shared_instructions || '').trim();
   lines.push('', instructions || '(The owner has not written shared instructions yet — ask your owner before doing anything beyond answering questions.)');
@@ -1873,7 +1880,7 @@ class BaseAdapter {
     this._requesterEmail[channel] = email;
     if (msg._sharedContextApplied) return true;
     const ctx = prefetchedContext === undefined ? await this._fetchSharedContext(channel, email) : prefetchedContext;
-    const block = buildSharedContextBlock(ctx);
+    const block = buildSharedContextBlock(ctx, { guest: isGuestMessage(msg) });
     if (!block) return false;
     if (msg.originalContent === undefined) msg.originalContent = msg.content;
     msg.content = block + '\n' + (msg.content || '');
