@@ -61,12 +61,13 @@ it('shows artifacts, agents and routines like the workspace shelf, and opens a t
   const onOpen = vi.fn();
   await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: RESOURCES, agents: AGENTS, source: source(), selected: null, onOpen })));
   const tabs = [...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent);
-  expect(tabs).toEqual(['artifactPanel.title3', 'threadResources.agents1', 'routines.title2']);
-  expect([...host.querySelectorAll('[aria-label="artifactPanel.title"] li')].map((li) => li.textContent?.trim())).toEqual(['threadResources.liveBrowserDocs', 'MDnotes.md', 'ZIPbundle.zip']);
+  // Files are the artifacts; the pages the agent has open have a tab of their own.
+  expect(tabs).toEqual(['artifactPanel.title2', 'jamShelf.browser1', 'threadResources.agents1', 'routines.title2']);
+  expect([...host.querySelectorAll('[aria-label="artifactPanel.title"] li')].map((li) => li.textContent?.trim())).toEqual(['MDnotes.md', 'ZIPbundle.zip']);
   await act(async () => { ([...host.querySelectorAll('li button')].find((b) => b.textContent?.includes('notes.md')) as HTMLElement).click(); });
   expect(onOpen).toHaveBeenCalledWith({ kind: 'file', id: 'md', name: 'notes.md', contentType: 'text/markdown', size: 10 });
 
-  const routinesTab = [...host.querySelectorAll('[role="tab"]')][2] as HTMLElement;
+  const routinesTab = [...host.querySelectorAll('[role="tab"]')][3] as HTMLElement;
   await act(async () => { routinesTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); routinesTab.click(); });
   const routines = [...host.querySelectorAll('[data-routine-tile]')].map((el) => el.textContent);
   expect(routines).toEqual(['Morning digestroutines.dailyAt:{"time":"09:00 UTC"}', 'Paused jobroutines.paused']);
@@ -143,8 +144,32 @@ it('polls resources every 15s and again when the thread moves on', async () => {
 
 it('names agents by their handle, with the runtime as a secondary label', async () => {
   await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: RESOURCES, agents: [{ name: 'pr-reviewer', displayName: 'PR Reviewer', type: 'claude', online: true }], source: source(), selected: null, onOpen: vi.fn() })));
-  const agentsTab = [...host.querySelectorAll('[role="tab"]')][1] as HTMLElement;
+  const agentsTab = [...host.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.startsWith('threadResources.agents')) as HTMLElement;
   await act(async () => { agentsTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); agentsTab.click(); });
   const tile = host.querySelector('[data-agent-tile="pr-reviewer"]')!;
   expect(tile.textContent).toBe('pr-reviewerClaude Code · guestThread.online');
+});
+
+
+it('has a Browser tab for the pages the agent has open, and a Knowledge tab for what the session covered', async () => {
+  const onOpen = vi.fn();
+  const topics = [
+    { id: 't1', title: 'Winter hours', summary: 'The page shows **8am to 2pm** in winter.' },
+    { id: 't2', title: 'Prices', summary: 'Prices moved into `prices.json`.' },
+  ];
+  await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: RESOURCES, agents: AGENTS, source: source(), selected: null, onOpen, topics, show: { section: 'knowledge', nonce: 1 } })));
+  expect([...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(
+    ['artifactPanel.title2', 'jamShelf.browser1', 'jamShelf.knowledge2', 'threadResources.agents1', 'routines.title2']);
+  // Asked to show Knowledge: the topics are on screen, as tiles with the first words of each summary.
+  const tiles = [...host.querySelectorAll('[data-share-topic]')];
+  expect(tiles.map((el) => el.textContent?.replace(/\s+/g, ' '))).toEqual(['Winter hoursThe page shows 8am to 2pm in winter.', 'PricesPrices moved into prices.json .']);
+  await act(async () => { (tiles[0] as HTMLElement).click(); });
+  expect(document.querySelector('[data-share-topic-dialog]')?.textContent).toContain('Winter hours');
+});
+
+it('shows the shelf for a jam that only has topics', async () => {
+  await act(async () => root.render(React.createElement(ShareResourceShelf, { resources: { files: [], browsers: [], routines: [] }, agents: [], source: source(), selected: null, onOpen: vi.fn(),
+    topics: [{ id: 't1', title: 'Only topic', summary: 'x' }] })));
+  expect([...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(['jamShelf.knowledge1']);
+  expect(host.querySelector('[data-share-topic="t1"]')).not.toBeNull();
 });

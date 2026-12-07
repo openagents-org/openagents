@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X } from 'lucide-react';
+import { MarkdownContent } from '@/components/chat/markdown-content';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { ArtifactBody, readArtifactResponse, type LoadedArtifact } from '@/components/artifacts/artifact-body';
@@ -18,7 +20,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { TabsContent } from '@/components/ui/tabs';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import type { GuestThreadAgent } from '@/lib/guest-thread-api';
-import { agentDisplayName, agentTypeLabel } from '@/lib/guest-thread';
+import { agentDisplayName, agentTypeLabel, type JamTopicSummary } from '@/lib/guest-thread';
 import { useT } from '@/lib/i18n';
 import { artifactCount, routineForFormat, type ShareBrowser, type ShareFile, type ShareResourceSource, type ShareResources } from '@/lib/share-resources';
 import { cn } from '@/lib/utils';
@@ -100,14 +102,26 @@ function ShareBrowserTile({ tab, source, pressed, onOpen }: { tab: ShareBrowser;
   );
 }
 
+const NO_TOPICS: JamTopicSummary[] = [];
+const NO_NAMES: string[] = [];
+/** The first words of a Markdown summary, without its markup, for a tile. */
+function plainLine(markdown: string): string {
+  return markdown.replace(/```[\s\S]*?```/g, ' ').replace(/^[\s|:-]+$/gm, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_`>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
 /**
  * The workspace's thread shelf for a shared thread: artifacts (files and
  * browser sessions), the thread's agents, and its routines, read-only.
  * Hidden while the thread has no artifacts or routines (its agents are
  * already in the header and sidebar).
  */
-export function ShareResourceShelf({ resources, agents, source, selected, onOpen, defaultCollapsed = false }: {
+export function ShareResourceShelf({ resources, agents, source, selected, onOpen, defaultCollapsed = false, topics = NO_TOPICS, show }: {
   resources: ShareResources;
+  /** What the session covered, as the agent summarised it: the Knowledge tab. */
+  topics?: JamTopicSummary[];
+  /** Open this tab (and unfold the shelf) when it changes: the conversation's "N topics" line points here. */
+  show?: { section: string; nonce: number } | null;
   /** Start as just the tab row (phones: keep the conversation on screen). */
   defaultCollapsed?: boolean;
   agents: GuestThreadAgent[];
@@ -119,20 +133,32 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
   const { formatSchedule } = useRoutineFormat();
   const [section, setSection] = useState('artifacts');
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [topicOpen, setTopicOpen] = useState<JamTopicSummary | null>(null);
+  const browserRow = useRef<HTMLUListElement>(null);
+  const topicRow = useRef<HTMLUListElement>(null);
+  useEffect(() => { if (show) { setSection(show.section); setCollapsed(false); } }, [show]);
   const artifactDrag = useDragScroll();
   const agentDrag = useDragScroll();
   const artifactRow = useRef<HTMLUListElement>(null);
   const agentRow = useRef<HTMLUListElement>(null);
   const routineRow = useRef<HTMLUListElement>(null);
   const artifacts = artifactCount(resources);
+  const files = resources.files.length;
+  const browsers = resources.browsers.length;
   const routines = resources.routines;
-  if (!artifacts && !routines.length) return null;
+  if (!artifacts && !routines.length && !topics.length) return null;
 
-  const active = section === 'routines' && routines.length ? 'routines' : section === 'agents' && agents.length ? 'agents' : artifacts ? 'artifacts' : routines.length ? 'routines' : 'agents';
-  const count = active === 'routines' ? routines.length : active === 'agents' ? agents.length : artifacts;
-  const scroll = (direction: number) => (active === 'routines' ? routineRow : active === 'agents' ? agentRow : artifactRow).current?.scrollBy({ left: direction * 336, behavior: 'smooth' });
+  // Artifacts, then the pages the agent has open, then what the jam knows, then who is here.
+  const has: Record<string, number> = { artifacts: files, browser: browsers, knowledge: topics.length, agents: agents.length, routines: routines.length };
+  const active = has[section] ? section : (['artifacts', 'browser', 'knowledge', 'routines', 'agents'].find((name) => has[name]) ?? 'artifacts');
+  const count = has[active] ?? 0;
+  const rows: Record<string, React.RefObject<HTMLUListElement | null>> = { artifacts: artifactRow, browser: browserRow, knowledge: topicRow, agents: agentRow, routines: routineRow };
+  const scroll = (direction: number) => rows[active]?.current?.scrollBy({ left: direction * 336, behavior: 'smooth' });
   const tabs = [
-    { value: 'artifacts', label: t('artifactPanel.title'), icon: <Layers />, count: artifacts },
+    // No empty Artifacts tab next to tabs that have something in them.
+    ...(files || !(browsers || topics.length || routines.length) ? [{ value: 'artifacts', label: t('artifactPanel.title'), icon: <Layers />, count: files }] : []),
+    ...(browsers ? [{ value: 'browser', label: t('jamShelf.browser'), icon: <Globe />, count: browsers }] : []),
+    ...(topics.length ? [{ value: 'knowledge', label: t('jamShelf.knowledge'), icon: <BookOpen />, count: topics.length }] : []),
     ...(agents.length ? [{ value: 'agents', label: t('threadResources.agents'), icon: <Bot />, count: agents.length }] : []),
     ...(routines.length ? [{ value: 'routines', label: t('routines.title'), icon: <CalendarClock />, count: routines.length }] : []),
   ];
@@ -141,15 +167,33 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
       <ResourceShelf tabs={tabs} active={active} onActiveChange={setSection} collapsed={collapsed} onCollapsedChange={setCollapsed} showArrows={count > 1 && !collapsed} onScroll={scroll}>
         <TabsContent value="artifacts" className="mt-0 min-w-0">
           <ul {...artifactDrag} ref={artifactRow} aria-label={t('artifactPanel.title')} className={RESOURCE_ROW}>
-            {resources.browsers.map((tab) => (
-              <ShareBrowserTile key={tab.id} tab={tab} source={source} pressed={selected?.kind === 'browser' && selected.id === tab.id}
-                onOpen={() => onOpen({ kind: 'browser', id: tab.id, title: tab.title, url: tab.url })} />
-            ))}
             {resources.files.map((file) => (
               <ShareFileTile key={file.id} file={file} source={source} pressed={selected?.kind === 'file' && selected.id === file.id} onOpen={() => onOpen(fileSelection(file))} />
             ))}
           </ul>
-          {!artifacts && <p className="py-2 text-xs text-muted-foreground">{t('threadResources.empty')}</p>}
+          {!files && <p className="py-2 text-xs text-muted-foreground">{t('threadResources.empty')}</p>}
+        </TabsContent>
+        {/* The pages the agent has open, each a live view. */}
+        <TabsContent value="browser" className="mt-0 min-w-0">
+          <ul ref={browserRow} aria-label={t('jamShelf.browser')} className={RESOURCE_ROW} data-share-browser-tabs="">
+            {resources.browsers.map((tab) => (
+              <ShareBrowserTile key={tab.id} tab={tab} source={source} pressed={selected?.kind === 'browser' && selected.id === tab.id}
+                onOpen={() => onOpen({ kind: 'browser', id: tab.id, title: tab.title, url: tab.url })} />
+            ))}
+          </ul>
+        </TabsContent>
+        {/* What the session covered. Never the agent's own knowledge summary: that stays with its owner. */}
+        <TabsContent value="knowledge" className="mt-0 min-w-0">
+          <ul ref={topicRow} aria-label={t('jamShelf.knowledge')} className={RESOURCE_ROW} data-share-topics="">
+            {topics.map((topic) => (
+              <li key={topic.id} className="w-64 shrink-0 snap-start">
+                <button type="button" className="flex h-full w-full flex-col gap-1 rounded-lg border bg-background p-2 text-left hover:bg-muted/50" onClick={() => setTopicOpen(topic)} data-share-topic={topic.id}>
+                  <span className="flex items-center gap-1.5 text-xs font-medium leading-4"><BookOpen className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{topic.title}</span></span>
+                  <span className="line-clamp-2 break-words text-xs leading-4 text-muted-foreground">{plainLine(topic.summary)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </TabsContent>
         <TabsContent value="agents" className="mt-0 min-w-0">
           <ul {...agentDrag} ref={agentRow} aria-label={t('threadResources.agents')} className={RESOURCE_ROW}>
@@ -172,6 +216,17 @@ export function ShareResourceShelf({ resources, agents, source, selected, onOpen
           </ul>
         </TabsContent>
       </ResourceShelf>
+      <Dialog open={!!topicOpen} onOpenChange={(open) => { if (!open) setTopicOpen(null); }}>
+        <DialogContent className="sm:max-w-2xl" data-share-topic-dialog="">
+          <DialogHeader>
+            <DialogTitle>{topicOpen?.title}</DialogTitle>
+            <DialogDescription className="sr-only">{t('jamShelf.knowledge')}</DialogDescription>
+          </DialogHeader>
+          <DialogBody className="max-h-[70dvh] overflow-y-auto text-sm leading-relaxed [&_.markdown-content>*:last-child]:mb-0">
+            {topicOpen && <MarkdownContent content={topicOpen.summary} agentNames={NO_NAMES} textOnlyImages />}
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1438,6 +1438,15 @@ export const messages = {
     moveFailed: 'Couldn’t switch. Try again.',
   },
 
+  jamShelf: {
+    browser: 'Browser',
+    knowledge: 'Knowledge',
+    topicsLine: { one: '{owner}’s session covered {count} topic.', other: '{owner}’s session covered {count} topics.' },
+    topicsRead: 'Read under Knowledge',
+    queuePosition: '{position}.',
+    queuePaid: 'Each request is paid by the person who sent it.',
+  },
+
   jamAccount: {
     myWorkspaces: 'My workspaces',
     credits: 'Credits: {amount}',

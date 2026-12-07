@@ -1423,6 +1423,15 @@ export const messages: Messages = {
     moveFailed: '切换失败，请重试。',
   },
 
+  jamShelf: {
+    browser: '浏览器',
+    knowledge: '知识',
+    topicsLine: { one: '{owner} 的会话包含 {count} 个主题。', other: '{owner} 的会话包含 {count} 个主题。' },
+    topicsRead: '在“知识”中阅读',
+    queuePosition: '{position}.',
+    queuePaid: '每个请求由发送者自己付费。',
+  },
+
   jamAccount: {
     myWorkspaces: '我的工作区',
     credits: '额度：{amount}',
