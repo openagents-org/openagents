@@ -1405,3 +1405,90 @@ def test_comments_stay_on_an_artifact_with_who_wrote_them(client, db, cloud, no_
     # Another jam's comment can't be touched from this one.
     other, other_owner, other_network = _ready(client, cloud, draft={"agent_name": "other-helper", "title": "Other"})
     assert client.delete(f"/v1/guest-links/jam/comments/{second['id']}?network={other_network}", headers=other_owner).status_code == 404
+
+
+# ── Fork and publish ───────────────────────────────────────────────────────
+
+def test_a_guest_forks_a_jam_and_gets_a_sealed_copy_of_its_agent(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud, draft={"knowledge": KNOWLEDGE, "excerpts": [], "topics": [{"title": "Landing page", "summary": "Built the page.", "files": ["index.html"]}]},
+                                  select={"excerpts": [], "topics": [{"index": 0}]})
+    token = _token(data["jam"])
+    sam = {"Authorization": f"Bearer {_account('Sam')}"}
+    info = lambda: client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    # Not until the owner allows it, and never signed out.
+    assert info()["canFork"] is False and client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=sam).status_code == 403
+    assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": True}, headers=owner).json()["data"]["allowFork"] is True
+    assert info()["canFork"] is True and client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
+    # A message in the original after it was created: not part of a fork.
+    maya = _guest(client, token, "Maya")
+    _post(client, token, maya["session"], "a comment only the original has")
+
+    r = client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=sam)
+    assert r.status_code == 200 and r.json()["code"] == 0, r.text
+    made = r.json()["data"]
+    slug, key = made["slug"], made["ownerUrl"].split("token=")[1]
+    mine = {"X-Workspace-Token": key}
+    jam = client.get(f"/v1/guest-links/jam?network={slug}", headers=mine).json()["data"]
+    assert jam["owner"]["name"] == "Sam" and jam["share"]["sealed"] is True and jam["share"]["forkedFrom"] == {"title": "Site helper", "owner": "Alex"}
+    fork_token = made["guestUrl"].rsplit("/", 1)[1]
+    texts = [m["payload"]["content"] for m in _messages(client, fork_token)]
+    assert any(t.startswith("## Landing page") for t in texts) and not any("only the original has" in t for t in texts)
+    # The files came along, and the fork's own copy is built from the original's knowledge and skill.
+    fork_ws = jam["workspace"]["id"]
+    assert [f.filename.rsplit("/", 1)[-1].split("_")[-1] for f in db.query(FileRecord).filter_by(workspace_id=fork_ws).all()] == ["index.html"]
+    copy = db.query(JamCopy).filter_by(workspace_id=fork_ws).one()
+    pack = db.query(JamPack).filter_by(copy_id=copy.id).one()
+    with tarfile.open(fileobj=io.BytesIO(cloud.bucket.objects[pack.object_key]), mode="r:gz") as archive:
+        names = archive.getnames()
+        assert "KNOWLEDGE.md" in names and "skills/house-style/SKILL.md" in names and "files/index.html" in names
+    # Sealed: the fork's owner can't read it, change it, hand it new parts, or take it to a computer.
+    assert client.get(f"/v1/jam/copy/knowledge?network={slug}", headers=mine).json()["code"] == 403
+    assert client.put(f"/v1/jam/copy/knowledge?network={slug}", json={"knowledge": "mine now"}, headers=mine).json()["code"] == 403
+    assert client.put(f"/v1/jam/copy/pack?network={slug}", json={"knowledge": "mine now"}, headers=mine).json()["code"] == 403
+    _finish(client, cloud.started[-1])
+    assert client.post(f"/v1/jam/copy/move?network={slug}", json={"to": "local"}, headers=mine).json()["code"] == 403
+    code = client.post(f"/v1/guest-links/jam/agent-codes?network={slug}", headers=mine).json()["data"]["code"]
+    assert client.post(f"/v1/jam/connect/{code}", json={"type": "claude"}).status_code == 403
+    described = client.get(f"/v1/jam/copy?network={slug}", headers=mine).json()["data"]["copy"]
+    assert described["sealed"] is True and KNOWLEDGE[:30] not in str(described)
+    # The original's owner still reads and edits the original; the fork keeps its snapshot.
+    assert client.get(f"/v1/jam/copy/knowledge?network={network}", headers=owner).json()["data"]["knowledge"] == KNOWLEDGE
+    # They see the fork and can switch its agent off; the fork's owner can't switch it back on.
+    forks = client.get(f"/v1/jam/forks?network={network}", headers=owner).json()["data"]["forks"]
+    assert [(f["owner"], f["status"], f["revoked"]) for f in forks] == [("Sam", "ready", False)]
+    assert client.get(f"/v1/jam/forks?network={slug}", headers=mine).json()["data"]["forks"] == []
+    off = client.post(f"/v1/jam/forks/{forks[0]['id']}?network={network}", json={"revoked": True}, headers=owner).json()["data"]["forks"][0]
+    assert (off["status"], off["revoked"]) == ("off", True)
+    assert client.post(f"/v1/jam/copy/power?network={slug}", json={"on": True}, headers=mine).json()["code"] == 403
+    assert client.post(f"/v1/jam/forks/{forks[0]['id']}?network={slug}", json={"revoked": False}, headers=mine).status_code == 404
+    back = client.post(f"/v1/jam/forks/{forks[0]['id']}?network={network}", json={"revoked": False}, headers=owner).json()["data"]["forks"][0]
+    assert (back["status"], back["revoked"]) == ("ready", False)
+
+
+def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, cloud, no_push):
+    # A live agent can't be published.
+    live, live_owner, live_network, _ = _created(client, draft={"hosting": "local", "knowledge": None, "files": [], "skills": []}, select=LIVE_SELECT)
+    assert client.post(f"/v1/jam/publish?network={live_network}", json={"on": True}, headers=live_owner).json()["code"] == 409
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "pub-helper", "title": "Public one"})
+    token = _token(data["jam"])
+    early = _guest(client, token, "Maya")            # in the jam before it went public
+    assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "spam"}).status_code == 400   # nothing to report on a private jam
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}).json()["code"] == 404           # the owner alone
+    state = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
+    assert state["published"] is True
+    info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert info["published"] is True and info["canFork"] is True      # publishing allows forking, whatever the setting
+    # Read-only for people who arrive now; those already in it keep posting.
+    late = {"Authorization": f"Bearer {_account('Late Reader')}"}
+    r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Late"}, headers=late)
+    assert r.status_code == 403 and "read-only" in r.json()["message"]
+    assert client.post(f"/v1/guest-links/public/{token}/comments", json={"artifact": "index.html", "body": "hi"}, headers=late).status_code == 403
+    assert _post(client, token, early["session"], "still here").status_code == 200
+    assert len(_messages(client, token)) > 0
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).json()["code"] == 0
+    # Reported: kept for the team, never shown in the jam.
+    assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "This is spam."}, headers=late).json()["data"] == {"reported": True}
+    assert not any("spam" in (m["payload"].get("content") or "") for m in _messages(client, token))
+    # Unpublished: new people can join again.
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner).json()["data"]["published"] is False
+    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Late"}, headers=late).status_code == 200
