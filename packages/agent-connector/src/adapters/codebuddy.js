@@ -69,10 +69,13 @@ const {
   isValidModelId,
   parseCmdShimTarget,
   parseFrame,
+  permissionDenialNotice,
+  requestedPermissionMode,
   redactArgs,
   redactSecrets,
   resolveCodeBuddyEnv,
   truncate,
+  ToolDenialTracker,
   CODEBUDDY_MIN_VERSION,
 } = require('./codebuddy-stream');
 
@@ -633,6 +636,9 @@ class CodeBuddyAdapter extends BaseAdapter {
       let silences = 0;
       let lastToolLabel = null;
       let killedByWatchdog = false;
+      // The tool calls this run made and which ones the CLI refused.
+      const denials = new ToolDenialTracker();
+      const requestedMode = requestedPermissionMode(args);
 
       const finish = (payload) => {
         if (settled) return;
@@ -653,15 +659,32 @@ class CodeBuddyAdapter extends BaseAdapter {
         if (ev.kind === 'result') {
           result = ev;
           if (ev.sessionId) sessionId = ev.sessionId;
+          denials.noteResultDenials(ev.permissionDenials);
           return;
         }
         if (ev.kind === 'init') {
           // The id arrives here, BEFORE any model call — which is what keeps a
           // channel resumable even when the turn itself fails.
           if (ev.sessionId) sessionId = ev.sessionId;
+          // The mode the CLI reports should be the one asked for (`-y` →
+          // bypassPermissions, plan mode → plan). A different one means a
+          // setting on the machine overrode it — the first thing to know when
+          // tools are refused.
+          const reported = ev.permissionMode || 'unknown';
+          this._log(`CodeBuddy run started (permissionMode requested=${requestedMode} reported=${reported}, model=${ev.model || 'unknown'})`);
+          if (ev.permissionMode && ev.permissionMode !== requestedMode) {
+            this._log(`CodeBuddy is running in ${ev.permissionMode}, not the requested ${requestedMode}: a CodeBuddy setting on this machine overrode it`, 'warn');
+          }
+          return;
+        }
+        if (ev.kind === 'tool_results') {
+          for (const d of denials.noteToolResults(ev.results)) {
+            this._log(`CodeBuddy refused ${d.toolName}${d.needsApproval ? ' (needs approval, none possible headless)' : ''}`, 'warn');
+          }
           return;
         }
         if (ev.kind === 'assistant') {
+          for (const tool of ev.tools) denials.noteToolUse(tool.id, tool.name, tool.target);
           if (ev.texts.length) lastAssistantText = ev.texts.join('\n');
           for (const text of ev.texts) {
             void this.sendThinking(channel, text).catch(() => {});
@@ -709,7 +732,7 @@ class CodeBuddyAdapter extends BaseAdapter {
       });
 
       proc.on('error', (e) => {
-        finish({ code: null, signal: null, result, sessionId, anyOutput, lastAssistantText, userStopped: false, spawnError: e && e.message });
+        finish({ code: null, signal: null, result, sessionId, anyOutput, lastAssistantText, denials: denials.unresolved(), userStopped: false, spawnError: e && e.message });
       });
 
       proc.on('close', (code, signal) => {
@@ -725,6 +748,8 @@ class CodeBuddyAdapter extends BaseAdapter {
           sessionId,
           anyOutput,
           lastAssistantText,
+          denials: denials.unresolved(),
+          resolvedDenials: denials.all().length - denials.unresolved().length,
           userStopped,
           stderr: redactSecrets(stderrBuf),
         });
@@ -899,24 +924,35 @@ class CodeBuddyAdapter extends BaseAdapter {
 
       const resultText = run.result && run.result.text ? run.result.text.trim() : '';
       const finalText = resultText || (verdict.ok ? (run.lastAssistantText || '').trim() : '');
+      // Refused tools do not fail the run, and the answer may still describe
+      // the work as done. So a refusal nothing made up for goes FIRST, ahead of
+      // that answer, and the turn is not reported as completed: `completed`
+      // fires the "task finished" push and lets the workspace hand the request
+      // on as done.
+      const denialNotice = permissionDenialNotice(run.denials);
+      const withNotice = (text) => (denialNotice ? `_${denialNotice}_\n\n${text}` : text);
+      if (run.resolvedDenials) this._log(`${run.resolvedDenials} refused call(s) were made up for by a later call of the same tool on the same target`);
 
       if (verdict.ok) {
         try {
-          await this.sendResponse(channel, finalText || 'No response generated. Please try again.');
+          await this.sendResponse(channel, withNotice(finalText || 'No response generated. Please try again.'),
+            { statusKind: denialNotice ? 'error' : 'completed' });
         } catch {}
         return;
       }
 
       // A failed run that still produced text (the model answered, then a later
       // step failed) delivers the text with the reason appended rather than
-      // replacing an answer the user can use.
+      // replacing an answer the user can use — as an error, not a completion.
       if (finalText) {
         this._log(`Run reported ${verdict.kind} but returned text; text delivered`);
-        try { await this.sendResponse(channel, `${finalText}\n\n_${verdict.userMessage}_`); } catch {}
+        try {
+          await this.sendResponse(channel, withNotice(`${finalText}\n\n_${verdict.userMessage}_`), { statusKind: 'error' });
+        } catch {}
         return;
       }
 
-      try { await this.sendError(channel, verdict.userMessage); } catch {}
+      try { await this.sendError(channel, withNotice(verdict.userMessage)); } catch {}
       return;
     }
   }

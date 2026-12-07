@@ -13,11 +13,15 @@ const {
   codebuddySessionState,
   interpretCodeBuddyFrame,
   parseCmdShimTarget,
+  permissionDenialNotice,
+  requestedPermissionMode,
+  ToolDenialTracker,
   parseFrame,
   redactArgs,
   redactSecrets,
   resolveCodeBuddyEnv,
   toolInputPreview,
+  toolTarget,
 } = require('../src/adapters/codebuddy-stream');
 
 describe('buildCodeBuddyArgs', () => {
@@ -306,6 +310,102 @@ describe('interpretCodeBuddyFrame', () => {
     assert.equal(bad.errorsInfo[0].category, 'network');
   });
 
+  it('hands tool results on as they are, with the call they answer', () => {
+    // Whether one is a refusal depends on the tool that was called, which
+    // only the run has seen (ToolDenialTracker).
+    const ev = interpretCodeBuddyFrame({
+      type: 'user',
+      message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'call-1', is_error: false,
+          content: [{ type: 'text', text: 'Permission to use PowerShell has been denied.' }] },
+        { type: 'tool_result', tool_use_id: 'call-2', is_error: true, content: 'ENOENT' },
+        { type: 'text', text: 'not a tool result' },
+      ] },
+    });
+    assert.equal(ev.kind, 'tool_results');
+    assert.deepEqual(ev.results, [
+      { toolUseId: 'call-1', text: 'Permission to use PowerShell has been denied.', isError: false, ran: false },
+      { toolUseId: 'call-2', text: 'ENOENT', isError: true, ran: false },
+    ]);
+    assert.equal(interpretCodeBuddyFrame({ type: 'user', message: { content: [{ type: 'text', text: 'hi' }] } }).kind, 'ignored');
+  });
+
+  it('notes when a tool result carries the record of the tool having run', () => {
+    // CodeBuddy attaches the tool's raw response (a shell's exitCode, …) to a
+    // result it produced by running, on the block and, for one result, on the
+    // frame. A refused call never ran.
+    const onBlock = interpretCodeBuddyFrame({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'x',
+        _meta: { rawResponse: { exitCode: 0, signal: null, interrupted: false } } }] },
+    });
+    assert.equal(onBlock.results[0].ran, true);
+    const onFrame = interpretCodeBuddyFrame({
+      type: 'user', _meta: { title: 'PowerShell', rawResponse: { exitCode: 0 } },
+      message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'x' }] },
+    });
+    assert.equal(onFrame.results[0].ran, true);
+  });
+
+  it('reads a failure that only the raw response records', () => {
+    // A PowerShell command that exits 1: the outer is_error stays false.
+    const ev = interpretCodeBuddyFrame({
+      type: 'user',
+      message: { content: [
+        { type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'boom',
+          _meta: { rawResponse: { exitCode: 1, is_error: true, error: 'Command exited with code 1' } } },
+        { type: 'tool_result', tool_use_id: 'b', is_error: false, content: 'x', _meta: { rawResponse: { exitCode: 2 } } },
+        { type: 'tool_result', tool_use_id: 'c', is_error: false, content: 'x', _meta: { rawResponse: { exitCode: null, interrupted: true } } },
+        { type: 'tool_result', tool_use_id: 'd', is_error: false, content: 'x', _meta: { rawResponse: { exitCode: 0, interrupted: false } } },
+      ] },
+    });
+    assert.deepEqual(ev.results.map((r) => [r.toolUseId, r.isError, r.ran]),
+      [['a', true, true], ['b', true, true], ['c', true, true], ['d', false, true]]);
+  });
+
+  it('takes the CLI\'s own verdict over the exit code', () => {
+    // Robocopy exits 1 when it copied files; CodeBuddy calls that a success
+    // (tool_error_code "0"). A code other than "0" is a failure even at exit 0.
+    const ev = interpretCodeBuddyFrame({
+      type: 'user',
+      message: { content: [
+        { type: 'tool_result', tool_use_id: 'robocopy', is_error: false, content: 'Files copied: 1',
+          _meta: { rawResponse: { exitCode: 1, tool_error_code: '0' } } },
+        { type: 'tool_result', tool_use_id: 'sandbox', is_error: false, content: 'blocked',
+          _meta: { rawResponse: { exitCode: 0, tool_error_code: '2003', is_error: true } } },
+        { type: 'tool_result', tool_use_id: 'flag-only', is_error: false, content: 'x',
+          _meta: { rawResponse: { exitCode: 1, is_error: false } } },
+      ] },
+    });
+    assert.deepEqual(ev.results.map((r) => [r.toolUseId, r.isError]),
+      [['robocopy', false], ['sandbox', true], ['flag-only', false]]);
+  });
+
+  it('keeps the tool_use id and what the call acted on', () => {
+    const ev = interpretCodeBuddyFrame({
+      type: 'assistant', message: { content: [
+        { type: 'tool_use', id: 'c1', name: 'Write', input: { file_path: 'C:\\Work\\IP.xlsx', content: '…' } },
+        { type: 'tool_use', id: 'c2', name: 'PowerShell', input: { command: 'Get-Item ip.xlsx' } },
+        { type: 'tool_use', id: 'c3', name: 'ImageGen', input: { prompt: 'a cat' } },
+      ] },
+    });
+    assert.equal(ev.tools[0].id, 'c1');
+    assert.deepEqual(ev.tools.map((t) => t.target), [
+      '{"content":"…","file_path":"c:/Work/IP.xlsx"}',
+      '{"command":"Get-Item ip.xlsx"}',
+      '{"prompt":"a cat"}',
+    ]);
+  });
+
+  it('carries the result frame\'s own permission_denials', () => {
+    const ev = interpretCodeBuddyFrame({
+      type: 'result', subtype: 'success', is_error: false, result: 'Done.', session_id: 's',
+      permission_denials: [{ tool_name: 'Write', tool_use_id: 'w1', tool_input: { file_path: 'a.xlsx' } }, null, { nope: 1 }],
+    });
+    assert.deepEqual(ev.permissionDenials, [{ toolUseId: 'w1', toolName: 'Write' }]);
+    assert.deepEqual(interpretCodeBuddyFrame({ type: 'result', result: 'x' }).permissionDenials, []);
+  });
+
   it('shows compaction, which is slow enough to read as a hang', () => {
     const ev = interpretCodeBuddyFrame({ type: 'system', subtype: 'compact_boundary', message: 'Compacting…' });
     assert.equal(ev.kind, 'status');
@@ -325,6 +425,206 @@ describe('interpretCodeBuddyFrame', () => {
     assert.equal(parseFrame(''), null);
     assert.equal(interpretCodeBuddyFrame(null).kind, 'ignored');
     assert.equal(interpretCodeBuddyFrame({ type: 'assistant', message: {} }).kind, 'ignored');
+  });
+});
+
+describe('ToolDenialTracker', () => {
+  const APPROVAL = 'Permission to use PowerShell has been denied because this tool requires approval but permission prompts are not available in non-interactive mode. To allow this tool, the user can either…';
+  const result = (toolUseId, text, isError = false) => ({ toolUseId, text, isError });
+
+  it('finds a refusal that is not marked as an error, and notes when it wanted approval', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('c1', 'PowerShell');
+    const found = t.noteToolResults([result('c1', APPROVAL)]);
+    assert.deepEqual(found.map((d) => [d.toolUseId, d.toolName, d.needsApproval]), [['c1', 'PowerShell', true]]);
+    assert.equal(t.unresolved().length, 1);
+  });
+
+  it('reads every refusal wording the CLI has, by tool and by path', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('a', 'Bash');
+    t.noteToolUse('b', 'CronDelete');
+    t.noteToolUse('c', 'mcp__fs__write');
+    t.noteToolUse('d', 'Read');
+    t.noteToolUse('e', 'Write');
+    t.noteToolResults([
+      result('a', 'Permission to use Bash with command rm -rf build has been denied.'),
+      result('b', 'Error: Permission to use CronDelete has been denied.'),
+      result('c', 'Permission to use mcp__fs__write denied by policy'),
+      result('d', 'Permission to read C:\\Users\\me\\.ssh\\id_rsa has been denied by a file rule.'),
+      result('e', '<tool_use_error>Permission to edit /etc/hosts has been denied.'),
+    ]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolName), ['Bash', 'CronDelete', 'mcp__fs__write', 'Read', 'Write']);
+  });
+
+  it('does not take a tool\'s ordinary output for a refusal, even when it quotes one', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('read-log', 'Read');
+    t.noteToolUse('cat-log', 'Bash');
+    t.noteToolUse('ps-log', 'PowerShell');
+    t.noteToolUse('grep', 'Grep');
+    const found = t.noteToolResults([
+      // An old refusal at the top of a log the agent opened: names another tool.
+      result('read-log', 'Permission to use Write has been denied because …\nretrying'),
+      // Shell output that starts with a by-path refusal.
+      result('cat-log', 'Permission to edit a.txt has been denied.\n'),
+      result('ps-log', 'Permission to read b.txt has been denied.'),
+      // The phrase deep inside a line.
+      result('grep', 'docs/troubleshooting.md:42: if you see "Permission to use Write has been denied", check settings'),
+    ]);
+    assert.deepEqual(found, []);
+    assert.deepEqual(t.unresolved(), []);
+  });
+
+  it('counts a refusal as made up for only when the same target later went through', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('w1', 'Write', 'c:/work/sheet.xlsx');
+    t.noteToolResults([result('w1', 'Permission to edit C:\\work\\sheet.xlsx has been denied.')]);
+    t.noteToolUse('w2', 'Write', 'c:/work/sheet.xlsx');
+    t.noteToolResults([result('w2', 'File written: C:\\work\\sheet.xlsx')]);
+    assert.equal(t.all().length, 1);
+    assert.deepEqual(t.unresolved(), []);
+  });
+
+  it('does not let a write to another file stand in for the one refused', () => {
+    // The agent saving a copy elsewhere is not the sheet the user asked about.
+    const t = new ToolDenialTracker();
+    t.noteToolUse('w1', 'Write', 'c:/locked/sheet.xlsx');
+    t.noteToolResults([result('w1', 'Permission to edit C:\\locked\\sheet.xlsx has been denied.')]);
+    t.noteToolUse('w2', 'Write', 'd:/work/sheet.xlsx');
+    t.noteToolResults([result('w2', 'File written: D:\\work\\sheet.xlsx')]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['w1']);
+  });
+
+  it('does not count another edit of the same file, or a same-named file on Linux', () => {
+    const t = new ToolDenialTracker();
+    const editA = toolTarget({ file_path: '/srv/a.md', old_string: 'intro', new_string: 'Intro' });
+    const editB = toolTarget({ file_path: '/srv/a.md', old_string: 'outro', new_string: 'Outro' });
+    t.noteToolUse('e1', 'Edit', editA);
+    t.noteToolResults([result('e1', 'Permission to edit /srv/a.md has been denied.')]);
+    t.noteToolUse('e2', 'Edit', editB);
+    t.noteToolResults([result('e2', 'The file /srv/a.md has been updated.')]);
+    t.noteToolUse('w1', 'Write', toolTarget({ file_path: '/srv/Report.md', content: 'x' }));
+    t.noteToolResults([result('w1', 'Permission to edit /srv/Report.md has been denied.')]);
+    t.noteToolUse('w2', 'Write', toolTarget({ file_path: '/srv/report.md', content: 'x' }));
+    t.noteToolResults([result('w2', 'File created successfully at /srv/report.md')]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['e1', 'w1']);
+  });
+
+  it('judges a retry on its last result, not on progress it sent first', () => {
+    const t = new ToolDenialTracker();
+    const view = toolTarget({ file_path: '/srv/chart.png' });
+    t.noteToolUse('v1', 'ViewImage', view);
+    t.noteToolResults([result('v1', 'Permission to read /srv/chart.png has been denied.')]);
+    t.noteToolUse('v2', 'ViewImage', view);
+    t.noteToolResults([result('v2', 'Loading image…')]);
+    t.noteToolResults([result('v2', 'Could not decode image', true)]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['v1']);
+    // The same progress, then a result that went through.
+    t.noteToolUse('v3', 'ViewImage', view);
+    t.noteToolResults([result('v3', 'Loading image…')]);
+    t.noteToolResults([result('v3', '[image]')]);
+    assert.deepEqual(t.unresolved(), []);
+  });
+
+  it('does not count a file whose name differs only in case, on Windows either', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('w1', 'Write', toolTarget({ file_path: 'C:\\Work\\Report.md', content: 'x' }));
+    t.noteToolResults([result('w1', 'Permission to edit C:\\Work\\Report.md has been denied.')]);
+    t.noteToolUse('w2', 'Write', toolTarget({ file_path: 'C:/Work/report.md', content: 'x' }));
+    t.noteToolResults([result('w2', 'File created successfully at C:/Work/report.md')]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['w1']);
+  });
+
+  it('does not count a retry whose command failed', () => {
+    const t = new ToolDenialTracker();
+    const cmd = toolTarget({ command: 'Set-Content ip.csv x' });
+    t.noteToolUse('p1', 'PowerShell', cmd);
+    t.noteToolResults([result('p1', 'Permission to use PowerShell has been denied.')]);
+    t.noteToolUse('p2', 'PowerShell', cmd);
+    // Ran (raw response present) and failed (exit code 1): isError from interpretation.
+    t.noteToolResults([{ toolUseId: 'p2', text: 'Access denied', isError: true, ran: true }]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['p1']);
+  });
+
+  it('does not take the output of a command that ran for a refusal, even of the same tool', () => {
+    // PowerShell reading an old log that opens with a PowerShell refusal: the
+    // name matches, but the call carries an exit code, so it ran.
+    const t = new ToolDenialTracker();
+    t.noteToolUse('p1', 'PowerShell', 'get-content agent.log');
+    const found = t.noteToolResults([{ toolUseId: 'p1', isError: false, ran: true,
+      text: 'Permission to use PowerShell has been denied because this tool requires approval.' }]);
+    assert.deepEqual(found, []);
+    assert.deepEqual(t.unresolved(), []);
+  });
+
+  it('does not count a call that failed, or one that ran before the refusal', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('p0', 'PowerShell');
+    t.noteToolResults([result('p0', 'ok')]);
+    t.noteToolUse('p1', 'PowerShell');
+    t.noteToolResults([result('p1', APPROVAL)]);
+    t.noteToolUse('p2', 'PowerShell');
+    t.noteToolResults([result('p2', 'The term is not recognized', true)]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolUseId), ['p1']);
+  });
+
+  it('counts a refusal reported twice once, and keeps one never seen as a call', () => {
+    const t = new ToolDenialTracker();
+    t.noteToolUse('h1', 'Write');
+    t.noteToolResults([result('h1', 'Permission to use Write has been denied.')]);
+    t.noteResultDenials([{ toolUseId: 'h1', toolName: 'Write' }, { toolUseId: 'h2', toolName: 'ImageGen' }]);
+    assert.deepEqual(t.unresolved().map((d) => d.toolName), ['Write', 'ImageGen']);
+  });
+});
+
+describe('toolTarget', () => {
+  it('folds only what names the same file on any system: Windows slashes and drive letter', () => {
+    assert.equal(toolTarget({ file_path: 'C:\\Work\\IP.xlsx' }), toolTarget({ file_path: 'c:/Work/IP.xlsx' }));
+    assert.equal(toolTarget({ file_path: '\\\\srv\\Share\\a.txt' }), toolTarget({ file_path: '//srv/Share/a.txt' }));
+    // Case is kept everywhere: Linux, macOS, and Windows directories with
+    // case sensitivity turned on hold Report.md and report.md side by side.
+    assert.notEqual(toolTarget({ file_path: 'C:/Work/Report.md' }), toolTarget({ file_path: 'C:/Work/report.md' }));
+    assert.notEqual(toolTarget({ file_path: '/srv/Report.md' }), toolTarget({ file_path: '/srv/report.md' }));
+    assert.notEqual(toolTarget({ command: 'Get-Item A' }), toolTarget({ command: 'get-item a' }));
+  });
+
+  it('compares the whole change, not just the file, in any key order', () => {
+    const edit = (oldString, newString) => toolTarget({ file_path: '/srv/a.md', old_string: oldString, new_string: newString });
+    assert.equal(edit('x', 'y'), toolTarget({ new_string: 'y', old_string: 'x', file_path: '/srv/a.md' }));
+    assert.notEqual(edit('x', 'y'), edit('p', 'q'));
+  });
+});
+
+describe('permissionDenialNotice', () => {
+  it('says nothing when no tool was refused', () => {
+    assert.equal(permissionDenialNotice([]), null);
+    assert.equal(permissionDenialNotice(undefined), null);
+  });
+
+  it('names each refused tool once, with a count', () => {
+    const notice = permissionDenialNotice([
+      { toolUseId: '1', toolName: 'PowerShell', needsApproval: false },
+      { toolUseId: '2', toolName: 'PowerShell', needsApproval: false },
+      { toolUseId: '3', toolName: 'Write', needsApproval: false },
+    ]);
+    assert.match(notice, /blocked PowerShell \(×2\), Write in this run/);
+    assert.match(notice, /did not happen/);
+    assert.doesNotMatch(notice, /approve/);
+  });
+
+  it('explains the approval case, which is the one a user can fix', () => {
+    const notice = permissionDenialNotice([{ toolUseId: '1', toolName: 'Write', needsApproval: true }]);
+    assert.match(notice, /no one to ask/);
+    assert.match(notice, /permission settings on this computer/);
+  });
+});
+
+describe('requestedPermissionMode', () => {
+  it('reads the mode the argv asks for', () => {
+    assert.equal(requestedPermissionMode(buildCodeBuddyArgs()), 'bypassPermissions');
+    assert.equal(requestedPermissionMode(buildCodeBuddyArgs({ planMode: true })), 'plan');
+    assert.equal(requestedPermissionMode(['-p']), 'default');
   });
 });
 

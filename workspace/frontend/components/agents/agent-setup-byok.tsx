@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { SelectGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { DEVICE_KEY, KEEP_CURRENT, NO_ACCESS, SIGN_IN, type AgentSetupProps } from './agent-setup-types';
+import { DEVICE_KEY, KEEP_CURRENT, NO_ACCESS, SIGN_IN, SIGN_IN_NOTES, type AgentSetupProps } from './agent-setup-types';
 import { ByokModelPicker } from './agent-setup-byok-models';
 import type { AgentSetupForm } from './use-agent-setup-form';
 
@@ -117,6 +117,12 @@ export function ByokSection({ form, node, editAgent, extensions }: { form: Agent
         >
           {t(isEdit ? 'connect.byokNotSignedInHint' : 'connect.byokNotSignedInRequired')}{' '}
           {reDetectButton}
+        </p>
+      )}
+      {/* Only about signing in: someone adding a key needs none of it. */}
+      {c.signInUnconfirmed && selected && SIGN_IN_NOTES[selected] && (
+        <p data-testid="agent-setup-sign-in-note" className="text-xs text-muted-foreground">
+          {t('connect.nodeNeedsLoginSubTitle')}{' '}{t(SIGN_IN_NOTES[selected])}
         </p>
       )}
       {c.onDeviceKey && (

@@ -10,7 +10,7 @@ import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from '@/componen
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { NodeAgent } from '@/lib/types';
-import { HINT_ONLY_SIGN_IN, SAME_TYPE_SHOWN, type AgentSetupProps } from './agent-setup-types';
+import { HINT_ONLY_SIGN_IN, SAME_TYPE_SHOWN, SIGN_IN_NOTES, type AgentSetupProps } from './agent-setup-types';
 import { NeedsCredentialsHint } from './agent-setup-credentials-hint';
 import type { runtimeStatus } from './agent-setup-status';
 import type { AgentSetupForm } from './use-agent-setup-form';
@@ -18,12 +18,14 @@ import type { AgentSetupForm } from './use-agent-setup-form';
 type Status = ReturnType<typeof runtimeStatus>;
 
 /** An outlined chip whose dot carries the state, as status chips are drawn
- *  across the app — not a tinted block. */
-export function RuntimeStatusBadge({ status }: { status: Status }) {
+ *  across the app — not a tinted block. `signIn`: the type can run on its
+ *  CLI's own sign-in, which the device cannot always see, so "needs login"
+ *  there means not confirmed rather than missing. */
+export function RuntimeStatusBadge({ status, signIn = false }: { status: Status; signIn?: boolean }) {
   const t = useT();
   const map = {
     ready: { label: t('connect.nodeRuntimeReady'), dot: 'bg-success', text: '' },
-    needs_login: { label: t('connect.nodeRuntimeNeedsLogin'), dot: 'bg-warning', text: '' },
+    needs_login: { label: t(signIn ? 'connect.nodeRuntimeSignInUnconfirmed' : 'connect.nodeRuntimeNeedsLogin'), dot: 'bg-warning', text: '' },
     not_installed: { label: t('connect.nodeRuntimeWillInstall'), dot: 'bg-muted-foreground', text: 'text-muted-foreground' },
     unknown: { label: '', dot: '', text: '' },
   } as const;
@@ -58,7 +60,7 @@ export function AgentStatusHint({ form, node }: { form: AgentSetupForm; node: Ag
               // one gets the CLI's own command.
               command={(selected && runtimeByType[selected]?.loginCommand) || creds.loginCommand
                 || (selected && HINT_ONLY_SIGN_IN[selected]?.command) || ''}
-              note={selected ? HINT_ONLY_SIGN_IN[selected]?.note : undefined}
+              note={selected ? HINT_ONLY_SIGN_IN[selected]?.note ?? SIGN_IN_NOTES[selected] : undefined}
               os={node.os}
             />)}
         {(selectedStatus === 'not_installed' || selectedStatus === 'unknown') && t('connect.nodeWillInstallHint')}
