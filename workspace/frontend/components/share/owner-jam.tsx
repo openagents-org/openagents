@@ -116,6 +116,16 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
     if (takeKeepIntent(slug)) setKeepOpen(true);
   }, [loading, user, idToken, jam.status, kept, slug]);
 
+  // Signed in on the owner page: the jam belongs to that account, with nothing to click. (A jam
+  // made before signing in has no account until now; the first account to open it keeps it.)
+  const autoSaved = useRef(false);
+  const unclaimed = jam.status === 'ready' && !!jam.jam && !jam.jam.share?.claimed && !jam.jam.share?.keptAsWorkspace;
+  useEffect(() => {
+    if (loading || !user || !idToken || !unclaimed || autoSaved.current) return;
+    autoSaved.current = true;
+    claimShare({ ...jam.creds }, idToken).then(() => { setSavedHere(true); void jam.refresh(); }).catch(() => { /* the card still offers it */ });
+  }, [loading, user, idToken, unclaimed]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (jam.status === 'moved') {
     const href = jam.movedTo ? threadPath(jam.movedTo.slug, jam.movedTo.channel) : null;
     return <GuestLinkState state="moved" variant="owner" movedHref={href} />;

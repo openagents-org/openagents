@@ -1113,7 +1113,7 @@ it('marks a cloud copy\'s reply as a cloud copy\'s, whatever the agent is now', 
   expect(host.querySelector('[data-reply-place="cloud"]')?.textContent).toBe('jamCopy.label');
 });
 
-it('keeps what the session covered under Knowledge, with one line in the conversation that opens it', async () => {
+it('opens the conversation with what the session covered: each topic with its title and content, then the opening message', async () => {
   const topic = (id: string, title: string, body: string, ts: number) => ({ id, type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1',
     payload: { content: `## ${title}\n\n${body}` }, metadata: { share_seed: true, share_seed_kind: 'topic' }, timestamp: ts, visibility: 'channel' });
   const intro = { id: 'i1', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'Ask me about the page.' },
@@ -1124,12 +1124,14 @@ it('keeps what the session covered under Knowledge, with one line in the convers
   });
   await open();
   await settle();
-  // The summaries are not messages in the conversation; one line says they exist.
+  // Not raw messages: a block per topic, title and content, before the agent's opening message.
   expect(host.querySelector('[data-guest-message="t1"]')).toBeNull();
-  const line = host.querySelector('[data-jam-topics-line]')!;
-  expect(line.textContent).toContain('jamShelf.topicsLine:{"owner":"Alex","count":2}');
-  expect(host.textContent).toContain('Ask me about the page.');
+  const blocks = [...host.querySelectorAll('[data-jam-topic-block]')];
+  expect(blocks.map((el) => el.querySelector('h3')?.textContent)).toEqual(['Winter hours', 'Prices']);
+  expect(blocks[0].textContent).toContain('8am to 2pm');
+  expect(host.querySelector('[data-jam-topic-blocks]')?.textContent).toContain('jamShelf.topicsFrom:{"owner":"Alex"}');
+  const opener = [...host.querySelectorAll('[data-guest-message]')].find((el) => el.textContent?.includes('Ask me about the page.'))!;
+  expect(blocks[1].compareDocumentPosition(opener) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The Knowledge tab still lists them.
   expect([...host.querySelectorAll('[role="tab"]')].some((el) => el.textContent === 'jamShelf.knowledge2')).toBe(true);
-  await act(async () => { (line.querySelector('[data-jam-topics-open]') as HTMLElement).click(); });
-  expect([...host.querySelectorAll('[data-share-topic]')].map((el) => el.querySelector('span span')?.textContent)).toEqual(['Winter hours', 'Prices']);
 });

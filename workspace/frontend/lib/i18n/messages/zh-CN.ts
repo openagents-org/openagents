@@ -1522,6 +1522,10 @@ export const messages: Messages = {
   jamShelf: {
     browser: '浏览器',
     knowledge: '知识',
+    hideSidebar: '隐藏侧边栏',
+    showSidebar: '显示侧边栏',
+    resizePanel: '拖动调整宽度，双击恢复默认。',
+    topicsFrom: '来自 {owner} 的会话',
     topicsLine: { one: '{owner} 的会话包含 {count} 个主题。', other: '{owner} 的会话包含 {count} 个主题。' },
     topicsRead: '在“知识”中阅读',
     queuePosition: '{position}.',

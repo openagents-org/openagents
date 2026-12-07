@@ -1537,6 +1537,10 @@ export const messages = {
   jamShelf: {
     browser: 'Browser',
     knowledge: 'Knowledge',
+    hideSidebar: 'Hide sidebar',
+    showSidebar: 'Show sidebar',
+    resizePanel: 'Drag to resize. Double-click to reset.',
+    topicsFrom: 'From {owner}’s session',
     topicsLine: { one: '{owner}’s session covered {count} topic.', other: '{owner}’s session covered {count} topics.' },
     topicsRead: 'Read under Knowledge',
     queuePosition: '{position}.',

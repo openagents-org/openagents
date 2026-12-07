@@ -6,6 +6,7 @@ import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { CopyMessageButton } from '@/components/chat/copy-message-button';
 import { HumanAvatarFace } from '@/components/chat/human-avatar-face';
+import { humanColor } from '@/lib/human-color';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { MessageAttachments, attachmentsFromMetadata, type AttachmentSource } from '@/components/chat/message-attachments';
 import { ConversationBadge, RoutedAgentBadge } from '@/components/chat/routing-badge';
@@ -21,10 +22,28 @@ import { ShareRequestStatusView, type DecideRequest } from './share-request-stat
 
 /** The workspace's person avatar (same seed → same colour), without the team
  * roster lookup a guest can't make. */
-export function PersonAvatar({ seed, className }: { seed: string; className?: string }) {
+/** Up to two letters for a person without a picture: first and last name, or the start of a single name. */
+export function initialsOf(name: string | null | undefined): string {
+  const words = (name || '').replace(/\(.*?\)/g, ' ').split(/[\s._@-]+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+  if (!words.length) return '';
+  const first = [...words[0]][0] ?? '';
+  const last = words.length > 1 ? [...words[words.length - 1]][0] ?? '' : '';
+  return (first + last).toUpperCase();
+}
+
+/** A person in a jam: their picture, or their initials on a colour that stays theirs. */
+export function PersonAvatar({ seed, name, className }: { seed: string; name?: string | null; className?: string }) {
   const url = useContext(JamAvatarsContext).get(seed);
   const [failed, setFailed] = useState<string | null>(null);
-  return <HumanAvatarFace seed={seed} url={url && failed !== url ? url : null} onError={() => setFailed(url ?? null)} className={className} />;
+  const shown = url && failed !== url ? url : null;
+  const initials = shown ? '' : initialsOf(name);
+  if (!initials) return <HumanAvatarFace seed={seed} url={shown} onError={() => setFailed(url ?? null)} className={className} />;
+  return (
+    <span className={cn('flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full text-[0.68rem] font-semibold leading-none text-foreground select-none', className)}
+      style={{ backgroundColor: humanColor(seed) }} aria-hidden="true" data-person-initials={initials}>
+      {initials}
+    </span>
+  );
 }
 
 /** Profile pictures by avatar seed (the owner's, each guest's), for every PersonAvatar under it. */
@@ -89,7 +108,7 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
       <MessageAvatar className="self-start">
         {isAgent
           ? <AgentAvatar name={message.senderName} size={32} />
-          : <PersonAvatar seed={who.avatarSeed} className="size-8" />}
+          : <PersonAvatar seed={who.avatarSeed} name={who.name} className="size-8" />}
       </MessageAvatar>
       <MessageContent className="gap-0.5">
         <MessageHeader className="flex-wrap items-baseline gap-x-2 gap-y-1">
