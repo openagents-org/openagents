@@ -156,6 +156,42 @@ export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: Pen
   return arranged;
 }
 
+/** A person's message waiting in an agent's queue, with the id the agent gave it. */
+export interface WaitingRequest {
+  queueId: string;
+  message: WorkspaceMessage;
+}
+
+/**
+ * Requests still waiting their turn, in the order they will be answered: reported as queued,
+ * not started on, not taken back. Matches each report to its message the way
+ * `arrangeQueuedMessages` does.
+ */
+export function waitingRequests(messages: WorkspaceMessage[]): WaitingRequest[] {
+  const done = new Set<string>(cancelledQueueIds(messages));
+  const taken = new Set<string>();
+  const waiting: WaitingRequest[] = [];
+  const seen = new Set<string>();
+  messages.forEach((msg, index) => {
+    const queue = queueMeta(msg);
+    if (!queue) return;
+    if (queue.processed) { done.add(queue.id); return; }
+    if (!queue.text || seen.has(queue.id)) return;
+    const snippet = queue.text.trim();
+    for (let i = index - 1; i >= 0; i--) {
+      const candidate = messages[i];
+      if (candidate.senderType !== 'human' && candidate.senderType !== 'user') continue;
+      if (candidate.messageType !== 'chat' || taken.has(candidate.messageId)) continue;
+      if (!snippet || !candidate.content.trim().startsWith(snippet)) continue;
+      taken.add(candidate.messageId);
+      seen.add(queue.id);
+      waiting.push({ queueId: queue.id, message: candidate });
+      break;
+    }
+  });
+  return waiting.filter((entry) => !done.has(entry.queueId));
+}
+
 export function useQueuedMessages(channelName: string | null, messages: WorkspaceMessage[], pending: PendingQueueEntry[] = []) {
   const [cancelled, setCancelled] = useState<Set<string>>(new Set());
   const queued = useMemo(() => deriveQueuedMessages(messages, cancelled, pending), [messages, cancelled, pending]);

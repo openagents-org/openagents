@@ -1079,3 +1079,87 @@ def test_the_draft_says_what_each_offered_skill_is_for(client, db, cloud, no_pus
     draft = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]["draft"]
     assert draft["skills_recommended"] == ["house-style"] and draft["skill_notes"]["house-style"] == "How this bakery writes."
     assert len(draft["skill_notes"]["seo-check"]) == 300, "a note is one line, not a document"
+
+
+def _cancel(client, token, session, queue_id):
+    from tests.test_share_links import _SESSION_BEARER
+    headers = {"X-Guest-Session": session}
+    if session in _SESSION_BEARER:
+        headers["Authorization"] = f"Bearer {_SESSION_BEARER[session]}"
+    return client.post(f"/v1/guest-links/public/{token}/queue/{queue_id}/cancel", headers=headers)
+
+
+def test_a_waiting_request_can_be_taken_back_by_its_sender_only(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    maya, sam = _guest(client, token, "Maya"), _guest(client, token, "Sam")
+    _post(client, token, maya["session"], "@site-helper first")
+    _post(client, token, sam["session"], "@site-helper second")
+    _post(client, token, maya["session"], "@site-helper third")
+    queued = {m["metadata"]["queued_message"]: m["metadata"]["queue_id"] for m in _messages(client, token) if (m["metadata"] or {}).get("queued_message")}
+    second, third = queued["@site-helper second"], queued["@site-helper third"]
+    started = len(cloud.started)
+    # Not someone else's, not without a session, not an id that was never queued.
+    assert _cancel(client, token, maya["session"], second).status_code == 403
+    assert client.post(f"/v1/guest-links/public/{token}/queue/{second}/cancel").status_code == 401
+    assert _cancel(client, token, sam["session"], "no-such-id").status_code == 404
+    r = _cancel(client, token, sam["session"], second)
+    assert r.status_code == 200, r.text
+    assert db.query(JamCopyRun).filter_by(id=second).one().state == "cancelled"
+    cancels = [m for m in _messages(client, token) if m["payload"].get("message_type") == "queue_cancel"]
+    assert [m["payload"]["content"] for m in cancels] == [f"__queue_cancel:{second}"]
+    assert len(cloud.started) == started, "the cancel itself is never run as a request"
+    # Again is fine and posts nothing more.
+    assert _cancel(client, token, sam["session"], second).status_code == 200
+    assert len([m for m in _messages(client, token) if m["payload"].get("message_type") == "queue_cancel"]) == 1
+    # The copy goes straight on to the next waiting request and never sees the cancelled one.
+    _finish(client, cloud.started[-1], output="First done.")
+    nxt = cloud.started[-1]
+    assert nxt["prompt"]["text"] == "third" and not any("second" in m["text"] for m in nxt["prompt"]["thread"])
+    # Once the copy is on it, it can't be taken back.
+    _callback(client, nxt, {"event": "started", "run_id": nxt["run_id"]})
+    assert _cancel(client, token, maya["session"], third).status_code == 409
+
+
+def test_the_owner_reads_and_edits_the_saved_knowledge(client, db, cloud, no_push):
+    data, owner, network, _ = _created(client, draft={"hosting": "local", "knowledge": KNOWLEDGE, "files": [], "skills": []}, select=LIVE_SELECT)
+    token = _token(data["jam"])
+    url = f"/v1/jam/copy/knowledge?network={network}"
+    # Its owner alone: not a guest, not a stranger.
+    guest = _guest(client, token, "Maya")
+    assert client.get(url).json()["code"] != 0
+    assert client.get(url, headers={"X-Guest-Session": guest["session"]}).json()["code"] != 0
+    assert client.get(url, headers=owner).json()["data"] == {"knowledge": KNOWLEDGE, "mode": "local", "status": "off"}
+    # For an agent on the owner's computer an edit is only kept: nothing is built or run.
+    r = client.put(url, json={"knowledge": "Prefers British spelling."}, headers=owner)
+    assert r.status_code == 200 and r.json()["data"]["knowledge"] == "Prefers British spelling." and cloud.started == []
+    assert client.put(url, json={"knowledge": "x" * 100_001}, headers=owner).status_code == 422
+    # Moved to the cloud, the copy starts from the edited text.
+    assert client.post(f"/v1/jam/copy/move?network={network}", json={"to": "cloud"}, headers=owner).json()["code"] == 0
+
+    def packed():
+        pack = db.query(JamPack).order_by(JamPack.version.desc()).first()
+        with tarfile.open(fileobj=io.BytesIO(cloud.bucket.objects[pack.object_key]), mode="r:gz") as archive:
+            names = archive.getnames()
+            return pack.version, (archive.extractfile("KNOWLEDGE.md").read().decode().strip() if "KNOWLEDGE.md" in names else None)
+    assert packed() == (1, "Prefers British spelling.")
+    # While it is being checked an edit waits; once ready, an edit rebuilds the copy and checks it again.
+    assert client.put(url, json={"knowledge": "Too soon."}, headers=owner).json()["code"] == 409
+    _finish(client, cloud.started[-1])
+    r = client.put(url, json={"knowledge": "Prefers short answers."}, headers=owner)
+    assert r.json()["code"] == 0 and r.json()["data"]["status"] == "checking", r.text
+    assert packed() == (2, "Prefers short answers.") and cloud.started[-1]["pack"]["version"] == 2
+    _finish(client, cloud.started[-1])
+    # The same text again changes nothing.
+    assert client.put(url, json={"knowledge": "Prefers short answers."}, headers=owner).json()["data"]["status"] == "ready"
+    assert db.query(JamPack).count() == 2
+    # Deleted: the next pack carries no knowledge file.
+    assert client.put(url, json={"knowledge": ""}, headers=owner).json()["code"] == 0
+    assert packed() == (3, None)
+    _finish(client, cloud.started[-1])
+    # Edited while switched off: rebuilt when it is switched on again.
+    assert client.post(f"/v1/jam/copy/power?network={network}", json={"on": False}, headers=owner).json()["code"] == 0
+    assert client.put(url, json={"knowledge": "Back again."}, headers=owner).json()["data"]["status"] == "off"
+    assert db.query(JamPack).count() == 3
+    assert client.post(f"/v1/jam/copy/power?network={network}", json={"on": True}, headers=owner).json()["data"]["copy"]["status"] == "checking"
+    assert packed() == (4, "Back again.")

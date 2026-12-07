@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleCheck, Copy, Laptop, MessagesSquare, Power, RefreshCw } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { GuestThreadError } from '@/lib/guest-thread-api';
@@ -16,7 +17,7 @@ import { POLL_MS, fetchAgentCodeStatus, pairingSentence, pairingStage, type Agen
  * waits and says "Connected as @name". A guest brings their own agent with
  * it; the owner connects the jam's agent from any of their computers.
  */
-export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected }: {
+export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected, onRename }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   viewer: 'owner' | 'guest';
@@ -30,6 +31,8 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
   onManual?: () => void;
   /** The agent has joined (the page refreshes its agent list). */
   onConnected?: (agent: string) => void;
+  /** Guest: change the name their connected agent is shown under; resolves to the name now shown. */
+  onRename?: (agent: string, displayName: string) => Promise<string>;
 }) {
   const t = useT();
   const [code, setCode] = useState<AgentCode | null>(null);
@@ -38,6 +41,9 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
   const [waited, setWaited] = useState(0);
   const [copied, setCopied] = useState(false);
   const told = useRef<string | null>(null);
+  const [shownAs, setShownAs] = useState('');
+  const [renaming, setRenaming] = useState<'idle' | 'busy' | 'saved'>('idle');
+  const [renameError, setRenameError] = useState<string | null>(null);
   const needName = useRef(onNeedName);
   needName.current = onNeedName;
   const minting = useRef(mint);
@@ -82,7 +88,10 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
 
   const connected = status?.redeemed ? status.agent : null;
   useEffect(() => {
-    if (connected && told.current !== connected) { told.current = connected; onConnected?.(connected); }
+    if (connected && told.current !== connected) {
+      told.current = connected; onConnected?.(connected);
+      setShownAs(connected); setRenaming('idle'); setRenameError(null);
+    }
   }, [connected, onConnected]);
 
   const stage = pairingStage(status, waited);
@@ -93,6 +102,17 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch { /* the sentence is on screen to copy by hand */ }
+  };
+  const rename = async () => {
+    if (!onRename || !connected) return;
+    setRenaming('busy'); setRenameError(null);
+    try {
+      setShownAs(await onRename(connected, shownAs.trim()));
+      setRenaming('saved');
+    } catch (err) {
+      setRenaming('idle');
+      setRenameError(err instanceof GuestThreadError && err.status !== null && err.status < 500 && err.message ? err.message : t('jamConnect.renameFailed'));
+    }
   };
   const owner = viewer === 'owner';
   const points = owner
@@ -154,6 +174,20 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
                       : stage === 'expired' ? t('jamConnect.expired')
                       : t('jamConnect.waiting')}
                   </span>
+                  {stage === 'connected' && onRename && connected && (
+                    <form className="flex flex-col gap-1" onSubmit={(e) => { e.preventDefault(); void rename(); }} data-connect-agent-rename="">
+                      <label htmlFor="connect-agent-shown-as" className="text-xs text-muted-foreground">{t('jamConnect.shownAs', { agent: connected })}</label>
+                      <div className="flex gap-2">
+                        <Input id="connect-agent-shown-as" value={shownAs} maxLength={40} className="h-8 bg-background text-sm"
+                          onChange={(e) => { setShownAs(e.target.value); setRenaming('idle'); }} disabled={renaming === 'busy'} />
+                        <Button type="submit" size="sm" variant="outline" className="bg-background" disabled={renaming === 'busy' || !shownAs.trim()}>
+                          {renaming === 'busy' ? <Spinner data-icon="inline-start" /> : renaming === 'saved' ? <Check data-icon="inline-start" /> : null}
+                          {renaming === 'saved' ? t('common.saved') : t('common.save')}
+                        </Button>
+                      </div>
+                      {renameError && <span className="text-xs text-destructive" role="alert">{renameError}</span>}
+                    </form>
+                  )}
                   {(stage === 'slow' || stage === 'expired') && (
                     <>
                       {stage === 'slow' && (

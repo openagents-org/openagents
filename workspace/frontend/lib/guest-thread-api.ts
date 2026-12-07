@@ -237,6 +237,14 @@ export function postGuestMessage(token: string, session: string | null, content:
   }, options);
 }
 
+/** Take back the guest's own request while it waits in the agent's queue. */
+export function cancelGuestQueued(token: string, session: string | null, queueId: string, options: GuestApiOptions = {}): Promise<unknown> {
+  return request(linkUrl(token, `/queue/${encodeURIComponent(queueId)}/cancel`, options.baseUrl), {
+    method: 'POST',
+    headers: guestHeaders(token, session ? { 'X-Guest-Session': session } : {}),
+  }, options);
+}
+
 /**
  * A signed-in guest copies the conversation into their own workspace
  * (`target`) or a new one (omitted). The account's bearer, no guest session.
@@ -264,6 +272,15 @@ export function bringGuestAgent(token: string, session: string | null, agent: { 
     method: 'POST',
     headers: guestHeaders(token, { 'Content-Type': 'application/json', ...(session ? { 'X-Guest-Session': session } : {}) }),
     body: JSON.stringify(agent),
+  }, options);
+}
+
+/** Change the name the guest's own agent is shown under ('' goes back to its own name). */
+export function renameGuestAgent(token: string, session: string | null, name: string, displayName: string, options: GuestApiOptions = {}): Promise<{ name: string; displayName: string }> {
+  return request(linkUrl(token, `/agents/${encodeURIComponent(name)}`, options.baseUrl), {
+    method: 'PATCH',
+    headers: guestHeaders(token, { 'Content-Type': 'application/json', ...(session ? { 'X-Guest-Session': session } : {}) }),
+    body: JSON.stringify({ display_name: displayName }),
   }, options);
 }
 

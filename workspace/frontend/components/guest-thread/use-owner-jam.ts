@@ -14,6 +14,7 @@ import {
   fetchJamMessages,
   movedToOf,
   postJamMessage,
+  cancelJamQueued,
   type MovedTo,
   type JamCredentials,
   type ShareRequest,
@@ -120,6 +121,9 @@ export function useOwnerJam(slug: string, token: string, auth?: OwnerJamAuth) {
     markFailed(optimisticOwnerMessage(pending, name, 'failed', reason));
   }, [creds, deliverFeed, markFailed]);
 
+  /** Take back the owner's own queued request. */
+  const cancelQueued = useCallback((queueId: string) => cancelJamQueued(creds, queueId).then(() => undefined), [creds]);
+
   // Guests' requests waiting for the owner, polled alongside the messages.
   const [requests, setRequests] = useState<ShareRequest[]>([]);
   /** Decisions made here, shown before the thread's notice arrives. */
@@ -191,7 +195,7 @@ export function useOwnerJam(slug: string, token: string, auth?: OwnerJamAuth) {
   return {
     status, jam, movedTo, creds,
     messages: feed.messages, hasOlder: feed.hasOlder, olderState: feed.olderState, loadOlder: feed.loadOlder, sendTick: feed.sendTick,
-    reload: load, refresh, send, retry,
+    reload: load, refresh, send, retry, cancelQueued,
     addAgent, removeAgent,
     requests: requests.filter((r) => !decisions[r.id]), decisions, decide,
   };

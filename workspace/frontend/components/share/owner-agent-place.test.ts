@@ -77,3 +77,33 @@ describe('where the jam\'s agent runs', () => {
     expect(host.querySelector('[data-owner-agent-place]')?.getAttribute('data-owner-agent-place')).toBe('local');
   });
 });
+
+describe('the saved knowledge summary', () => {
+  const setText = (el: HTMLTextAreaElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  it('is opened, edited and saved by the owner', async () => {
+    const saveKnowledge = vi.fn(async (knowledge: string) => ({ knowledge, mode: 'local' as const, status: 'off' as const }));
+    await show({
+      load: async () => local({ saved: true }), move: vi.fn(),
+      loadKnowledge: async () => ({ knowledge: 'Likes short titles.', mode: 'local', status: 'off' }), saveKnowledge,
+    });
+    await click('[data-owner-agent-knowledge-open]');
+    const text = document.querySelector('[data-owner-knowledge-text]') as HTMLTextAreaElement;
+    expect(text.value).toBe('Likes short titles.');
+    // Nothing to save until it changes.
+    expect((document.querySelector('[data-owner-knowledge-save]') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { setText(text, 'Likes long titles.'); });
+    await act(async () => { (document.querySelector('[data-owner-knowledge-save]') as HTMLElement).click(); });
+    await act(async () => {});
+    expect(saveKnowledge).toHaveBeenCalledWith('Likes long titles.');
+    expect(document.querySelector('[data-owner-knowledge-text]')).toBeNull();
+  });
+
+  it('is not offered when nothing was ever saved for the agent', async () => {
+    await show({ load: async () => local({ saved: false }), move: vi.fn(), loadKnowledge: vi.fn(), saveKnowledge: vi.fn() });
+    expect(host.querySelector('[data-owner-agent-knowledge-open]')).toBeNull();
+  });
+});

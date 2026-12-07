@@ -2304,6 +2304,14 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     if message_type in ("thinking", "status", "todos", "approval", "artifact"):
         return event
 
+    # Taking a queued message back is a signal for the one agent holding it, never a request:
+    # routed like a message it reached whichever agent the router picked (or started a cloud agent).
+    if message_type == "queue_cancel":
+        from app.services.jam_queue import launcher_agent_for, queue_id_of
+        holder = launcher_agent_for(db, workspace.id, event.target, queue_id_of(content, event.metadata))
+        event.metadata["target_agents"] = [holder] if holder else ["__no_response__"]
+        return event
+
     # A guest's request waiting for the owner's approval (OpenAgents Share):
     # stored and shown now, run only when approved (it is re-posted then).
     if (event.metadata or {}).get("share_hold"):

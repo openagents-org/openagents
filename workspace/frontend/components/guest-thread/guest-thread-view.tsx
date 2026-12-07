@@ -37,7 +37,8 @@ import { isControlMessage } from '@/lib/control-messages';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
-import type { GuestIdentity, GuestThreadAgent, GuestThreadInfo, PinnedArtifact } from '@/lib/guest-thread-api';
+import { GuestThreadError, type GuestIdentity, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
+import { AgentPlacePopover, type AgentPlaceKind } from './agent-place-popover';
 import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
 import {
   jamTopics,
@@ -57,13 +58,14 @@ import {
   splitSeed,
   mentionsAgent,
   guestOf,
+  isOwnerMessage,
   threadPeople,
   toWorkspaceAgents,
   type ThreadPerson,
   type ThreadViewer,
 } from '@/lib/guest-thread';
 import { GuestComposer } from './guest-composer';
-import { arrangeQueuedMessages } from '@/components/chat/use-queued-messages';
+import { arrangeQueuedMessages, waitingRequests } from '@/components/chat/use-queued-messages';
 import { GuestMessageRow, JamAvatarsContext, PersonAvatar } from './guest-message-row';
 import { JamAccountMenu, type JamAccount } from '@/components/jam/jam-account-menu';
 import { GuestNameDialog } from './guest-name-dialog';
@@ -98,6 +100,8 @@ interface GuestThreadViewProps {
   sendTick: number;
   send: (pending: ReturnType<typeof newPendingSend>) => SendResult;
   retry: (localId: string) => void;
+  /** Take back one of the viewer's own requests while it waits in the agent's queue. */
+  cancelQueued?: (queueId: string) => Promise<void>;
   join?: (name: string) => Promise<unknown>;
   cancelName?: () => void;
   /** Buttons at the end of the thread header (owner: guest link, "Keep this conversation"; guest: "Continue in my workspace"). */
@@ -160,7 +164,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -178,12 +182,24 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // composer, then shown where the agent starts on it — as in a workspace thread.
   const { threadMessages, queuedMessages, queueAgent } = useMemo(() => {
     const arranged = arrangeQueuedMessages(messages);
-    if (arranged === messages) return { threadMessages: messages, queuedMessages: [] as WorkspaceMessage[], queueAgent: null as string | null };
-    const shown = new Set(arranged.map((m) => m.messageId));
-    const queued = messages.filter((m) => !shown.has(m.messageId) && m.messageType === 'chat' && (m.senderType === 'human' || m.senderType === 'user'));
+    if (arranged === messages) return { threadMessages: messages, queuedMessages: [] as ReturnType<typeof waitingRequests>, queueAgent: null as string | null };
+    // A request its sender took back stays out of the thread and leaves the queue.
+    const queued = waitingRequests(messages);
     const report = [...messages].reverse().find((m) => m.messageType === 'status' && typeof (m.metadata as Record<string, unknown> | undefined)?.queued_message === 'string');
     return { threadMessages: arranged, queuedMessages: queued, queueAgent: report?.senderType === 'agent' ? report.senderName : null };
   }, [messages]);
+  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const cancelOwnQueued = (queueId: string) => {
+    if (!cancelQueued) return;
+    setQueueError(null);
+    setCancelling((prev) => new Set(prev).add(queueId));
+    // It stays "cancelling" until the thread shows it gone; a refusal (the agent just started on it) says so.
+    cancelQueued(queueId).catch((error: unknown) => {
+      setCancelling((prev) => { const next = new Set(prev); next.delete(queueId); return next; });
+      setQueueError(error instanceof GuestThreadError && error.status === 409 ? t('jamShelf.queueCancelStarted') : t('jamShelf.queueCancelFailed'));
+    });
+  };
   // "@Maya" in a message is a mention of someone in the jam; the reader's own name stands out.
   // Keyed on the sorted names, so rows don't re-render on every message. Empty names and
   // names that are also an agent's stay out (the agent mention wins).
@@ -467,14 +483,24 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   {queueAgent && <span className="font-normal">· {t('guestThread.queueHint', { agent: (() => { const found = info.agents.find((x) => x.name === queueAgent); return found ? agentDisplayName(found) : queueAgent; })() })}</span>}
                 </p>
                 <ul className="mt-1.5 flex flex-col gap-1">
-                  {queuedMessages.map((m, position) => (
-                    <li key={m.messageId} className="flex min-w-0 items-baseline gap-2 text-xs" data-jam-queued={m.messageId} data-jam-queue-position={position + 1}>
-                      {/* In the order they will be answered. */}
-                      <span className="shrink-0 tabular-nums text-muted-foreground">{t('jamShelf.queuePosition', { position: position + 1 })}</span>
-                      <span className="shrink-0 font-medium">{guestOf(m)?.id && guestOf(m)?.id === guest?.id ? t('guestThread.you') : m.senderName}</span>
-                      <span className="min-w-0 truncate text-muted-foreground" title={m.content}>{m.content}</span>
-                    </li>
-                  ))}
+                  {queuedMessages.map(({ queueId, message: m }, position) => {
+                    const mine = isOwner ? isOwnerMessage(m) : !!guestOf(m)?.id && guestOf(m)?.id === guest?.id;
+                    return (
+                      <li key={m.messageId} className="flex min-w-0 items-center gap-2 text-xs" data-jam-queued={m.messageId} data-jam-queue-position={position + 1}>
+                        {/* In the order they will be answered. */}
+                        <span className="shrink-0 tabular-nums text-muted-foreground">{t('jamShelf.queuePosition', { position: position + 1 })}</span>
+                        <span className="shrink-0 font-medium">{mine ? t('guestThread.you') : m.senderName}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground" title={m.content}>{m.content}</span>
+                        {mine && cancelQueued && !preview && (
+                          <Button variant="ghost" size="xs" className="-my-1 h-6 shrink-0 px-1.5 text-muted-foreground" disabled={cancelling.has(queueId)}
+                            onClick={() => cancelOwnQueued(queueId)} data-jam-queue-cancel={queueId}>
+                            {t('jamShelf.queueCancel')}
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
+                  {queueError && <li className="text-xs text-destructive" role="alert" data-jam-queue-error="">{queueError}</li>}
                 </ul>
                 {queueAgent && isCloudCopy(info.agents.find((x) => x.name === queueAgent)) && <p className="mt-1.5 text-xs text-muted-foreground" data-jam-queue-paid="">{t('jamShelf.queuePaid')}</p>}
               </section>
@@ -587,12 +613,13 @@ export function isCloudAgent(agent: Pick<GuestThreadAgent, 'type'>): boolean {
 function useAgentPlace() {
   const t = useT();
   return (agent: GuestThreadAgent, ownerName: string, viewerIsOwner = false) => {
-    if (isCloudCopy(agent)) return { cloud: true, label: t('jamCopy.label'), title: t('jamCopy.labelTitle') };
-    if (isCloudAgent(agent)) return { cloud: true, label: t('jamAgents.runsInCloud'), title: t('jamAgents.runsInCloudTitle') };
-    // The viewer's own agent: the owner's (not brought by a guest), or the one this guest brought.
-    if (agent.broughtBy ? agent.mine : viewerIsOwner) return { cloud: false, label: t('jamAgents.runsOnYourComputer'), title: t('jamAgents.runsOnYourComputerTitle') };
     const name = agent.broughtBy || ownerName;
-    return { cloud: false, label: t('jamAgents.runsOnComputer', { name }), title: t('jamAgents.runsOnComputerTitle', { name }) };
+    const at = (kind: AgentPlaceKind, cloud: boolean, label: string, title: string) => ({ kind, cloud, label, title, name });
+    if (isCloudCopy(agent)) return at('copy', true, t('jamCopy.label'), t('jamCopy.labelTitle'));
+    if (isCloudAgent(agent)) return at('cloud', true, t('jamAgents.runsInCloud'), t('jamAgents.runsInCloudTitle'));
+    // The viewer's own agent: the owner's (not brought by a guest), or the one this guest brought.
+    if (agent.broughtBy ? agent.mine : viewerIsOwner) return at('yours', false, t('jamAgents.runsOnYourComputer'), t('jamAgents.runsOnYourComputerTitle'));
+    return at(agent.broughtBy ? 'guest_computer' : 'owner_computer', false, t('jamAgents.runsOnComputer', { name }), t('jamAgents.runsOnComputerTitle', { name }));
   };
 }
 
@@ -639,13 +666,16 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
           <AgentAvatar name={agent.name} size={20} showStatus status={agent.online ? 'online' : 'offline'} className="[&_svg]:size-full!" />
           <span className="grid min-w-0 flex-1 leading-tight">
             <span className="truncate">{name}</span>
-            <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={place.title} data-agent-place={place.cloud ? 'cloud' : 'computer'}>
-              {place.cloud ? <Cloud className="size-3 shrink-0" aria-hidden="true" /> : <Laptop className="size-3 shrink-0" aria-hidden="true" />}
-              <span className="truncate">
-                {agent.broughtBy && <><span data-agent-brought-by="">{t('jamAgents.broughtBy', { name: agent.broughtBy })}</span>{' · '}</>}
-                {place.label}
-                {!agent.online && <>{' · '}<span data-agent-offline="">{availability}</span></>}
-              </span>
+            {/* One click says where a request goes, what the agent can touch and who pays. */}
+            <span className="flex min-w-0" title={place.title} data-agent-place={place.cloud ? 'cloud' : 'computer'}>
+              <AgentPlacePopover kind={place.kind} name={place.name} agent={name}>
+                {place.cloud ? <Cloud className="size-3 shrink-0" aria-hidden="true" /> : <Laptop className="size-3 shrink-0" aria-hidden="true" />}
+                <span className="truncate">
+                  {agent.broughtBy && <><span data-agent-brought-by="">{t('jamAgents.broughtBy', { name: agent.broughtBy })}</span>{' · '}</>}
+                  {place.label}
+                  {!agent.online && <>{' · '}<span data-agent-offline="">{availability}</span></>}
+                </span>
+              </AgentPlacePopover>
             </span>
             {failed && <span className="truncate text-xs text-destructive" role="alert">{t('jamAgents.removeFailed')}</span>}
           </span>
