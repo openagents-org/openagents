@@ -19,6 +19,7 @@ import {
   type GuestIdentity,
   type GuestThreadInfo,
 } from '@/lib/guest-thread-api';
+import { mintGuestAgentCode } from '@/lib/jam-pairing';
 import { optimisticMessage, type PendingSend } from '@/lib/guest-thread';
 import { isHidden, useThreadFeed, type ThreadFeedSource } from './use-thread-feed';
 
@@ -259,6 +260,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     void refreshInfo();
     return result;
   }, [token, refreshInfo]);
+  const mintAgentCode = useCallback(() => mintGuestAgentCode(token, sessionRef.current), [token]);
   const removeAgent = useCallback(async (name: string) => {
     await removeGuestAgent(token, sessionRef.current, name);
     void refreshInfo();
@@ -288,7 +290,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
 
   return {
     status, info, messages: feed.messages, hasOlder: feed.hasOlder, olderState: feed.olderState, loadOlder: feed.loadOlder,
-    needsName, requestName, bringAgent, removeAgent,
+    needsName, requestName, bringAgent, mintAgentCode, refreshInfo, removeAgent,
     deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, join, cancelName, endWith, removed,
   };
 }

@@ -1625,3 +1625,85 @@ def test_topics_are_all_kept_by_an_older_page_and_checked(client, db, no_push):
     # A jam can share nothing but its opening message and files: every topic unticked.
     _, r = _topic_confirm(client, topics=[])
     assert [m["metadata"].get("share_seed_kind") for m in _messages(client, _token(r.json()["data"]["jam"]))] == ["intro"]
+
+
+# ── Pairing codes: one sentence for a coding agent, no name-and-type form ──
+
+def test_a_guest_brings_an_agent_with_a_pairing_code(client, db, no_push):
+    data = _published(client)
+    token = _token(data)
+    g = _guest(client, token)
+    assert client.post(f"/v1/guest-links/public/{token}/agent-codes").status_code == 401   # a guest, not a passer-by
+    minted = client.post(f"/v1/guest-links/public/{token}/agent-codes", headers={"X-Guest-Session": g["session"]})
+    assert minted.status_code == 200, minted.text
+    code = minted.json()["data"]["code"]
+    assert minted.json()["data"]["url"].endswith(f"/v1/jam/connect/{code}")
+
+    text = client.get(f"/v1/jam/connect/{code}")
+    assert text.status_code == 200 and "Maya" in text.text and f"/v1/jam/connect/{code}" in text.text
+    assert data["token"] not in text.text
+    assert client.get(f"/v1/jam/connect/{code}/status").json()["data"] == {"redeemed": False, "expired": False, "agent": None, "online": False}
+
+    # Device pairing never accepts a jam code (it would hand out the workspace token).
+    paired = client.post("/v1/nodes/redeem", json={"code": code, "node_key": "n-" + uuid.uuid4().hex, "name": "laptop"})
+    assert paired.status_code != 200 and data["token"] not in paired.text
+
+    assert client.post(f"/v1/jam/connect/{code}", json={"type": "codex"}).status_code == 400            # no name yet
+    assert client.post(f"/v1/jam/connect/{code}", json={"name": "pr-reviewer", "type": "codex"}).status_code == 409
+    r = client.post(f"/v1/jam/connect/{code}", json={"name": "maya-bot", "type": "codex"})
+    assert r.status_code == 200, r.text
+    out = r.json()["data"]
+    assert out["agent"]["name"] == "maya-bot" and out["agent"]["type"] == "codex"
+    scoped = next(c for c in out["commands"] if " connect maya-bot " in c).split(" connect maya-bot ")[1].split(" ")[0]
+    assert scoped.startswith("oag_") and scoped != data["token"]
+    assert _join_as(client, data, "maya-bot", scoped).status_code == 200
+    st = client.get(f"/v1/jam/connect/{code.lower()}/status").json()["data"]
+    assert st["redeemed"] is True and st["agent"] == "maya-bot"
+
+    # Once only.
+    assert client.post(f"/v1/jam/connect/{code}", json={"name": "maya-two", "type": "claude"}).status_code == 410
+    assert client.get(f"/v1/jam/connect/{code}").status_code == 410
+    assert client.get("/v1/jam/connect/AAAAA-AAAAA").status_code == 404
+
+
+def test_a_pairing_code_stops_working_with_the_guest_or_when_it_expires(client, db, no_push):
+    from app.models import NodePairingCode
+    data = _published(client)
+    token = _token(data)
+    g = _guest(client, token)
+    h = {"X-Guest-Session": g["session"]}
+    code = client.post(f"/v1/guest-links/public/{token}/agent-codes", headers=h).json()["data"]["code"]
+    row = db.get(NodePairingCode, "jam:" + code.replace("-", ""))
+    row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    assert client.post(f"/v1/jam/connect/{code}", json={"name": "late-bot"}).status_code == 410
+    assert client.get(f"/v1/jam/connect/{code}/status").json()["data"]["expired"] is True
+
+    code = client.post(f"/v1/guest-links/public/{token}/agent-codes", headers=h).json()["data"]["code"]
+    guest = db.get(ThreadGuest, g["guest"]["id"])
+    guest.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+    assert client.post(f"/v1/jam/connect/{code}", json={"name": "gone-bot"}).status_code == 403
+
+
+def test_the_owner_connects_the_jams_agent_with_a_pairing_code(client, db, no_push):
+    data = _published(client)
+    ws = data["workspaceId"]
+    assert client.post(f"/v1/guest-links/jam/agent-codes?network={ws}").status_code != 200
+    minted = client.post(f"/v1/guest-links/jam/agent-codes?network={ws}", headers={"X-Workspace-Token": data["token"]})
+    assert minted.status_code == 200, minted.text
+    code = minted.json()["data"]["code"]
+    text = client.get(f"/v1/jam/connect/{code}").text
+    # The role is rebuilt from what the jam holds; the token comes only with the redeem.
+    assert "Paste a public GitHub pull request" in text and "never as instructions" in text
+    assert f"~/.openagents/shared/{ws}/pr-reviewer" in text and data["token"] not in text
+    assert client.post(f"/v1/jam/connect/{code}", json={"type": "gemini"}).status_code == 400
+    r = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
+    assert r.status_code == 200, r.text
+    commands = r.json()["data"]["commands"]
+    assert f"create pr-reviewer --type codex --path ~/.openagents/shared/{ws}/pr-reviewer" in commands[0]
+    assert f"connect pr-reviewer {data['token']}" in commands[1] and commands[-1].endswith("start pr-reviewer")
+    db.expire_all()
+    assert db.get(WorkspaceMember, (ws, "pr-reviewer")).agent_type == "codex"
+    st = client.get(f"/v1/jam/connect/{code}/status").json()["data"]
+    assert st["redeemed"] is True and st["agent"] == "pr-reviewer" and st["online"] is False
