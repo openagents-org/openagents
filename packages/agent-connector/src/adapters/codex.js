@@ -1294,9 +1294,14 @@ class CodexAdapter extends BaseAdapter {
    * One status line for codex retrying a connection, or '' for any other
    * error event. A retry it recovers from is not a failure, so this says it
    * is retrying, not that it failed.
+   *
+   * A web page in the reason is cut down to its title first: a retry of a 403
+   * page came as "Reconnecting... 1/5 (unexpected status 403 Forbidden:
+   * <html>" and the page's lines, which the one-line pattern did not match,
+   * so the channel showed only "thinking" (codex-cli 0.172).
    */
   static _reconnectStatus(message) {
-    const m = CODEX_RECONNECTING.exec(String(message || '').trim());
+    const m = CODEX_RECONNECTING.exec(summarizeHtmlPages(message).trim());
     if (!m) return '';
     const why = CodexAdapter._redact(m[1] || '').slice(0, 120).trim();
     return `Codex is having trouble reaching the model service and is retrying${why ? ` (${why})` : ''}…`;

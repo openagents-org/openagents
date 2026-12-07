@@ -776,6 +776,12 @@ describe('Codex — a device that cannot reach the model service', () => {
     assert.doesNotMatch(detail, /lost its connection/);
   });
 
+  it('still says it is retrying when the retry quotes a web page', () => {
+    const status = CodexAdapter._reconnectStatus('Reconnecting... 1/5 (unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>, url: https://chatgpt.com/backend-api/codex/responses)');
+    assert.match(status, /^Codex is having trouble reaching the model service and is retrying \(unexpected status 403 Forbidden: <html><title>403 Forbidden<\/title>…<\/html>/);
+    assert.doesNotMatch(status, /<body>/);
+  });
+
   it('leaves a refusal of the run\'s own alone, with a blocked page logged beside it', () => {
     const stderr = '2026-12-07T06:40:11Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html><title>403</title></html>';
     const detail = CodexAdapter._failureDetail({ errorMessage: "You've hit your usage limit. Upgrade to Plus to continue.", stderr, exitCode: 1 });
