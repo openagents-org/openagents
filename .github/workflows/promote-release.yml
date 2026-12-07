@@ -65,6 +65,7 @@ env:
     workspace/frontend/app/jam/setup/page.tsx
     workspace/frontend/app/jams/layout.tsx
     workspace/frontend/app/jams/page.tsx
+    workspace/frontend/app/jams/reports/page.tsx
     workspace/frontend/components/chat/guest-link-panel.test.ts
     workspace/frontend/components/chat/guest-link-panel.tsx
     workspace/frontend/components/chat/guest-message.test.ts
@@ -83,6 +84,8 @@ env:
     workspace/frontend/components/guest-thread/use-owner-jam.ts
     workspace/frontend/components/guest-thread/use-share-resources.ts
     workspace/frontend/components/guest-thread/use-thread-feed.ts
+    workspace/frontend/components/jams/jam-reports-view.test.ts
+    workspace/frontend/components/jams/jam-reports-view.tsx
     workspace/frontend/components/jams/jams-view.test.ts
     workspace/frontend/components/jams/jams-view.tsx
     workspace/frontend/components/share/guest-link-dialog.tsx
