@@ -258,6 +258,30 @@ describe('Codex guest turns', () => {
 });
 
 
+describe("what a guest's turn is told about the owner", () => {
+  const ctx = { apply: true, requester_email: 'guest-1@guest.invalid', owner_email: 'alex@acme.test', cost_owner: 'alex@acme.test',
+    shared_instructions: 'Review pull requests.' };
+
+  it("leaves the owner's address out of a guest's prompt, and keeps it for a teammate", () => {
+    const forGuest = BaseAdapter.buildSharedContextBlock(ctx, { guest: true });
+    assert.ok(!forGuest.includes('alex@acme.test') && !forGuest.includes('guest-1@guest.invalid'));
+    assert.ok(forGuest.includes('a guest of this shared thread') && forGuest.includes('Review pull requests.'));
+    const forTeammate = BaseAdapter.buildSharedContextBlock({ ...ctx, requester_email: 'sam@acme.test' });
+    assert.ok(forTeammate.includes('Owner: alex@acme.test') && forTeammate.includes('Requester: sam@acme.test'));
+  });
+
+  it('applies that to the message a guest sent', async () => {
+    const adapter = mkClaude();
+    adapter._fetchSharedContext = async () => ctx;
+    const msg = guestMsg();
+    assert.equal(await adapter._applySharedContext('share-abc', msg, ctx), true);
+    assert.ok(!msg.content.includes('alex@acme.test'));
+    const mine = { ...ownerMsg(), senderEmail: 'sam@acme.test', senderName: 'sam@acme.test' };
+    await adapter._applySharedContext('share-abc', mine, { ...ctx, requester_email: 'sam@acme.test' });
+    assert.ok(mine.content.includes('Owner: alex@acme.test'));
+  });
+});
+
 describe('OpenCode guest turns', () => {
   const RULES = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow', webfetch: 'allow', websearch: 'allow', external_directory: 'deny' };
   const text = (t) => JSON.stringify({ type: 'text', part: { type: 'text', text: t } });
