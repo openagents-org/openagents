@@ -829,7 +829,27 @@ it('asks a signed-out guest to sign in before adding an agent', async () => {
   expect(document.querySelector('[data-add-agent-dialog]')).toBeNull();
 });
 
-it('lets a named guest bring an agent, shows the one-time commands, and says when a name is taken', async () => {
+it('opens the pairing-code panel for a named guest: one sentence, no form', async () => {
+  localStorage.setItem('oa-guest-session:tok', 'secret');
+  const asked: Array<Record<string, string>> = [];
+  serve(agentServer((url, init) => {
+    if (url.endsWith('/agent-codes') && init?.method === 'POST') {
+      asked.push(init.headers as Record<string, string>);
+      return ok({ code: 'K7M2Q-9XWPA', url: 'https://api.test/v1/jam/connect/K7M2Q-9XWPA', expiresInSeconds: 900 });
+    }
+    return null;
+  }));
+  await open();
+  await act(async () => { (host.querySelector('[data-add-agent-button]') as HTMLElement).click(); });
+  await settle();
+  expect(document.querySelector('[data-connect-agent-dialog]')?.getAttribute('data-connect-agent-dialog')).toBe('guest');
+  expect(asked[0]['X-Guest-Session']).toBe('secret');
+  expect(document.querySelector('[data-connect-agent-code]')?.textContent).toBe('K7M2Q-9XWPA');
+  expect(document.querySelector('[data-connect-agent-sentence]')?.textContent).toContain('https://api.test/v1/jam/connect/K7M2Q-9XWPA');
+  expect(document.querySelector('[data-add-agent-dialog]')).toBeNull();
+});
+
+it('lets a named guest set an agent up by hand, shows the one-time commands, and says when a name is taken', async () => {
   localStorage.setItem('oa-guest-session:tok', 'secret');
   let taken = true;
   const posts: Array<{ body: unknown; headers: Record<string, string> }> = [];
@@ -843,6 +863,8 @@ it('lets a named guest bring an agent, shows the one-time commands, and says whe
   }));
   await open();
   await act(async () => { (host.querySelector('[data-add-agent-button]') as HTMLElement).click(); });
+  await settle();
+  await act(async () => { (document.querySelector('[data-connect-agent-manual]') as HTMLElement).click(); });
   await settle();
   expect(document.querySelector('[data-add-agent-explain]')?.textContent).toBe('jamAgents.guestExplain');
   await typeName('mine');
