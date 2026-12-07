@@ -16,6 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from 
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { JamLogo } from '@/components/jam/jam-logo';
+import { JamTopicPicker, type JamTopic } from './jam-topic-picker';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
@@ -54,6 +55,11 @@ export interface Draft {
   knowledge?: string | null;
   /** Names of the skills the agent can hand to a cloud copy. */
   skills?: string[];
+  /** One line about each offered skill, and the ones this role relies on (ticked; absent: all). */
+  skill_notes?: Record<string, string>;
+  skills_recommended?: string[] | null;
+  /** What the session covered, as the agent's summaries. With topics there are no raw messages. */
+  topics?: JamTopic[];
 }
 interface Published {
   slug: string;
@@ -130,6 +136,10 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
   hosting: Hosting; skills: number[]; include_knowledge: boolean;
   /** The name the owner settled on for the agent (the draft proposes one). */
   agent_name: string;
+  /** The topics kept, each with the owner's rewrite when there is one (drafts with topics). */
+  topics?: { index: number; summary?: string }[];
+  /** The knowledge summary as the owner left it. */
+  knowledge?: string;
 };
 
 export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
@@ -162,17 +172,27 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
       setIntro(text => text.replace(mention, `@${next}`));
     }
   }
+  // A session is shared as topic summaries the agent wrote; an older agent sends its messages instead.
+  // Either way the rest of the form works with `items`: what guests will read, one entry each.
+  const topics = draft.topics ?? [];
+  const hasTopics = topics.length > 0;
+  const [topicText, setTopicText] = useState(() => topics.map(topic => topic.summary));
+  const items: Draft['excerpts'] = hasTopics
+    ? topics.map((topic, i) => ({ author: 'agent' as const, text: `## ${topic.title}\n\n${topicText[i] ?? topic.summary}` }))
+    : draft.excerpts;
   // A real draft holds what the agent already picked for the owner, so it
   // starts selected; the demo session (no save) starts empty to show picking.
-  const [selected, setSelected] = useState({ excerpts: draft.excerpts.map(() => !!save), files: draft.files.map(() => !!save) });
+  const [selected, setSelected] = useState({ excerpts: items.map(() => !!save), files: draft.files.map(() => !!save) });
   const [access, setAccess] = useState(draft.access);
   const [emails, setEmails] = useState(draft.invited_emails.join(', '));
   // What the person asked for; `policy` below is what the jam can have.
   const [wantedPolicy, setPolicy] = useState(draft.guest_agent_access);
   const [hosting, setHosting] = useState<Hosting>(cloudCopies && draft.hosting === 'cloud' ? 'cloud' : 'local');
   const offeredSkills = draft.skills ?? [];
-  const knowledge = draft.knowledge ?? '';
-  const [skills, setSkills] = useState(offeredSkills.map(() => true));
+  // The agent's account of how it works. The owner reads it here and may change it.
+  const [knowledge, setKnowledge] = useState(draft.knowledge ?? '');
+  const recommended = draft.skills_recommended;
+  const [skills, setSkills] = useState(offeredSkills.map(name => !recommended || recommended.includes(name)));
   const [includeKnowledge, setIncludeKnowledge] = useState(true);
   const cloud = hosting === 'cloud';
   // A live agent runs on the owner's computer: requests that skip their approval are for invited people only.
@@ -195,17 +215,20 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
   }
   const invitees = [...new Set(emails.trim().toLowerCase().split(/[,;\s]+/).filter(Boolean))];
   function selection(): JamSelection {
-    return { title: title.trim(), intro: intro.trim(), excerpts: messageIds, files: fileIds,
+    return { title: title.trim(), intro: intro.trim(), excerpts: hasTopics ? [] : messageIds, files: fileIds,
       access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
       guests_can_post: post, guests_can_bring_agents: post && bring,
       hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim() && includeKnowledge,
-      agent_name: agentName.trim() };
+      agent_name: agentName.trim(),
+      ...(hasTopics ? { topics: messageIds.map(index => ({ index, ...(topicText[index].trim() !== topics[index].summary.trim() ? { summary: topicText[index].trim() } : {}) })) } : {}),
+      ...(draft.knowledge != null || knowledge.trim() ? { knowledge: knowledge.trim() } : {}) };
   }
   function previewGuest() {
     sheetNavigated.current = mobileReview;
     returnTo.current = mobileReview ? document.getElementById(formId + '-review') : document.activeElement as HTMLElement;
     setMobileReview(false);
-    setPreview(selection());
+    // The guest view reads what guests will read: the kept topics as the agent's summaries.
+    setPreview({ ...selection(), excerpts: messageIds });
   }
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
@@ -234,22 +257,23 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
     : invitees.length > 100 ? t('jamSetup.blockerInviteMax')
     : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? t('jamSetup.blockerInviteInvalid') : '';
 
-  const usedChars = messageIds.reduce((n, i) => n + draft.excerpts[i].text.length, 0) + intro.trim().length;
+  const usedChars = messageIds.reduce((n, i) => n + items[i].text.length, 0) + intro.trim().length;
   const overBudget = usedChars > MAX_SHARED_CHARS;
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
   const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
   const blocker = !title.trim() ? t('jamSetup.blockerTitle')
     : nameProblem ? t('jamSetup.blockerAgentName') : inviteProblem ? inviteProblem
+    : hasTopics && messageIds.some(i => !topicText[i].trim()) ? t('jamSetup.blockerTopicEmpty')
     : nothingShared ? t('jamSetup.blockerEmpty')
     : overBudget ? t('jamSetup.blockerTooLong', charParams) : '';
   const owner = draft.owner_name || t('jamSetup.you');
   const typeName = agentTypeLabel(draft.agent_type) || agentName;
   const totalSelected = messageCount + fileCount;
-  const firstDay = draft.excerpts[0]?.time?.split(' · ')[0];
-  const lastDay = draft.excerpts.at(-1)?.time?.split(' · ')[0];
+  const firstDay = items[0]?.time?.split(' · ')[0];
+  const lastDay = items.at(-1)?.time?.split(' · ')[0];
 
   const selectedSummary = [
-    messageCount ? t('jamSetup.summaryMessages', { count: messageCount }) : '',
+    messageCount ? t(hasTopics ? 'jamSetup.summaryTopics' : 'jamSetup.summaryMessages', { count: messageCount }) : '',
     fileCount ? t('jamSetup.summaryFiles', { count: fileCount }) : '',
   ].filter(Boolean).join(' · ') || t('jamSetup.summaryEmpty');
   const expires = expiry === 'keep' && draft.link_expires_at
@@ -278,8 +302,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
             {messageIds.map(i => <li key={i} className="flex items-start gap-2 py-1.5 text-xs">
               <MessagesSquare size={13} className="mt-1 shrink-0 text-muted-foreground" />
               <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => showEditor('Messages', i)}>
-                <span className="block font-medium">{draft.excerpts[i].author === 'owner' ? owner : agentName}</span>
-                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{plainPreview(draft.excerpts[i].text)}</span></button>
+                <span className="block font-medium">{hasTopics ? topics[i].title : items[i].author === 'owner' ? owner : agentName}</span>
+                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{plainPreview(hasTopics ? topicText[i] : items[i].text)}</span></button>
               <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeMessage', { index: i + 1 })} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
             {fileIds.map(i => <li key={draft.files[i]} className="flex items-center gap-2 py-1.5 text-xs"><Paperclip size={13} className="shrink-0" /><div className="min-w-0 flex-1 break-all"><JamFilePreview file={draft.files[i]}>{draft.files[i]}</JamFilePreview></div>
               <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeFile', { name: draft.files[i] })} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
@@ -304,14 +328,14 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
     </div>
   </>;
 
-  return <JamFileSource sampleBase={sampleBase}>{preview && <JamGuestReview draft={agentName === draft.agent_name ? draft : { ...draft, agent_name: agentName }} selection={preview} back={() => {
+  return <JamFileSource sampleBase={sampleBase}>{preview && <JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
     setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
   }} />}<div hidden={!!preview}><form id={formId} onSubmit={confirm} onKeyDown={event => {
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
   }} className="grid items-start gap-x-6 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(300px,33%)] lg:pb-0">
     <header className="space-y-3 lg:col-span-2">
       <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">{t('jamSetup.heading')}</h1>
-      <p className="text-sm text-muted-foreground sm:text-base">{t('jamSetup.subheading')}</p>
+      <p className="text-sm text-muted-foreground sm:text-base">{t(hasTopics ? 'jamSetup.subheadingTopics' : 'jamSetup.subheading')}</p>
     </header>
     <div className="max-w-xl space-y-1.5 lg:col-span-2" data-jam-agent-name-field="">
       <Label htmlFor={formId + '-agent-name'}>{t('jamSetup.agentName')}</Label>
@@ -331,10 +355,11 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
     </div>
     {cloudCopies && <div className="space-y-4 lg:col-span-2" data-jam-hosting="">
       <HostingChoice value={hosting} change={setHosting} />
-      {cloud && <PackReview hasIntro={!!intro.trim()} messages={messageCount} files={fileCount}
-        knowledge={knowledge} includeKnowledge={includeKnowledge} setIncludeKnowledge={setIncludeKnowledge}
-        skills={offeredSkills} selectedSkills={skills} toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))}
-        showMessages={() => showEditor('Messages')} showFiles={() => showEditor('Artifacts')} />}
+      {/* How the agent works: what a cloud copy is built from, and kept for a local agent so it can move later. */}
+      {(cloud || draft.knowledge != null) && <PackReview cloud={cloud} files={fileCount} editable={!!save}
+        knowledge={knowledge} setKnowledge={setKnowledge} includeKnowledge={includeKnowledge} setIncludeKnowledge={setIncludeKnowledge}
+        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
+        toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} showFiles={() => showEditor('Artifacts')} />}
     </div>}
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
@@ -348,16 +373,19 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false }: {
           const Icon = [MessagesSquare, Paperclip, SlidersHorizontal][i];
           return <button key={name} type="button" aria-pressed={pane === name} onClick={() => setPane(name)}
             className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 border-b-2 px-1 text-xs sm:min-h-12 sm:gap-1.5 sm:px-2 sm:text-sm font-medium transition-colors ${pane === name ? 'border-violet-600 text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
-            <Icon size={15} className="hidden sm:block" />{t(TAB_LABELS[name])}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{formatNumber(name === 'Messages' ? draft.excerpts.length : draft.files.length)}</span>}</button>;
+            <Icon size={15} className="hidden sm:block" />{t(name === 'Messages' && hasTopics ? 'jamSetup.tabTopics' : TAB_LABELS[name])}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{formatNumber(name === 'Messages' ? items.length : draft.files.length)}</span>}</button>;
         })}
       </nav>
       <div hidden={pane !== 'Messages'}>
-        <JamConversationPicker messages={draft.excerpts} files={draft.files} owner={owner} agent={agentName}
-          selected={selected.excerpts} selectedFiles={selected.files} change={(ids, value) => choose('excerpts', ids, value)} toggleFile={i => toggle('files', i)}
-          focusIndex={context} clearFocus={() => setContext(null)} />
+        {hasTopics
+          ? <JamTopicPicker topics={topics} text={topicText} kept={selected.excerpts} toggle={i => toggle('excerpts', i)} readOnly={!save}
+              change={(i, summary) => setTopicText(all => all.map((value, index) => index === i ? summary : value))} />
+          : <JamConversationPicker messages={items} files={draft.files} owner={owner} agent={agentName}
+              selected={selected.excerpts} selectedFiles={selected.files} change={(ids, value) => choose('excerpts', ids, value)} toggleFile={i => toggle('files', i)}
+              focusIndex={context} clearFocus={() => setContext(null)} />}
       </div>
       <div hidden={pane !== 'Artifacts'}>
-        <JamArtifactPicker active={pane === 'Artifacts'} files={draft.files} messages={draft.excerpts} selected={selected.files}
+        <JamArtifactPicker active={pane === 'Artifacts'} files={draft.files} messages={items} selected={selected.files}
           change={(ids, value) => choose('files', ids, value)} showSource={i => showEditor('Messages', i)} />
       </div>
     {pane === 'Settings' && <div className="divide-y"><section className="space-y-4 p-5">

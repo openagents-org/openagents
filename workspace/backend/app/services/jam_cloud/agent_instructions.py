@@ -14,7 +14,9 @@ Add these fields to the draft. The person decides on the setup page; you only pr
 
 - `"knowledge"` (always): markdown written for another agent, up to 100,000 characters. It is how a copy of you does this role without this session, so write **how you work**, not a record of what was done. Use these headings: *Role* (what you are here for and for whom), *How the work is done* (the steps you take and in what order), *Conventions* (naming, style, tools, what "done" means), *Decisions already made* (and why), *How the files fit together*, and *Pitfalls* (what went wrong or nearly did). Be specific and technical; a few hundred words at least when the session has that much to say. Leave out credentials, private paths, personal data and anything the person hasn't agreed to share. The person can read and edit it on the setup page. It is saved with the jam even when you stay on this computer, so they can move you to the cloud later with one click.
 - `"hosting"`: `"cloud"` when the person asked to publish the agent, leave a copy, or not depend on their computer; otherwise leave it out.
-- `"skills"`: names of Agent Skills (folders with a `SKILL.md`) this role relies on and the person may want to hand over, as lowercase names with digits and hyphens. Names only at this stage.
+- `"skills"`: the names of every Agent Skill (a folder with a `SKILL.md`) you have, as lowercase names with digits and hyphens, up to 20. Names only at this stage. Send an empty list when you have none, so the page can say so.
+- `"skill_notes"`: for each of those names, one line saying what the skill is for.
+- `"skills_recommended"`: the names among them this role relies on. They are ticked on the setup page; the person decides.
 
 A cloud copy is told never to hand out what it was given, and replies or files that carry a copy of it are withheld. It is still not a place for secrets: never put passwords or keys in the knowledge or a skill.
 

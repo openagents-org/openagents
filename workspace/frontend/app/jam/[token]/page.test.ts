@@ -1071,6 +1071,14 @@ it('a guest who is not signed in has no account menu', async () => {
 it('says on each reply where the agent that wrote it runs', async () => {
   serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
   await open();
+  // What came from the owner's session (seeded) has no place; a reply given in the jam does.
+  expect(host.querySelector('[data-reply-place]')).toBeNull();
+});
+
+it('tags a reply given in the jam with where its agent runs', async () => {
+  const reply = { id: 'e9', type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1', payload: { content: 'Looked at it.' }, metadata: {}, timestamp: 9, visibility: 'channel' };
+  serve((url) => (url.includes('/messages') ? ok({ messages: [...MESSAGES, reply], hasMore: false }) : ok(INFO)));
+  await open();
   const local = host.querySelector('[data-reply-place="agent"]');
   expect(local?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
 });

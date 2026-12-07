@@ -80,7 +80,9 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
   // A cloud copy's reply: what the request cost and whose credits paid (nothing when it was free).
   const run = isAgent ? jamRunOf(message) : null;
   const paid = run && run.costMicros > 0 ? run : null;
-  const place = isAgent ? (run ? t('jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
+  // What was shared from the owner's session wasn't produced in the jam: it carries no place.
+  const seeded = !!(message.metadata as Record<string, unknown> | undefined)?.share_seed;
+  const place = isAgent && !seeded ? (run ? t('jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
 
   return (
     <Message className={cn('gap-3', isAgent ? 'py-2' : 'py-1.5', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
