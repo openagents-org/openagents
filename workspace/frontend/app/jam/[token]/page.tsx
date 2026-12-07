@@ -2,6 +2,7 @@
 
 import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
+import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
@@ -41,6 +42,7 @@ export default function SharedThreadPage({ params, searchParams }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!idToken]);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   if (thread.status !== 'ready' || !thread.info) {
     return (
@@ -59,8 +61,8 @@ export default function SharedThreadPage({ params, searchParams }: {
   // Guests may bring their own agent when the owner allows it (and remove what they brought).
   const canBring = !preview && !thread.removed && info.canPost && !!info.allowGuestAgents;
   const openAddAgent = () => {
-    if (thread.needsName()) thread.requestName(() => setAddAgentOpen(true));
-    else setAddAgentOpen(true);
+    if (thread.needsName()) thread.requestName(() => setConnectOpen(true));
+    else setConnectOpen(true);
   };
   return (
     <>
@@ -93,6 +95,12 @@ export default function SharedThreadPage({ params, searchParams }: {
         onRemove: thread.removeAgent,
       }}
     />
+    {canBring && (
+      <ConnectAgentDialog open={connectOpen} onOpenChange={setConnectOpen} viewer="guest" mint={thread.mintAgentCode}
+        onConnected={() => { void thread.refreshInfo(); }}
+        onNeedName={() => { setConnectOpen(false); thread.requestName(() => setConnectOpen(true)); }}
+        onManual={() => { setConnectOpen(false); setAddAgentOpen(true); }} />
+    )}
     {canBring && (
       <AddAgentDialog open={addAgentOpen} onOpenChange={setAddAgentOpen} viewer="guest" firstAgent={info.agents[0]?.name ?? null}
         onAdd={thread.bringAgent} onNeedName={() => { setAddAgentOpen(false); thread.requestName(() => setAddAgentOpen(true)); }} />

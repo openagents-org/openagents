@@ -126,6 +126,8 @@ interface GuestThreadViewProps {
   agentActions?: AgentActions;
   /** Owner page: `npx -y <launcher>`, to offer the command that starts an offline agent. */
   launcherCommand?: string;
+  /** Owner page: opens "Connect agent" (a pairing code for any of the owner's computers). */
+  onConnectAgent?: () => void;
   /** Owner page: "Invite people" (opens the link settings at who can open the jam). */
   onInvite?: () => void;
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
@@ -158,7 +160,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -419,7 +421,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </AlertDescription>
             </Alert>
           )}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
+          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
           {waiting && onDecide && (
             <GuestRequestsBanner
               requests={waiting}
@@ -882,7 +884,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addA
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, className }: { agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, onConnectAgent, className }: { onConnectAgent?: () => void; agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   // A cloud copy has no computer or launcher: it is ready, being set up, failed or switched off.
@@ -918,6 +920,9 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
             sidebar sheet repeats the notice. */}
         <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
         {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
+        {onConnectAgent && !agent.online && !connecting && !isCloudAgent(agent) && (
+          <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" onClick={onConnectAgent} data-connect-agent-open="">{t('jamConnect.connectAgent')}</Button>
+        )}
         {launcherCommand && !agent.online && !connecting && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
       </AlertDescription>
     </Alert>

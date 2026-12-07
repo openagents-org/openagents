@@ -24,6 +24,8 @@ import { liveLink } from '@/lib/guest-links';
 import { jamResourceSource } from '@/lib/share-resources';
 import { GuestLinkDialog, type GuestLinkSection } from './guest-link-dialog';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
+import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
+import { mintOwnerAgentCode } from '@/lib/jam-pairing';
 
 /**
  * A jam has one agent of the owner's for now: "Add an agent" is hidden in the owner view to keep the
@@ -51,6 +53,9 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const [previewOpen, setPreviewOpen] = useState(false);
   const [ownerSheetOpen, setOwnerSheetOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const openConnect = useCallback(() => setConnectOpen(true), []);
+  const mintCode = useCallback(() => mintOwnerAgentCode(jam.creds), [jam.creds]);
   const [guestCount, setGuestCount] = useState<number | null>(null);
   const [savedHere, setSavedHere] = useState(false);
   const [phoneWarned, dismissPhoneWarning] = useDismissed(`oa-owner-warned:${slug}`);
@@ -137,7 +142,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
       client={linksClient} setLinks={guestLinks.setLinks} copyCard={<>
-        <OwnerAgentPlace key={hasCopy ? 'cloud' : 'local'} client={placeClient} agentName={data?.agents[0]?.name ?? ''} onMoved={() => { void jam.refresh(); }} />
+        <OwnerAgentPlace key={hasCopy ? 'cloud' : 'local'} client={placeClient} agentName={data?.agents[0]?.name ?? ''} onMoved={() => { void jam.refresh(); }} onConnect={openConnect} />
         <OwnerCopyCard client={copyClient} />
       </>}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
@@ -217,6 +222,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         ownerPanel={ownerPanel}
         topBanner={topBanner}
         launcherCommand={data.launcherCommand}
+        onConnectAgent={openConnect}
         onInvite={() => openSettings('access')}
         loadCredits={loadCredits}
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}
@@ -231,6 +237,8 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
           onRemove: jam.removeAgent,
         }}
       />
+      <ConnectAgentDialog open={connectOpen} onOpenChange={setConnectOpen} viewer="owner" agentName={firstAgent?.name ?? null} mint={mintCode}
+        onConnected={() => { void jam.refresh(); }} />
       <AddAgentDialog open={addAgentOpen} onOpenChange={setAddAgentOpen} viewer="owner" firstAgent={firstAgent?.name ?? null} onAdd={jam.addAgent} />
       <Sheet open={ownerSheetOpen} onOpenChange={setOwnerSheetOpen}>
         <SheetContent side="bottom" className="max-h-[88dvh] gap-0 overflow-y-auto rounded-t-xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]" data-owner-sheet="">

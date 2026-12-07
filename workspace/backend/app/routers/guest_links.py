@@ -942,3 +942,64 @@ def guest_remove_agent(token: str, name: str, db: Session = Depends(get_db),
         return _ok(room_agents.remove_guest_agent(db, token, x_guest_session, authorization, name))
     except svc.LinkError as e:
         return _fail(e)
+
+
+# ---------------------------------------------------------------------------
+# Connecting an agent with a pairing code: one sentence to paste into a
+# coding agent, which names itself and runs the commands (jam_pairing)
+# ---------------------------------------------------------------------------
+
+@router.post("/guest-links/public/{token}/agent-codes")
+def guest_agent_code(token: str, db: Session = Depends(get_db),
+                     x_guest_session: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """A guest asks for a code to bring their own agent."""
+    from app.services import jam_pairing
+    try:
+        return _ok(jam_pairing.mint_for_guest(db, token, x_guest_session, authorization))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.post("/guest-links/jam/agent-codes")
+def room_agent_code(network: str, db: Session = Depends(get_db),
+                    x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """The owner asks for a code to connect the jam's own agent from one of their computers."""
+    from app.services import jam_pairing
+    try:
+        return _ok(jam_pairing.mint_for_owner(db, network, x_workspace_token, authorization))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+class ConnectBody(BaseModel):
+    name: Optional[str] = None
+    type: Optional[str] = None
+
+
+@router.get("/jam/connect/{code}")
+def jam_connect_instructions(code: str, db: Session = Depends(get_db)):
+    """What the coding agent holding the code reads: plain steps."""
+    from app.services import jam_pairing
+    try:
+        text, status = jam_pairing.instructions(db, code), 200
+    except svc.LinkError as e:
+        text, status = e.message + "\n", e.status
+    return PlainTextResponse(text, status_code=status, media_type="text/markdown; charset=utf-8", headers=_PRIVATE)
+
+
+@router.post("/jam/connect/{code}")
+def jam_connect_redeem(code: str, body: Optional[ConnectBody] = None, db: Session = Depends(get_db)):
+    from app.services import jam_pairing
+    try:
+        return _ok(jam_pairing.redeem(db, code, body.name if body else None, body.type if body else None))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.get("/jam/connect/{code}/status")
+def jam_connect_status(code: str, db: Session = Depends(get_db)):
+    from app.services import jam_pairing
+    try:
+        return _ok(jam_pairing.status(db, code))
+    except svc.LinkError as e:
+        return _fail(e)

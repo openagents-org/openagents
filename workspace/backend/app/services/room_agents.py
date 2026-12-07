@@ -286,12 +286,24 @@ def bring_guest_agent(db: Session, token: str, session: Optional[str], authoriza
     link, workspace, channel = live_link(db, token, authorization)
     _bring_allowed(link)
     guest = _guest_of(db, link, session, authorization)
-    address = guest_address(guest.id)
+    out = place_guest_agent(db, workspace, channel, guest, name, agent_type)
+    out.pop("nodeId", None)
+    return out
+
+
+def check_guest_room(db: Session, workspace: Workspace, guest: ThreadGuest) -> None:
     mine = db.execute(select(WorkspaceMember).where(
-        WorkspaceMember.workspace_id == str(workspace.id), WorkspaceMember.owner_email == address,
+        WorkspaceMember.workspace_id == str(workspace.id), WorkspaceMember.owner_email == guest_address(guest.id),
         WorkspaceMember.status != "removed")).scalars().all()
     if len(mine) >= MAX_AGENTS_PER_GUEST:
         raise LinkError(429, f"You can bring up to {MAX_AGENTS_PER_GUEST} agents into a jam")
+
+
+def place_guest_agent(db: Session, workspace: Workspace, channel: Channel, guest: ThreadGuest,
+                      name: str, agent_type: str) -> dict:
+    """Register a guest's agent and mint its limited connection (the caller has checked the link and the guest)."""
+    address = guest_address(guest.id)
+    check_guest_room(db, workspace, guest)
     name, agent_type, existing = _check_new_agent(db, workspace, channel, name, agent_type)
     if existing is not None:
         # A name used here before carries that agent's history (its control
@@ -302,12 +314,13 @@ def bring_guest_agent(db: Session, token: str, session: Optional[str], authoriza
                                              Node.scope_agent == name)).scalars():
         db.delete(old)
     secret = "oag_" + secrets.token_urlsafe(32)
-    db.add(Node(workspace_id=str(workspace.id), node_key=f"jam-guest-{secrets.token_hex(8)}",
+    node = Node(workspace_id=str(workspace.id), node_key=f"jam-guest-{secrets.token_hex(8)}",
                 owner_email=address, name=f"{name} ({guest.display_name})", token=secret,
-                scope_channel=channel.name, scope_agent=name))
+                scope_channel=channel.name, scope_agent=name)
+    db.add(node)
     db.commit()
     return {"agent": {"name": name, "type": agent_type, "broughtBy": guest.display_name, "mine": True},
-            "token": secret, "commands": connect_commands(name, agent_type, secret)}
+            "token": secret, "commands": connect_commands(name, agent_type, secret), "nodeId": str(node.id)}
 
 
 def _remove(db: Session, workspace: Workspace, channel: Channel, member: WorkspaceMember) -> None:

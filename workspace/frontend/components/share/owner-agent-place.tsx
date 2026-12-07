@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Cloud, Laptop } from 'lucide-react';
+import { Cloud, Laptop, Plug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { GuestThreadError } from '@/lib/guest-thread-api';
@@ -22,7 +22,9 @@ export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
  * the button that switches. Moving to the cloud needs nothing from the computer (the knowledge
  * summary was saved at setup); moving back shows what changes before it happens.
  */
-export function OwnerAgentPlace({ client, agentName, onMoved }: { client: AgentPlaceClient | null; agentName: string; onMoved?: () => void }) {
+export function OwnerAgentPlace({ client, agentName, onMoved, onConnect }: { client: AgentPlaceClient | null; agentName: string; onMoved?: () => void;
+  /** Opens "Connect agent" (one sentence with a pairing code): offered for a local agent, and shown right after moving back. */
+  onConnect?: () => void }) {
   const t = useT();
   const [place, setPlace] = useState<JamAgentPlace | null>(null);
   const [asking, setAsking] = useState(false);
@@ -37,16 +39,19 @@ export function OwnerAgentPlace({ client, agentName, onMoved }: { client: AgentP
 
   if (!client || !place) return null;
   const cloud = place.mode === 'cloud';
-  // A server that can't run cloud copies has nothing to offer for a local agent.
-  if (!cloud && !place.available) return null;
+  // A server that can't run cloud copies has nothing to offer for a local agent but connecting it.
+  if (!cloud && !place.available && !onConnect) return null;
   const to = cloud ? 'local' : 'cloud';
 
   const move = async () => {
     setBusy(true); setError(null);
     try {
-      setPlace(await client.move(to));
+      const next = await client.move(to);
+      setPlace(next);
       setAsking(false);
       onMoved?.();
+      // Back on the owner's computer: it has to be connected from there, so show how at once.
+      if (next.mode === 'local') onConnect?.();
     } catch (e) {
       setError((e instanceof GuestThreadError && e.message) || t('jamPlace.moveFailed'));
     } finally {
@@ -61,11 +66,18 @@ export function OwnerAgentPlace({ client, agentName, onMoved }: { client: AgentP
         <span className="min-w-0 flex-1 font-medium">{t(cloud ? 'jamPlace.runsInCloud' : 'jamPlace.runsOnComputer', { agent: agentName })}</span>
       </div>
       {!asking ? (
-        <div className="px-1">
-          <Button size="xs" variant="outline" className="bg-background" onClick={() => { setAsking(true); setError(null); }} data-owner-agent-move={to}>
-            {cloud ? <Laptop data-icon="inline-start" /> : <Cloud data-icon="inline-start" />}
-            {t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}
-          </Button>
+        <div className="flex flex-wrap gap-1.5 px-1">
+          {!cloud && onConnect && (
+            <Button size="xs" variant="outline" className="bg-background" onClick={onConnect} data-owner-agent-connect="">
+              <Plug data-icon="inline-start" />{t('jamConnect.connectAgent')}
+            </Button>
+          )}
+          {(cloud || place.available) && (
+            <Button size="xs" variant="outline" className="bg-background" onClick={() => { setAsking(true); setError(null); }} data-owner-agent-move={to}>
+              {cloud ? <Laptop data-icon="inline-start" /> : <Cloud data-icon="inline-start" />}
+              {t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}
+            </Button>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-2 py-1.5" role="alertdialog" aria-label={t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')} data-owner-agent-confirm={to}>
