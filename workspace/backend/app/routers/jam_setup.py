@@ -6,6 +6,7 @@ draft id (X-Jam-Draft) plus the signed-in account that made it: the model only
 ever sees the id, which is useless without that person's sign-in.
 """
 from datetime import timedelta
+import re
 import secrets
 from typing import Annotated, Literal
 
@@ -124,6 +125,12 @@ def draft_notes(body: "SetupDraft") -> list[str]:
         notes.append("These topics are only a sentence or two: " + "; ".join(f'"{title}"' for title in thin) + ". Guests weren't in the session: "
                      "say what was asked for, what was done, the decisions and why, the result and how to use it (150-600 words each), "
                      "or merge a thin topic into a neighbour. Then create a new draft and use that one; this one can be left to expire.")
+    texts = [topic.summary for topic in body.topics]
+    if texts and not any(re.search(r"(?m)^\s*(\||[-*] |\d+\. )|```|https?://|#\d+", text) for text in texts):
+        notes.append("None of the topics has a table, a list, an identifier or a link. A topic carries the result itself: copy over the "
+                     "answers you gave in the session (tables with their rows, lists, PR and issue numbers, links, commands), don't describe them.")
+    if len(body.topics) == 1 and len(body.topics[0].summary) > 1500:
+        notes.append("There is one long topic. If the session answered more than one question, give each its own topic, with its own title.")
     if (body.knowledge or "").strip() and not (body.knowledge_summary or "").strip():
         notes.append('Add "knowledge_summary": one short sentence saying what the knowledge summary covers. The setup page shows it in place of the full text.')
     return notes

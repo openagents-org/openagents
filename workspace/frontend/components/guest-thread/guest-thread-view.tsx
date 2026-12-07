@@ -461,7 +461,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       agentActions={agentActions}
       invite={invite}
       addAgentLabel={addAgentLabel}
-      notice={isOwner ? t('shareJam.ownerNotice') : removed ? t('guestThread.removedNotice') : info.canPost ? t('guestThread.guestNotice') : t('guestThread.readOnlyNotice')}
+      notice={isOwner ? t('shareJam.ownerNotice') : removed ? t('guestThread.removedNotice') : info.published && !guest ? t('jamFork.publicNotice') : info.canPost ? t('guestThread.guestNotice') : t('guestThread.readOnlyNotice')}
     />
   );
 
@@ -538,7 +538,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </AlertDescription>
             </Alert>
           )}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
+          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={statusFolds ? 'max-sm:hidden' : undefined} />}
           {waiting && onDecide && (
             <GuestRequestsBanner
               requests={waiting}
@@ -1030,7 +1030,7 @@ function ThreadCounters({ agents, people, ownerName, viewerIsOwner, invite, addA
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, needsApproval, asksOff, launcherCommand, onConnectAgent, className }: { onConnectAgent?: () => void; agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly = false, guestsCanPost, needsApproval, asksOff, launcherCommand, onConnectAgent, className }: { onConnectAgent?: () => void; /** A published jam, for someone who isn't in it: they read, and fork to ask. */ publicReadOnly?: boolean; agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   // A cloud copy has no computer or launcher: it is ready, being set up, failed or switched off.
@@ -1049,7 +1049,7 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, guestsCanPost, 
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
   const notice = isOwner
     ? (!guestsCanPost ? t('shareJam.ownerReadOnlyNotice') : asksOff ? t('shareJam.ownerAgentOffNotice', params) : needsApproval ? t('shareJam.ownerApprovalNotice') : t('shareJam.ownerNotice'))
-    : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params) : t('guestThread.guestNotice');
+    : publicReadOnly ? t('jamFork.publicNotice') : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params) : t('guestThread.guestNotice');
   // On a phone the rule for guests' requests (it changes what a message does) wins the one line.
   const approvalFirst = (needsApproval || asksOff || (isOwner && !guestsCanPost)) && !warning && !!notice;
   return (
