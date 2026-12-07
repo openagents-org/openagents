@@ -73,7 +73,7 @@ def tools(base: list) -> list:
 
 def status(db, workspace, channel) -> dict:
     """What get_jam_setup_status adds for a jam with a cloud copy."""
-    found = copies.for_jam(db, workspace.id, channel.name)
+    found = copies.cloud_copy_for(db, workspace.id, channel.name)
     if found is None:
         return {}
     view = copies.describe(db, found)
@@ -94,7 +94,7 @@ def status(db, workspace, channel) -> dict:
 
 def call(db, name: str, args: dict, workspace, channel, error):
     """Run a cloud-copy tool for the jam's owner. `error` is the MCP server's tool-error class."""
-    found = copies.for_jam(db, workspace.id, channel.name)
+    found = copies.cloud_copy_for(db, workspace.id, channel.name)
     if found is None:
         raise error("This jam has no cloud copy (its agent runs on its owner's computer).")
     try:

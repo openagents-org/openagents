@@ -110,7 +110,8 @@ it('shows the jam with the owner as "You", guests badged, and the guest link beh
   expect((card.querySelector('input') as HTMLInputElement).value).toBe(LINK.url);
   expect(card.querySelector('[data-expiry-choice="7d"]')).not.toBeNull();
   for (const call of fetchMock.mock.calls) {
-    expect(String(call[0])).toMatch(/^https:\/\/api\.test\/v1\/guest-links/);
+    // The jam and its link, plus one question about where the agent runs.
+    expect(String(call[0])).toMatch(/^https:\/\/api\.test\/v1\/(guest-links|jam\/copy)/);
     expect(((call[1] as RequestInit).headers as Record<string, string>)['X-Workspace-Token']).toBe('ws-token');
   }
 });
@@ -640,5 +641,8 @@ it('asks for no cloud copy when the jam’s agent runs on the owner’s computer
   serve(jamServer());
   await open();
   expect(host.querySelector('[data-owner-copy]')).toBeNull();
-  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/v1/jam/copy'))).toBe(false);
+  // It asks once where the agent runs (to offer "Move to cloud"), and never for a copy's pack or state after that.
+  const copyCalls = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/v1/jam/copy'));
+  expect(copyCalls.length).toBe(1);
+  expect(host.querySelector('[data-owner-agent-place]')).toBeNull();   // this test server answers 500: the block stays hidden
 });

@@ -1677,7 +1677,7 @@ def _forget_cloud_copies(db: Session, workspace: Workspace) -> None:
 def is_cloud_copy_jam(db: Session, workspace_id, channel_name: str) -> bool:
     """Whether the jam's agent is a cloud copy (it then holds nothing of the owner's computer)."""
     from app.services.jam_cloud import copies
-    return copies.for_jam(db, workspace_id, channel_name) is not None
+    return copies.cloud_copy_for(db, workspace_id, channel_name) is not None
 
 
 def check_live_agent_access(db: Session, link: ThreadGuestLink, *, access: str, approval_mode: str) -> None:

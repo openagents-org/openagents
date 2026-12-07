@@ -1,0 +1,90 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Cloud, Laptop } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { GuestThreadError } from '@/lib/guest-thread-api';
+import { fetchJamAgentPlace, moveJamAgent, type JamAgentPlace, type JamCredentials } from '@/lib/jam-api';
+import { useT } from '@/lib/i18n';
+
+export interface AgentPlaceClient {
+  load: () => Promise<JamAgentPlace>;
+  move: (to: 'cloud' | 'local') => Promise<JamAgentPlace>;
+}
+
+export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
+  return { load: () => fetchJamAgentPlace(creds), move: (to) => moveJamAgent(creds, to) };
+}
+
+/**
+ * Where the jam's one agent runs, for its owner: on their computer or as a cloud copy, with
+ * the button that switches. Moving to the cloud needs nothing from the computer (the knowledge
+ * summary was saved at setup); moving back shows what changes before it happens.
+ */
+export function OwnerAgentPlace({ client, agentName, onMoved }: { client: AgentPlaceClient | null; agentName: string; onMoved?: () => void }) {
+  const t = useT();
+  const [place, setPlace] = useState<JamAgentPlace | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!client) return;
+    client.load().then(setPlace).catch(() => { /* the block stays hidden; the jam works without it */ });
+  }, [client]);
+  useEffect(load, [load]);
+
+  if (!client || !place) return null;
+  const cloud = place.mode === 'cloud';
+  // A server that can't run cloud copies has nothing to offer for a local agent.
+  if (!cloud && !place.available) return null;
+  const to = cloud ? 'local' : 'cloud';
+
+  const move = async () => {
+    setBusy(true); setError(null);
+    try {
+      setPlace(await client.move(to));
+      setAsking(false);
+      onMoved?.();
+    } catch (e) {
+      setError((e instanceof GuestThreadError && e.message) || t('jamPlace.moveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border bg-background/70 p-2 text-xs shadow-xs" data-owner-agent-place={place.mode}>
+      <div className="flex items-center gap-2 px-1">
+        {cloud ? <Cloud className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <Laptop className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+        <span className="min-w-0 flex-1 font-medium">{t(cloud ? 'jamPlace.runsInCloud' : 'jamPlace.runsOnComputer', { agent: agentName })}</span>
+      </div>
+      {!asking ? (
+        <div className="px-1">
+          <Button size="xs" variant="outline" className="bg-background" onClick={() => { setAsking(true); setError(null); }} data-owner-agent-move={to}>
+            {cloud ? <Laptop data-icon="inline-start" /> : <Cloud data-icon="inline-start" />}
+            {t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-2 py-1.5" role="alertdialog" aria-label={t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')} data-owner-agent-confirm={to}>
+          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+            {(cloud
+              ? ['jamPlace.toComputer1', 'jamPlace.toComputer2', 'jamPlace.toComputer3'] as const
+              : ['jamPlace.toCloud1', 'jamPlace.toCloud2', 'jamPlace.toCloud3'] as const
+            ).map((key) => <li key={key}>{t(key, { agent: agentName })}</li>)}
+            {!cloud && <li data-owner-agent-knowledge={place.hasKnowledge ? 'saved' : 'none'}>{t(place.hasKnowledge ? 'jamPlace.toCloudKnowledge' : 'jamPlace.toCloudNoKnowledge', { agent: agentName })}</li>}
+          </ul>
+          <div className="flex gap-1.5">
+            <Button size="xs" disabled={busy} onClick={() => void move()} data-owner-agent-confirm-move="">
+              {busy && <Spinner data-icon="inline-start" />}{t(cloud ? 'jamPlace.confirmToComputer' : 'jamPlace.confirmToCloud')}
+            </Button>
+            <Button size="xs" variant="outline" className="bg-background" disabled={busy} onClick={() => setAsking(false)}>{t('common.cancel')}</Button>
+          </div>
+        </div>
+      )}
+      {error && <p role="alert" className="px-1 text-destructive" data-owner-agent-place-error="">{error}</p>}
+    </div>
+  );
+}

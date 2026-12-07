@@ -260,12 +260,44 @@ export interface JamCopy {
 /** The jam's cloud copy, or null when its agent runs on the owner's computer (404). */
 export async function fetchJamCopy(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamCopy | null> {
   try {
-    const data = await request<{ copy: JamCopy | null }>(url(`/v1/jam/copy?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
-    return data?.copy ?? null;
+    const data = await request<{ copy: JamCopy | null; mode?: 'local' | 'cloud' }>(url(`/v1/jam/copy?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
+    // A local agent may have a record too (what a copy would be built from): that is not a cloud copy.
+    return data?.mode === 'local' ? null : data?.copy ?? null;
   } catch (error) {
     if (error instanceof GuestThreadError && error.status === 404) return null;
     throw error;
   }
+}
+
+/** Where the jam's one agent runs, and whether this server can run it as a cloud copy. */
+export interface JamAgentPlace {
+  mode: 'local' | 'cloud';
+  /** This server can run cloud copies. */
+  available: boolean;
+  /** A knowledge summary was saved at setup, so a copy starts knowing how the agent works. */
+  hasKnowledge: boolean;
+}
+
+function toPlace(data: { copy?: (JamCopy & { hasKnowledge?: boolean }) | null; mode?: 'local' | 'cloud'; available?: boolean } | null | undefined): JamAgentPlace {
+  return { mode: data?.mode ?? (data?.copy ? 'cloud' : 'local'), available: data?.available !== false, hasKnowledge: !!data?.copy?.hasKnowledge };
+}
+
+export async function fetchJamAgentPlace(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamAgentPlace> {
+  try {
+    return toPlace(await request(url(`/v1/jam/copy?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options));
+  } catch (error) {
+    // An older server answers 404 for a jam without a cloud copy.
+    if (error instanceof GuestThreadError && error.status === 404) return { mode: 'local', available: false, hasKnowledge: false };
+    throw error;
+  }
+}
+
+/** Switch where the jam's agent runs: as a cloud copy, or back on its owner's computer. */
+export async function moveJamAgent(creds: JamCredentials, to: 'cloud' | 'local', options: GuestApiOptions = {}): Promise<JamAgentPlace> {
+  const data = await request<{ copy: JamCopy | null; mode: 'local' | 'cloud' }>(url(`/v1/jam/copy/move?${q({ network: creds.slug })}`, options), {
+    method: 'POST', headers: jamHeaders(creds, null, true, true), body: JSON.stringify({ to }),
+  }, options);
+  return toPlace({ ...data, available: true });
 }
 
 /** Build the pack again and re-run the readiness check (the owner's Retry after a failure). */

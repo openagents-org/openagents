@@ -1420,6 +1420,24 @@ export const messages = {
     lastSeen: 'Last seen {time}',
   },
 
+  jamPlace: {
+    runsOnComputer: '{agent} runs on your computer',
+    runsInCloud: '{agent} runs as a cloud copy',
+    moveToCloud: 'Move to cloud',
+    moveToComputer: 'Run on my computer',
+    confirmToCloud: 'Move to cloud',
+    confirmToComputer: 'Run on my computer',
+    toCloud1: '{agent} answers at any time, with your computer off.',
+    toCloud2: 'Each person who asks pays from their own credits. Before, it ran on your plan.',
+    toCloud3: 'It works on this jam’s files only and can’t reach your computer.',
+    toCloudKnowledge: 'It starts from the knowledge summary saved when you set up the jam.',
+    toCloudNoKnowledge: 'No knowledge summary was saved for this jam, so it starts from the jam’s messages and files only.',
+    toComputer1: '{agent} answers only while your computer is on and the launcher is running.',
+    toComputer2: 'It runs on your plan again. On a link anyone can open, each request waits for your approval.',
+    toComputer3: 'The cloud copy and its files are kept, so you can move back later.',
+    moveFailed: 'Couldn’t switch. Try again.',
+  },
+
   jamAccount: {
     myWorkspaces: 'My workspaces',
     credits: 'Credits: {amount}',
