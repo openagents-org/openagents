@@ -1,8 +1,9 @@
 'use client';
 
 import { ArtifactComments, useArtifactComments, type ArtifactCommentsSetup } from './artifact-comments';
+import { aboutArea, findTextRange, parseAbout, tellAnnotator, withAnnotator, type AnnotatorMessage, type Area } from '@/lib/jam-annotate';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X, MessageSquare } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, Layers, X, MessageSquare, SquareDashedMousePointer } from 'lucide-react';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -320,6 +321,84 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   const commentState = useArtifactComments(comments?.client, commentsOn);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const openCount = commentState.comments.filter((c) => !c.resolved).length;
+  // Pointing a comment at part of the artifact: a selected passage, or a box dragged over a web page or image.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const canAnnotate = !!commentsOn && !!comments?.canComment;
+  const fileKind = selection.kind !== 'file' ? null
+    : /html/i.test(selection.contentType || '') || /\.html?$/i.test(selection.name) ? 'html'
+    : (selection.contentType || '').startsWith('image/') ? 'image' : 'text';
+  const [selected, setSelected] = useState<string | null>(null);
+  const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null);
+  const [areaMode, setAreaMode] = useState(false);
+  const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [flash, setFlash] = useState<Area | null>(null);
+  const frame = () => bodyRef.current?.querySelector<HTMLIFrameElement>('iframe[data-artifact-html]') ?? null;
+  const image = () => bodyRef.current?.querySelector<HTMLImageElement>('img') ?? null;
+  const commentOn = (about: string) => { setSeed({ text: about, nonce: Date.now() }); setSelected(null); setCommentsOpen(true); };
+  const fileKey = selection.kind === 'file' ? selection.id : '';
+  useEffect(() => { setSelected(null); setAreaMode(false); setDrag(null); setFlash(null); }, [fileKey]);
+  // What the helper inside a web page's frame reports (the jam page can't look into that frame).
+  useEffect(() => {
+    if (!canAnnotate || fileKind !== 'html') return;
+    const onMessage = (event: MessageEvent) => {
+      const message = event.data as AnnotatorMessage | null;
+      if (!message || message.oaAnnotate !== true || event.source !== frame()?.contentWindow) return;
+      if (message.type === 'selection' && typeof message.text === 'string') setSelected(message.text.slice(0, 500));
+      else if (message.type === 'area') { setAreaMode(false); commentOn(aboutArea(message, String(message.text || ''))); }
+      else if (message.type === 'area-cancelled') setAreaMode(false);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canAnnotate, fileKind, fileKey]);
+  const toggleArea = () => {
+    const next = !areaMode;
+    setAreaMode(next); setSelected(null);
+    if (fileKind === 'html') tellAnnotator(frame(), { type: 'area-mode', on: next });
+  };
+  // Text rendered by the jam page itself (markdown, code, plain text): the browser's own selection.
+  const readSelection = () => {
+    if (!canAnnotate || fileKind !== 'text') return;
+    const picked = window.getSelection();
+    const text = picked?.toString().replace(/\s+/g, ' ').trim() ?? '';
+    setSelected(text.length > 1 && picked?.anchorNode && bodyRef.current?.contains(picked.anchorNode) ? text.slice(0, 500) : null);
+  };
+  // A comment's spot, shown again in the artifact.
+  const showSpot = (about: string) => {
+    const { text, area } = parseAbout(about);
+    if (fileKind === 'html') {
+      if (area) tellAnnotator(frame(), { type: 'show', ...area }); else if (text) tellAnnotator(frame(), { type: 'find', text });
+    } else if (fileKind === 'image' && area) {
+      setFlash(area); setTimeout(() => setFlash(null), 4000);
+    } else if (text && bodyRef.current) {
+      const range = findTextRange(bodyRef.current, text);
+      if (!range) return;
+      const picked = window.getSelection();
+      picked?.removeAllRanges(); picked?.addRange(range);
+      (range.startContainer.parentElement ?? bodyRef.current).scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  };
+  // A box over an image is drawn here; its place is kept relative to the picture.
+  const imageBox = (area: Area | null) => {
+    const img = image(), host = bodyRef.current;
+    if (!area || !img || !host) return null;
+    const a = img.getBoundingClientRect(), b = host.getBoundingClientRect();
+    return { left: a.left - b.left + area.x * a.width, top: a.top - b.top + area.y * a.height, width: area.w * a.width, height: area.h * a.height };
+  };
+  const endDrag = () => {
+    const img = image();
+    if (drag && img) {
+      const r = img.getBoundingClientRect();
+      const left = Math.max(r.left, Math.min(drag.x0, drag.x1)), top = Math.max(r.top, Math.min(drag.y0, drag.y1));
+      const right = Math.min(r.right, Math.max(drag.x0, drag.x1)), bottom = Math.min(r.bottom, Math.max(drag.y0, drag.y1));
+      if (right - left > 8 && bottom - top > 8) {
+        commentOn(aboutArea({ x: (left - r.left) / r.width, y: (top - r.top) / r.height, w: (right - left) / r.width, h: (bottom - top) / r.height }));
+        setAreaMode(false);
+      }
+    }
+    setDrag(null);
+  };
+  const flashBox = fileKind === 'image' ? imageBox(flash) : null;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-share-viewer={selection.kind}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -341,6 +420,13 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
             <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.showGuests')}</span>
           </Button>
         ))}
+        {canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
+          <WithTooltip label={t('jamComments.selectAreaHint')}>
+            <Button variant={areaMode ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-pressed={areaMode} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>
+              <SquareDashedMousePointer data-icon="inline-start" /><span className="hidden sm:inline">{t('jamComments.selectArea')}</span>
+            </Button>
+          </WithTooltip>
+        )}
         {commentsOn && (
           <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
             <MessageSquare data-icon="inline-start" />
@@ -364,9 +450,18 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
           <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t('artifactPanel.close')} data-share-viewer-close=""><X /></Button>
         </WithTooltip>
       </header>
-      <div className="min-h-0 flex-1">
+      {canAnnotate && (selected || areaMode) && (
+        <div className="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs" data-artifact-annotate-bar={areaMode ? 'area' : 'selection'}>
+          {areaMode ? <span className="min-w-0 flex-1 text-muted-foreground">{t('jamComments.areaHint')}</span> : <>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" data-artifact-selected="">{t('jamComments.selected', { text: selected ?? '' })}</span>
+            <Button size="xs" onClick={() => commentOn(selected ?? '')} data-artifact-comment-selection=""><MessageSquare data-icon="inline-start" />{t('jamComments.commentOnThis')}</Button>
+          </>}
+          <Button size="icon-xs" variant="ghost" aria-label={t('common.cancel')} onClick={() => { if (areaMode) toggleArea(); else setSelected(null); }}><X /></Button>
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1" ref={bodyRef} onMouseUp={readSelection} onKeyUp={readSelection}>
         {selection.kind === 'file'
-          ? <ShareFileBody key={`${source.key}:${selection.id}`} source={source} selection={selection} onDownload={download!} />
+          ? <ShareFileBody key={`${source.key}:${selection.id}`} source={source} selection={selection} onDownload={download!} annotate={canAnnotate} />
           : (
             <div className="flex h-full flex-col">
               <div className="min-h-0 flex-1 overflow-auto bg-muted/30 p-3">
@@ -376,20 +471,36 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
               <p className="shrink-0 truncate border-t px-3 py-2 text-xs text-muted-foreground" title={selection.url}>{selection.url}</p>
             </div>
           )}
+        {/* Dragging a box over a picture (a web page's own helper does this inside its frame). */}
+        {areaMode && fileKind === 'image' && (
+          <div className="absolute inset-0 z-10 cursor-crosshair touch-none bg-violet-600/5" data-artifact-area-layer=""
+            onPointerDown={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); setDrag({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY }); }}
+            onPointerMove={(e) => setDrag((now) => (now ? { ...now, x1: e.clientX, y1: e.clientY } : now))}
+            onPointerUp={endDrag}>
+            {drag && bodyRef.current && (() => {
+              const host = bodyRef.current.getBoundingClientRect();
+              return <div className="pointer-events-none absolute rounded-sm border-2 border-violet-600 bg-violet-600/15" style={{
+                left: Math.min(drag.x0, drag.x1) - host.left, top: Math.min(drag.y0, drag.y1) - host.top, width: Math.abs(drag.x1 - drag.x0), height: Math.abs(drag.y1 - drag.y0) }} />;
+            })()}
+          </div>
+        )}
+        {flashBox && <div className="pointer-events-none absolute z-10 rounded border-2 border-violet-600 bg-violet-600/20" style={flashBox} data-artifact-area-flash="" />}
       </div>
       {commentsOn && commentsOpen && comments && (
         <div className="flex h-[44%] min-h-48 shrink-0 flex-col border-t bg-muted/20" data-artifact-comments-panel="">
-          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} />
+          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} seed={seed} onShow={showSpot} />
         </div>
       )}
     </div>
   );
 }
 
-function ShareFileBody({ source, selection, onDownload }: {
+function ShareFileBody({ source, selection, onDownload, annotate = false }: {
   source: ShareResourceSource;
   selection: Extract<ShareSelection, { kind: 'file' }>;
   onDownload: () => void;
+  /** People here may comment: a web page's preview gets the helper that reports what they select. */
+  annotate?: boolean;
 }) {
   const [loaded, setLoaded] = useState<LoadedArtifact | null>(null);
   useEffect(() => {
@@ -408,7 +519,8 @@ function ShareFileBody({ source, selection, onDownload }: {
   }, [source, selection.id, selection.contentType, selection.name, selection.size]);
   if (!loaded) return <div className="flex h-full items-center justify-center"><Spinner className="size-5 text-muted-foreground" /></div>;
   // A web project needs the workspace's project host; on a share page it is a download.
-  const body = loaded.type === 'project' ? { failed: false, type: 'application/octet-stream' } : loaded;
+  const body = loaded.type === 'project' ? { failed: false, type: 'application/octet-stream' }
+    : annotate && loaded.type === 'html' && typeof loaded.text === 'string' ? { ...loaded, text: withAnnotator(loaded.text) } : loaded;
   return <ArtifactBody loaded={body} filename={selection.name} onDownload={onDownload} />;
 }
 
