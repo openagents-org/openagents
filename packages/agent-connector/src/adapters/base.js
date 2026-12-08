@@ -821,7 +821,7 @@ class BaseAdapter {
    * stop must not wait on the network.
    */
   _reportQueueDropped(channel, msg) {
-    if (!msg || !msg._queueId || !this.client) return;
+    if (!msg || !msg._queueId || msg._queueClosed || !this.client) return;
     Promise.resolve()
       .then(() => this.client.sendMessage(this.workspaceId, channel, this.token, 'queued message dropped — the agent was stopped', {
         senderType: 'agent',
@@ -1718,8 +1718,15 @@ class BaseAdapter {
       if (!this._channelQueues[channel]) this._channelQueues[channel] = [];
       if (this._channelQueues[channel].length >= MAX_CHANNEL_QUEUE) {
         this._log(`Queue full in ${channel} (${MAX_CHANNEL_QUEUE}) — message not queued`, 'warn');
+        // Straight through the client: a thread still muted by a stop would
+        // swallow it through sendError, and the message would vanish unsaid.
         try {
-          await this.sendError(channel, `This message was not queued: ${MAX_CHANNEL_QUEUE} messages are already waiting for this agent in this thread. Send it again once the agent has caught up, or stop the current task.`);
+          await this.client.sendMessage(this.workspaceId, channel, this.token, `This message was not queued: ${MAX_CHANNEL_QUEUE} messages are already waiting for this agent in this thread. Send it again once the agent has caught up, or stop the current task.`, {
+            senderType: 'agent',
+            senderName: this.agentName,
+            metadata: { status_kind: 'error' },
+            sessionId: this._sessionId,
+          });
         } catch {}
         return;
       }
@@ -1774,6 +1781,9 @@ class BaseAdapter {
       const generation = generationOf(current);
       try {
         if (!first && current._queueId && generation === this._stopGenerationFor(channel)) {
+          // Reported as processed (the workspace shows it from here on), so a
+          // stop landing before it runs does not report it as dropped too.
+          current._queueClosed = true;
           try { await this.sendStatus(channel, 'processing queued message', { queue_id: current._queueId, queue_status: 'processed' }); } catch {}
         }
         this._channelRequestContent[channel] = current.originalContent ?? current.content;

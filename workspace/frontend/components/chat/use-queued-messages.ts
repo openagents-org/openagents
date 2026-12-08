@@ -67,20 +67,31 @@ function queueMeta(msg: WorkspaceMessage): { id: string; text?: string; processe
 export type QueueHolder = (agentName: string) => boolean;
 const holdsAll: QueueHolder = () => true;
 
+type QueueAgent = Pick<WorkspaceAgent, 'agentName' | 'status' | 'presenceState' | 'busyChannels' | 'queueDepth'>;
+
 /**
  * An agent's queue lives in its daemon's memory. When the daemon restarts it
  * is gone, and nothing will ever close those "message queued" reports, so
- * they listed messages as queued for good (issue #492). An agent holds a
- * queue in this thread only while it is busy here: presence says so, or it
- * posted a working step lately. Before the agent list has loaded, all count.
+ * they listed messages as queued for good (issue #492). So an agent's
+ * entries count while its presence says it still has work: busy here, or
+ * anything queued at all, or a working step here lately. Not while it is
+ * offline. A connector that reports no presence cannot tell us, so its
+ * entries all count, as they do before the agent list has loaded.
  */
-export function queueHolder(agents: Pick<WorkspaceAgent, 'agentName' | 'busyChannels'>[], channel: string | null, messages: WorkspaceMessage[], now = Date.now()): QueueHolder {
+export function agentHoldsQueue(agent: QueueAgent, channel: string, messages: WorkspaceMessage[], now = Date.now()): boolean {
+  if (agent.status === 'offline') return false;
+  if (agent.presenceState == null) return true;
+  return (agent.busyChannels ?? []).includes(channel) || (agent.queueDepth ?? 0) > 0
+    || agentBusyInThread(agent, channel, messages, now);
+}
+
+export function queueHolder(agents: QueueAgent[], channel: string | null, messages: WorkspaceMessage[], now = Date.now()): QueueHolder {
   if (!agents.length || !channel) return holdsAll;
   const held = new Map<string, boolean>();
   return (agentName) => {
     if (!held.has(agentName)) {
       const agent = agents.find((a) => a.agentName === agentName);
-      held.set(agentName, !!agent && ((agent.busyChannels ?? []).includes(channel) || agentBusyInThread(agent, channel, messages, now)));
+      held.set(agentName, !!agent && agentHoldsQueue(agent, channel, messages, now));
     }
     return held.get(agentName)!;
   };
@@ -145,10 +156,11 @@ export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: Pen
       if (original) releaseAt.set(msg.messageId, original);
       return;
     }
-    // Never run: the message stays where it was sent.
+    // Never run: the message stays where it was sent — unless it was already
+    // released where processing started (a stop can land after that report).
     if (queue.dropped) {
       const original = queuedBy.get(queue.id);
-      if (original) hidden.delete(original.messageId);
+      if (original && ![...releaseAt.values()].includes(original)) hidden.delete(original.messageId);
       return;
     }
     if (!queue.text || queuedBy.has(queue.id) || !holds(msg.senderName)) return;

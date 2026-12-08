@@ -1809,13 +1809,14 @@ class ClaudeAdapter extends BaseAdapter {
           this._log(`Empty leftover result after resume for ${msgChannel} — waiting for the real turn`);
           // The leftover's own error belongs to it, not to the real turn:
           // kept, the real answer went out marked as an error (or, in a guest
-          // channel, with the guest error notice after it). Put back only
-          // when no turn follows.
+          // channel, with the guest error notice after it).
           const leftoverError = pp.lastErrorText;
           pp.lastErrorText = '';
           pp.errorWithoutText = false;
           result = await this._awaitNextTurn(pp);
-          if (result && result.quiet && !pp.lastErrorText) pp.lastErrorText = leftoverError;
+          // No real turn came (silence, or the CLI exited): the error was
+          // this turn's after all.
+          if (result && (result.quiet || result.exited) && !pp.lastErrorText) pp.lastErrorText = leftoverError;
         }
 
         if (pp.userStopped) {

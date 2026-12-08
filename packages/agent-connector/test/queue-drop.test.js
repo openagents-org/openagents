@@ -68,21 +68,38 @@ describe('queued messages a stop drops', () => {
     assert.deepEqual(droppedIds(adapter), []);
   });
 
-  it('reports a queued message the stop caught after the drain loop took it', async () => {
+  it('reports a queued message accepted before a stop that the drain loop reaches', async () => {
     const adapter = mkAdapter();
     const handled = [];
     adapter._handleMessage = async (m) => { handled.push(m.content); };
     const queued = { content: 'queued', _queueId: 'q1', _acceptedGeneration: adapter._stopGenerationFor('thread') };
     adapter._channelQueues.thread = [queued];
-    // The stop lands in the "processing queued message" post, after the loop
-    // has already shifted the message out of the queue.
-    adapter.sendStatus = async () => { adapter._markStopRequested('thread'); };
+    // A stop that moved the generation on without reaching this queue.
+    adapter._channelStopGeneration.thread = 1;
 
     await adapter._channelWorker('thread', { content: 'first' });
     await tick();
 
     assert.deepEqual(handled, ['first']);
     assert.deepEqual(droppedIds(adapter), ['thread:q1']);
+    assert.ok(!adapter.sent.some((m) => m.meta.queue_status === 'processed'));
+  });
+
+  it('does not report a message as dropped once it was reported as processed', async () => {
+    const adapter = mkAdapter();
+    adapter._handleMessage = async () => {};
+    const queued = { content: 'queued', messageId: 'm2', _queueId: 'q1', _acceptedGeneration: adapter._stopGenerationFor('thread') };
+    adapter._channelQueues.thread = [queued];
+    // The stop lands after "processing queued message" went out, while the
+    // thread's history is fetched for it.
+    adapter._applyThreadHistory = async (_ch, m) => { if (m.messageId === 'm2') adapter._markStopRequested('thread'); };
+    adapter.client.getRecentMessages = async () => [];
+
+    await adapter._channelWorker('thread', { content: 'first', messageId: 'm1' });
+    await tick();
+
+    assert.ok(adapter.sent.some((m) => m.meta.queue_status === 'processed'));
+    assert.deepEqual(droppedIds(adapter), []);
   });
 
   it('a send that fails does not break the stop', async () => {
@@ -98,6 +115,7 @@ describe('queued messages a stop drops', () => {
 describe('a thread\'s queue is bounded', () => {
   it(`queues up to ${MAX_CHANNEL_QUEUE} messages, then turns the next one away with a notice`, async () => {
     const adapter = mkAdapter();
+    adapter._mutedChannels.add('thread'); // a stop still winding down must not swallow the notice
     adapter._channelBusy.add('thread');
     for (let i = 0; i < MAX_CHANNEL_QUEUE; i++) {
       await adapter._dispatchMessage({ content: `m${i}`, sessionId: 'thread' });
@@ -111,6 +129,7 @@ describe('a thread\'s queue is bounded', () => {
     const after = adapter.sent.slice(before);
     assert.equal(after.length, 1);
     assert.match(after[0].content, /was not queued/);
+    assert.equal(after[0].meta.status_kind, 'error');
     assert.equal(after[0].meta.queue_id, undefined, 'not listed as queued');
   });
 });
