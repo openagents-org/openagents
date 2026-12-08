@@ -7,7 +7,7 @@ provider with a secret made for that one run.
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, Header, Query
+from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -413,3 +413,59 @@ def new_addition(body: Addition, x_jam_add: str = Header(""), db: Session = Depe
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)
+
+
+# ── The shared browser for a cloud copy's run (services/jam_cloud/browser_tools) ──────────
+
+@router.post("/copy-runs/{run_id}/browser")
+async def copy_run_browser(run_id: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """A small MCP tool server (stateless Streamable HTTP) the copy's sandbox reaches while this run is in progress."""
+    import json as _json
+    from fastapi.responses import JSONResponse, Response
+    from starlette.concurrency import run_in_threadpool
+    from app.routers.mcp import SUPPORTED_VERSIONS, _rpc_error, _rpc_result, _tool_result
+    from app.services.jam_cloud import browser_tools as tools
+    raw = await request.body()
+
+    def run():
+        found = tools.authorize(db, run_id, authorization)
+        if not found:
+            return JSONResponse(status_code=401, content={"code": 401, "message": "This run has ended, or the pass is wrong."})
+        _run, copy, workspace = found
+        try:
+            message = _json.loads(raw)
+        except ValueError:
+            return JSONResponse(status_code=400, content=_rpc_error(None, -32700, "Parse error"))
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+            return JSONResponse(status_code=400, content=_rpc_error(None, -32600, "Invalid request"))
+        if "id" not in message:
+            return Response(status_code=202)
+        method, msg_id, params = message["method"], message.get("id"), message.get("params") or {}
+        if method == "initialize":
+            requested = params.get("protocolVersion")
+            return JSONResponse(_rpc_result(msg_id, {
+                "protocolVersion": requested if requested in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0],
+                "capabilities": {"tools": {"listChanged": False}}, "serverInfo": tools.SERVER_INFO, "instructions": tools.INSTRUCTIONS}))
+        if method == "ping":
+            return JSONResponse(_rpc_result(msg_id, {}))
+        if method == "tools/list":
+            return JSONResponse(_rpc_result(msg_id, {"tools": tools.TOOLS}))
+        if method in ("resources/list", "prompts/list"):
+            return JSONResponse(_rpc_result(msg_id, {method.split("/")[0]: []}))
+        if method != "tools/call":
+            return JSONResponse(_rpc_error(msg_id, -32601, f"Method not found: {method}"))
+        name, args = params.get("name"), params.get("arguments") or {}
+        if not isinstance(args, dict) or name not in {t["name"] for t in tools.TOOLS}:
+            return JSONResponse(_rpc_error(msg_id, -32602, f"Unknown tool: {name}"))
+        try:
+            return JSONResponse(_rpc_result(msg_id, _tool_result(tools.call(db, copy, workspace, name, args))))
+        except tools.BrowserToolError as e:
+            db.rollback()
+            return JSONResponse(_rpc_result(msg_id, _tool_result(str(e), is_error=True)))
+        except Exception:
+            db.rollback()
+            import logging
+            logging.getLogger(__name__).exception("jam copy browser: tool %s failed", name)
+            return JSONResponse(_rpc_result(msg_id, _tool_result("The shared browser hit an internal error. Try again shortly.", is_error=True)))
+
+    return await run_in_threadpool(run)
