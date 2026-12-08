@@ -1837,24 +1837,24 @@ def test_a_running_copy_can_use_the_jams_browser_and_only_its_own_tabs(client, d
         return result["isError"], result["content"][0]["text"]
 
     assert rpc("initialize", {"protocolVersion": "2025-06-18"}).json()["result"]["serverInfo"]["name"] == "openagents-jam-browser"
-    assert [t["name"] for t in rpc("tools/list").json()["result"]["tools"]][:3] == ["browser_open", "browser_navigate", "browser_read"]
+    assert [t["name"] for t in rpc("tools/list").json()["result"]["tools"]][:3] == ["open", "navigate", "read"]
     assert rpc("tools/list", headers={"Authorization": "Bearer wrong"}).status_code == 401 and rpc("tools/list", headers={}).status_code == 401
-    err, text = tool("browser_open", url="file:///etc/passwd")
+    err, text = tool("open", url="file:///etc/passwd")
     assert err and "http(s)" in text and calls == []
-    err, text = tool("browser_open", url="https://example.com")
+    err, text = tool("open", url="https://example.com")
     assert not err and '"tab_id": "tab-1"' in text
     assert calls[-1] == ("POST", "/tabs", {"url": "https://example.com", "network": network, "source": "openagents:browser-copy", "channel": data["jam"]["channel"]["name"]})
-    assert tool("browser_read", tab_id="tab-1") == (False, "heading: Example Domain\nlink: More information")
-    assert tool("browser_list")[1].count("tab-1") == 1
+    assert tool("read", tab_id="tab-1") == (False, "heading: Example Domain\nlink: More information")
+    assert tool("list")[1].count("tab-1") == 1
     # The jam's tab limit comes back as something the agent can act on.
-    err, text = tool("browser_click", tab_id="tab-1", selector="a")
+    err, text = tool("click", tab_id="tab-1", selector="a")
     assert err and "browser_close" in text
     # A tab somebody else opened in the jam is not the copy's to drive.
     db.add(BrowserTab(id="tab-owner", workspace_id=network, url="https://mail.example", title="Mail", status="active", created_by="human:owner")); db.commit()
     before = len(calls)
-    err, text = tool("browser_read", tab_id="tab-owner")
+    err, text = tool("read", tab_id="tab-owner")
     assert err and "isn't one of your open tabs" in text and len(calls) == before
-    assert tool("browser_close", tab_id="tab-1") == (False, '{\n "closed": true\n}')
+    assert tool("close", tab_id="tab-1") == (False, '{\n "closed": true\n}')
     # Once the run has ended, its pass opens nothing.
     _finish(client, run, output="The heading is Example Domain.")
     assert rpc("tools/list").status_code == 401
