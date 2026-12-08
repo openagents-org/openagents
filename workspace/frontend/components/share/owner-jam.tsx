@@ -22,7 +22,7 @@ import { agentDisplayName } from '@/lib/guest-thread';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
-import { claimShare, fetchJamCredits, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath } from '@/lib/jam-api';
+import { claimShare, fetchJamCredits, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath, requestAddCode } from '@/lib/jam-api';
 import { isCloudCopy } from '@/lib/guest-thread';
 import { liveLink } from '@/lib/guest-links';
 import { jamResourceSource } from '@/lib/share-resources';
@@ -85,6 +85,8 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   // Where the jam's one agent runs, with the switch between the owner's computer and the cloud.
   const placeClient = useMemo(() => (jam.status === 'ready' ? agentPlaceClient(jam.creds) : null), [jam.status, jam.creds]);
   // The owner pays for their own requests to the copy, from their signed-in account's credits.
+  // "Add from my agent": the owner's own agent adds new topics and files, or updates what the jam's agent knows.
+  const addFromAgent = useMemo(() => ({ request: () => requestAddCode(jam.creds), owner: true }), [jam.creds]);
   const loadCredits = useCallback(async () => {
     const bearer = idTokenRef.current;
     return bearer ? fetchJamCredits(bearer) : null;
@@ -248,6 +250,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         onConnectAgent={openConnect}
         onInvite={() => openSettings('access')}
         loadCredits={loadCredits}
+        addFromAgent={kept ? null : addFromAgent}
         commentsClient={commentsClient}
         onResendVerification={idToken ? () => resendVerificationEmail(idToken) : undefined}
         onSignIn={signedIn ? undefined : () => goToCentralLogin(() => { void signIn(); })}

@@ -176,3 +176,11 @@ def report_jam(token: str, body: ReportBody, db: Session = Depends(get_db), auth
     """Flag a published jam for the OpenAgents team."""
     from app.services import jam_fork
     return _run(db, lambda: jam_fork.report(db, token, body.reason, svc.viewer_email(db, authorization), authorization))
+
+
+@router.post("/public/{token}/add-code")
+def guest_add_code(token: str, db: Session = Depends(get_db), x_guest_session: Optional[str] = Header(None),
+                   authorization: Optional[str] = Header(None)):
+    """An invited guest's sentence for their own agent: "Add to my jam with <address>" (services/jam_additions)."""
+    from app.services import jam_additions
+    return _run(db, lambda: jam_additions.mint_for_guest(db, token, x_guest_session, authorization))

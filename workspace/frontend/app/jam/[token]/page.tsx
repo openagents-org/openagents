@@ -111,6 +111,7 @@ export default function SharedThreadPage({ params, searchParams }: {
       ) : undefined}
       ownerPanel={saveCard || info.published ? <div className="flex flex-col gap-2">{saveCard}{info.published && !preview && <ReportLink token={token} idToken={idToken} />}</div> : undefined}
       commentsClient={preview ? undefined : thread.commentsClient}
+      addFromAgent={!preview && info.canAdd ? thread.addFromAgent : null}
       resourceSource={resourceSource}
       removed={!preview && thread.removed}
       preview={preview}

@@ -5,7 +5,7 @@ import { BookOpen, Cloud, Laptop, Plug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { GuestThreadError } from '@/lib/guest-thread-api';
-import { fetchJamAgentPlace, fetchJamKnowledge, moveJamAgent, saveJamKnowledge, type JamAgentPlace, type JamCredentials, type JamKnowledge } from '@/lib/jam-api';
+import { fetchJamAgentPlace, fetchJamKnowledge, moveJamAgent, saveJamKnowledge, type JamAgentPlace, type JamCredentials, type JamKnowledge, restoreJamKnowledge } from '@/lib/jam-api';
 import { OwnerKnowledgeDialog } from './owner-knowledge-dialog';
 import { useT } from '@/lib/i18n';
 
@@ -15,12 +15,14 @@ export interface AgentPlaceClient {
   /** The saved knowledge summary: read and edit (absent on a client that can't). */
   loadKnowledge?: () => Promise<JamKnowledge>;
   saveKnowledge?: (knowledge: string) => Promise<JamKnowledge>;
+  restoreKnowledge?: () => Promise<JamKnowledge>;
 }
 
 export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
   return {
     load: () => fetchJamAgentPlace(creds), move: (to) => moveJamAgent(creds, to),
     loadKnowledge: () => fetchJamKnowledge(creds), saveKnowledge: (knowledge) => saveJamKnowledge(creds, knowledge),
+    restoreKnowledge: () => restoreJamKnowledge(creds),
   };
 }
 
@@ -134,7 +136,7 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect, sealedF
       {error && <p role="alert" className="px-1 text-destructive" data-owner-agent-place-error="">{error}</p>}
       {canEditKnowledge && sealedFrom === undefined && (
         <OwnerKnowledgeDialog open={knowledgeOpen} onOpenChange={setKnowledgeOpen} agentName={agentName}
-          load={client.loadKnowledge!} save={client.saveKnowledge!}
+          load={client.loadKnowledge!} save={client.saveKnowledge!} restore={client.restoreKnowledge}
           onSaved={(saved) => { setPlace((prev) => (prev ? { ...prev, hasKnowledge: !!saved.knowledge.trim() } : prev)); onMoved?.(); }} />
       )}
     </div>

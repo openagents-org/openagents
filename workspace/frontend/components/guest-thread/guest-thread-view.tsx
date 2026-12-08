@@ -70,6 +70,7 @@ import {
   type ThreadViewer,
 } from '@/lib/guest-thread';
 import { GuestComposer } from './guest-composer';
+import { AddFromAgentDialog, type AddFromAgent } from './add-from-agent';
 import { arrangeQueuedMessages, waitingRequests } from '@/components/chat/use-queued-messages';
 import { GuestMessageRow, JamAvatarsContext, PersonAvatar } from './guest-message-row';
 import { JamAccountMenu, type JamAccount, type JamAccountCredits } from '@/components/jam/jam-account-menu';
@@ -99,6 +100,8 @@ interface GuestThreadViewProps {
   /** Guest page: sign in (a signed-in jam asks at the first post). */
   /** The signed-in account of the person looking (their real picture, and the account menu). */
   account?: JamAccount | null;
+  /** "Add from my agent": the sentence that lets this person's own agent add topics and files (owner, invited guests). */
+  addFromAgent?: AddFromAgent | null;
   onSignOut?: () => void;
   /** Start a sign-in; `signup` sends a new visitor to create an account first. */
   onSignIn?: (mode?: 'signup' | 'signin') => void;
@@ -182,7 +185,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
 /** Under a dollar left: the account row turns amber before a request is refused. */
 const LOW_CREDITS_MICROS = 1_000_000;
 
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -458,8 +461,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     : { label: inviteCopy.isCopied ? t('jamAgents.inviteLinkCopied') : t('jamAgents.invitePeople'), hint: t('jamAgents.inviteCopiesLink'),
         onClick: () => inviteCopy.copyToClipboard(`${window.location.origin}${window.location.pathname}`) };
   const addAgentLabel = isOwner ? t('jamAgents.addAnAgent') : t('jamAgents.bringYourAgent');
+  const [addOpen, setAddOpen] = useState(false);
+  const addAction: InviteAction | null = addFromAgent && !preview ? { label: t('jamAdd.button'), onClick: () => setAddOpen(true) } : null;
 
-  const sidebar = (
+  const sidebar = (<>
     <ShareSidebar
       workspaceName={info.workspace.name}
       ownerName={info.owner.name}
@@ -476,9 +481,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       ownerPanel={ownerPanel}
       agentActions={agentActions}
       invite={invite}
+      addFromAgent={addAction}
       addAgentLabel={addAgentLabel}
       notice={isOwner ? t('shareJam.ownerNotice') : removed ? t('guestThread.removedNotice') : info.published && !guest ? t('jamFork.publicNotice') : info.canPost ? t('guestThread.guestNotice') : t('guestThread.readOnlyNotice')}
     />
+    {addFromAgent && !preview && <AddFromAgentDialog open={addOpen} onOpenChange={setAddOpen} action={addFromAgent} />}
+  </>
   );
 
   return (
@@ -829,7 +837,7 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
   );
 }
 
-function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, account, accountCredits, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel }: {
+function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, account, accountCredits, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel, addFromAgent = null }: {
   workspaceName: string;
   ownerName: string;
   viewerIsOwner: boolean;
@@ -849,6 +857,8 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
   ownerPanel?: ReactNode;
   agentActions?: AgentActions;
   invite: InviteAction | null;
+  /** "Add from my agent", under the people. */
+  addFromAgent?: InviteAction | null;
   addAgentLabel: string;
 }) {
   const t = useT();
@@ -933,6 +943,14 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                   <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={invite.onClick} title={invite.hint} data-invite-people="">
                     <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><UserPlus className="size-3" /></span>
                     <span className="truncate">{invite.label}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {addFromAgent && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={addFromAgent.onClick} data-add-from-agent="">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><Plus className="size-3" /></span>
+                    <span className="truncate">{addFromAgent.label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
@@ -1331,6 +1349,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             {topics.map((topic) => (
               <article key={topic.id} id={`jam-topic-${topic.id}`} className="mb-3 scroll-mt-4 rounded-xl border bg-card px-4 py-3" data-jam-topic-block={topic.id}>
                 <h3 className="break-words text-base font-semibold tracking-tight">{topic.title}</h3>
+                {topic.addedBy && <p className="mt-0.5 text-xs text-muted-foreground" data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</p>}
                 <Clamped lines={12} className="mt-1.5 break-words text-sm leading-relaxed">
                   <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
                 </Clamped>

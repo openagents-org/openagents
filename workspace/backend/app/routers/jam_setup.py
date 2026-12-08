@@ -321,7 +321,10 @@ def safety_check(x_jam_setup: str = Header(""), x_jam_draft: str = Header(""), a
 
 
 def _state(db, row):
+    from app.services import jam_additions
     from app.services.jam_cloud import draft_files
+    if jam_additions.is_addition(row):
+        return jam_additions.state(db, row)   # an addition to a jam that exists
     draft = dict(row.draft)
     draft.pop(MCP_FIELD, None)
     draft.pop("_safety", None)
@@ -452,6 +455,9 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
             authorization: str | None = Header(None), db: Session = Depends(get_db)):
     try:
         row = _lookup(db, x_jam_setup, lock=True, draft_id=x_jam_draft, authorization=authorization)
+        from app.services import jam_additions
+        if jam_additions.is_addition(row):
+            raise svc.LinkError(400, "This is an addition to a jam that exists. Use Add to jam.")
         if not row.published_workspace:
             owner = resolve_current_user(db, authorization) if authorization else None
             if authorization and owner is None:
@@ -528,6 +534,52 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
                 if published is not None:
                     svc._set_share_flag(db, published, mcp_files=list(row.draft.get("files") or []))
                     db.commit()
+        return _ok(_state(db, row))
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+
+
+class AddSelection(BaseModel):
+    topics: list[TopicChoice] = Field(default_factory=list, max_length=10)   # the topics kept, with the person's edits
+    files: list[int] = Field(default_factory=list, max_length=40)
+    # The owner's decision on the agent's knowledge: the text as they left it, or None to leave it as it is.
+    knowledge: str | None = Field(default=None, max_length=100_000)
+    safety_ignore: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=100)
+
+
+@router.post("/add")
+def add_to_jam(selection: AddSelection, x_jam_setup: str = Header(""), db: Session = Depends(get_db)):
+    """"Add to jam": what the person kept of the agent's addition goes into the jam (services/jam_additions)."""
+    from app.services import jam_additions, jam_safety as safety
+    try:
+        row = _lookup(db, x_jam_setup, lock=True)
+        if not jam_additions.is_addition(row):
+            raise svc.LinkError(400, "This draft starts a new jam. Use Create jam.")
+        if not row.published_workspace:
+            offered, names = row.draft.get("topics") or [], row.draft.get("files") or []
+            if len({p.index for p in selection.topics}) != len(selection.topics) or any(p.index >= len(offered) for p in selection.topics) \
+                    or len(set(selection.files)) != len(selection.files) or any(i < 0 or i >= len(names) for i in selection.files):
+                raise svc.LinkError(400, "Invalid selection")
+            topics = [{"title": offered[p.index]["title"],
+                       "summary": p.summary if (p.summary or "").strip() else offered[p.index]["summary"], "index": p.index}
+                      for p in sorted(selection.topics, key=lambda p: p.index)]
+            knowledge = selection.knowledge if "knowledge" in row.draft else None
+            if not topics and not selection.files and knowledge is None:
+                raise svc.LinkError(400, "Keep at least one topic or file to add.")
+            # The same safety check as before a jam is created, on what would be added as it is now.
+            proposed = _safety_items(row)
+            final = [safety.item(f"topic:{t['index']}", f"Topic “{t['title']}”", topic_text(t["title"], t["summary"])) for t in topics]
+            final += [proposed[f"file:{names[i]}"] for i in selection.files if f"file:{names[i]}" in proposed]
+            if knowledge is not None:
+                final.append(safety.item("knowledge", "Knowledge", knowledge))
+            checked = safety.run(final, row.draft.get(safety.FIELD))
+            _keep_safety(row, checked, final)
+            verdict = safety.report(final, checked, ignored=selection.safety_ignore)
+            if verdict["blocked"]:
+                db.commit()
+                raise svc.LinkError(409, safety.blocked_message(verdict), data={"safety": verdict})
+            jam_additions.apply(db, row, topics=topics, file_names=[names[i] for i in selection.files], knowledge=knowledge)
         return _ok(_state(db, row))
     except svc.LinkError as e:
         db.rollback()

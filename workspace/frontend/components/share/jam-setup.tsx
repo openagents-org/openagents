@@ -27,6 +27,7 @@ import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { CloudCopyStatus, HostingChoice, PackReview, type CopyView, type Hosting } from './jam-setup-hosting';
 import { JamSafetyCheck } from './jam-safety-check';
+import { JamAddition, type AdditionState } from './jam-addition';
 import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
 
 function OpeningPreview() {
@@ -73,7 +74,9 @@ interface Published {
   guestUrl: string;
   agentName: string;
 }
-type Review = ({ status: 'draft'; draft: Draft } | { status: 'published'; draft: Draft; jam: Published; copy?: CopyView | null })
+type Review = ({ status: 'draft'; draft: Draft; mode?: undefined } | { status: 'published'; draft: Draft; jam: Published; copy?: CopyView | null; mode?: undefined }
+  // An addition to a jam that exists (the agent's "Add to my jam"): its own, simpler review.
+  | (AdditionState & { draft: AdditionState['draft'] & { skills?: string[] } }))
   // cloudCopies: this server can run cloud copies, so the page offers the choice.
   & { cloudCopies?: boolean } & DraftUploads;
 
@@ -623,6 +626,10 @@ export function JamSetup() {
             ? <p className="text-sm text-muted-foreground" data-setup-expired="">{t('jamSetup.linkExpiredHelp')} <a href="/jams" className="font-medium text-foreground underline underline-offset-2">{t('jamSetup.myJams')}</a>{t('jamSetup.linkExpiredHelpEnd')}</p>
             : secret && !('final' in error && error.final) && <Button variant="outline" onClick={() => setAttempt(x => x + 1)}>{t('jamSetup.tryAgain')}</Button>}</div>
         : !state ? <p role="status">{t('jamSetup.loadingDraft')}</p>
+        : state.mode === 'add' ? <JamAddition state={state} safety={{ ...safety, recheck: () => setSafetyRun(n => n + 1) }} save={async selection => {
+          const result = await request<Review>(setupApi() + '/add', { method: 'POST', headers: { 'Content-Type': 'application/json', ...draftHeaders() }, body: JSON.stringify(selection) });
+          if (window.location.hash.slice(1) === secret) setState(result);
+        }} />
         : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy}
           loadCopy={async () => {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });

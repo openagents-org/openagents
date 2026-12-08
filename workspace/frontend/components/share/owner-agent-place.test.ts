@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
-vi.mock('@/lib/i18n', () => ({ useT: () => t }));
+vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => ({ formatDate: () => 'D' }) }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 
 import { GuestThreadError } from '@/lib/guest-thread-api';

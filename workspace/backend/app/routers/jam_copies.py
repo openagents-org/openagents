@@ -92,8 +92,28 @@ def get_knowledge(network: str = Query(...), db: Session = Depends(get_db), x_wo
             return _fail(svc.LinkError(404, "Nothing was saved for this jam's agent."))
         if copies.sealed(copy):
             return _fail(svc.LinkError(403, copies.SEALED))
-        return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status})
+        return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status,
+                    # An earlier version, kept when an agent's update replaced it: the owner can go back.
+                    "previousAt": ((copy.draft or {}).get("knowledge_history") or [{}])[-1].get("at")})
     except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.post("/copy/knowledge/restore")
+def restore_knowledge(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                      authorization: Optional[str] = Header(None)):
+    """The owner goes back to the knowledge from before the last update an agent made."""
+    from app.services import jam_additions
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        copy = copies.for_jam(db, workspace.id, channel.name)
+        if copy is None or copies.sealed(copy):
+            return _fail(svc.LinkError(404, "Nothing was saved for this jam's agent."))
+        jam_additions.restore_knowledge(db, copy)
+        return _ok({"knowledge": (copy.draft or {}).get("knowledge") or "", "mode": copies.mode(copy), "status": copy.status,
+                    "previousAt": ((copy.draft or {}).get("knowledge_history") or [{}])[-1].get("at"), "copy": copies.describe(db, copy)})
+    except svc.LinkError as e:
+        db.rollback()
         return _fail(e)
 
 
@@ -340,3 +360,56 @@ def mute_pings(t: str = Query(...), on: int = Query(0), db: Session = Depends(ge
 <title>OpenAgents Jam</title><div style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;max-width:480px;margin:80px auto;padding:0 24px;color:#18181b">
 <h2 style="font-size:18px">{text}</h2><p style="font-size:14px"><a href="{link}" style="color:#52525b">{'Stop the emails' if on else 'Turn them back on'}</a></p></div>""",
                         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+# ── Adding to a jam from an agent's session (services/jam_additions) ───────
+
+@router.post("/add-code")
+def add_code(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+             authorization: Optional[str] = Header(None)):
+    """The owner's sentence for their agent: "Add to my jam with <address>" (an hour)."""
+    from app.services import jam_additions
+    try:
+        return _ok(jam_additions.mint_for_owner(db, network, x_workspace_token, authorization))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.get("/add/{code}")
+def add_instructions(code: str, db: Session = Depends(get_db)):
+    """What the agent holding the code reads: plain steps for preparing an addition."""
+    from fastapi.responses import PlainTextResponse
+    from app.services import jam_additions
+    try:
+        text, status = jam_additions.instructions(db, code), 200
+    except svc.LinkError as e:
+        text, status = e.message + "\n", e.status
+    return PlainTextResponse(text, status_code=status, media_type="text/markdown; charset=utf-8",
+                             headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+
+
+class AdditionTopic(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    summary: str = Field(min_length=1, max_length=svc.MAX_EXCERPT_CHARS - 200)
+    files: list[str] = Field(default_factory=list, max_length=40)
+
+
+class Addition(BaseModel):
+    topics: list[AdditionTopic] = Field(default_factory=list, max_length=10)
+    files: list[str] = Field(default_factory=list, max_length=40)
+    knowledge: Optional[str] = Field(default=None, max_length=100_000)   # the owner of a cloud copy: the whole new version
+
+
+@router.post("/additions")
+def new_addition(body: Addition, x_jam_add: str = Header(""), db: Session = Depends(get_db)):
+    """The agent sends what it prepared; the reply is the private review page for the person."""
+    from app.services import jam_additions
+    try:
+        names = body.files
+        if len(set(names)) != len(names) or any(not n.strip() or n in (".", "..") or "/" in n or "\\" in n or not n.isprintable() or len(n) > 240 for n in names):
+            raise svc.LinkError(400, "Use unique filenames without paths")
+        secret, _row = jam_additions.new_addition(db, x_jam_add, body.model_dump())
+        return _ok({"setupUrl": svc.setup_url(secret), "setupToken": secret})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)

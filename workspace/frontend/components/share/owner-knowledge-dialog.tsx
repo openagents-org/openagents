@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { GuestThreadError } from '@/lib/guest-thread-api';
 import type { JamKnowledge } from '@/lib/jam-api';
-import { useT } from '@/lib/i18n';
+import { useFormatters, useT } from '@/lib/i18n';
 
 export const KNOWLEDGE_MAX_CHARS = 100_000;
 
@@ -17,18 +17,21 @@ export const KNOWLEDGE_MAX_CHARS = 100_000;
  * or delete it. A cloud copy is rebuilt from the new text; for an agent on the owner's
  * computer it is what a copy would start from after "Move to cloud".
  */
-export function OwnerKnowledgeDialog({ open, onOpenChange, agentName, load, save, onSaved }: {
+export function OwnerKnowledgeDialog({ open, onOpenChange, agentName, load, save, restore, onSaved }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   agentName: string;
   load: () => Promise<JamKnowledge>;
   save: (knowledge: string) => Promise<JamKnowledge>;
+  /** Go back to the version from before an agent's last update (offered while one is kept). */
+  restore?: () => Promise<JamKnowledge>;
   onSaved?: (saved: JamKnowledge) => void;
 }) {
   const t = useT();
+  const { formatDate } = useFormatters();
   const [loaded, setLoaded] = useState<JamKnowledge | null>(null);
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState<'save' | 'delete' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'delete' | 'restore' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +85,17 @@ export function OwnerKnowledgeDialog({ open, onOpenChange, agentName, load, save
               {cloud && changed && <p className="text-xs text-muted-foreground" data-owner-knowledge-rebuild="">{t(loaded.status === 'off' ? 'jamKnowledge.rebuildWhenOn' : 'jamKnowledge.rebuild', { agent: agentName })}</p>}
             </>
           ) : null}
+          {loaded?.previousAt && restore && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-owner-knowledge-previous="">
+              <span>{t('jamAdd.restoreHint', { date: formatDate(loaded.previousAt) })}</span>
+              <button type="button" className="underline underline-offset-2 hover:text-foreground" disabled={!!busy} data-owner-knowledge-restore=""
+                onClick={() => {
+                  setBusy('restore'); setError(null);
+                  restore().then((back) => { setLoaded(back); setText(back.knowledge); onSaved?.(back); })
+                    .catch(() => setError(t('jamAdd.restoreFailed'))).finally(() => setBusy(null));
+                }}>{t('jamAdd.restore')}</button>
+            </p>
+          )}
           {error && <p className="text-sm text-destructive" role="alert" data-owner-knowledge-error="">{error}</p>}
         </DialogBody>
         <DialogFooter className="sm:justify-between">

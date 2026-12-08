@@ -1131,7 +1131,7 @@ def test_the_owner_reads_and_edits_the_saved_knowledge(client, db, cloud, no_pus
     guest = _guest(client, token, "Maya")
     assert client.get(url).json()["code"] != 0
     assert client.get(url, headers={"X-Guest-Session": guest["session"]}).json()["code"] != 0
-    assert client.get(url, headers=owner).json()["data"] == {"knowledge": KNOWLEDGE, "mode": "local", "status": "off"}
+    assert client.get(url, headers=owner).json()["data"] == {"knowledge": KNOWLEDGE, "mode": "local", "status": "off", "previousAt": None}
     # For an agent on the owner's computer an edit is only kept: nothing is built or run.
     r = client.put(url, json={"knowledge": "Prefers British spelling."}, headers=owner)
     assert r.status_code == 200 and r.json()["data"]["knowledge"] == "Prefers British spelling." and cloud.started == []
@@ -1697,3 +1697,94 @@ def test_a_provider_that_stays_unreachable_ends_the_readiness_check_as_failed(cl
         asyncio.run(copies.reconcile(db))
     copy = client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]["copy"]
     assert copy["status"] == "failed" and "could not be reached" in copy["error"] and len(cloud.started) == copies.READINESS_ATTEMPTS
+
+
+# ── Adding to a jam from an agent's session (services/jam_additions) ──
+
+def _addition(client, sentence_url, body):
+    code = sentence_url.rsplit("/", 1)[1]
+    text = client.get(f"/v1/jam/add/{code}")
+    assert text.status_code == 200 and "Add to an OpenAgents jam" in text.text
+    r = client.post("/v1/jam/additions", json=body, headers={"X-Jam-Add": code})
+    return text.text, r
+
+
+def test_the_owner_adds_new_topics_and_files_from_their_agent_and_the_copy_learns_them(client, db, cloud, no_push, checkers):
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "adder"})
+    token = _token(data["jam"])
+    sentence = client.post(f"/v1/jam/add-code?network={network}", headers=owner).json()["data"]
+    assert sentence["sentence"].startswith("Add to my jam with ") and sentence["expiresInSeconds"] == 3600
+    assert client.post(f"/v1/jam/add-code?network={network}").json()["code"] != 0, "the owner alone"
+    instructions, r = _addition(client, sentence["url"], {
+        "topics": [{"title": "Load test", "summary": "| Run | p95 |\n|---|---|\n| A | 120 ms |\n\n" + "The numbers held. " * 20, "files": ["report.md"]},
+                   {"title": "Old login", "summary": "We logged in with hunter2-is-the-admin-password and it worked. " * 6}],
+        "files": ["report.md"], "knowledge": "# Role\nNow also knows the load test."})
+    assert "The agent's current knowledge" in instructions and "The owner likes short titles." in instructions
+    assert r.status_code == 200, r.text
+    setup = {"X-Jam-Setup": r.json()["data"]["setupToken"]}
+    assert client.put("/v1/jam/setup/files/report.md", content=b"# Report\nAll good.", headers={**setup, "Content-Type": "text/markdown"}).status_code == 200
+    page = client.get("/v1/jam/setup", headers=setup).json()["data"]
+    assert page["mode"] == "add" and page["status"] == "draft" and page["by"] == {"kind": "owner", "name": "Alex"}
+    assert page["jam"]["url"].endswith(token) and page["currentKnowledge"] == "The owner likes short titles."
+    assert "_add" not in page["draft"] and [t["title"] for t in page["draft"]["topics"]] == ["Load test", "Old login"]
+    # The same safety check: a topic with a secret can't be added, and a new jam can't be made from an addition.
+    assert client.post("/v1/jam/setup/safety", headers=setup).json()["data"]["safety"]["blocked"] is True
+    refused = client.post("/v1/jam/setup/add", json={"topics": [{"index": 0}, {"index": 1}], "files": [0]}, headers=setup)
+    assert refused.status_code == 409 and "Old login" in refused.json()["message"]
+    assert client.post("/v1/jam/setup/confirm", json=SELECT, headers=setup).status_code == 400
+    before = len(cloud.started)
+    done = client.post("/v1/jam/setup/add", json={"topics": [{"index": 0}], "files": [0], "knowledge": "# Role\nNow also knows the load test."}, headers=setup)
+    assert done.status_code == 200, done.text
+    assert done.json()["data"]["status"] == "added" and done.json()["data"]["added"] == {"topics": 1, "files": ["report.md"], "knowledge": True}
+    # In the jam: the topic, marked with who added it, the file, and one line saying what happened.
+    messages = _messages(client, token)
+    added = [m for m in messages if m["metadata"].get("share_added")]
+    assert len(added) == 1 and added[0]["payload"]["content"].startswith("## Load test") and added[0]["metadata"]["share_added"] == {"by": "Alex", "kind": "owner"}
+    assert any(m["payload"]["content"] == "Alex added 1 topic, 1 file and updated what the agent knows." for m in messages)
+    assert "report.md" in [f["name"].rsplit("_", 1)[-1] if False else f["name"].split("/")[-1][-9:] for f in client.get(f"/v1/guest-links/public/{token}/resources").json()["data"]["files"]]
+    # The copy: a new pack with the topic, the file and the new knowledge, checked again before it answers.
+    copy = db.query(JamCopy).filter_by(agent_name="adder").one()
+    db.refresh(copy)
+    assert copy.status == "checking" and len(cloud.started) == before + 1
+    assert copy.draft["knowledge"].endswith("load test.") and copy.draft["knowledge_history"][-1]["text"] == "The owner likes short titles."
+    assert any(e["text"].startswith("## Load test") for e in copy.draft["excerpts"]) and "report.md" in copy.draft["files"]
+    _finish(client, cloud.started[-1])
+    # Doing it twice adds nothing twice; the owner can go back to the earlier knowledge.
+    again = client.post("/v1/jam/setup/add", json={"topics": [{"index": 0}], "files": [0]}, headers=setup)
+    assert again.json()["data"]["status"] == "added" and len([m for m in _messages(client, token) if m["metadata"].get("share_added")]) == 1
+    assert client.get(f"/v1/jam/copy/knowledge?network={network}", headers=owner).json()["data"]["previousAt"]
+    back = client.post(f"/v1/jam/copy/knowledge/restore?network={network}", headers=owner).json()["data"]
+    assert back["knowledge"] == "The owner likes short titles." and back["previousAt"] is None
+
+
+def test_who_may_add_to_a_jam(client, db, cloud, no_push, checkers):
+    # A guest of an open jam can't; a guest invited by email can, but never touches the agent's knowledge.
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "adder2"})
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    headers = {"X-Guest-Session": maya["session"], "Authorization": f"Bearer {_account('Maya')}"}
+    assert client.get(f"/v1/guest-links/public/{token}", headers=headers).json()["data"]["canAdd"] is False
+    assert client.post(f"/v1/guest-links/public/{token}/add-code", headers=headers).status_code == 403
+    link = client.get(f"/v1/guest-links?network={network}", headers=owner).json()["data"]["links"][0]
+    assert client.patch(f"/v1/guest-links/{link['id']}?network={network}", json={"access": "invited"}, headers=owner).status_code == 200
+    client.post(f"/v1/guest-links/{link['id']}/invites?network={network}", json={"emails": ["maya@guest-acct.test"]}, headers=owner)
+    assert client.get(f"/v1/guest-links/public/{token}", headers=headers).json()["data"]["canAdd"] is True
+    sentence = client.post(f"/v1/guest-links/public/{token}/add-code", headers=headers).json()["data"]
+    instructions, r = _addition(client, sentence["url"], {"topics": [{"title": "Maya's result", "summary": "Checked the page on a phone. " * 12}], "knowledge": "x"})
+    assert "current knowledge" not in instructions and r.status_code == 400, "a guest can't update what the agent knows"
+    _, r = _addition(client, sentence["url"], {"topics": [{"title": "Maya's result", "summary": "Checked the page on a phone. " * 12}]})
+    setup = {"X-Jam-Setup": r.json()["data"]["setupToken"]}
+    page = client.get("/v1/jam/setup", headers=setup).json()["data"]
+    assert page["by"] == {"kind": "guest", "name": "Maya"} and "currentKnowledge" not in page
+    done = client.post("/v1/jam/setup/add", json={"topics": [{"index": 0, "summary": "Checked the page on a phone and a tablet. " * 10}]}, headers=setup)
+    assert done.status_code == 200, done.text
+    seen = client.get(f"/v1/guest-links/jam/messages?network={network}", headers=owner).json()["data"]["messages"]
+    added = [m for m in seen if m["metadata"].get("share_added")]
+    assert added[0]["metadata"]["share_added"] == {"by": "Maya", "kind": "guest"} and "and a tablet" in added[0]["payload"]["content"]
+    # Removed from the jam, an addition she prepared earlier no longer goes in; a wrong or old code says so.
+    _, later = _addition(client, sentence["url"], {"topics": [{"title": "Later", "summary": "Another result from the same session. " * 10}]})
+    assert client.delete(f"/v1/guest-links/jam/guests/{maya['guest']['id']}?network={network}", headers=owner).status_code == 200
+    late = client.post("/v1/jam/setup/add", json={"topics": [{"index": 0}]}, headers={"X-Jam-Setup": later.json()["data"]["setupToken"]})
+    assert late.status_code == 403
+    assert client.get("/v1/jam/add/ZZZZZ-ZZZZZ").status_code == 404
+    assert client.post("/v1/jam/additions", json={"topics": []}, headers={"X-Jam-Add": "ZZZZZ-ZZZZZ"}).status_code == 404
