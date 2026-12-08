@@ -56,7 +56,14 @@ const NO_SERVER = Symbol('no-server');
 // opencode's `--format json` stream, so an unbounded version floats the event
 // schema (text / tool / error / step events) out from under us and makes the
 // same workspace behave differently per machine.
-const OPENCODE_PINNED_VERSION = '1.17.11';
+//
+// 1.17.11 until 2026-12-07: OpenCode's free models (opencode/*-free) stopped
+// answering it — every run "Unexpected server error", or "OpenCode 1.18.0 or
+// newer is required to use the free tier" (daily errors dashboard). 1.19.6 was
+// checked against this adapter: `run --dangerously-skip-permissions --format
+// json --dir`, the step_start / reasoning / text / tool_use / step_finish
+// events, `serve --port --hostname`, and resuming a session 1.17.11 wrote.
+const OPENCODE_PINNED_VERSION = '1.19.6';
 // Supported floor — below this we block the run with `unsupported_version`.
 // The 1.17.x line is the stream-json shape this adapter targets.
 const OPENCODE_MIN_VERSION = '1.17.0';
@@ -67,7 +74,22 @@ const OPENCODE_MIN_VERSION = '1.17.0';
 const OPENCODE_UNSUPPORTED_MAJOR = 2;
 // Highest version whose JSON behavior is treated as verified. Newer is allowed
 // but flagged 'degraded' (the run still proceeds; any failure is classified).
-const OPENCODE_TESTED_MAX_VERSION = '1.17.11';
+const OPENCODE_TESTED_MAX_VERSION = '1.19.6';
+// The oldest OpenCode that OpenCode's free models answer.
+const FREE_TIER_MIN_VERSION = '1.18.0';
+// OpenCode's own free models; each has the -free suffix.
+const FREE_MODEL_RE = /^opencode\/.+-free$/i;
+// The launcher's install of OpenCode, which it may update on its own; a copy
+// the user installed is left alone.
+const managedPrefixes = () => [
+  path.join(os.homedir(), '.openagents', 'runtimes', 'opencode'),
+  path.join(os.homedir(), '.openagents', 'nodejs'),
+];
+// How long messages wait, all told, for an update of the CLI in progress
+// before they run on whatever is installed (the daemon's own wait before an
+// agent's preflight uses the same). The installer's watchdog stops an install
+// that has said nothing for ten minutes.
+const RUNTIME_UPGRADE_WAIT_MS = 10 * 60 * 1000;
 
 // How long a detected CLI version / executability probe is cached on the
 // adapter instance, so preflight never spawns `--version` more than once per
@@ -154,6 +176,7 @@ const FAILURE_MESSAGES = {
   cli_not_found: `OpenCode CLI not found. Install it (\`npm install -g opencode-ai@${OPENCODE_PINNED_VERSION}\`) and try again.`,
   cli_not_executable: 'OpenCode CLI was found but could not be started. Reinstall it, then retry.',
   install_incomplete: `OpenCode is installed, but its setup never finished: the opencode-ai package's postinstall script did not run (npm \`ignore-scripts\`, or a pnpm/bun install), so the \`opencode\` command is only a placeholder. Reinstall OpenCode from the launcher — or, for a copy you installed yourself, run \`npm install -g opencode-ai@${OPENCODE_PINNED_VERSION} --ignore-scripts=false\` — then retry.`,
+  free_tier_outdated: `OpenCode's free models need OpenCode ${FREE_TIER_MIN_VERSION} or newer, and this agent runs an older one. Reinstall OpenCode from the launcher (it installs ${OPENCODE_PINNED_VERSION}), or run \`npm install -g opencode-ai@${OPENCODE_PINNED_VERSION}\` for a copy you installed yourself, then retry.`,
   unsupported_version: `This OpenCode CLI version is not supported: OpenAgents runs the opencode-ai 1.x CLI (${OPENCODE_MIN_VERSION} or newer), and OpenCode 2.x changed its command line. Reinstall OpenCode from the launcher, or run \`npm install -g opencode-ai@${OPENCODE_PINNED_VERSION}\`, and retry.`,
   model_missing: "No model is configured for OpenCode. Set a model (LLM_MODEL, e.g. `gpt-4o`) in this agent's configuration, then retry.",
   credential_missing: 'OpenCode has no API key or sign-in configured. Add an API key (LLM_API_KEY) or run `opencode auth login`, then retry.',
@@ -316,6 +339,134 @@ class OpenCodeAdapter extends BaseAdapter {
   /** Whether a run may not start without a model (OpenCode hangs without one). */
   _modelRequired() {
     return true;
+  }
+
+  // ------------------------------------------------------------------
+  // Keeping the launcher's OpenCode on the pinned version
+  // ------------------------------------------------------------------
+
+  /**
+   * `{ from, to }` when the CLI this agent runs is the launcher's install of
+   * OpenCode and older than the pinned version, else null. The daemon then
+   * updates it in the background (Daemon._upgradeRuntimeInBackground). Not for
+   * a copy the user installed, the CLIs built on OpenCode, or an agent that
+   * runs on OpenCode 2.x.
+   */
+  runtimeUpgrade() {
+    if (!this._onManagedCli()) return null;
+    // The installed package's own record, not `opencode --version`: this runs
+    // on the daemon's start path, where a spawn would hold up every agent.
+    const version = this._managedCliVersion();
+    if (!version || !/^\d+\.\d+\.\d+$/.test(version)) return null;
+    if (OpenCodeAdapter._cmpVer(version, OPENCODE_PINNED_VERSION) >= 0) return null;
+    // Last, since it may ask other CLIs their version: only when an update is due.
+    if (this._opencodeV2()) return null;
+    return { from: version, to: OPENCODE_PINNED_VERSION };
+  }
+
+  /** Whether this agent's CLI is the launcher's install of plain OpenCode. */
+  _onManagedCli() {
+    if (this._cliLabel() !== 'OpenCode') return false;
+    const binary = this._opencodeBinary || this._findOpencodeBinary();
+    return !!binary && !!OpenCodeAdapter._managedPrefixOf(binary) && !isPostinstallStub(binary);
+  }
+
+  /** The opencode-ai version installed under the launcher's prefix, or null. */
+  _managedCliVersion() {
+    const prefix = OpenCodeAdapter._managedPrefixOf(this._opencodeBinary || this._findOpencodeBinary());
+    if (!prefix) return null;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(prefix, 'node_modules', 'opencode-ai', 'package.json'), 'utf8'));
+      return typeof pkg.version === 'string' ? pkg.version.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  static _managedPrefixOf(binary) {
+    if (!binary) return null;
+    const file = path.resolve(String(binary));
+    return managedPrefixes().find((dir) => file.startsWith(dir + path.sep)) || null;
+  }
+
+  /**
+   * Messages wait for an update of the CLI under way: npm replaces its files
+   * in place, and a run started meanwhile could find none. Afterwards the CLI
+   * is looked up again, so they run on the new version.
+   */
+  holdForRuntimeUpgrade(job, wanted = {}) {
+    // An agent on a copy the user installed, or on OpenCode 2.x, is not
+    // touched by the update and has no reason to wait for it.
+    if (!this._onManagedCli() || this._opencodeV2()) return;
+    this._runtimeUpgradeTarget = wanted.to || null;
+    this._runtimeUpgradeNotified = new Set();
+    // One deadline for every message: each one waiting the full time again
+    // would hold the agent for as long as messages keep coming.
+    this._runtimeUpgradeDeadline = Date.now() + RUNTIME_UPGRADE_WAIT_MS;
+    const held = Promise.resolve(job)
+      .then((ok) => { if (ok) this.forgetRuntime(); }, () => {})
+      .finally(() => { if (this._runtimeUpgrading === held) this._runtimeUpgrading = null; });
+    this._runtimeUpgrading = held;
+  }
+
+  async _waitForRuntimeUpgrade(channel) {
+    const held = this._runtimeUpgrading;
+    if (!held) return;
+    const to = this._runtimeUpgradeTarget;
+    const left = Math.max(0, (this._runtimeUpgradeDeadline || 0) - Date.now());
+    // Once per thread: every queued message saying so again is noise.
+    const notified = this._runtimeUpgradeNotified || new Set();
+    if (left > 0 && !notified.has(channel)) {
+      notified.add(channel);
+      this._log(`Waiting for the ${this._cliLabel()} update${to ? ` to ${to}` : ''} before messages in ${channel}`);
+      try {
+        await this.sendStatus(channel, `Updating ${this._cliLabel()}${to ? ` to ${to}` : ''} — this message runs as soon as it finishes.`);
+      } catch {}
+    }
+    let timer;
+    const timedOut = await Promise.race([
+      held.then(() => false),
+      new Promise((r) => { timer = setTimeout(() => r(true), left); }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut && this._runtimeUpgrading === held) {
+      this._log(`The ${this._cliLabel()} update is still running; messages no longer wait for it`, 'warn');
+      this._runtimeUpgrading = null;
+    }
+  }
+
+  /** Look the CLI up again (after the daemon reinstalled or updated it). */
+  forgetRuntime() {
+    this._versionProbe = null;
+    this._opencodeBinary = this._findOpencodeBinary() || null;
+    // A warm server keeps the old CLI running, under the same path after an
+    // update: replaced before the next turn that finds it idle (_getServer).
+    if (this._server) this._serverStale = true;
+    this._retireStaleServer();
+  }
+
+  /** Stop a warm server started on the CLI before forgetRuntime, unless a turn is on it. */
+  _retireStaleServer() {
+    if (!this._server || !this._serverStale) return;
+    if (Object.keys(this._channelProcesses || {}).length) return;
+    try { this._server.stop(); } catch {}
+    this._server = null;
+    this._serverStale = false;
+  }
+
+  /**
+   * A server error from OpenCode's free models on an OpenCode too old for
+   * them is that, not a provider outage to retry: 1.17.11 got "Unexpected
+   * server error" on every free model (daily errors dashboard, 2026-12-07).
+   */
+  _freeTierCategory(category) {
+    if (category !== 'provider_server_error' || this._cliLabel() !== 'OpenCode') return category;
+    let model = null;
+    try { model = this._resolveModel(); } catch {}
+    if (!model || !FREE_MODEL_RE.test(String(model))) return category;
+    const version = this._versionProbe && this._versionProbe.version;
+    if (!version || !/^\d+\.\d+\.\d+$/.test(String(version))) return category;
+    return OpenCodeAdapter._cmpVer(version, FREE_TIER_MIN_VERSION) < 0 ? 'free_tier_outdated' : category;
   }
 
   // ------------------------------------------------------------------
@@ -904,6 +1055,7 @@ class OpenCodeAdapter extends BaseAdapter {
   // ------------------------------------------------------------------
 
   async _handleMessage(msg) {
+    if (this._runtimeUpgrading) await this._waitForRuntimeUpgrade(msg.sessionId || this.channelName);
     // A guest's turn first: it never takes the 2.x or warm-server paths below.
     if (this._effectiveMode(msg.sessionId || this.channelName) === 'guest') return this._handleGuestMessage(msg);
     const v2 = this._opencodeV2();
@@ -968,7 +1120,7 @@ class OpenCodeAdapter extends BaseAdapter {
         this._stoppingChannels.delete(msgChannel);
         return;
       }
-      const category = (e && e.category) ? e.category : this._classifyErrno(e);
+      const category = this._freeTierCategory((e && e.category) ? e.category : this._classifyErrno(e));
       const diagnostic = this._redact((e && (e.diagnostic || e.message)) || '');
       this._log(`OpenCode failure [${category}] in ${msgChannel}: ${diagnostic.slice(0, 300)}`, 'error');
       await this._sendClassifiedError(msgChannel, category, e && e.detail, !!(e && e.explained));
@@ -1248,6 +1400,7 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   _getServer() {
+    this._retireStaleServer();
     if (!this._server) this._server = new OpenCodeServer({ binary: this._opencodeBinary, log: (m, l) => this._log(m, l) });
     return this._server;
   }
@@ -2190,6 +2343,11 @@ class OpenCodeAdapter extends BaseAdapter {
     let category;
     if (isPostinstallStubOutput(hay)) {
       category = 'install_incomplete';
+    } else if (has(/or newer is required to use the free tier/)) {
+      // OpenCode's service turning an old CLI away from its free models
+      // (daily errors dashboard, 2026-12-07). Read before the provider
+      // categories, as "failed for an undetermined reason" before it.
+      category = 'free_tier_outdated';
     } else if (SHARED_DB_MIGRATED_RE.test(hay)) {
       category = 'shared_db_migrated';
     } else if (configError) {
@@ -2372,3 +2530,4 @@ OpenCodeAdapter._NO_SERVER = NO_SERVER;
 module.exports = OpenCodeAdapter;
 module.exports.findOpencodeBinary = findOpencodeBinary;
 module.exports.SHARED_DB_MIGRATED_RE = SHARED_DB_MIGRATED_RE;
+module.exports.RUNTIME_UPGRADE_WAIT_MS = RUNTIME_UPGRADE_WAIT_MS;
