@@ -1873,3 +1873,102 @@ def test_without_the_switch_a_run_gets_no_browser(client, db, cloud, no_push, mo
     assert "tools" not in cloud.started[-1]
     assert client.post(f"/v1/jam/copy-runs/{cloud.started[-1]['run_id']}/browser", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                        headers={"Authorization": "Bearer x"}).status_code == 401
+
+
+# ── Public addresses, profiles and the feed (services/jam_public) ──
+
+def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_in_the_feed(client, db, cloud, no_push, monkeypatch):
+    import httpx
+    import app.config as app_config
+    import app.main as app_main
+    from app.models import ProfileLink, PublicProfile, Workspace
+    from app.services import jam_public
+    from app.services.jam_cloud.models import JamPublished
+    monkeypatch.setattr(app_config.config, "JAM_HOST", "jam.example.test")
+    monkeypatch.setattr(app_config.config, "FRONTEND_BASE_URL", "https://app.example.test")
+    monkeypatch.setattr(app_config.config, "JAM_LANDING_URL", "https://site.example.test/jam")
+    # A jam whose owner never signed in can be published, but has no name to put in an address.
+    _, anon, anon_network = _ready(client, cloud, draft={"agent_name": "anon-helper"})
+    assert "publicUrl" not in client.post(f"/v1/jam/publish?network={anon_network}", json={"on": True}, headers=anon).json()["data"]
+    client.post(f"/v1/jam/publish?network={anon_network}", json={"on": False}, headers=anon)
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "pub-helper"}, headers={"Authorization": f"Bearer {_account('Maya Chen')}"})
+    token = _token(data["jam"])
+    info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert info["url"] == f"https://jam.example.test/{token}" and "publicUrl" not in info      # the short link to copy; nothing public yet
+    assert client.get("/v1/jam/public/explore").json()["data"] == {"jams": [], "more": False}
+
+    state = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
+    user_id = db.query(User).filter_by(email=db.get(Workspace, network).creator_email).one().id
+    public_id = db.get(ProfileLink, user_id).public_id
+    name = state["publicName"]
+    assert name == jam_public.slugify(info["thread"]["title"]) and state["hasHandle"] is False
+    assert state["publicUrl"] == f"https://jam.example.test/~{public_id}/{name}" and state["ownerKey"] == f"~{public_id}"
+    info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert info["publicUrl"] == state["publicUrl"] and info["ownerProfileUrl"] == f"https://site.example.test/u/~{public_id}"
+
+    # The address opens the jam; the card says what and whose it is.
+    at = client.get(f"/v1/jam/public/at/~{public_id}/{name}").json()["data"]
+    assert at["token"] == token and at["moved"] is False and at["appUrl"] == f"https://app.example.test/jam/{token}"
+    assert at["title"] == info["thread"]["title"] and at["agent"] and at["by"]["key"] == f"~{public_id}" and at["by"]["avatarUrl"] is None
+    assert client.get(f"/v1/jam/public/at/~{public_id}/nothing-here").status_code == 404
+    assert client.get(f"/v1/jam/public/at/nobody/{name}").status_code == 404
+
+    # Once the owner has a handle, that is the address; the random one forwards.
+    db.add(PublicProfile(user_id=user_id, handle="maya-chen"))
+    db.commit()
+    state = client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["share"]
+    assert state["publicUrl"] == f"https://jam.example.test/maya-chen/{name}" and state["hasHandle"] is True
+    assert client.get(f"/v1/jam/public/at/~{public_id}/{name}").json()["data"]["moved"] is True
+    assert client.get(f"/v1/jam/public/at/maya-chen/{name}").json()["data"]["url"] == state["publicUrl"]
+
+    # The owner renames it: the new name is the address, the old one forwards, and nobody else can.
+    assert client.put(f"/v1/jam/public/name?network={network}", json={"name": "Bad Name!"}, headers=owner).status_code == 400
+    assert client.put(f"/v1/jam/public/name?network={network}", json={"name": "bakery"}).status_code == 404
+    renamed = client.put(f"/v1/jam/public/name?network={network}", json={"name": "bakery"}, headers=owner).json()["data"]
+    assert renamed["publicUrl"] == "https://jam.example.test/maya-chen/bakery"
+    old = client.get(f"/v1/jam/public/at/maya-chen/{name}").json()["data"]
+    assert old["moved"] is True and old["name"] == "bakery"
+
+    # Listed on the profile and in the feed; a fork is counted; the team's pick comes first.
+    mine = client.get("/v1/jam/public/by/maya-chen").json()["data"]["jams"]
+    assert [j["url"] for j in mine] == ["https://jam.example.test/maya-chen/bakery"] and mine[0]["forks"] == 0
+    assert mine[0]["by"]["profileUrl"] == "https://site.example.test/u/maya-chen" and mine[0]["by"]["handle"] == "maya-chen"
+    assert client.get("/v1/jam/public/by/someone-else").json()["data"]["jams"] == []
+    late = {"Authorization": f"Bearer {_account('Late Reader')}"}
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).json()["code"] == 0
+    feed = client.get("/v1/jam/public/explore").json()["data"]["jams"]
+    assert len(feed) == 1 and feed[0]["forks"] == 1 and feed[0]["featured"] is False
+    reviewer = {"Authorization": f"Bearer {_account('Team Reviewer')}"}
+    assert client.post("/v1/jam/public/feature", json={"workspace_id": network, "on": True}, headers=reviewer).status_code == 404
+    monkeypatch.setattr(app_config.config, "JAM_TEAM_EMAILS", "team.reviewer@guest-acct.test")
+    assert client.post("/v1/jam/public/feature", json={"workspace_id": network, "on": True}, headers=reviewer).json()["data"]["jam"]["featured"] is True
+    assert client.get("/v1/jam/public/explore").json()["data"]["jams"][0]["featured"] is True
+
+    # On the Jam host the address shows the web app's page, and a person's name alone goes to their profile.
+    seen = []
+
+    def web_app(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, text="<html>jam</html>", headers={"content-type": "text/html; charset=utf-8"})
+
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
+    h = {"host": "jam.example.test"}
+    page = client.get("/maya-chen/bakery", headers=h)
+    assert page.status_code == 200 and page.text == "<html>jam</html>" and seen == ["/jam/p/maya-chen/bakery"]
+    assert "x-frame-options" not in page.headers and page.headers["x-robots-tag"] == "noindex"
+    assert client.get(f"/~{public_id}/bakery", headers=h).status_code == 200 and seen[-1] == f"/jam/p/~{public_id}/bakery"
+    r = client.get("/maya-chen", headers=h, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://site.example.test/u/maya-chen"
+    r = client.get(f"/{token}", headers=h, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == f"https://app.example.test/jam/{token}"      # a guest link still is one
+    assert client.get("/own/abc", headers=h, follow_redirects=False).headers["location"].startswith("https://app.example.test/jam/own/abc")
+
+    # Unpublished: gone from the address, the profile and the feed; the name stays the owner's.
+    client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner)
+    assert client.get("/v1/jam/public/at/maya-chen/bakery").status_code == 404
+    assert client.get("/v1/jam/public/by/maya-chen").json()["data"]["jams"] == []
+    assert client.get("/v1/jam/public/explore").json()["data"]["jams"] == []
+    assert "publicUrl" not in client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    again = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
+    assert again["publicUrl"] == "https://jam.example.test/maya-chen/bakery"
+    assert db.get(JamPublished, network).slug == "bakery"

@@ -1570,6 +1570,17 @@ export const messages = {
   },
 
   jamFork: {
+    byOwner: 'by {owner}',
+    publicTitle: 'This jam is public',
+    publicLead: 'Anyone can read it at this address and fork it. Unpublishing makes it a jam for people you give the link to again; forks already made stay.',
+    address: 'Public address',
+    copy: 'Copy',
+    copied: 'Copied',
+    nameLabel: 'Name in the address',
+    handleLead: 'Choose a profile name to replace the random part of the address. It is also your profile name on OpenAgents, and it can be changed once in the next 30 days.',
+    handleSignIn: 'Sign in and choose a profile name to replace the random part of the address.',
+    handlePlaceholder: 'your-name',
+    handleSave: 'Use this name',
     forkAgent: 'Fork agent',
     askPlaceholder: 'Ask {agent}…',
     askTitle: 'Fork this jam to ask {agent}',

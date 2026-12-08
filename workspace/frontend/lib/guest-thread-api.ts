@@ -50,6 +50,11 @@ export interface GuestThreadInfo {
   /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
   canFork?: boolean;
   forkedFrom?: { title: string | null; owner: string | null } | null;
+  /** The link to copy and pass on: the short address, not the one in the address bar. */
+  url?: string;
+  /** A published jam's own address (/<owner>/<name> on the Jam host), and its owner's profile page. */
+  publicUrl?: string;
+  ownerProfileUrl?: string | null;
   /** This guest may add topics and files from their own agent's session (an invite-only jam). */
   canAdd?: boolean;
   thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };

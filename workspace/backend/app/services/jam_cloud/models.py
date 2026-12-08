@@ -128,7 +128,35 @@ class JamComment(Base):
     __table_args__ = (Index("idx_jam_comment_artifact", "workspace_id", "channel_name", "artifact"),)
 
 
-TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, JamCopyRun.__table__, JamComment.__table__]
+class JamPublished(Base):
+    """A published jam's public name, for its address (/<owner>/<slug>), its owner's profile and
+    the feed. An index only: whether a jam *is* public stays in its workspace's settings, and a
+    row is kept after unpublishing so the name stays the owner's."""
+    __tablename__ = "jam_published"
+
+    workspace_id = Column(Text, primary_key=True)
+    channel_name = Column(Text, nullable=False)
+    owner_user_id = Column(Text, nullable=False)
+    slug = Column(Text, nullable=False)
+    old_slugs = Column(JSONB, nullable=True)             # earlier names, which keep forwarding
+    token = Column(Text, nullable=False)                 # the guest link the public address opens
+    title = Column(Text, nullable=False, default="")
+    agent = Column(Text, nullable=False, default="")
+    summary = Column(Text, nullable=False, default="")
+    published_at = Column(DateTime(timezone=True), nullable=True)   # None: not public now
+    forks = Column(Integer, nullable=False, default=0)
+    featured_at = Column(DateTime(timezone=True), nullable=True)    # set by the team: first in the feed
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    __table_args__ = (
+        UniqueConstraint("owner_user_id", "slug", name="uq_jam_published_owner_slug"),
+        Index("idx_jam_published_listed", "published_at"),
+    )
+
+
+TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, JamCopyRun.__table__, JamComment.__table__,
+          JamPublished.__table__]
 _ensured = False
 
 
