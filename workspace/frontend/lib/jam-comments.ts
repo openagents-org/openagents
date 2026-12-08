@@ -1,3 +1,4 @@
+import { describeAbout } from '@/lib/jam-annotate';
 /**
  * Comments on a jam's artifacts: read by everyone with the link, written by the owner and
  * signed-in guests. One client shape for the guest page and the owner page.
@@ -68,7 +69,8 @@ export function ownerCommentsClient(creds: JamCredentials, options: GuestApiOpti
 /** The request a person sends to the agent about one or more comments on an artifact. */
 export function commentsRequest(agent: string, artifact: string, comments: Pick<ArtifactComment, 'author' | 'body' | 'quote'>[]): string {
   const lines = comments.map((c, i) => {
-    const about = c.quote ? ` (about “${c.quote.replace(/\s+/g, ' ').trim()}”)` : '';
+    // A box drawn on the artifact is said in words: the agent can't see it.
+    const about = c.quote ? ` (about “${describeAbout(c.quote).replace(/\s+/g, ' ').trim()}”)` : '';
     return `${comments.length > 1 ? `${i + 1}. ` : ''}${c.author.name}${about}: ${c.body.replace(/\s+\n/g, '\n').trim()}`;
   });
   const lead = comments.length > 1 ? `Please work through these ${comments.length} comments on \`${artifact}\`:` : `Please look at this comment on \`${artifact}\`:`;
