@@ -22,12 +22,11 @@ export const PENDING_QUEUE_MS = 8000;
 
 /** Messages an agent has queued and not yet processed, oldest first. The
  *  connector reports them as status messages carrying queue metadata. */
-export function deriveQueuedMessages(messages: WorkspaceMessage[], cancelled: ReadonlySet<string> = new Set(), pending: PendingQueueEntry[] = []): QueuedMessage[] {
+export function deriveQueuedMessages(messages: WorkspaceMessage[], cancelled: ReadonlySet<string> = new Set(), pending: PendingQueueEntry[] = [], holds: QueueHolder = holdsAll): QueuedMessage[] {
   const processed = new Set<string>(cancelledQueueIds(messages));
   for (const msg of messages) {
-    if (msg.messageType !== 'status') continue;
-    const meta = msg.metadata as Record<string, unknown> | undefined;
-    if (meta?.queue_id && meta?.queue_status === 'processed') processed.add(meta.queue_id as string);
+    const queue = queueMeta(msg);
+    if (queue && (queue.processed || queue.dropped)) processed.add(queue.id);
   }
   const queued: QueuedMessage[] = [];
   const seen = new Set<string>();
@@ -40,6 +39,7 @@ export function deriveQueuedMessages(messages: WorkspaceMessage[], cancelled: Re
     const qid = meta.queue_id as string;
     if (seen.has(qid) || cancelled.has(qid) || processed.has(qid)) continue;
     seen.add(qid);
+    if (!holds(msg.senderName)) continue;
     queued.push({ queueId: qid, content: meta.queued_message as string });
   }
   return [
@@ -50,7 +50,7 @@ export function deriveQueuedMessages(messages: WorkspaceMessage[], cancelled: Re
 
 const QUEUE_CANCEL_PREFIX = '__queue_cancel:';
 
-function queueMeta(msg: WorkspaceMessage): { id: string; text?: string; processed: boolean } | null {
+function queueMeta(msg: WorkspaceMessage): { id: string; text?: string; processed: boolean; dropped: boolean } | null {
   if (msg.messageType !== 'status') return null;
   const meta = msg.metadata as Record<string, unknown> | undefined;
   if (typeof meta?.queue_id !== 'string') return null;
@@ -58,6 +58,31 @@ function queueMeta(msg: WorkspaceMessage): { id: string; text?: string; processe
     id: meta.queue_id,
     text: typeof meta.queued_message === 'string' ? meta.queued_message : undefined,
     processed: meta.queue_status === 'processed',
+    // A stop (or a shutdown) dropped it: it will never run.
+    dropped: meta.queue_status === 'dropped',
+  };
+}
+
+/** Whether the agent that queued a message can still be holding it. */
+export type QueueHolder = (agentName: string) => boolean;
+const holdsAll: QueueHolder = () => true;
+
+/**
+ * An agent's queue lives in its daemon's memory. When the daemon restarts it
+ * is gone, and nothing will ever close those "message queued" reports, so
+ * they listed messages as queued for good (issue #492). An agent holds a
+ * queue in this thread only while it is busy here: presence says so, or it
+ * posted a working step lately. Before the agent list has loaded, all count.
+ */
+export function queueHolder(agents: Pick<WorkspaceAgent, 'agentName' | 'busyChannels'>[], channel: string | null, messages: WorkspaceMessage[], now = Date.now()): QueueHolder {
+  if (!agents.length || !channel) return holdsAll;
+  const held = new Map<string, boolean>();
+  return (agentName) => {
+    if (!held.has(agentName)) {
+      const agent = agents.find((a) => a.agentName === agentName);
+      held.set(agentName, !!agent && ((agent.busyChannels ?? []).includes(channel) || agentBusyInThread(agent, channel, messages, now)));
+    }
+    return held.get(agentName)!;
   };
 }
 
@@ -108,7 +133,7 @@ function cancelledQueueIds(messages: WorkspaceMessage[]): string[] {
  * the sender's message is matched on that: the latest earlier message from a
  * person whose text starts the same way.
  */
-export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: PendingQueueEntry[] = []): WorkspaceMessage[] {
+export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: PendingQueueEntry[] = [], holds: QueueHolder = holdsAll): WorkspaceMessage[] {
   const hidden = new Set<string>();
   const releaseAt = new Map<string, WorkspaceMessage>();  // processed status id → the queued message
   const queuedBy = new Map<string, WorkspaceMessage>();     // queue id → the queued message
@@ -120,7 +145,13 @@ export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: Pen
       if (original) releaseAt.set(msg.messageId, original);
       return;
     }
-    if (!queue.text || queuedBy.has(queue.id)) return;
+    // Never run: the message stays where it was sent.
+    if (queue.dropped) {
+      const original = queuedBy.get(queue.id);
+      if (original) hidden.delete(original.messageId);
+      return;
+    }
+    if (!queue.text || queuedBy.has(queue.id) || !holds(msg.senderName)) return;
     const snippet = queue.text.trim();
     for (let i = index - 1; i >= 0; i--) {
       const candidate = messages[i];
@@ -156,9 +187,12 @@ export function arrangeQueuedMessages(messages: WorkspaceMessage[], pending: Pen
   return arranged;
 }
 
-export function useQueuedMessages(channelName: string | null, messages: WorkspaceMessage[], pending: PendingQueueEntry[] = []) {
+export function useQueuedMessages(channelName: string | null, messages: WorkspaceMessage[], pending: PendingQueueEntry[] = [], agents: WorkspaceAgent[] = []) {
   const [cancelled, setCancelled] = useState<Set<string>>(new Set());
-  const queued = useMemo(() => deriveQueuedMessages(messages, cancelled, pending), [messages, cancelled, pending]);
+  const queued = useMemo(
+    () => deriveQueuedMessages(messages, cancelled, pending, queueHolder(agents, channelName, messages)),
+    [messages, cancelled, pending, agents, channelName],
+  );
   const cancel = useCallback(async (queueId: string) => {
     if (!channelName) return;
     setCancelled((prev) => new Set(prev).add(queueId));
