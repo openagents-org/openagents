@@ -104,6 +104,8 @@ class Selection(BaseModel):
     invited_emails: list[Email] = Field(default_factory=list, max_length=100)
     guests_can_post: bool
     guests_can_bring_agents: bool
+    # Findings of our own guardrail the owner marked "not a secret" (services/jam_safety).
+    safety_ignore: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=100)
 
 
 def _subset(items, indices):
@@ -212,14 +214,118 @@ def _lookup(db, secret, lock=False, draft_id: str = "", authorization: str | Non
 
 
 def _publish_fields(draft: dict) -> dict:
+    from app.services import jam_safety
     from app.services.jam_cloud import draft_files
-    return {k: v for k, v in draft.items() if k != MCP_FIELD and k not in draft_files.PRIVATE}
+    return {k: v for k, v in draft.items() if k not in (MCP_FIELD, jam_safety.FIELD, "safety_ignore") and k not in draft_files.PRIVATE}
+
+
+# ── Safety checks on what the jam would share (services/jam_safety) ──
+
+def _safety_items(row) -> dict:
+    """Every piece of the draft as the agent proposed it, {where: item}. `where` is what the page selects by."""
+    from app.services import jam_safety as safety
+    from app.services.jam_cloud import draft_files
+    draft, out = row.draft, {}
+
+    def add(where, label, text):
+        out[where] = safety.item(where, label, text)
+    add("title", "Title", draft.get("title") or "")
+    add("intro", "Opening message", draft.get("intro") or "")
+    for i, topic in enumerate(draft.get("topics") or []):
+        add(f"topic:{i}", f"Topic “{topic.get('title') or i + 1}”", topic_text(topic.get("title") or "", topic.get("summary") or ""))
+    if not draft.get("topics"):
+        for i, excerpt in enumerate(draft.get("excerpts") or []):
+            add(f"excerpt:{i}", f"Message {i + 1}", (excerpt or {}).get("text") or "")
+    add("knowledge", "Knowledge", draft.get("knowledge") or "")
+    uploaded = draft_files.uploads(draft)
+    for name in draft.get("files") or []:
+        if name not in uploaded:
+            continue   # not handed over yet: added after Create jam, from the computer
+        text = None
+        if uploaded[name].get("bytes", 0) <= safety.MAX_TEXT_FILE_BYTES:
+            try:
+                data, kind = draft_files.read_file(row, name)
+                text = safety.text_of_file(data, kind)
+            except Exception:   # storage hiccup: shown as "not checked", never as "passed"
+                text = None
+        add(f"file:{name}", f"File {name}", text)
+    for name, folder in draft_files.skills(draft).items():
+        add(f"skill:{name}", f"Skill {name}", "\n\n".join(f"# {path}\n{text}" for path, text in sorted(folder.items())))
+    return out
+
+
+def _final_items(row, proposed: dict, selection: "Selection") -> list:
+    """What Create jam would share with this selection, the owner's edits included."""
+    from app.services import jam_safety as safety
+    draft = row.draft
+    hosting = selection.hosting or draft.get("hosting") or "local"
+    out = [safety.item("title", "Title", selection.title)]
+    intro = selection.intro if "intro" in selection.model_fields_set else draft.get("intro")
+    out.append(safety.item("intro", "Opening message", intro or ""))
+    offered = draft.get("topics") or []
+    if offered:
+        picks = selection.topics if selection.topics is not None else [TopicChoice(index=i) for i in range(len(offered))]
+        for pick in picks:
+            if pick.index < len(offered):
+                topic = offered[pick.index]
+                summary = pick.summary if (pick.summary or "").strip() else topic.get("summary") or ""
+                out.append(safety.item(f"topic:{pick.index}", f"Topic “{topic.get('title')}”", topic_text(topic.get("title") or "", summary)))
+    else:
+        out += [proposed[f"excerpt:{i}"] for i in selection.excerpts if f"excerpt:{i}" in proposed]
+    names = draft.get("files") or []
+    out += [proposed[f"file:{names[i]}"] for i in selection.files if 0 <= i < len(names) and f"file:{names[i]}" in proposed]
+    if hosting == "cloud":
+        if selection.include_knowledge:
+            knowledge = selection.knowledge if selection.knowledge is not None else draft.get("knowledge")
+            out.append(safety.item("knowledge", "Knowledge", knowledge or ""))
+        skills = draft.get("skills") or []
+        out += [proposed[f"skill:{skills[i]}"] for i in selection.skills if 0 <= i < len(skills) and f"skill:{skills[i]}" in proposed]
+    return out
+
+
+def _keep_safety(row, cache: dict, items) -> None:
+    """Store the results for the texts that still matter (bounded)."""
+    from app.services import jam_safety as safety
+    wanted = {safety._hash(one["text"]) for one in items if one.get("text")}
+    kept = {digest: result for digest, result in cache.items() if digest in wanted}
+    for digest, result in cache.items():   # recent edits stay useful while the owner types
+        if len(kept) >= 200:
+            break
+        kept.setdefault(digest, result)
+    row.draft = {**row.draft, safety.FIELD: kept}
+
+
+@router.post("/safety")
+def safety_check(x_jam_setup: str = Header(""), x_jam_draft: str = Header(""), authorization: str | None = Header(None),
+                 db: Session = Depends(get_db)):
+    """Run the safety checks on the draft as proposed; the page shows each checker's result.
+
+    Slow (a model reads the text), so the page calls it once the draft is on screen. The database
+    connection is given back while the checkers work.
+    """
+    from app.services import jam_safety as safety
+    try:
+        row = _lookup(db, x_jam_setup, draft_id=x_jam_draft, authorization=authorization)
+        items = list(_safety_items(row).values())
+        cache = dict(row.draft.get(safety.FIELD) or {})
+        db.rollback()
+        cache = safety.run(items, cache)
+        row = _lookup(db, x_jam_setup, lock=True, draft_id=x_jam_draft, authorization=authorization)
+        if not row.published_workspace:
+            _keep_safety(row, {**(row.draft.get(safety.FIELD) or {}), **cache}, items)
+            db.commit()
+        return _ok({"safety": safety.report(items, cache)})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
 
 
 def _state(db, row):
     from app.services.jam_cloud import draft_files
     draft = dict(row.draft)
     draft.pop(MCP_FIELD, None)
+    draft.pop("_safety", None)
+    draft.pop("safety_ignore", None)
     key = draft.pop("idempotency_key")
     uploaded, skill_folders, added = draft.pop(draft_files.UPLOADS, None) or {}, draft.pop(draft_files.SKILLS, None) or {}, draft.pop("_added", None) or []
     data = {"status": "draft", "draft": draft,
@@ -350,7 +456,17 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
             owner = resolve_current_user(db, authorization) if authorization else None
             if authorization and owner is None:
                 raise svc.LinkError(401, "Your sign-in expired. Sign in again to create this jam.")
+            # Nothing with a secret in it becomes a jam: the selection is read as it would be shared.
+            from app.services import jam_safety as safety
+            final = _final_items(row, _safety_items(row), selection)
+            checked = safety.run(final, row.draft.get(safety.FIELD))
+            _keep_safety(row, checked, final)
+            verdict = safety.report(final, checked, ignored=selection.safety_ignore)
+            if verdict["blocked"]:
+                db.commit()   # keep what was just read, so the page shows it without asking again
+                raise svc.LinkError(409, safety.blocked_message(verdict), data={"safety": verdict})
             selected = selection.model_dump()
+            selected.pop("safety_ignore", None)
             # The agent proposes its name; the owner may have changed it on the page.
             name = (selected.pop("agent_name") or "").strip()
             if name:

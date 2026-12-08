@@ -2,6 +2,7 @@
 import asyncio
 import gzip
 import io
+import json
 import tarfile
 
 import pytest
@@ -1526,3 +1527,136 @@ def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_i
     assert any("table" in n and "don't describe them" in n for n in notes)
     table = {**prose, "topics": [{"title": "PRs waiting for merge: all merged", "summary": "All three merged.\n\n| PR | Issue | Merged |\n|---|---|---|\n| #1282 | Model switching | Dec 1 |\n" + "More detail. " * 30}]}
     assert client.post("/v1/jam/setup", json=table).json()["data"]["notes"] == []
+
+
+# ── Safety checks before a jam is created (services/jam_safety) ──
+
+@pytest.fixture
+def checkers(monkeypatch):
+    """Both checkers answer from a list of what they would find; nothing leaves the test."""
+    import app.config as app_config
+    from app.services import jam_safety
+    seen = {"guardrail": [], "google": []}
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_BASE_URL", "https://guardrail.test/v1")
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_API_KEY", "k")
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_MODEL", "m")
+
+    def guardrail(text, settings):
+        seen["guardrail"].append(text)
+        found = [{"quote": "hunter2-is-the-admin-password", "kind": "secret", "type": "Password"}] if "hunter2" in text else []
+        if "555-0142" in text:
+            found.append({"quote": "555-0142", "kind": "personal", "type": "Phone number"})
+        return found + [{"quote": "something that is not in the text", "kind": "secret", "type": "API key"}]
+
+    def google(text, settings):
+        seen["google"].append(text)
+        return [{"infoType": {"name": "OPENAI_API_KEY"}, "quote": "sk-live-ABCDEFGH12345678"}] if "sk-live-ABCDEFGH12345678" in text else []
+    monkeypatch.setattr(jam_safety, "_guardrail_call", guardrail)
+    monkeypatch.setattr(jam_safety, "_google_call", google)
+    return seen
+
+
+def _draft(client, **over):
+    r = client.post("/v1/jam/setup", json={**DRAFT, **over})
+    assert r.status_code == 200, r.text
+    return {"X-Jam-Setup": r.json()["data"]["setupToken"]}
+
+
+def _by_id(report):
+    return {c["id"]: c for c in report["checkers"]}
+
+
+def test_the_setup_page_shows_each_checker_and_a_secret_blocks_create_jam(client, db, cloud, no_push, checkers):
+    topics = [{"title": "Deploy notes", "summary": "We logged in with hunter2-is-the-admin-password and it worked. " * 8},
+              {"title": "Landing page", "summary": "Built the page and call Sam on 555-0142 with questions. " * 8}]
+    setup = _draft(client, topics=topics, excerpts=[])
+    # Without a Google key that row says so and blocks nothing; our own checker reads the draft.
+    report = client.post("/v1/jam/setup/safety", headers=setup).json()["data"]["safety"]
+    rows = _by_id(report)
+    assert rows["google"]["status"] == "not_configured" and rows["google"]["findings"] == []
+    assert rows["guardrail"]["status"] == "found" and report["blocked"] is True
+    secret, phone = sorted(rows["guardrail"]["findings"], key=lambda f: f["kind"] != "secret")
+    assert secret["where"] == "topic:0" and secret["blocking"] and secret["overridable"] and secret["type"] == "Password"
+    assert secret["masked"] == "hun…ord" and "hunter2" not in json.dumps(report), "the secret itself is never sent back"
+    assert phone["where"] == "topic:1" and phone["kind"] == "personal" and phone["blocking"] is False
+    assert len(rows["guardrail"]["findings"]) == 2, "a quote that isn't in the text is dropped"
+    # Read once: opening the page again doesn't ask the model again.
+    calls = len(checkers["guardrail"])
+    client.post("/v1/jam/setup/safety", headers=setup)
+    assert len(checkers["guardrail"]) == calls
+
+    pick = {**SELECT, "excerpts": [], "files": [], "skills": []}
+    refused = client.post("/v1/jam/setup/confirm", json={**pick, "topics": [{"index": 0}, {"index": 1}]}, headers=setup)
+    assert refused.status_code == 409 and "Deploy notes" in refused.json()["message"]
+    assert refused.json()["data"]["safety"]["blocked"] is True
+    assert client.get("/v1/jam/setup", headers=setup).json()["data"]["status"] == "draft"
+    # Leaving that topic out is one way through (a phone number only warns) ...
+    fine = client.post("/v1/jam/setup/confirm", json={**pick, "topics": [{"index": 1}]}, headers=setup)
+    assert fine.status_code == 200 and fine.json()["data"]["status"] == "published"
+
+
+def test_ways_past_a_finding_edit_it_out_or_mark_it_not_a_secret(client, db, cloud, no_push, checkers):
+    topics = [{"title": "Deploy notes", "summary": "We logged in with hunter2-is-the-admin-password and it worked. " * 8}]
+    pick = {**SELECT, "excerpts": [], "files": [], "skills": []}
+    setup = _draft(client, topics=topics, excerpts=[])
+    found = _by_id(client.post("/v1/jam/setup/safety", headers=setup).json()["data"]["safety"])["guardrail"]["findings"][0]
+    # The owner's edit is read before the jam is created: an edit that still has the secret is refused,
+    assert client.post("/v1/jam/setup/confirm", json={**pick, "topics": [{"index": 0, "summary": "Still hunter2-is-the-admin-password. " * 12}]},
+                       headers=setup).status_code == 409
+    # and marking our own checker's finding "not a secret" lets it through.
+    ok = client.post("/v1/jam/setup/confirm", json={**pick, "topics": [{"index": 0}], "safety_ignore": [found["id"]]}, headers=setup)
+    assert ok.status_code == 200, ok.text
+    setup = _draft(client, topics=topics, excerpts=[])
+    edited = client.post("/v1/jam/setup/confirm", json={**pick, "topics": [{"index": 0, "summary": "We logged in and it worked. " * 20}]}, headers=setup)
+    assert edited.status_code == 200, edited.text
+
+
+def test_a_credential_found_by_google_cannot_be_waved_through_and_files_are_read(client, db, cloud, no_push, checkers, monkeypatch):
+    import app.config as app_config
+    monkeypatch.setattr(app_config.config, "JAM_GOOGLE_DLP_API_KEY", "key")
+    monkeypatch.setattr(app_config.config, "JAM_GOOGLE_DLP_PROJECT", "proj")
+    setup = _draft(client, knowledge="Use OPENAI key sk-live-ABCDEFGH12345678 for the demo.")
+    assert client.put("/v1/jam/setup/files/notes.md", content=b"plain notes", headers={**setup, "Content-Type": "text/markdown"}).status_code == 200
+    assert client.put("/v1/jam/setup/files/index.html", content=b"\x89PNG\x00\x00binary", headers={**setup, "Content-Type": "image/png"}).status_code == 200
+    report = client.post("/v1/jam/setup/safety", headers=setup).json()["data"]["safety"]
+    rows = _by_id(report)
+    found = rows["google"]["findings"][0]
+    assert rows["google"]["status"] == "found" and found["where"] == "knowledge" and found["type"] == "OpenAI API key" and not found["overridable"]
+    assert rows["guardrail"]["status"] == "passed"
+    assert report["unread"] == [{"where": "file:index.html", "label": "File index.html"}], "a file that can't be read is named, not passed"
+    assert any("plain notes" in text for text in checkers["google"])
+    refused = client.post("/v1/jam/setup/confirm", json={**SELECT, "safety_ignore": [found["id"]]}, headers=setup)
+    assert refused.status_code == 409
+    # The knowledge isn't handed over, or is edited: then the jam is created.
+    assert client.post("/v1/jam/setup/confirm", json={**SELECT, "include_knowledge": False}, headers=setup).status_code == 200
+
+
+def test_a_checker_that_cannot_run_says_so_and_blocks_nothing(client, db, cloud, no_push, monkeypatch):
+    import app.config as app_config
+    from app.services import jam_safety
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_BASE_URL", "https://guardrail.test/v1")
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_API_KEY", "k")
+    monkeypatch.setattr(app_config.config, "JAM_GUARDRAIL_MODEL", "m")
+
+    def down(text, settings):
+        raise RuntimeError("provider is down")
+    monkeypatch.setattr(jam_safety, "_guardrail_call", down)
+    setup = _draft(client)
+    report = client.post("/v1/jam/setup/safety", headers=setup).json()["data"]["safety"]
+    assert _by_id(report)["guardrail"]["status"] == "error" and report["blocked"] is False
+    assert client.post("/v1/jam/setup/confirm", json=SELECT, headers=setup).status_code == 200
+
+
+def test_publishing_is_refused_while_the_conversation_holds_a_secret(client, db, cloud, no_push, checkers):
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "pub-check"})
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    assert _post(client, token, maya["session"], "the staging login is hunter2-is-the-admin-password").status_code == 200
+    refused = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
+    assert refused.status_code == 409 and refused.json()["data"]["safety"]["blocked"] is True
+    found = [f for c in refused.json()["data"]["safety"]["checkers"] for f in c["findings"] if f["blocking"]]
+    assert len(found) == 1 and found[0]["where"].startswith("message:") and "Maya" in found[0]["label"]
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["published"] is False
+    # The owner read it and says it isn't a secret: then it publishes.
+    ok = client.post(f"/v1/jam/publish?network={network}", json={"on": True, "ignore": [found[0]["id"]]}, headers=owner)
+    assert ok.status_code == 200 and ok.json()["data"]["published"] is True

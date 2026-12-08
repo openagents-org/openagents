@@ -47,10 +47,12 @@ describe('the account menu in a jam', () => {
   });
 
   it('shows what is left for cloud copies with a way to add more, and tells the owner what signing out changes', async () => {
-    const menu = await open({ credits: { amount: '$19.98', topUpUrl: 'https://pay.test/topup' }, ownerNote: true, onSignOut: vi.fn() });
+    const menu = await open({ credits: { amount: '$19.98', trial: '$15.00', paid: '$4.98', topUpUrl: 'https://pay.test/topup' }, ownerNote: true, onSignOut: vi.fn() });
     const credits = menu.querySelector('[data-jam-account-credits]')!;
     expect(credits.textContent).toContain('jamAccount.credits:{"amount":"$19.98"}');
-    expect(credits.getAttribute('href')).toBe('https://pay.test/topup');
+    // The total in one line, its two parts under it, and a separate "Add credits".
+    expect(menu.querySelector('[data-jam-account-credits-split]')!.textContent).toBe('jamAccount.creditsSplit:{"trial":"$15.00","paid":"$4.98"}');
+    expect(menu.querySelector('[data-jam-account-add-credits]')!.getAttribute('href')).toBe('https://pay.test/topup');
     expect(menu.textContent).toContain('jamAccount.ownerSignOutNote');
   });
 });

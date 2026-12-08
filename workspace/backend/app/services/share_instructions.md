@@ -61,7 +61,7 @@ Example draft (use the actual agent type and the person's chosen name):
   "owner_name": "Alex",
   "agent_name": "pr-reviewer",
   "agent_type": "claude",
-  "intro": "Mention @pr-reviewer with a public pull request to get a review.",
+  "intro": "Ask @pr-reviewer to review a public pull request.",
   "topics": [
     {"title": "Keyboard accessibility of PR #18",
      "summary": "Reviewed PR #18 for keyboard use. **One issue:** the settings dialog loses focus after saving, so a keyboard user lands at the top of the page. The fix is in `review.md`.",

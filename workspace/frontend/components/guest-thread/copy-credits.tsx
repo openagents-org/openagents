@@ -53,7 +53,10 @@ export function creditsLeft(credits: JamCredits): number {
  * By the composer, when the agent a message would ask is a cloud copy: its
  * answers run on the asker's own credits, and how much they have left.
  */
-export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification }: { agent: string; state: CreditsState; onSignIn?: (mode?: 'signup' | 'signin') => void;
+export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, inAccountRow = false }: { agent: string; state: CreditsState; onSignIn?: (mode?: 'signup' | 'signin') => void;
+  /** The balance already shows in the account row of the sidebar: on wide screens this line then
+   *  appears only when something needs doing (sign in, verify, add credits). */
+  inAccountRow?: boolean;
   /** Send the verification email again; resolves to whether the address turned out to be verified already. */
   onResendVerification?: () => Promise<{ alreadyVerified: boolean }> }) {
   const t = useT();
@@ -102,7 +105,7 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification }
     );
   }
   return (
-    <p className={className} data-copy-credits={left === null ? 'unknown' : 'amount'}>
+    <p className={inAccountRow ? `${className} lg:hidden` : className} data-copy-credits={left === null ? 'unknown' : 'amount'}>
       <Coins className="size-3.5 shrink-0" aria-hidden="true" />
       <span>{t('jamCopy.creditsLine', { agent })}</span>
       {left !== null && <><span aria-hidden="true">·</span><span className="tabular-nums" data-copy-credits-left="">{t('jamCopy.creditsLeft', { amount: formatMicros(left, formatNumber) })}</span></>}

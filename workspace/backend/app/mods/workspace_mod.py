@@ -1391,10 +1391,20 @@ async def _conversation_targets(event, channel, db, workspace, known_agents):
     if sender:
         people.add(sender.lower())
     if not candidates:
-        from app.services.thread_agent_requests import blocked_notice
-        for member in members:
-            blocked_notice(db, workspace, channel, member)
+        # A jam guest's plain comment asked nobody: say why the agent can't take requests only
+        # when they address it (handled where the mention is checked), not on every comment.
+        from app.services.guest_links import is_guest_source
+        if not is_guest_source(event.source):
+            from app.services.thread_agent_requests import blocked_notice
+            for member in members:
+                blocked_notice(db, workspace, channel, member)
         return []
+    try:
+        # A jam's guests are people in the conversation too, though they hold a link, not a membership.
+        from app.services.guest_links import jam_people
+        people |= jam_people(db, workspace, channel)
+    except ImportError:   # the hosted layer is absent
+        pass
     if len(actual) == 1 and len(people) <= 1:
         return candidates  # Direct conversation, even if the agent is offline.
     from app.models import WorkspaceCollaborator
@@ -2231,6 +2241,18 @@ def _addresses_people_only(event) -> bool:
     return has_all_mention(content) or bool(_PERSON_MENTION_RE.search(content))
 
 async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional[Event]:
+    """Route the message, then hold a guest's request the owner has to approve (OpenAgents Jam)."""
+    routed = await _route_message_posted(event, ctx)
+    if routed is not None and (routed.source or "").startswith("human:"):
+        try:
+            from app.services.guest_links import hold_routed_request
+            hold_routed_request(ctx.extra["db"], routed)
+        except ImportError:   # the hosted layer is absent
+            pass
+    return routed
+
+
+async def _route_message_posted(event: Event, ctx: PipelineContext) -> Optional[Event]:
     """
     workspace.message.posted → route messages to the right agents.
 
@@ -2417,6 +2439,17 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             hidden = hidden_agent_names(db, str(workspace.id), Viewer(False, _sender_email), all_members)
             known_agents = [name for name in known_agents if name not in hidden]
     mentions = _extract_mentions(content, known_agents)
+
+    # A guest's request the owner approved (OpenAgents Jam) goes to the agents it was routed to
+    # when it was held: the decision was made then, and the owner approved exactly that.
+    if channel is not None and event.source.startswith("human:") and event.metadata.get("share_released_from"):
+        released = event.metadata.pop("share_release_targets", None)
+        if isinstance(released, list):
+            in_thread = {p.agent_name for p in (channel.participants or [])}
+            targets = [n for n in released if isinstance(n, str) and n in in_thread and n in known_agents]
+            if targets:
+                event.metadata["target_agents"] = targets
+                return event
 
     # Auto-name channel from first human message if title is default/empty
     from app.services.guest_links import is_guest_source as _is_guest

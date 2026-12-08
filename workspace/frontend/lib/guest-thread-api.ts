@@ -50,7 +50,7 @@ export interface GuestThreadInfo {
   /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
   canFork?: boolean;
   forkedFrom?: { title: string | null; owner: string | null } | null;
-  thread: { name: string; title: string | null };
+  thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };
   workspace: { name: string };
   owner: { name: string };
   /** Profile pictures of the people here, where their account has one. */

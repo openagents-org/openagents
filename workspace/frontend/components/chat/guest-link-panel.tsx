@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Globe, Link2Off, Lock, Plus, UserX, X } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -89,7 +89,9 @@ const CHOICE_KEY: Record<ExpiryChoice, MessageKey> = {
  * The owner's view of a shared thread's guest link: copy it, change when it
  * expires, turn it off, or make a new one. Lives in the thread's share dialog.
  */
-export function GuestLinkPanel({ channel, agentName, links, error, setLinks, client = workspaceGuestLinksClient, compact = false, focus = null }: {
+export function GuestLinkPanel({ channel, agentName, links, error, setLinks, client = workspaceGuestLinksClient, compact = false, focus = null, settingsRows = null }: {
+  /** More rows for the "what guests can do" list (a jam's fork and answer settings). */
+  settingsRows?: ReactNode;
   channel: string;
   /** Where link changes go; defaults to the signed-in workspace API. */
   client?: GuestLinksClient;
@@ -250,6 +252,7 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
                   <Switch checked={!!link.allowGuestAgents} disabled={!!busy || !link.canPost} onCheckedChange={setAllowAgents} aria-label={t('jamAgents.allowGuestAgents')} data-allow-agents-switch="" />
                 </label>
               )}
+              {settingsRows}
             </div>
           </div>
         )}

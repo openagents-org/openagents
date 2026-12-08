@@ -1,7 +1,7 @@
 'use client';
 
-import { ForkSettingsCard, PublishButton } from './jam-fork-publish';
-import type { JamPublicState } from '@/lib/jam-fork';
+import { AnswerModeRow, ForkSettingRow, PublishButton } from './jam-fork-publish';
+import type { JamPublicState, JamResponseMode } from '@/lib/jam-fork';
 import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -63,6 +63,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const commentsClient = useMemo(() => ownerCommentsClient(jam.creds), [jam.creds]);
   // Publishing and forking: what the server last said, or what a click here just changed.
   const [publicOverride, setPublicOverride] = useState<JamPublicState | null>(null);
+  const [answerMode, setAnswerMode] = useState<JamResponseMode | null>(null);
   const [guestCount, setGuestCount] = useState<number | null>(null);
   const [savedHere, setSavedHere] = useState(false);
   const [phoneWarned, dismissPhoneWarning] = useDismissed(`oa-owner-warned:${slug}`);
@@ -164,7 +165,6 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         <OwnerAgentPlace key={hasCopy ? 'cloud' : 'local'} client={placeClient} agentName={data?.agents[0]?.name ?? ''} onMoved={() => { void jam.refresh(); }} onConnect={openConnect}
           sealedFrom={data?.share?.sealed ? (data.share.forkedFrom?.owner ?? '') : undefined} />
         <OwnerCopyCard client={copyClient} />
-        <ForkSettingsCard creds={jam.creds} state={publicState} onChange={changePublic} />
       </>}
       saveCard={kept ? null : <SaveCard saved={claimed} signedIn={signedIn} onSave={() => void save()} />} />
   );
@@ -288,6 +288,11 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         client={linksClient}
         focus={linkFocus}
         onPreview={currentLink ? openPreview : undefined}
+        settingsRows={kept ? null : <>
+          <AnswerModeRow creds={jam.creds} mode={answerMode ?? data.thread.responseMode ?? 'proactive'} agentName={firstAgent ? agentDisplayName(firstAgent) : null}
+            onChange={(next) => { setAnswerMode(next); void jam.refresh(); }} />
+          <ForkSettingRow creds={jam.creds} state={publicState} onChange={changePublic} />
+        </>}
       />
       {!kept && (
         <KeepConversationDialog

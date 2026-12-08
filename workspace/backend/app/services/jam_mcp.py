@@ -166,7 +166,8 @@ TOOLS = [
         "description": (
             "Post a message in a jam as the signed-in person; everyone in the jam sees it. A message that starts "
             "with or contains @agent-name ASKS that agent to work on it (it runs on its owner's computer and "
-            "usage, and may need the owner's approval); without a mention it is only a comment. Only post what "
+            "usage, and may need the owner's approval). Without a mention, the jam decides: a question or request "
+            "may still go to its agent, unless the owner set it to answer only when mentioned. Only post what "
             "the person asked you to post. Pass a unique idempotency_key so a retry posts only once."
         ),
         "inputSchema": {"type": "object", "properties": {
@@ -394,6 +395,14 @@ def add_jam_file(db, user, args: dict) -> dict:
     if name not in allowed:
         raise JamToolError("Only files the person selected on the review page can be added"
                            + (f": {', '.join(allowed)}." if allowed else " (none were selected)."))
+    # The same safety check as the review page: a file with a secret in it isn't added.
+    from app.services import jam_safety as safety
+    read = [safety.item(f"file:{name}", f"File {name}", content)]
+    verdict = safety.report(read, safety.run(read))
+    if verdict["blocked"]:
+        found = [f"{f['type']} ({f['masked']})" for c in verdict["checkers"] for f in c["findings"] if f["blocking"]]
+        raise JamToolError(f"{name} was not added: the safety check found {', '.join(found[:5])}. "
+                           "Remove it from the file, or leave the file out and tell the person why.")
     from app.models import FileRecord
     existing = db.execute(select(FileRecord).where(
         FileRecord.workspace_id == str(workspace.id), FileRecord.channel_name == channel.name,

@@ -98,7 +98,7 @@ def _messages(client, token, after=None):
     return r.json()["data"]["messages"]
 
 
-def test_publish_makes_one_passive_thread_with_the_chosen_excerpts(client, db, no_push):
+def test_publish_makes_one_thread_with_the_chosen_excerpts(client, db, no_push):
     data = _published(client)
     assert data["created"] is True
     assert data["guestUrl"].startswith("https://") and "/jam/" in data["guestUrl"]
@@ -106,7 +106,7 @@ def test_publish_makes_one_passive_thread_with_the_chosen_excerpts(client, db, n
     assert data["token"] not in data["guestUrl"], "the guest link never carries the workspace token"
 
     channel = db.query(Channel).filter(Channel.name == data["channel"]["name"]).one()
-    assert channel.response_mode == "passive", "a comment must never run the agent"
+    assert channel.response_mode == "proactive", "the agent answers a question without an @mention"
     assert channel.master_agent == "pr-reviewer"
     assert [m.agent_name for m in channel.participants] == ["pr-reviewer"]
     ws = db.get(Workspace, data["workspaceId"])
@@ -602,7 +602,76 @@ def test_owner_posts_in_the_room_and_can_ask_the_agent(client, db, no_push):
     assert db.get(EventRecord, msg["id"]).metadata_.get("target_agents") == ["pr-reviewer"]
     plain = client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", headers=h,
                         json={"content": "note to self"})
-    assert db.get(EventRecord, plain.json()["data"]["id"]).metadata_.get("target_agents") in (None, ["__no_response__"])
+    # Alone with the agent, a plain message is for it: no @mention needed.
+    assert db.get(EventRecord, plain.json()["data"]["id"]).metadata_.get("target_agents") == ["pr-reviewer"]
+    # The owner can go back to "only when mentioned".
+    assert client.put(f"/v1/jam/response-mode?network={data['slug']}", json={"mode": "sometimes"}, headers=h).status_code == 400
+    assert client.put(f"/v1/jam/response-mode?network={data['slug']}", json={"mode": "passive"}).json()["code"] != 0, "the owner alone"
+    assert client.put(f"/v1/jam/response-mode?network={data['slug']}", json={"mode": "passive"}, headers=h).json()["data"] == {"responseMode": "passive"}
+    assert client.get(f"/v1/guest-links/jam?network={data['slug']}", headers=h).json()["data"]["thread"]["responseMode"] == "passive"
+    quiet = client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", headers=h, json={"content": "note to self"})
+    assert db.get(EventRecord, quiet.json()["data"]["id"]).metadata_.get("target_agents") in (None, ["__no_response__"])
+    asked = client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", headers=h, json={"content": "@pr-reviewer again"})
+    assert db.get(EventRecord, asked.json()["data"]["id"]).metadata_.get("target_agents") == ["pr-reviewer"]
+
+
+def test_a_guests_plain_question_reaches_the_agent_when_the_router_picks_it(client, db, no_push, monkeypatch):
+    """Proactive routing: the router decides who a message without an @mention is for."""
+    from app.mods import workspace_mod
+    from app.models import ThreadGuestRequest
+    data = _published(client)
+    _join(client, data, ["guest_turns"])
+    owner = {"X-Workspace-Token": data["token"]}
+    token = _token(data)
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["thread"]["responseMode"] == "proactive"
+    g = _guest(client, token)
+    seen = []
+
+    async def router(channel, event, db_, workspace, **kw):
+        text = (event.payload or {}).get("content") or ""
+        seen.append((text, kw.get("allowed_agents")))
+        if "?" in text:
+            event.metadata["routing_decision"] = "assign"
+            return ["pr-reviewer"]
+        event.metadata["routing_decision"] = "stop"
+        return []
+    monkeypatch.setattr(workspace_mod, "_route_with_llm", router)
+
+    asked = _post(client, token, g["session"], "who made those PRs?").json()["data"]
+    assert db.get(EventRecord, asked["id"]).metadata_.get("target_agents") == ["pr-reviewer"]
+    chat = _post(client, token, g["session"], "thanks, that helps").json()["data"]
+    assert db.get(EventRecord, chat["id"]).metadata_.get("target_agents") in (None, [], ["__no_response__"])
+    assert [text for text, _ in seen] == ["who made those PRs?", "thanks, that helps"] and seen[0][1] == ["pr-reviewer"]
+    # A message to a person is never offered to the agent.
+    _post(client, token, g["session"], "@alex@acme.test can you look?")
+    assert len(seen) == 2
+
+    # When the owner approves each request, a routed question is held like a mention is, and
+    # approval sends it to the agent the router picked.
+    client.patch(f"/v1/guest-links/{data['link']['id']}?network={data['workspaceId']}", json={"approval_mode": "owner"}, headers=owner)
+    held = _post(client, token, g["session"], "and who reviewed them?").json()["data"]
+    assert held["metadata"]["share_request"]["status"] == "pending"
+    record = db.get(EventRecord, held["id"])
+    assert record.metadata_.get("target_agents") == ["__no_response__"] and record.metadata_["share_hold_targets"] == ["pr-reviewer"]
+    comment = _post(client, token, g["session"], "just a comment").json()["data"]
+    assert "share_request" not in comment["metadata"], "a comment the router gave to nobody needs no approval"
+    pending = client.get(f"/v1/guest-links/jam/requests?network={data['slug']}", headers=owner).json()["data"]["requests"]
+    assert len(pending) == 1
+    calls = len(seen)
+    ok = client.post(f"/v1/guest-links/jam/requests/{pending[0]['id']}?network={data['slug']}", json={"decision": "approve"}, headers=owner)
+    assert ok.status_code == 200, ok.text
+    req = db.get(ThreadGuestRequest, pending[0]["id"])
+    db.refresh(req)
+    released = db.get(EventRecord, req.released_event_id)
+    assert released.metadata_.get("target_agents") == ["pr-reviewer"] and "share_release_targets" not in released.metadata_
+    assert len(seen) == calls, "the approved request is not routed a second time"
+
+    # Mention-only: the router is not consulted at all.
+    client.patch(f"/v1/guest-links/{data['link']['id']}?network={data['workspaceId']}", json={"approval_mode": "none"}, headers=owner)
+    client.put(f"/v1/jam/response-mode?network={data['slug']}", json={"mode": "passive"}, headers=owner)
+    quiet = _post(client, token, g["session"], "what about the tests?").json()["data"]
+    assert db.get(EventRecord, quiet["id"]).metadata_.get("target_agents") in (None, [], ["__no_response__"])
+    assert len(seen) == calls
 
 
 def _import(client, data, target, who="Bearer alex"):
