@@ -300,8 +300,10 @@ describe('stream handling (fake CLI)', () => {
     }
   });
 
-  it('waits past a leftover after resume that only carries `errors`', async () => {
+  it('waits past a leftover after resume that only carries `errors`, and posts the real answer as an answer', async () => {
     const adapter = mkAdapter();
+    const kinds = [];
+    adapter.sendResponse = async (ch, t, options) => { adapter.responses.push(t); kinds.push(options && options.statusKind); };
     adapter._channelSessions.general = 'sess-1';
     adapter.getRemainingTodos = async () => [];
     const proc = fakeProc();
@@ -325,6 +327,8 @@ describe('stream handling (fake CLI)', () => {
 
     assert.deepEqual(adapter.errors, []);
     assert.deepEqual(adapter.responses, ['Back on it.']);
+    // The leftover's error is not carried into the real turn.
+    assert.deepEqual(kinds, ['completed']);
     adapter._stopWatchdog(pp);
     if (pp.idleTimer) clearTimeout(pp.idleTimer);
   });

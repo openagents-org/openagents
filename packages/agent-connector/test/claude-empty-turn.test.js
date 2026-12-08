@@ -46,10 +46,13 @@ describe('Claude — a turn with neither text nor error', () => {
 
   it('resets the session, and stops the process holding it, on the second in a row', async () => {
     const adapter = mkAdapter();
-    await adapter._postTurnOutcome(turn(), 'general', '');
-    await adapter._postTurnOutcome(turn(), 'general', '');
+    assert.deepEqual(await adapter._postTurnOutcome(turn(), 'general', ''), { reset: false });
+    assert.deepEqual(await adapter._postTurnOutcome(turn(), 'general', ''), { reset: true });
     assert.deepEqual(adapter.errors, [ClaudeAdapter.EMPTY_TURN, ClaudeAdapter.EMPTY_TURN_RESET]);
-    assert.equal(adapter._channelSessions.general, undefined);
+    // null, not deleted: a seeded or imported channel must not fork its
+    // source conversation again on the next message.
+    assert.equal(adapter._channelSessions.general, null);
+    assert.ok(Object.prototype.hasOwnProperty.call(adapter._channelSessions, 'general'));
     assert.deepEqual(adapter.killed, ['general']);
     // Counting starts over after a reset.
     adapter._channelSessions.general = 'sess-2';
@@ -67,6 +70,27 @@ describe('Claude — a turn with neither text nor error', () => {
     assert.equal(adapter._channelSessions.general, 'sess-1');
     assert.deepEqual(adapter.killed, []);
     assert.deepEqual(adapter.responses, ['Done.']);
+  });
+
+  it('stops the process on the second in a row even with no stored session', async () => {
+    const adapter = mkAdapter();
+    adapter._channelSessions.general = null;
+    await adapter._postTurnOutcome(turn(), 'general', '');
+    const outcome = await adapter._postTurnOutcome(turn(), 'general', '');
+    assert.deepEqual(outcome, { reset: true });
+    assert.deepEqual(adapter.killed, ['general']);
+    assert.deepEqual(adapter.errors, [ClaudeAdapter.EMPTY_TURN, ClaudeAdapter.EMPTY_TURN_RESET]);
+  });
+
+  it('starts counting over when the session is reset for another reason', async () => {
+    const adapter = mkAdapter();
+    adapter.sendStatus = async () => {};
+    await adapter._postTurnOutcome(turn(), 'general', '');
+    await adapter._resetSessionForPromptTooLong('general');
+    adapter._channelSessions.general = 'sess-new';
+    await adapter._postTurnOutcome(turn(), 'general', '');
+    assert.equal(adapter._channelSessions.general, 'sess-new');
+    assert.deepEqual(adapter.errors, [ClaudeAdapter.EMPTY_TURN, ClaudeAdapter.EMPTY_TURN]);
   });
 
   it('keeps counts per channel', async () => {

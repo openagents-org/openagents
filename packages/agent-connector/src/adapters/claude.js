@@ -1135,7 +1135,8 @@ class ClaudeAdapter extends BaseAdapter {
           pp.lastErrorText = ClaudeAdapter._resultErrorText(event);
           // Read only from `errors` / subtype: a resumed session's leftover
           // turn can look like that too (see the resume check in _handleMessage).
-          pp.errorWithoutText = !String(event.result || '').trim();
+          // error_max_turns is this turn's own outcome, never a leftover.
+          pp.errorWithoutText = !String(event.result || '').trim() && event.subtype !== 'error_max_turns';
           this._log(`Claude error: ${pp.lastErrorText.slice(0, 200) || `(no text, subtype ${event.subtype || 'unknown'})`}`);
         }
         if (pp.messageResolve) {
@@ -1388,6 +1389,7 @@ class ClaudeAdapter extends BaseAdapter {
   async _resetSessionForPromptTooLong(msgChannel) {
     this._log('Prompt too long, clearing session and retrying');
     this._channelSessions[msgChannel] = null;
+    delete this._emptyTurns[msgChannel];
     this._saveSessions();
     await this._killPersistentProc(msgChannel);
     try {
@@ -1402,7 +1404,7 @@ class ClaudeAdapter extends BaseAdapter {
    * Post the outcome of a finished turn: the final response, or the captured
    * error, or — when the CLI ended with neither — a notice to send again (the
    * session is reset only on the second such turn in a row) so the UI never
-   * hangs on "thinking…".
+   * hangs on "thinking…". Returns { reset } — whether it reset the session.
    */
   async _postTurnOutcome(pp, msgChannel, finalResponse) {
     if (pp.lastErrorText && this._effectiveMode(msgChannel) === 'guest') {
@@ -1415,7 +1417,7 @@ class ClaudeAdapter extends BaseAdapter {
         try { await this.sendResponse(msgChannel, answer, { statusKind: 'error', model: pp.responseModel }); } catch {}
       }
       try { await this.sendError(msgChannel, GUEST_ERROR_TEXT); } catch {}
-      return;
+      return { reset: false };
     }
     // Claude Code also writes an API failure as the turn's only assistant
     // text, so a run that said nothing else had a "response" that was the
@@ -1437,21 +1439,28 @@ class ClaudeAdapter extends BaseAdapter {
       // dashboard, 2026-12-07/08). Only a second one in a row, which points at
       // the session itself, starts a fresh one.
       const strikes = (this._emptyTurns[msgChannel] || 0) + 1;
-      if (strikes >= 2 && this._channelSessions[msgChannel]) {
-        delete this._channelSessions[msgChannel];
+      if (strikes >= 2) {
         delete this._emptyTurns[msgChannel];
-        try { this._saveSessions(); } catch {}
-        // The live process still holds the old session; the next message
-        // would go straight back into it.
+        if (this._channelSessions[msgChannel]) {
+          // null, not delete: the channel stays known, so the next message
+          // starts fresh instead of forking the seed or imported conversation
+          // again (as the restart handler does).
+          this._channelSessions[msgChannel] = null;
+          try { this._saveSessions(); } catch {}
+        }
+        // The live process holds the old session (or is the one going quiet
+        // when no session was stored); the next message would go straight
+        // back into it.
         try { await this._killPersistentProc(msgChannel); } catch {}
-        this._log(`Empty result twice in a row — cleared session for ${msgChannel}`);
+        this._log(`Empty result twice in a row — reset the session for ${msgChannel}`);
         try { await this.sendError(msgChannel, ClaudeAdapter.EMPTY_TURN_RESET); } catch {}
-      } else {
-        this._emptyTurns[msgChannel] = strikes;
-        this._log(`Empty result for ${msgChannel} (${strikes} in a row) — session kept`);
-        try { await this.sendError(msgChannel, ClaudeAdapter.EMPTY_TURN); } catch {}
+        return { reset: true };
       }
+      this._emptyTurns[msgChannel] = strikes;
+      this._log(`Empty result for ${msgChannel} (${strikes} in a row) — session kept`);
+      try { await this.sendError(msgChannel, ClaudeAdapter.EMPTY_TURN); } catch {}
     }
+    return { reset: false };
   }
 
   /**
@@ -1698,9 +1707,11 @@ class ClaudeAdapter extends BaseAdapter {
             // so it rebuilds context from the channel recap.
             await this._resetSessionForPromptTooLong(msgChannel);
           } else {
-            await this._postTurnOutcome(existingPP, msgChannel, finalResponse);
+            const outcome = await this._postTurnOutcome(existingPP, msgChannel, finalResponse);
             this._resetIdleTimer(msgChannel);
-            await this._queueTodoNudge(msgChannel, msg);
+            // After a reset the user was asked to send again; a nudge would
+            // start the fresh session on its own and race that message.
+            if (!outcome.reset) await this._queueTodoNudge(msgChannel, msg);
             return;
           }
         } else {
@@ -1796,7 +1807,15 @@ class ClaudeAdapter extends BaseAdapter {
             && !pp.everPostedAnything && (!pp.lastErrorText || pp.errorWithoutText)
             && !this._composeFinalResponse(pp)) {
           this._log(`Empty leftover result after resume for ${msgChannel} — waiting for the real turn`);
+          // The leftover's own error belongs to it, not to the real turn:
+          // kept, the real answer went out marked as an error (or, in a guest
+          // channel, with the guest error notice after it). Put back only
+          // when no turn follows.
+          const leftoverError = pp.lastErrorText;
+          pp.lastErrorText = '';
+          pp.errorWithoutText = false;
           result = await this._awaitNextTurn(pp);
+          if (result && result.quiet && !pp.lastErrorText) pp.lastErrorText = leftoverError;
         }
 
         if (pp.userStopped) {
@@ -1825,6 +1844,7 @@ class ClaudeAdapter extends BaseAdapter {
             this._log(`Stale session detected, retrying without resume`);
             if (this._channelSessions[msgChannel]) {
               delete this._channelSessions[msgChannel];
+              delete this._emptyTurns[msgChannel];
               this._saveSessions();
             }
             try {
@@ -1857,9 +1877,9 @@ class ClaudeAdapter extends BaseAdapter {
           continue;
         }
 
-        await this._postTurnOutcome(pp, msgChannel, finalResponse);
+        const outcome = await this._postTurnOutcome(pp, msgChannel, finalResponse);
         this._resetIdleTimer(msgChannel);
-        await this._queueTodoNudge(msgChannel, msg);
+        if (!outcome.reset) await this._queueTodoNudge(msgChannel, msg);
         break;
       } catch (e) {
         this._log(`Error handling message: ${e.message}`);
