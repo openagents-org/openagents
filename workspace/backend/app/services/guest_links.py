@@ -305,7 +305,8 @@ def publish(db: Session, body, owner, *, setup_draft=None) -> dict:
         title=title,
         created_by=agent_name,
         master_agent=agent_name,
-        response_mode="passive",
+        # The agent answers a question without being @mentioned; the owner can switch that off.
+        response_mode="proactive",
         visibility="public",
         owner_email=owner_email,
         status="active",
@@ -625,7 +626,7 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         WorkspaceMember.owner_email == guest_address(guest.id))).scalars()) if guest else set()
     avatars = jam_avatars(db, workspace, [l.id for l in links_for(db, str(workspace.id), channel.name)])
     return {
-        "thread": {"name": channel.name, "title": channel.title},
+        "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
         "workspace": {"name": workspace.name if is_share_ws else f"Shared by {link.owner_name or 'the owner'}"},
         "owner": {"name": link.owner_name or "Owner"},
         **({"avatars": avatars} if avatars else {}),
@@ -1084,7 +1085,7 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     avatars = jam_avatars(db, workspace, [l.id for l in links])
     return {
         "workspace": {"id": str(workspace.id), "slug": workspace.slug, "name": workspace.name},
-        "thread": {"name": channel.name, "title": channel.title},
+        "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
         "owner": {"name": owner_name},
         **({"avatars": avatars} if avatars else {}),
         "agents": channel_agents(db, workspace, channel),
@@ -1160,7 +1161,7 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
     now_name = f"share-{secrets.token_hex(6)}"
     new_channel = Channel(
         workspace_id=str(target.id), name=now_name, title=channel.title, created_by=email,
-        master_agent=channel.master_agent, response_mode="passive", visibility="private",
+        master_agent=channel.master_agent, response_mode=channel.response_mode or "passive", visibility="private",
         owner_email=email, status="active", last_event_at=channel.last_event_at,
     )
     db.add(new_channel)
@@ -1295,6 +1296,51 @@ def needs_approval(link: ThreadGuestLink, channel: Channel, content: str) -> boo
     return (link.approval_mode or "none") == "owner" and bool(addressed_agents(channel, content))
 
 
+def hold_routed_request(db: Session, event) -> None:
+    """Hold a guest's message that routing sent to an agent, when the owner approves each request.
+
+    A message that @mentions an agent is held before it is routed (`needs_approval`). In a jam
+    whose agent answers without a mention, routing decides who a plain message is for, so the
+    hold is applied here, after that decision. The agents it chose are kept for the release.
+    """
+    meta = event.metadata
+    if meta.get("share_hold") or meta.get("share_released_from") or not is_guest_source(event.source or ""):
+        return
+    targets = [n for n in (meta.get("target_agents") or []) if n and n != "__no_response__"]
+    link = db.get(ThreadGuestLink, meta.get("guest_link_id")) if targets and meta.get("guest_link_id") else None
+    if link is None or (link.approval_mode or "none") != "owner":
+        return
+    hold_id = str(uuid.uuid4())
+    meta["share_hold"] = hold_id
+    meta["share_request"] = {"id": hold_id, "status": "pending"}
+    meta["share_hold_targets"] = targets
+    meta["target_agents"] = ["__no_response__"]
+
+
+def jam_people(db: Session, workspace: Workspace, channel: Channel) -> set:
+    """The people in a jam besides its members: the owner and each guest who can still post."""
+    if not isinstance((workspace.settings or {}).get("openagents_share"), dict):
+        return set()
+    out = {"jam-owner"}
+    for link in links_for(db, str(workspace.id), channel.name):
+        for guest_id, in db.execute(select(ThreadGuest.id).where(
+                ThreadGuest.link_id == link.id, ThreadGuest.revoked_at.is_(None))).all():
+            out.add(guest_address(guest_id))
+    return out
+
+
+RESPONSE_MODES = ("proactive", "passive")
+
+
+def set_response_mode(db: Session, channel: Channel, mode: str) -> str:
+    """The owner chooses whether the agent answers every question or only an @mention."""
+    if mode not in RESPONSE_MODES:
+        raise LinkError(400, "mode is 'proactive' or 'passive'")
+    channel.response_mode = mode
+    db.commit()
+    return mode
+
+
 def _notice(db: Session, workspace: Workspace, channel: Channel, content: str, metadata: dict) -> EventRecord:
     """A small system line in the thread (an approval decision)."""
     ts = int(time.time() * 1000)
@@ -1361,6 +1407,9 @@ def decide_request(db: Session, workspace: Workspace, channel: Channel, request_
         metadata = {k: v for k, v in (original.metadata_ or {}).items()
                     if k in ("sender_email", "guest", "guest_link_id")}
         metadata["share_released_from"] = original.id
+        held = (original.metadata_ or {}).get("share_hold_targets")
+        if held:
+            metadata["share_release_targets"] = list(held)
         metadata["share_request"] = {"id": req.id, "status": "approved"}
         # `payer_email`: the account the guest signed in with, for a cloud copy's charge. It comes
         # from the guest's own record, never from the held message.

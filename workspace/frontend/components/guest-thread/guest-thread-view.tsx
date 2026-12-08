@@ -72,7 +72,7 @@ import {
 import { GuestComposer } from './guest-composer';
 import { arrangeQueuedMessages, waitingRequests } from '@/components/chat/use-queued-messages';
 import { GuestMessageRow, JamAvatarsContext, PersonAvatar } from './guest-message-row';
-import { JamAccountMenu, type JamAccount } from '@/components/jam/jam-account-menu';
+import { JamAccountMenu, type JamAccount, type JamAccountCredits } from '@/components/jam/jam-account-menu';
 import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
 import { ShareArtifactViewer, ShareResourceShelf, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
@@ -179,6 +179,9 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
  * background, the conversation in the inset card (header, banners, messages,
  * composer). On a phone: the workspace's mobile top bar, the sidebar in a sheet.
  */
+/** Under a dollar left: the account row turns amber before a request is refused. */
+const LOW_CREDITS_MICROS = 1_000_000;
+
 export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
@@ -288,9 +291,17 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (account?.photoURL && identity) map.set(identity.seed, account.photoURL);
     return map;
   }, [info.avatars, info.owner.name, account?.photoURL, identity?.seed]);
-  const accountCredits = credits.kind === 'ready' && credits.credits.available && !credits.credits.free
-    ? { amount: formatMicros((credits.credits.trialMicros ?? 0) + (credits.credits.balanceMicros ?? 0), formatNumber), topUpUrl: credits.credits.topUpUrl }
-    : null;
+  // The same credits in the account row at the foot of the sidebar: one total there, the split in its menu.
+  const accountCredits = useMemo(() => {
+    if (credits.kind !== 'ready' || !credits.credits.available || credits.credits.free) return null;
+    const trial = credits.credits.trialMicros ?? 0, paid = credits.credits.balanceMicros ?? 0, left = trial + paid;
+    return {
+      amount: formatMicros(left, formatNumber), trial: formatMicros(trial, formatNumber), paid: formatMicros(paid, formatNumber),
+      topUpUrl: credits.credits.topUpUrl,
+      // Nothing left and an unverified email: the trial credits are one click away, not "out".
+      level: left === 0 ? (credits.credits.needsVerification ? 'verify' as const : 'empty' as const) : left < LOW_CREDITS_MICROS ? 'low' as const : 'ok' as const,
+    };
+  }, [credits, formatNumber]);
 
   // The thread's artifacts and routines, re-read when an agent posts (it may have made a file).
   const agentPosts = useMemo(() => messages.filter((m) => m.senderType === 'agent').length, [messages]);
@@ -622,7 +633,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
-              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
+              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 agents={info.agents}
                 askAgent={askTarget}
@@ -822,7 +833,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
   people: ThreadPerson[];
   identity: { name: string; seed: string; role: string } | null;
   account?: JamAccount | null;
-  accountCredits?: { amount: string; topUpUrl?: string | null } | null;
+  accountCredits?: JamAccountCredits | null;
   onSignOut?: () => void;
   /** Guests: when the link stops working (null = never). */
   expiresAt?: string | null;
@@ -943,7 +954,14 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                       <PersonAvatar seed={identity.seed} name={identity.name} className="size-8" />
                       <span className="grid min-w-0 flex-1 text-left leading-tight">
                         <span className="truncate font-medium">{identity.name}</span>
-                        <span className="truncate text-xs text-muted-foreground">{identity.role} · {account.email}</span>
+                        {accountCredits
+                          // Signed in where a cloud copy answers: what they have left to spend. The email is in the menu.
+                          ? <span className="truncate text-xs text-muted-foreground" data-share-identity-credits={accountCredits.level}>
+                              {identity.role} · <span className={cn('tabular-nums', accountCredits.level === 'low' && 'text-amber-600', accountCredits.level === 'empty' && 'text-destructive',
+                                accountCredits.level === 'verify' && 'text-amber-600')}>
+                                {accountCredits.level === 'verify' ? t('jamAccount.verifyForCredits') : t('jamAccount.creditsShort', { amount: accountCredits.amount })}</span>
+                            </span>
+                          : <span className="truncate text-xs text-muted-foreground">{identity.role} · {account.email}</span>}
                       </span>
                       <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" aria-hidden="true" />
                     </SidebarMenuButton>

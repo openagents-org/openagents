@@ -17,7 +17,8 @@ export interface MovedTo {
 
 export interface ShareJam {
   workspace: { id: string; slug: string; name: string };
-  thread: { name: string; title: string | null };
+  /** `responseMode`: "proactive" (the agent answers a question without an @mention) or "passive" (only an @mention). */
+  thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };
   owner: { name: string };
   avatars?: JamAvatars;
   agents: GuestThreadAgent[];

@@ -220,6 +220,17 @@ class Config:
     # https://<host>/own/<slug>?token=…, and https://<host>/ is what an agent
     # reads to start a jam. Unset: links stay on FRONTEND_BASE_URL/jam/….
     JAM_HOST: str = os.environ.get("JAM_HOST", "").strip().lower()
+    # Safety checks before a jam is created or published (hosted; services/jam_safety).
+    # The guardrail is our own prompt on an OpenAI-compatible endpoint; unset, it uses ROUTER_LLM_*.
+    JAM_GUARDRAIL_BASE_URL: str = os.environ.get("JAM_GUARDRAIL_BASE_URL", "").strip()
+    JAM_GUARDRAIL_API_KEY: str = os.environ.get("JAM_GUARDRAIL_API_KEY", "").strip()
+    JAM_GUARDRAIL_MODEL: str = os.environ.get("JAM_GUARDRAIL_MODEL", "").strip()
+    # Extra request fields for that endpoint, as JSON (e.g. to switch a model's thinking off).
+    JAM_GUARDRAIL_EXTRA_BODY: str = os.environ.get("JAM_GUARDRAIL_EXTRA_BODY", "").strip()
+    # Google Cloud Sensitive Data Protection: an API key allowed to call the DLP API, and the
+    # project it belongs to. Unset: that check shows "not set up" and blocks nothing.
+    JAM_GOOGLE_DLP_API_KEY: str = os.environ.get("JAM_GOOGLE_DLP_API_KEY", "").strip()
+    JAM_GOOGLE_DLP_PROJECT: str = os.environ.get("JAM_GOOGLE_DLP_PROJECT", "").strip()
     # Who reviews reports of published jams (hosted): sign-in emails, comma-separated.
     # They see the reports page (/jams/reports) and can unpublish a reported jam. Unset: nobody.
     JAM_TEAM_EMAILS: str = os.environ.get("JAM_TEAM_EMAILS", "").strip().lower()

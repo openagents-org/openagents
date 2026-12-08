@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, BookOpen, Check, Cloud, FileText, MessagesSquare, Power, RotateCw, Sparkles } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, ChevronDown, Cloud, FileText, Power, RotateCw, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
@@ -161,32 +161,41 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
       )}
 
       {pack && (
-        <div className="flex flex-col gap-1 rounded-lg bg-muted/40 px-2 py-1.5" data-owner-copy-pack="">
-          <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-muted-foreground">
-            <span className="font-medium text-foreground/80">{t('jamCopy.ownerPack')}{copy.packVersion ? ` · ${t('jamCopy.ownerPackVersion', { version: copy.packVersion })}` : ''}</span>
-            <span className="tabular-nums">{t('jamCopy.ownerPackSize', { size: formatFileSize(pack.bytes) })}</span>
-          </p>
-          <p className={line}><MessagesSquare aria-hidden="true" /><span>{t('jamCopy.ownerPackMessages', { count: pack.excerpts })}</span></p>
-          <p className={line}><BookOpen aria-hidden="true" /><span>{pack.knowledge_chars > 0 ? t('jamCopy.ownerPackKnowledge') : t('jamCopy.ownerPackNoKnowledge')}</span></p>
-          {pack.files.length > 0 && (
-            <div className={line}><FileText aria-hidden="true" />
-              <div className="min-w-0 flex-1">
-                <span>{t('jamCopy.ownerPackFiles', { count: pack.files.length })}</span>
-                <ul className="text-muted-foreground" data-owner-copy-files="">
+        // One line says what the copy knows; the rest (version, size, each file) opens on a click.
+        <details className="group rounded-lg bg-muted/40 px-2 py-1.5" data-owner-copy-pack="">
+          <summary className="flex cursor-pointer list-none items-start gap-1.5 [&::-webkit-details-marker]:hidden" data-owner-copy-knows="">
+            <BookOpen className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0 flex-1 break-words">{t('jamCopy.ownerKnows', { items: [
+              t('jamCopy.ownerPackMessages', { count: pack.excerpts }),
+              ...(pack.knowledge_chars > 0 ? [t('jamCopy.ownerKnowsKnowledge')] : []),
+              ...(pack.files.length > 0 ? [t('jamCopy.ownerPackFiles', { count: pack.files.length })] : []),
+              ...(pack.skills.length > 0 ? [t('jamCopy.ownerPackSkills', { count: pack.skills.length })] : []),
+            ].join(', ') })}</span>
+            <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-1.5 flex flex-col gap-1 border-t pt-1.5" data-owner-copy-pack-details="">
+            <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-muted-foreground">
+              <span>{t('jamCopy.ownerPack')}{copy.packVersion ? ` · ${t('jamCopy.ownerPackVersion', { version: copy.packVersion })}` : ''}</span>
+              <span className="tabular-nums">{t('jamCopy.ownerPackSize', { size: formatFileSize(pack.bytes) })}</span>
+            </p>
+            {pack.files.length > 0 && (
+              <div className={line}><FileText aria-hidden="true" />
+                <ul className="min-w-0 flex-1 text-muted-foreground" data-owner-copy-files="">
                   {pack.files.map((file) => (
                     <li key={file.name} className="flex min-w-0 gap-2"><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span><span className="shrink-0 tabular-nums">{formatFileSize(file.bytes)}</span></li>
                   ))}
                 </ul>
               </div>
-            </div>
-          )}
-          {pack.skills.length > 0 && (
-            <p className={line}><Sparkles aria-hidden="true" /><span className="min-w-0 break-words">{t('jamCopy.ownerPackSkills', { count: pack.skills.length })}<span className="text-muted-foreground" data-owner-copy-skills="">{`: ${pack.skills.join(', ')}`}</span></span></p>
-          )}
-          {leftOut.length > 0 && <p className="break-words text-warning" data-owner-copy-left-out="">{t('jamCopy.ownerPackNotIncluded', { names: leftOut.join(', ') })}</p>}
-          <p className="text-muted-foreground">{t('jamCopy.ownerPackVisible')}</p>
-        </div>
+            )}
+            {pack.skills.length > 0 && (
+              <p className={line}><Sparkles aria-hidden="true" /><span className="min-w-0 break-words text-muted-foreground" data-owner-copy-skills="">{pack.skills.join(', ')}</span></p>
+            )}
+            {pack.knowledge_chars === 0 && <p className="text-muted-foreground">{t('jamCopy.ownerPackNoKnowledge')}</p>}
+            <p className="text-muted-foreground">{t('jamCopy.ownerPackVisible')}</p>
+          </div>
+        </details>
       )}
+      {pack && leftOut.length > 0 && <p className="break-words px-1 text-warning" data-owner-copy-left-out="">{t('jamCopy.ownerPackNotIncluded', { names: leftOut.join(', ') })}</p>}
       {copy.hasSavedFiles && <p className="px-1 text-muted-foreground" data-owner-copy-saved="">{t('jamCopy.ownerSavedFiles')}</p>}
 
       {/* Off and on: not while the pack is on its way or being checked (nothing to switch yet). */}
@@ -194,7 +203,7 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
         <label className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 hover:bg-sidebar-accent">
           <span className="min-w-0 flex-1">
             <span className="block font-medium">{t('jamCopy.ownerPower')}</span>
-            <span className="block text-muted-foreground">{on ? t('jamCopy.ownerPowerOnHint') : t('jamCopy.ownerPowerOffHint')}</span>
+            <span className="block text-muted-foreground">{on ? t('jamCopy.ownerPays') : t('jamCopy.ownerPowerOffHint')}</span>
           </span>
           {busy === 'power' && <Spinner className="text-muted-foreground" />}
           <Switch size="sm" className="max-lg:scale-125" checked={on} disabled={!!busy} onCheckedChange={(next) => void act('power', () => client.power(next))}
@@ -207,7 +216,8 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
           {copy.blockedAttempts.by.length > 0 && <> {t('jamCopy.ownerBlockedBy', { names: copy.blockedAttempts.by.join(', ') })}</>}
         </p>
       )}
-      <p className="px-1 text-muted-foreground">{t('jamCopy.ownerPays')}</p>
+      {/* Before the switch shows (the pack is on its way), who pays is said here. */}
+      {!(status === 'ready' || status === 'off') && <p className="px-1 text-muted-foreground">{t('jamCopy.ownerPays')}</p>}
       {error && <p role="alert" className="px-1 text-destructive" data-owner-copy-error="">{error}</p>}
     </div>
   );

@@ -21,7 +21,7 @@ from typing import Optional
 
 from sqlalchemy import select
 
-from app.models import EventRecord, FileRecord, ThreadGuestLink, Workspace
+from app.models import Channel, EventRecord, FileRecord, ThreadGuestLink, Workspace
 from app.services import guest_links as svc
 
 logger = logging.getLogger(__name__)
@@ -76,11 +76,39 @@ def set_allow_fork(db, workspace, allow: bool) -> None:
     db.commit()
 
 
-def set_published(db, workspace, channel, on: bool) -> dict:
+def _public_text(db, workspace, channel) -> list:
+    """What publishing would show anyone: the jam's messages, as items for the safety check."""
+    from app.services import jam_safety as safety
+    rows = db.execute(select(EventRecord).where(
+        EventRecord.network_id == str(workspace.id), EventRecord.target == f"channel/{channel.name}",
+        EventRecord.type == "workspace.message.posted").order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(400)).scalars().all()
+    out = []
+    for row in reversed(rows):
+        payload = row.payload or {}
+        text = payload.get("content") or ""
+        if (payload.get("message_type") or "chat") != "chat" or not text.strip() or (row.metadata_ or {}).get("recalled"):
+            continue
+        who = payload.get("sender_display_name") or payload.get("sender_name") or "Message"
+        out.append(safety.item(f"message:{row.id}", f"{who}: {safety.label_for(text, 'message')}", text))
+    return out
+
+
+def set_published(db, workspace, channel, on: bool, ignore=()) -> dict:
     if on:
         copy = _copy(db, workspace, channel)
         if copy is None:
             raise svc.LinkError(409, "Move the agent to the cloud to publish: a public jam's agent has to answer without your computer.")
+        # Public means anyone reads it: the same safety check as before a jam is created, on
+        # everything said in it since. Read without holding the database connection.
+        from app.services import jam_safety as safety
+        workspace_id, channel_name = str(workspace.id), channel.name
+        said = _public_text(db, workspace, channel)
+        db.rollback()
+        verdict = safety.report(said, safety.run(said), ignored=ignore)
+        workspace = db.get(Workspace, workspace_id)
+        channel = db.execute(select(Channel).where(Channel.workspace_id == workspace_id, Channel.name == channel_name)).scalar_one()
+        if verdict["blocked"]:
+            raise svc.LinkError(409, safety.blocked_message(verdict), data={"safety": verdict})
         svc._set_share_flag(db, workspace, published_at=datetime.now(timezone.utc).isoformat())
         # Public means anyone with the link can open it.
         for link in svc.links_for(db, str(workspace.id), channel.name):

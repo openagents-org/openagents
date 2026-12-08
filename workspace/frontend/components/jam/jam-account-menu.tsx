@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Coins, LayoutGrid, LogOut, Monitor, Moon, Music2, Sun } from 'lucide-react';
+import { Coins, LayoutGrid, LogOut, Monitor, Moon, Music2, Plus, Sun } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal,
@@ -13,6 +13,12 @@ import { useT } from '@/lib/i18n';
 
 /** The signed-in account behind the person looking at a jam. */
 export interface JamAccount { name: string; email: string; photoURL?: string | null }
+
+/** What the person has left for cloud copies, already formatted: the total, its two parts, and where to add more. */
+export interface JamAccountCredits {
+  amount: string; trial?: string; paid?: string; topUpUrl?: string | null;
+  level?: 'ok' | 'low' | 'empty' | 'verify';
+}
 
 const THEMES = [
   { value: 'system', labelKey: 'theme.system', icon: Monitor },
@@ -27,8 +33,7 @@ const THEMES = [
  */
 export function JamAccountMenu({ account, credits, ownerNote, onSignOut, children }: {
   account: JamAccount;
-  /** What the person has left for cloud copies, already formatted, and where to add more. */
-  credits?: { amount: string; topUpUrl?: string | null } | null;
+  credits?: JamAccountCredits | null;
   /** The owner page stays open after signing out (the owner link opens it): say what changes. */
   ownerNote?: boolean;
   onSignOut?: () => void;
@@ -48,12 +53,22 @@ export function JamAccountMenu({ account, credits, ownerNote, onSignOut, childre
         <DropdownMenuGroup>
           <DropdownMenuItem asChild><a href="/jams" data-jam-account-jams=""><Music2 />{t('jams.myJams')}</a></DropdownMenuItem>
           <DropdownMenuItem asChild><a href="/" data-jam-account-workspaces=""><LayoutGrid />{t('jamAccount.myWorkspaces')}</a></DropdownMenuItem>
-          {credits && (credits.topUpUrl
-            ? <DropdownMenuItem asChild>
-                <a href={credits.topUpUrl} target="_blank" rel="noopener noreferrer" data-jam-account-credits=""><Coins />{t('jamAccount.credits', { amount: credits.amount })}</a>
-              </DropdownMenuItem>
-            : <DropdownMenuItem disabled data-jam-account-credits=""><Coins />{t('jamAccount.credits', { amount: credits.amount })}</DropdownMenuItem>)}
         </DropdownMenuGroup>
+        {credits && <>
+          <DropdownMenuSeparator />
+          <div className="grid gap-0.5 px-2 py-1.5 text-sm" data-jam-account-credits="">
+            <span className="flex items-center gap-2 font-medium"><Coins className="size-4 text-muted-foreground" />{t('jamAccount.credits', { amount: credits.amount })}</span>
+            {credits.trial !== undefined && credits.paid !== undefined && (
+              <span className="pl-6 text-xs text-muted-foreground" data-jam-account-credits-split="">{t('jamAccount.creditsSplit', { trial: credits.trial, paid: credits.paid })}</span>
+            )}
+            {credits.level === 'verify' && <span className="pl-6 text-xs text-amber-600">{t('jamAccount.verifyHint')}</span>}
+          </div>
+          {credits.topUpUrl && (
+            <DropdownMenuItem asChild>
+              <a href={credits.topUpUrl} target="_blank" rel="noopener noreferrer" data-jam-account-add-credits=""><Plus />{t('jamAccount.addCredits')}</a>
+            </DropdownMenuItem>
+          )}
+        </>}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <LanguageMenuSub />

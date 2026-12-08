@@ -498,3 +498,66 @@ describe('a draft an app made through the Jam MCP server', () => {
   });
 
 });
+
+describe('the safety check on the setup page', () => {
+  const finding = (over: Record<string, unknown> = {}) => ({
+    id: 'f1', where: 'topic:0', label: 'Topic “Deploy”', kind: 'secret', type: 'Password', masked: 'hun…ord',
+    blocking: true, overridable: true, ignored: false, ...over,
+  });
+  const report = (guardrail: unknown[], google: unknown[] = [], googleStatus = 'not_configured') => ({
+    checkers: [{ id: 'guardrail', status: guardrail.length ? 'found' : 'passed', findings: guardrail }, { id: 'google', status: googleStatus, findings: google }],
+    blocked: true, unread: [{ where: 'file:report.md', label: 'File report.md' }],
+  });
+  const topics = [{ title: 'Deploy', summary: 'We logged in.' }, { title: 'Page', summary: 'Built the page.' }];
+  const card = () => host.querySelector('[data-jam-safety]') as HTMLElement;
+  const show = async (safety: unknown, save = vi.fn(async (_: JamSelection) => {})) => {
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ topics, excerpts: [] }), save, safety: safety as never })); });
+    return save;
+  };
+
+  it('waits for the checkers, then shows each one with its result', async () => {
+    await show({ report: null, state: 'checking', recheck: vi.fn() });
+    expect(card().getAttribute('data-jam-safety')).toBe('checking');
+    expect([...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSafety.checking'))?.disabled).toBe(true);
+    const recheck = vi.fn();
+    await show({ report: { ...report([]), blocked: false }, state: 'ready', recheck });
+    expect(host.querySelector('[data-jam-safety-checker="guardrail"]')!.getAttribute('data-status')).toBe('passed');
+    expect(host.querySelector('[data-jam-safety-checker="google"]')!.textContent).toContain('jamSafety.notConfigured');
+    expect(host.querySelector('[data-jam-safety-unread]')!.textContent).toContain('File report.md');
+    expect(createButton().disabled).toBe(false);
+    await act(async () => { (host.querySelector('[data-jam-safety-recheck]') as HTMLButtonElement).click(); });
+    expect(recheck).toHaveBeenCalledOnce();
+  });
+
+  it('a secret blocks Create jam until that part is left out or marked not a secret', async () => {
+    const save = await show({ report: report([finding()]), state: 'ready', recheck: vi.fn() });
+    expect(card().getAttribute('data-jam-safety')).toBe('blocked');
+    expect(host.querySelector('[data-jam-safety-finding="f1"]')!.textContent).toContain('hun…ord');
+    expect(createButton().disabled).toBe(true);
+    expect(host.textContent).toContain('jamSafety.blocker');
+    // "Not a secret": our own checker's judgement, which the owner may overrule. Sent with the selection.
+    await act(async () => { (host.querySelector('[data-jam-safety-ignore]') as HTMLButtonElement).click(); });
+    expect(createButton().disabled).toBe(false);
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ safety_ignore: ['f1'], topics: [{ index: 0 }, { index: 1 }] });
+  });
+
+  it('a credential Google found cannot be waved through; leaving the topic out lifts the block', async () => {
+    await show({ report: report([], [finding({ id: 'g1', overridable: false, type: 'OpenAI API key' })], 'found'), state: 'ready', recheck: vi.fn() });
+    expect(host.querySelector('[data-jam-safety-ignore]')).toBeNull();
+    expect(createButton().disabled).toBe(true);
+    const remove = [...host.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'jamSetup.removeMessage:{"index":1}') as HTMLButtonElement;
+    await act(async () => { remove.click(); });
+    expect(host.querySelector('[data-jam-safety-finding]')).toBeNull();
+    expect(createButton().disabled).toBe(false);
+  });
+
+  it('shows what Create jam refused: the report on the text as the owner left it', async () => {
+    const { GuestThreadError } = await import('@/lib/guest-thread-api');
+    const save = vi.fn(async (_: JamSelection) => { throw new GuestThreadError('server', 'The safety check found a secret', 409, { safety: report([finding({ id: 'late' })]) }); });
+    await show({ report: { ...report([]), blocked: false }, state: 'ready', recheck: vi.fn() }, save);
+    await act(async () => { createButton().click(); });
+    expect(host.querySelector('[data-jam-safety-finding="late"]')).not.toBeNull();
+    expect(createButton().disabled).toBe(true);
+  });
+});

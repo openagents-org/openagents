@@ -35,8 +35,19 @@ export function setAllowFork(creds: JamCredentials, on: boolean, options: GuestA
   return request(`${base(options)}/v1/jam/fork-setting?${q(creds)}`, { method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ on }) }, options);
 }
 
-export function publishJam(creds: JamCredentials, on: boolean, options: GuestApiOptions = {}): Promise<JamPublicState> {
-  return request(`${base(options)}/v1/jam/publish?${q(creds)}`, { method: 'POST', headers: jamHeaders(creds, null, true), body: JSON.stringify({ on }) }, options);
+/** `ignore`: findings of our own safety check the owner marked "not a secret" (publishing only). */
+export function publishJam(creds: JamCredentials, on: boolean, options: GuestApiOptions & { ignore?: string[] } = {}): Promise<JamPublicState> {
+  return request(`${base(options)}/v1/jam/publish?${q(creds)}`, { method: 'POST', headers: jamHeaders(creds, null, true),
+    body: JSON.stringify({ on, ...(options.ignore?.length ? { ignore: options.ignore } : {}) }) }, options);
+}
+
+export type JamResponseMode = 'proactive' | 'passive';
+
+/** Whether the jam's agent answers every question ("proactive") or only an @mention ("passive"). */
+export async function setResponseMode(creds: JamCredentials, mode: JamResponseMode, options: GuestApiOptions = {}): Promise<JamResponseMode> {
+  const data = await request<{ responseMode: JamResponseMode }>(`${base(options)}/v1/jam/response-mode?${q(creds)}`,
+    { method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ mode }) }, options);
+  return data.responseMode;
 }
 
 export async function fetchForks(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamForkEntry[]> {

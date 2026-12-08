@@ -26,6 +26,8 @@ import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { CloudCopyStatus, HostingChoice, PackReview, type CopyView, type Hosting } from './jam-setup-hosting';
+import { JamSafetyCheck } from './jam-safety-check';
+import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
 
 function OpeningPreview() {
   const t = useT();
@@ -146,14 +148,20 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
   hosting: Hosting; skills: number[]; include_knowledge: boolean;
   /** The name the owner settled on for the agent (the draft proposes one). */
   agent_name: string;
+  /** Findings of our own safety check the owner marked "not a secret". */
+  safety_ignore?: string[];
   /** The topics kept, each with the owner's rewrite when there is one (drafts with topics). */
   topics?: { index: number; summary?: string }[];
   /** The knowledge summary as the owner left it. */
   knowledge?: string;
 };
 
-export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile }: {
+/** The safety checks on the draft as the agent proposed it, run by the page once it is on screen. */
+export interface DraftSafety { report: SafetyReport | null; state: 'checking' | 'ready' | 'failed'; recheck: () => void }
+
+export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile, safety }: {
   draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void>;
+  safety?: DraftSafety;
   /** Files and skills already in the private draft, and how to read a file for its preview. */
   uploads?: DraftUploads['uploads']; draftUploads?: boolean; loadFile?: (file: string) => Promise<Blob>;
   /** This server can run cloud copies: offer the choice between a live agent and a cloud copy. */
@@ -225,6 +233,30 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const indices = (items: boolean[]) => items.flatMap((yes, i) => yes ? [i] : []);
   const messageIds = indices(selected.excerpts);
   const fileIds = indices(selected.files);
+  // Safety check. The page's report reads the draft as proposed; a part the owner has edited
+  // since is read again by Create jam, whose refusal carries a report on the text as it is now.
+  const [ignoredFindings, setIgnoredFindings] = useState<ReadonlySet<string>>(() => new Set());
+  const [refusal, setRefusal] = useState<{ report: SafetyReport; text: string } | null>(null);
+  const editedText = JSON.stringify([title, intro, topicText, knowledge]);
+  const refused = refusal && refusal.text === editedText ? refusal.report : null;
+  const partSelected = (where: string): boolean => {
+    const [kind, rest] = [where.slice(0, where.indexOf(':') < 0 ? where.length : where.indexOf(':')), where.slice(where.indexOf(':') + 1)];
+    if (kind === 'title') return refused ? true : title === draft.title;
+    if (kind === 'intro') return !!intro.trim() && (refused ? true : intro === (draft.intro || ''));
+    if (kind === 'topic') return hasTopics && messageIds.includes(Number(rest)) && (refused ? true : topicText[Number(rest)] === topics[Number(rest)]?.summary);
+    if (kind === 'excerpt') return !hasTopics && messageIds.includes(Number(rest));
+    if (kind === 'file') return fileIds.some(i => draft.files[i] === rest);
+    if (kind === 'knowledge') return cloud && !!knowledge.trim() && (refused ? true : knowledge === (draft.knowledge ?? ''));
+    if (kind === 'skill') return cloud && offeredSkills.some((name, i) => name === rest && skills[i]);
+    return true;
+  };
+  const baseReport = refused ?? safety?.report ?? null;
+  const safetyReport = baseReport ? applySelection(baseReport, partSelected, ignoredFindings) : null;
+  const safetyChecking = !!safety && safety.state === 'checking' && !refused;
+  function showFinding(where: string) {
+    const index = where.startsWith('topic:') || where.startsWith('excerpt:') ? Number(where.slice(where.indexOf(':') + 1)) : null;
+    showEditor(index !== null ? 'Messages' : where.startsWith('file:') ? 'Artifacts' : 'Settings', index);
+  }
   function toggle(field: 'excerpts' | 'files', index: number) {
     setSelected(s => ({ ...s, [field]: s[field].map((v, i) => i === index ? !v : v) }));
   }
@@ -238,7 +270,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
       access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
       guests_can_post: post, guests_can_bring_agents: post && bring,
       hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim(),
-      agent_name: agentName.trim(),
+      agent_name: agentName.trim(), ...(ignoredFindings.size ? { safety_ignore: [...ignoredFindings] } : {}),
       ...(hasTopics ? { topics: messageIds.map(index => ({ index, ...(topicText[index].trim() !== topics[index].summary.trim() ? { summary: topicText[index].trim() } : {}) })) } : {}),
       ...(draft.knowledge != null || knowledge.trim() ? { knowledge: knowledge.trim() } : {}) };
   }
@@ -256,7 +288,12 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     try {
       await save(selection());
       setMobileReview(false);
-    } catch (e) { setError(errorText(e, t('jamSetup.networkError'))); } finally { setBusy(false); }
+    } catch (e) {
+      const report = safetyOf(e);
+      // Refused by the safety check: the card shows what it found in the text as it is now.
+      if (report) { setRefusal({ report, text: editedText }); setError(''); }
+      else setError(errorText(e, t('jamSetup.networkError')));
+    } finally { setBusy(false); }
   }
   const messageCount = messageIds.length;
   const fileCount = fileIds.length;
@@ -284,7 +321,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     : nameProblem ? t('jamSetup.blockerAgentName') : inviteProblem ? inviteProblem
     : hasTopics && messageIds.some(i => !topicText[i].trim()) ? t('jamSetup.blockerTopicEmpty')
     : nothingShared ? t('jamSetup.blockerEmpty')
-    : overBudget ? t('jamSetup.blockerTooLong', charParams) : '';
+    : overBudget ? t('jamSetup.blockerTooLong', charParams)
+    : safetyReport?.blocked ? t('jamSafety.blocker') : '';
   const owner = draft.owner_name || t('jamSetup.you');
   const typeName = agentTypeLabel(draft.agent_type) || agentName;
   const totalSelected = messageCount + fileCount;
@@ -330,6 +368,12 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
       </section>
       <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} title={t('jamSetup.editAccess')}>
         {access === 'invited' ? <LockKeyhole size={14} /> : <Link2 size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : access === 'signed_in' ? t('jamSetup.accessSignedIn') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
+      {(safety || refused) && <JamSafetyCheck report={safetyReport} state={refused ? 'ready' : safety?.state ?? 'ready'} onRecheck={refused ? undefined : safety?.recheck}
+        onShow={showFinding} onIgnore={(finding, ignored) => setIgnoredFindings(now => {
+          const next = new Set(now);
+          if (ignored) next.add(finding.id); else next.delete(finding.id);
+          return next;
+        })} />}
       {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
       {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
           on screen however long the selection list gets. */}
@@ -338,8 +382,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
           onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
         {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
         <div className="grid gap-2">
-          {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker} form={formId} type="submit">
-            {busy ? <LoaderCircle className="animate-spin" /> : null}{t('jamSetup.createJam')}<ArrowRight /></Button>}
+          {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
+            {busy || safetyChecking ? <LoaderCircle className="animate-spin" /> : null}{safetyChecking ? t('jamSafety.checking') : t('jamSetup.createJam')}<ArrowRight /></Button>}
           <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
             disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>
         </div>
@@ -550,6 +594,21 @@ export function JamSetup() {
     return () => { active = false; clearInterval(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingForFiles, secret, draftId ? idToken : null]);
+  // The safety checks run once the draft is on screen, and again when a file or skill arrives.
+  const [safety, setSafety] = useState<{ report: SafetyReport | null; state: 'checking' | 'ready' | 'failed' }>({ report: null, state: 'checking' });
+  const [safetyRun, setSafetyRun] = useState(0);
+  const isDraft = state?.status === 'draft';
+  const arrived = isDraft ? [...Object.keys(state.uploads?.files ?? {}), ...Object.keys(state.uploads?.skills ?? {})].sort().join('\n') : '';
+  useEffect(() => {
+    if (!isDraft) return;
+    let active = true;
+    setSafety(now => ({ ...now, state: 'checking' }));
+    request<{ safety: SafetyReport }>(setupApi() + '/safety', { method: 'POST', headers: draftHeaders(), cache: 'no-store' })
+      .then(result => { if (active) setSafety({ report: result.safety, state: 'ready' }); })
+      .catch(() => { if (active) setSafety({ report: null, state: 'failed' }); });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDraft, arrived, safetyRun, secret, draftId ? idToken : null]);
   const loadFile = useCallback(async (file: string): Promise<Blob> => {
     const response = await fetch(`${setupApi()}/files/${encodeURIComponent(file)}`, { headers: draftHeaders(), cache: 'no-store', credentials: 'omit' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -569,7 +628,8 @@ export function JamSetup() {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
             return next.status === 'published' ? next.copy ?? null : null;
           }} />
-        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} uploads={state.uploads} draftUploads={!!state.draftUploads} loadFile={loadFile} save={async selection => {
+        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} uploads={state.uploads} draftUploads={!!state.draftUploads} loadFile={loadFile}
+          safety={{ ...safety, recheck: () => setSafetyRun(n => n + 1) }} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
             headers: { 'Content-Type': 'application/json', ...draftHeaders(), ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
             body: JSON.stringify(selection) });

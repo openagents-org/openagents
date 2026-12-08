@@ -199,6 +199,8 @@ def run_events(run_id: str, body: dict = Body(...), db: Session = Depends(get_db
 
 class Toggle(BaseModel):
     on: bool
+    # Publish only: findings of our own safety check the owner marked "not a secret".
+    ignore: list[str] = Field(default_factory=list, max_length=100)
 
 
 def _owned_jam(db, network, token, authorization):
@@ -218,6 +220,22 @@ def fork_setting(body: Toggle, network: str = Query(...), db: Session = Depends(
         return _fail(e)
 
 
+class ResponseMode(BaseModel):
+    mode: str   # proactive (answers every question) | passive (only an @mention)
+
+
+@router.put("/response-mode")
+def response_mode(body: ResponseMode, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                  authorization: Optional[str] = Header(None)):
+    """The owner chooses whether the jam's agent answers every question or only when @mentioned."""
+    try:
+        workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
+        return _ok({"responseMode": svc.set_response_mode(db, channel, (body.mode or "").strip().lower())})
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+
+
 @router.post("/publish")
 def publish_jam(body: Toggle, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
                 authorization: Optional[str] = Header(None)):
@@ -225,7 +243,7 @@ def publish_jam(body: Toggle, network: str = Query(...), db: Session = Depends(g
     from app.services import jam_fork
     try:
         workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
-        return _ok(jam_fork.set_published(db, workspace, channel, body.on))
+        return _ok(jam_fork.set_published(db, workspace, channel, body.on, ignore=body.ignore))
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)

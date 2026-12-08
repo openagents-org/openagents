@@ -52,11 +52,13 @@ describe('the owner’s cloud copy block', () => {
     const pack = host.querySelector('[data-owner-copy-pack]')!.textContent || '';
     expect(pack).toContain('jamCopy.ownerPackVersion:{"version":2}');
     expect(pack).toContain('jamCopy.ownerPackSize:{"size":"1548 B"}');
-    expect(pack).toContain('jamCopy.ownerPackMessages:{"count":2}');
-    expect(pack).toContain('jamCopy.ownerPackKnowledge');
-    expect(pack).toContain('jamCopy.ownerPackFiles:{"count":1}');
+    // One line says what the copy knows; version, size and each file sit behind it.
+    const knows = host.querySelector('[data-owner-copy-knows]')!.textContent || '';
+    expect(knows).toContain('jamCopy.ownerKnows:');
+    for (const part of ['ownerPackMessages', 'ownerKnowsKnowledge', 'ownerPackFiles', 'ownerPackSkills']) expect(knows).toContain(part);
+    expect((host.querySelector('[data-owner-copy-pack]') as HTMLDetailsElement).open).toBe(false);
     expect(host.querySelector('[data-owner-copy-files]')?.textContent).toBe('index.html178 B');
-    expect(host.querySelector('[data-owner-copy-skills]')?.textContent).toBe(': house-style');
+    expect(host.querySelector('[data-owner-copy-skills]')?.textContent).toBe('house-style');
     expect(pack).toContain('jamCopy.ownerPackVisible');
     expect(host.querySelector('[data-owner-copy-saved]')).not.toBeNull();
     expect((host.querySelector('[data-owner-copy-power]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true');
@@ -67,7 +69,8 @@ describe('the owner’s cloud copy block', () => {
     await show(client({ load: vi.fn(async () => copy({ pack: { instructions_chars: 1, knowledge_chars: 0, excerpts: 1, skills: [], files: [], bytes: 10, missing: { missingFiles: ['notes.md'], missingSkills: ['lint'] } } })) }));
     const pack = host.querySelector('[data-owner-copy-pack]')!.textContent || '';
     expect(pack).toContain('jamCopy.ownerPackNoKnowledge');
-    expect(pack).toContain('jamCopy.ownerPackMessages:{"count":1}');
+    expect(pack).toContain('ownerPackMessages');
+    expect(host.querySelector('[data-owner-copy-knows]')!.textContent).not.toContain('ownerKnowsKnowledge');
     expect(host.querySelector('[data-owner-copy-files]')).toBeNull();
     expect(host.querySelector('[data-owner-copy-left-out]')?.textContent).toBe('jamCopy.ownerPackNotIncluded:{"names":"notes.md, lint"}');
   });

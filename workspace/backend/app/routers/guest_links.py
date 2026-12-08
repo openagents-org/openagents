@@ -414,6 +414,8 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
     if posted is None:
         db.rollback()
         return _fail(svc.LinkError(502, "Your message couldn't be delivered. Try again."))
+    # Routing may have held it too: a plain message it sent to an agent (see hold_routed_request).
+    hold_id = hold_id or (posted.metadata or {}).get("share_hold")
     if hold_id:
         from app.models import ThreadGuestRequest
         db.add(ThreadGuestRequest(id=hold_id, link_id=link.id, guest_id=guest.id, event_id=posted.id))

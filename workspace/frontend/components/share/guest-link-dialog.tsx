@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Eye } from 'lucide-react';
 import { GuestLinkPanel, type GuestLinksLoad } from '@/components/chat/guest-link-panel';
 import { Button } from '@/components/ui/button';
@@ -13,9 +13,9 @@ import { useT } from '@/lib/i18n';
  * in the same dialog frame as the workspace's Share dialog.
  */
 /** A part of the guest-link settings the dialog can open at. */
-export type GuestLinkSection = 'access' | 'requests' | 'post' | 'agents' | 'expiry' | 'guests';
+export type GuestLinkSection = 'access' | 'requests' | 'post' | 'agents' | 'expiry' | 'guests' | 'fork' | 'answers';
 
-export function GuestLinkDialog({ open, onOpenChange, channel, agentName, links, error, setLinks, client, focus, onPreview }: {
+export function GuestLinkDialog({ open, onOpenChange, channel, agentName, links, error, setLinks, client, focus, onPreview, settingsRows }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   channel: string;
@@ -28,6 +28,8 @@ export function GuestLinkDialog({ open, onOpenChange, channel, agentName, links,
   focus?: GuestLinkSection | null;
   /** "Preview as guest". */
   onPreview?: () => void;
+  /** More rows for the "what guests can do" list (a jam's fork and answer settings). */
+  settingsRows?: ReactNode;
 }) {
   const t = useT();
   // Bring the part the owner clicked into view once the panel has rendered it.
@@ -55,7 +57,7 @@ export function GuestLinkDialog({ open, onOpenChange, channel, agentName, links,
           <DialogDescription className="sr-only">{t('shareJam.guestLinkDescription')}</DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3 [&_[data-focused]]:rounded-lg [&_[data-focused]]:ring-2 [&_[data-focused]]:ring-ring/50" data-owner-guest-link="">
-          <GuestLinkPanel channel={channel} agentName={agentName} links={links} error={error} setLinks={setLinks} client={client} focus={open ? focus : null} />
+          <GuestLinkPanel channel={channel} agentName={agentName} links={links} error={error} setLinks={setLinks} client={client} focus={open ? focus : null} settingsRows={settingsRows} />
         </DialogBody>
         <DialogFooter>
           {onPreview && <Button variant="ghost" className="sm:mr-auto" onClick={onPreview} data-guest-link-preview=""><Eye data-icon="inline-start" />{t('shareJam.previewAsGuest')}</Button>}
