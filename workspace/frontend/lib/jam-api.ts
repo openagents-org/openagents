@@ -253,6 +253,8 @@ export interface JamCopy {
   id: string;
   status: CopyStatus;
   error: string | null;
+  /** The readiness check couldn't reach the cloud service and is being tried again by itself. */
+  retrying?: boolean;
   provider: string;
   agentName: string;
   packVersion: number | null;

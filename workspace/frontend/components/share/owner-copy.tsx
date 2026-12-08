@@ -148,7 +148,7 @@ export function OwnerCopyCard({ client, pollMs }: { client: OwnerCopyClient | nu
           </Button>
         </div>
       )}
-      {status === 'checking' && <p className="px-1 text-muted-foreground">{t('jamCopy.ownerCheckingBody')}</p>}
+      {status === 'checking' && <p className="px-1 text-muted-foreground" data-owner-copy-checking={copy.retrying ? 'retrying' : 'checking'}>{t(copy.retrying ? 'jamCopy.ownerRetryingBody' : 'jamCopy.ownerCheckingBody')}</p>}
       {bad && (
         <div className="flex flex-col gap-1.5 px-1" data-owner-copy-failed="">
           <p className="break-words text-destructive" role="alert">{copy.error || t('jamCopy.ownerFailedFallback')}</p>

@@ -17,7 +17,8 @@ export interface JamAccount { name: string; email: string; photoURL?: string | n
 /** What the person has left for cloud copies, already formatted: the total, its two parts, and where to add more. */
 export interface JamAccountCredits {
   amount: string; trial?: string; paid?: string; topUpUrl?: string | null;
-  level?: 'ok' | 'low' | 'empty' | 'verify';
+  /** `free`: this account isn't charged, so there is no figure. */
+  level?: 'ok' | 'low' | 'empty' | 'verify' | 'free';
 }
 
 const THEMES = [
@@ -57,7 +58,8 @@ export function JamAccountMenu({ account, credits, ownerNote, onSignOut, childre
         {credits && <>
           <DropdownMenuSeparator />
           <div className="grid gap-0.5 px-2 py-1.5 text-sm" data-jam-account-credits="">
-            <span className="flex items-center gap-2 font-medium"><Coins className="size-4 text-muted-foreground" />{t('jamAccount.credits', { amount: credits.amount })}</span>
+            <span className="flex items-center gap-2 font-medium"><Coins className="size-4 text-muted-foreground" />
+              {credits.level === 'free' ? t('jamAccount.notChargedLong') : t('jamAccount.credits', { amount: credits.amount })}</span>
             {credits.trial !== undefined && credits.paid !== undefined && (
               <span className="pl-6 text-xs text-muted-foreground" data-jam-account-credits-split="">{t('jamAccount.creditsSplit', { trial: credits.trial, paid: credits.paid })}</span>
             )}

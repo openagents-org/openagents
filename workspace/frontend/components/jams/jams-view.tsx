@@ -41,7 +41,14 @@ function defaultNavigate(href: string) {
 
 /** The copyable one-liner that makes a jam from a coding agent's session. */
 export function shareInstruction(t: ReturnType<typeof useT>, apiBase = getApiBaseUrl()): string {
-  return t('jams.instruction', { url: `${apiBase.replace(/\/+$/, '')}/v1/share/instructions` });
+  const base = apiBase.replace(/\/+$/, '');
+  // On openagents.org the short Jam address hands an agent the same instructions.
+  const url = /(^|\.)openagents\.org$/.test(hostOf(base)) ? 'https://jam.openagents.org/' : `${base}/v1/share/instructions`;
+  return t('jams.instruction', { url });
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname; } catch { return ''; }
 }
 
 /**

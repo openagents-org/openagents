@@ -456,6 +456,9 @@ def describe(db, copy: JamCopy) -> dict:
         "sealed": sealed(copy), "revoked": bool((copy.draft or {}).get("revoked")),
         # Requests whose reply or files carried a copy of what the copy was given, and were withheld.
         "blockedAttempts": _blocked_attempts(db, copy),
+        # The readiness check couldn't reach the provider and is being tried again.
+        "retrying": copy.status == "checking" and any(_retry_later(run) for run in db.execute(select(JamCopyRun).where(
+            JamCopyRun.copy_id == copy.id, JamCopyRun.kind == "readiness", JamCopyRun.state == "waiting")).scalars()),
     }
 
 
@@ -686,8 +689,26 @@ def _advance(db, copy: JamCopy) -> None:
                          .order_by(JamCopyRun.created_at, JamCopyRun.id).with_for_update()).scalars().first()
         if run is None:
             return
+        if _retry_later(run) and run.started_at and (_now() - _aware(run.started_at)).total_seconds() < READINESS_RETRY_SECONDS:
+            return   # the provider couldn't be reached a moment ago: the maintenance loop tries again shortly
         if _start(db, copy, run):
             return
+        if _retry_later(run):
+            return
+
+
+# A readiness check that couldn't reach the provider (a restart, a network blip) is tried again by
+# itself for a few minutes before the copy is marked failed.
+READINESS_RETRY_SECONDS = 45
+READINESS_ATTEMPTS = 8
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _retry_later(run: JamCopyRun) -> bool:
+    return run.kind == "readiness" and run.state == "waiting" and bool((run.job or {}).get("attempts"))
 
 
 def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
@@ -732,6 +753,13 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
             db.commit()
         return False
     except provider.ProviderError as e:
+        attempts = int(job.get("attempts") or 0) + 1
+        if run.kind == "readiness" and attempts < READINESS_ATTEMPTS:
+            # Not a failure yet: the check waits its turn again, and the copy stays "checking".
+            run.state, run.job = "waiting", {**job, "attempts": attempts}
+            db.commit()
+            logger.info("jam copy %s: provider unreachable, readiness check attempt %d will be retried", copy.id, attempts)
+            return False
         _end(db, run, "failed", str(e))
         db.commit()
         if run.kind == "request":
@@ -1073,6 +1101,15 @@ async def reconcile(db, limit: int = 20) -> int:
         ((JamCopyRun.state.in_(("queued", "running"))) & (JamCopyRun.started_at < cutoff))
         | ((JamCopyRun.state == "starting") & (JamCopyRun.started_at < unsent))).limit(limit)).scalars().all()
     handled = 0
+    # Readiness checks waiting for another try at reaching the provider.
+    for run in db.execute(select(JamCopyRun).where(JamCopyRun.kind == "readiness", JamCopyRun.state == "waiting").limit(limit)).scalars().all():
+        if not _retry_later(run):
+            continue
+        copy = db.get(JamCopy, run.copy_id)
+        if copy is None or copy.status != "checking":
+            continue
+        _advance(db, copy)
+        handled += 1
     for run in stuck:
         try:
             remote = provider.get_run(run.id)

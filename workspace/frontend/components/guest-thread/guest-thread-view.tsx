@@ -277,7 +277,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     () => (askingCopy ? messages.filter((m) => m.senderType === 'agent' && m.senderName === statusAgent?.name && !!jamRunOf(m)).length : 0),
     [askingCopy, messages, statusAgent?.name],
   );
-  const credits = useJamCredits(loadCredits, askingCopy, copyReplies);
+  // Read for every signed-in person (the account row shows the balance in any jam), and whenever a cloud copy would be asked.
+  const credits = useJamCredits(loadCredits, askingCopy || !!account, copyReplies);
   const statusFolds = !!waiting && (!!statusAgent && (offline || statusAgent.acceptsGuests !== false));
   const identity = isOwner
     ? { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') }
@@ -293,7 +294,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   }, [info.avatars, info.owner.name, account?.photoURL, identity?.seed]);
   // The same credits in the account row at the foot of the sidebar: one total there, the split in its menu.
   const accountCredits = useMemo(() => {
-    if (credits.kind !== 'ready' || !credits.credits.available || credits.credits.free) return null;
+    if (credits.kind !== 'ready' || !credits.credits.available) return null;
+    // An account that isn't charged has no balance to show: say so, so the row never falls back to the email silently.
+    if (credits.credits.free) return { amount: '', level: 'free' as const };
     const trial = credits.credits.trialMicros ?? 0, paid = credits.credits.balanceMicros ?? 0, left = trial + paid;
     return {
       amount: formatMicros(left, formatNumber), trial: formatMicros(trial, formatNumber), paid: formatMicros(paid, formatNumber),
@@ -633,7 +636,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
-              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
+              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 agents={info.agents}
                 askAgent={askTarget}
@@ -959,7 +962,8 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
                           ? <span className="truncate text-xs text-muted-foreground" data-share-identity-credits={accountCredits.level}>
                               {identity.role} · <span className={cn('tabular-nums', accountCredits.level === 'low' && 'text-amber-600', accountCredits.level === 'empty' && 'text-destructive',
                                 accountCredits.level === 'verify' && 'text-amber-600')}>
-                                {accountCredits.level === 'verify' ? t('jamAccount.verifyForCredits') : t('jamAccount.creditsShort', { amount: accountCredits.amount })}</span>
+                                {accountCredits.level === 'verify' ? t('jamAccount.verifyForCredits')
+                                  : accountCredits.level === 'free' ? t('jamAccount.notCharged') : t('jamAccount.creditsShort', { amount: accountCredits.amount })}</span>
                             </span>
                           : <span className="truncate text-xs text-muted-foreground">{identity.role} · {account.email}</span>}
                       </span>

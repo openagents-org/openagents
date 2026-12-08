@@ -93,7 +93,8 @@ it('renders the thread for a guest without any workspace context', async () => {
   // The stored session went along with the info request.
   const infoCall = fetchMock.mock.calls.find((call) => String(call[0]).endsWith('/v1/guest-links/public/tok'));
   expect((infoCall?.[1] as RequestInit).headers).toEqual({ 'X-Guest-Session': 'secret' });
-  for (const url of urls()) expect(url).toMatch(/^https:\/\/api\.test\/v1\/guest-links\/public\/tok/);
+  // Only this link's calls, and the signed-in person's own credits for the account row.
+  for (const url of urls()) expect(url).toMatch(/^https:\/\/api\.test\/v1\/(guest-links\/public\/tok|jam\/credits$)/);
 });
 
 it.each([
@@ -993,8 +994,8 @@ it('tells a signed-out reader that answers run on the asker’s credits', async 
 it('shows no credits line for an agent on someone’s computer, or in the owner’s preview', async () => {
   serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false }) : ok(INFO)));
   await open();
+  // No line by the message box: nothing here is paid from credits. (The balance itself is read for the account row.)
   expect(host.querySelector('[data-copy-credits]')).toBeNull();
-  expect(urls().some((u) => u.endsWith('/v1/jam/credits'))).toBe(false);
 });
 
 it('shows what a cloud copy’s answer cost and who paid, and nothing for free or readiness replies', async () => {
@@ -1071,13 +1072,16 @@ it('shows real profile pictures and gives a signed-in guest an account menu', as
   auth.value = { ...auth.value, user: { email: 'maya@example.com', displayName: 'Maya', photoURL: 'https://img.test/maya-own.png' } as never, idToken: 'id-tok' };
   try {
     serve((url) => (url.includes('/messages') ? ok({ messages: [], hasMore: false })
+      : url.endsWith('/v1/jam/credits') ? ok({ available: true, trialMicros: 15_000_000, balanceMicros: 3_420_000, trialGranted: true, free: false, topUpUrl: 'https://pay.test/topup' })
       : ok({ ...INFO, guest: { id: 'g1', name: 'Maya' }, avatars: { owner: 'https://img.test/alex.png', guests: { g1: 'https://img.test/maya.png' } } })));
     await open();
     const pictures = [...host.querySelectorAll('img')].map((img) => img.getAttribute('src') || '');
     expect(pictures.some((src) => src.includes('alex.png'))).toBe(true);        // the owner, in the people list
     expect(pictures.some((src) => src.includes('maya-own.png'))).toBe(true);    // the viewer's own, from their sign-in
+    // The account row shows what they have left in any jam, a live agent's included (this one runs on a computer).
     const row = host.querySelector('[data-share-identity-menu]')!;
-    expect(row.textContent).toContain('maya@example.com');
+    expect(row.querySelector('[data-share-identity-credits]')!.getAttribute('data-share-identity-credits')).toBe('ok');
+    expect(row.textContent).toContain('jamAccount.creditsShort:{"amount":"$18.42"}');
   } finally {
     auth.value = { ...auth.value, user: null, idToken: null };
   }
