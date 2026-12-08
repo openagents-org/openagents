@@ -36,29 +36,31 @@ IN_PROGRESS = ("starting", "queued", "running")
 
 _TAB = {"type": "string", "description": "The tab's id, from browser_open or browser_list."}
 _SELECTOR = {"type": "string", "description": "A CSS selector for the element, e.g. `button[type=submit]` or `#search`."}
+# Named without a prefix: the sandbox puts the server's name in front, so the agent sees
+# browser_open, browser_read, … (which is what the messages below call them).
 TOOLS = [
-    {"name": "browser_open", "title": "Open a page in the shared browser",
+    {"name": "open", "title": "Open a page in the shared browser",
      "description": "Open a new tab on a page. Returns the tab's id, title and address. People in the jam can watch the tab.",
      "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "description": "An http(s) address."}}, "required": ["url"]}},
-    {"name": "browser_navigate", "title": "Go to another page in a tab",
+    {"name": "navigate", "title": "Go to another page in a tab",
      "description": "Load another address in a tab you opened.",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB, "url": {"type": "string"}}, "required": ["tab_id", "url"]}},
-    {"name": "browser_read", "title": "Read a tab",
+    {"name": "read", "title": "Read a tab",
      "description": "The page in a tab as text: its headings, links, buttons, fields and content, in page order.",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB}, "required": ["tab_id"]}},
-    {"name": "browser_click", "title": "Click something in a tab",
+    {"name": "click", "title": "Click something in a tab",
      "description": "Click the element a CSS selector points at.",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB, "selector": _SELECTOR}, "required": ["tab_id", "selector"]}},
-    {"name": "browser_type", "title": "Type into a field in a tab",
+    {"name": "type", "title": "Type into a field in a tab",
      "description": "Type text into the field a CSS selector points at (replaces what is there).",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB, "selector": _SELECTOR, "text": {"type": "string"}}, "required": ["tab_id", "selector", "text"]}},
-    {"name": "browser_press_key", "title": "Press a key in a tab",
+    {"name": "press_key", "title": "Press a key in a tab",
      "description": "Press a key such as Enter, Tab or Escape in a tab.",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB, "key": {"type": "string"}}, "required": ["tab_id", "key"]}},
-    {"name": "browser_list", "title": "List the tabs you opened",
+    {"name": "list", "title": "List the tabs you opened",
      "description": "The tabs you have open in this jam, with their ids, titles and addresses.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "browser_close", "title": "Close a tab",
+    {"name": "close", "title": "Close a tab",
      "description": "Close a tab you opened. Do this when you are done with it.",
      "inputSchema": {"type": "object", "properties": {"tab_id": _TAB}, "required": ["tab_id"]}},
 ]
@@ -140,35 +142,35 @@ def _brief(tab: dict) -> dict:
 
 def call(db, copy: JamCopy, workspace: Workspace, name: str, args: dict):
     source, channel = f"openagents:{copy.agent_name}", copy.channel_name
-    if name == "browser_open":
+    if name == "open":
         url = _http_url(args.get("url"))
         db.rollback()   # the browser can take a while: don't hold the connection
         return _brief(_data(_api("POST", "/tabs", workspace, json={"url": url, "network": str(workspace.id), "source": source, "channel": channel})))
-    if name == "browser_list":
+    if name == "list":
         rows = db.execute(select(BrowserTab).where(BrowserTab.workspace_id == str(copy.workspace_id), BrowserTab.status == "active",
                                                    BrowserTab.created_by == source)).scalars().all()
         return {"tabs": [{"tab_id": t.id, "title": t.title or "", "url": t.url or ""} for t in rows]}
     tab_id = _own_tab(db, copy, args.get("tab_id")).id
     db.rollback()
-    if name == "browser_navigate":
+    if name == "navigate":
         return _brief({"id": tab_id, **_data(_api("POST", f"/tabs/{tab_id}/navigate", workspace, json={"url": _http_url(args.get("url")), "source": source, "channel": channel}))})
-    if name == "browser_read":
+    if name == "read":
         response = _api("GET", f"/tabs/{tab_id}/snapshot", workspace, params={"source": source, "channel": channel})
         if response.status_code >= 400 or response.headers.get("content-type", "").startswith("application/json"):
             _data(response)
             raise BrowserToolError("The page couldn't be read. Try again in a moment.")
         text = response.text
         return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n… (the page is longer; this is its first part)"
-    if name == "browser_click":
+    if name == "click":
         _data(_api("POST", f"/tabs/{tab_id}/click", workspace, json={"selector": str(args.get("selector") or ""), "source": source, "channel": channel}))
         return {"clicked": True}
-    if name == "browser_type":
+    if name == "type":
         _data(_api("POST", f"/tabs/{tab_id}/type", workspace, json={"selector": str(args.get("selector") or ""), "text": str(args.get("text") or ""), "source": source, "channel": channel}))
         return {"typed": True}
-    if name == "browser_press_key":
+    if name == "press_key":
         _data(_api("POST", f"/tabs/{tab_id}/press_key", workspace, json={"key": str(args.get("key") or ""), "source": source, "channel": channel}))
         return {"pressed": True}
-    if name == "browser_close":
+    if name == "close":
         _data(_api("DELETE", f"/tabs/{tab_id}", workspace))
         return {"closed": True}
     raise BrowserToolError(f"Unknown tool: {name}")
