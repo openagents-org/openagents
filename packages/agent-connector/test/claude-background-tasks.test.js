@@ -300,6 +300,35 @@ describe('stream handling (fake CLI)', () => {
     }
   });
 
+  it('waits past a leftover after resume that only carries `errors`', async () => {
+    const adapter = mkAdapter();
+    adapter._channelSessions.general = 'sess-1';
+    adapter.getRemainingTodos = async () => [];
+    const proc = fakeProc();
+    adapter._buildClaudeCmd = () => ({ cmd: ['claude'], mcpConfigFile: null });
+    spawnImpl = () => proc;
+    let pp;
+    const realSpawnPP = adapter._spawnPersistentProc.bind(adapter);
+    adapter._spawnPersistentProc = (...a) => { pp = realSpawnPP(...a); return pp; };
+    try {
+      const done = adapter._handleMessage({ content: 'continue', sessionId: 'general' });
+      for (let i = 0; i < 50 && !pp; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(pp, 'process spawned');
+      proc.emitLine({ type: 'result', is_error: true, subtype: 'error_during_execution', errors: ['Background task was killed'], session_id: 'sess-1' });
+      await settle(pp);
+      proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Back on it.' }] } });
+      proc.emitLine({ type: 'result', is_error: false, result: 'Back on it.', session_id: 'sess-1' });
+      await done;
+    } finally {
+      spawnImpl = null;
+    }
+
+    assert.deepEqual(adapter.errors, []);
+    assert.deepEqual(adapter.responses, ['Back on it.']);
+    adapter._stopWatchdog(pp);
+    if (pp.idleTimer) clearTimeout(pp.idleTimer);
+  });
+
   it('waits past an empty leftover result after resume instead of posting an error', async () => {
     const adapter = mkAdapter();
     adapter._channelSessions.general = 'sess-1';

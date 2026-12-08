@@ -184,6 +184,7 @@ const FAILURE_MESSAGES = {
   provider_not_configured: 'OpenCode has no usable provider configured. Configure a provider and model, then retry.',
   model_not_found: 'The configured model was not found or is not accessible. Check the model name and your access, then retry.',
   rate_limited: 'The provider is rate-limiting requests. Wait a moment and retry.',
+  free_usage_exhausted: "OpenCode's free models have reached their usage limit — a limit OpenCode sets on its free tier, not this agent. Try again later, or give this agent your own provider key (or an OpenCode subscription) and pick one of its models, then retry.",
   quota_exhausted: "The provider account has run out of balance or credit. Top it up, or give this agent a key with credit, then retry.",
   request_too_large: 'The provider refused the request as too large — the conversation or its attachments exceed what it accepts. Start a new thread or send less, then retry.',
   network_error: 'OpenCode could not reach the provider (network or service error). Retry shortly.',
@@ -2348,6 +2349,12 @@ class OpenCodeAdapter extends BaseAdapter {
       // (daily errors dashboard, 2026-12-07). Read before the provider
       // categories, as "failed for an undetermined reason" before it.
       category = 'free_tier_outdated';
+    } else if (has(/free usage limit reached/)) {
+      // OpenCode's free tier used up: "Free usage limit reached. Connect a
+      // provider or subscribe to OpenCode". It came out as a rate limit
+      // ("wait a moment and retry"), which waiting a moment does not fix
+      // (daily errors dashboard, 2026-12-08).
+      category = 'free_usage_exhausted';
     } else if (SHARED_DB_MIGRATED_RE.test(hay)) {
       category = 'shared_db_migrated';
     } else if (configError) {
