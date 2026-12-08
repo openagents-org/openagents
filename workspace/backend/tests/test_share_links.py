@@ -1843,3 +1843,70 @@ def test_a_guest_renames_the_agent_they_brought(client, db, no_push):
     # Nothing: back to its own name.
     assert client.patch(url, json={"display_name": ""}, headers=mine).json()["data"]["displayName"] == "maya-bot"
     assert client.patch(f"/v1/guest-links/public/{token}/agents/pr-reviewer", json={"display_name": "Mine"}, headers=mine).status_code == 404
+
+
+def test_pinging_a_person_emails_them_and_keeps_the_agent_out(client, db, no_push, monkeypatch):
+    """"@Name" of the owner or another guest is for that person: recorded, mailed, never run by the agent."""
+    from app.mods import workspace_mod
+    from app.services import email as email_service, jam_pings
+    import app.config as app_config
+    sent = []
+    monkeypatch.setattr(app_config.config, "WORKSPACE_SESSION_SECRET", "test-session-secret-at-least-32-bytes")
+    monkeypatch.setattr(email_service, "email_configured", lambda: True)
+    monkeypatch.setattr(email_service, "send_email", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    routed = []
+
+    async def router(channel, event, db_, workspace, **kw):
+        routed.append((event.payload or {}).get("content"))
+        event.metadata["routing_decision"] = "assign"
+        return ["pr-reviewer"]
+    monkeypatch.setattr(workspace_mod, "_route_with_llm", router)
+
+    data = _published(client)
+    _join(client, data, ["guest_turns"])
+    token = _token(data)
+    maya, sam = _guest(client, token, "Maya"), _guest(client, token, "Sam Lee")
+    posted = _post(client, token, maya["session"], "@Sam Lee can you check the numbers?").json()["data"]
+    assert posted["metadata"]["jam_mentions"] == [{"id": sam["guest"]["id"], "name": "Sam Lee", "kind": "guest"}]
+    assert db.get(EventRecord, posted["id"]).metadata_.get("target_agents") in (None, [], ["__no_response__"]) and routed == []
+    assert len(sent) == 1 and sent[0][0] == "sam.lee@guest-acct.test" and "Maya mentioned you" in sent[0][1]
+    assert "check the numbers" in sent[0][2] and token in sent[0][2] and "maya@" not in sent[0][2], "the sender's address is never shown"
+    # Again within a few minutes: recorded, not mailed twice.
+    again = _post(client, token, maya["session"], "@sam lee and the totals").json()["data"]
+    assert again["metadata"]["jam_mentions"][0]["name"] == "Sam Lee" and len(sent) == 1
+    # Pinging yourself or someone who isn't here is just text; a ping next to an agent mention still asks the agent.
+    assert "jam_mentions" not in _post(client, token, maya["session"], "@Maya note to self, and @Nobody").json()["data"]["metadata"]
+    both = _post(client, token, sam["session"], "@pr-reviewer please look, cc @Maya").json()["data"]
+    assert both["metadata"]["jam_mentions"][0]["name"] == "Maya"
+    assert db.get(EventRecord, both["id"]).metadata_.get("target_agents") == ["pr-reviewer"]
+    assert sent[-1][0] == "maya@guest-acct.test"
+
+    # The link in the email stops the emails for that person in that jam; the same link turns them back on.
+    mute = re.search(r'/v1/jam/pings/mute[?]t=[^"]+', sent[-1][2]).group(0).replace("&amp;", "&")
+    assert client.get(mute).status_code == 200 and client.get("/v1/jam/pings/mute?t=bad.token.value").status_code == 404
+    workspace = db.get(Workspace, data["workspaceId"])
+    db.refresh(workspace)
+    assert jam_pings.is_muted(workspace, maya["guest"]["id"]) and not jam_pings.is_muted(workspace, sam["guest"]["id"])
+    count = len(sent)
+    monkeypatch.setattr(jam_pings, "EMAIL_EVERY_SECONDS", 0)
+    _post(client, token, sam["session"], "@Maya one more thing")
+    assert len(sent) == count, "muted"
+    assert client.get(mute + "&on=1").status_code == 200
+    _post(client, token, sam["session"], "@Maya and another")
+    assert len(sent) == count + 1
+
+
+def test_the_owner_can_be_pinged_and_can_ping(client, db, no_push, monkeypatch):
+    from app.services import email as email_service
+    sent = []
+    monkeypatch.setattr(email_service, "email_configured", lambda: True)
+    monkeypatch.setattr(email_service, "send_email", lambda to, subject, body: sent.append((to, subject)) or True)
+    data = _published(client, headers={"Authorization": f"Bearer {_account('Alex', 'alex@acme.test')}"})
+    token = _token(data)
+    maya = _guest(client, token, "Maya")
+    posted = _post(client, token, maya["session"], "@Alex is this ready?").json()["data"]
+    assert posted["metadata"]["jam_mentions"] == [{"id": "owner", "name": "Alex", "kind": "owner"}]
+    assert sent == [("alex@acme.test", "Maya mentioned you in “PR reviewer”")]
+    reply = client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", headers={"X-Workspace-Token": data["token"]},
+                        json={"content": "@Maya yes, go ahead"}).json()["data"]
+    assert reply["metadata"]["jam_mentions"][0]["id"] == maya["guest"]["id"] and sent[-1][0] == "maya@guest-acct.test"

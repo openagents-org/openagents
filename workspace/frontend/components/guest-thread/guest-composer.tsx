@@ -4,6 +4,7 @@ import * as React from 'react';
 import { ArrowUp } from 'lucide-react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { ComposerMentionMenu } from '@/components/chat/composer-mention-menu';
+import { PersonAvatar } from './guest-message-row';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Toggle } from '@/components/ui/toggle';
 import { getAgentColor } from '@/lib/helpers';
@@ -17,6 +18,8 @@ const MAX_TEXTAREA_HEIGHT = 200;
 
 interface GuestComposerProps {
   agents: GuestThreadAgent[];
+  /** People in the jam who can be pinged with @Name (the viewer left out). */
+  people?: { name: string; avatarSeed?: string }[];
   /** Agent the next message asks, or null for a plain comment. */
   askAgent: string | null;
   onAskAgentChange: (agentName: string | null) => void;
@@ -37,6 +40,21 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
   return { start: caret - match[2].length - 1, query: match[2] };
 }
 
+/** People in the jam matching a typed `@query` by any word of their name; names that are also an agent's stay out. */
+export function matchingPeople<T extends { name: string }>(people: T[], query: string, agentNames: string[] = []): T[] {
+  const q = query.toLowerCase();
+  const taken = new Set(agentNames.map((n) => n.toLowerCase()));
+  const seen = new Set<string>();
+  return people.filter((p) => {
+    const name = p.name.trim();
+    const key = name.toLowerCase();
+    if (name.length < 2 || taken.has(key) || seen.has(key)) return false;
+    if (!(key.startsWith(q) || key.split(/\s+/).some((word) => word.startsWith(q)))) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 8);
+}
+
 /** Thread agents matching a typed `@query` by name or label. */
 export function matchingAgents(agents: WorkspaceAgent[], query: string): WorkspaceAgent[] {
   const q = query.toLowerCase();
@@ -51,7 +69,7 @@ export function matchingAgents(agents: WorkspaceAgent[], query: string): Workspa
  * passive, so a message only runs the agent when it starts with `@<agent>`;
  * the chip adds that prefix, and the placeholder/hint say which will happen.
  */
-export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDraftChange, onSubmit, approvalOwner = null, askBlocked = null, className }: GuestComposerProps) {
+export function GuestComposer({ agents, people, askAgent, onAskAgentChange, draft, onDraftChange, onSubmit, approvalOwner = null, askBlocked = null, className }: GuestComposerProps) {
   const t = useT();
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const workspaceAgents = React.useMemo(() => toWorkspaceAgents(agents), [agents]);
@@ -64,7 +82,10 @@ export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDra
   const hintAgent = target ?? agents.find((a) => mentionsAgent(draft, a.name)) ?? agents[0] ?? null;
   const canSend = draft.trim().length > 0;
   const options = mention && !askBlocked ? matchingAgents(workspaceAgents, mention.query) : [];
-  const pickerOpen = options.length > 0;
+  // People come first in the list: "@Name" pings that person, and keeps the agent out of the message.
+  const personOptions = React.useMemo(() => (mention ? matchingPeople(people ?? [], mention.query, agentNames) : []), [mention, people, agentNames]);
+  const optionCount = personOptions.length + options.length;
+  const pickerOpen = optionCount > 0;
 
   React.useLayoutEffect(() => {
     const ta = textareaRef.current;
@@ -84,11 +105,11 @@ export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDra
     textareaRef.current?.focus();
   };
 
-  const pick = (agent: WorkspaceAgent) => {
+  const pick = (picked: WorkspaceAgent | { name: string }) => {
     if (!mention) return;
     const ta = textareaRef.current;
     const caret = ta?.selectionStart ?? mention.start + mention.query.length + 1;
-    const inserted = `@${agent.agentName} `;
+    const inserted = `@${'agentName' in picked ? picked.agentName : picked.name} `;
     const next = draft.slice(0, mention.start) + inserted + draft.slice(caret);
     onDraftChange(next);
     setMention(null);
@@ -113,13 +134,14 @@ export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDra
       {pickerOpen && (
         <ComposerMentionMenu
           offerAll={false}
-          people={[]}
+          people={personOptions.map((person) => ({ email: person.name, name: person.name }))}
           agents={options}
           knowledge={[]}
           sessions={[]}
-          activeIndex={Math.min(mentionIndex, options.length - 1)}
+          activeIndex={Math.min(mentionIndex, optionCount - 1)}
           availabilityOf={(agent) => (agent.status === 'online' ? 'online' : 'offline')}
-          onPick={(item) => { if (item.type === 'agent') pick(item.agent); }}
+          onPick={(item) => { if (item.type === 'agent') pick(item.agent); else if (item.type === 'person') pick({ name: item.person.name }); }}
+          personAvatar={(person) => <PersonAvatar seed={personOptions.find((p) => p.name === person.name)?.avatarSeed ?? person.name} name={person.name} className="size-6" />}
         />
       )}
       <InputGroup className="bg-background">
@@ -144,9 +166,14 @@ export function GuestComposer({ agents, askAgent, onAskAgentChange, draft, onDra
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.key === 'Process') return;
             if (pickerOpen) {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex((i) => (i + 1) % options.length); return; }
-              if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex((i) => (i - 1 + options.length) % options.length); return; }
-              if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(options[Math.min(mentionIndex, options.length - 1)]); return; }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex((i) => (i + 1) % optionCount); return; }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex((i) => (i - 1 + optionCount) % optionCount); return; }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                const index = Math.min(mentionIndex, optionCount - 1);
+                pick(index < personOptions.length ? personOptions[index] : options[index - personOptions.length]);
+                return;
+              }
               if (e.key === 'Escape') { e.preventDefault(); setMention(null); return; }
             }
             if (e.key === 'Enter' && !e.shiftKey) {

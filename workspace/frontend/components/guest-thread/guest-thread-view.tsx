@@ -224,6 +224,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const peopleKey = [...new Set(people.map((p) => p.name.trim()).filter((n) => n && !agentNames.includes(n)))].sort().join('\n');
   const humanNames = useMemo(() => Object.fromEntries(peopleKey ? peopleKey.split('\n').map((n) => [n, n]) : []), [peopleKey]);
   const selfName = people.find((p) => p.isSelf)?.name;
+  // Who the message box offers after "@": everyone in the jam but the viewer.
+  const pingable = useMemo(() => people.filter((p) => !p.isSelf).map((p) => ({ name: p.name, avatarSeed: p.avatarSeed })), [people]);
   const [menuOpen, setMenuOpen] = useState(false);
   // What the session covered sits under the shelf's Knowledge tab; the conversation points there.
   const topics = useMemo(() => jamTopics(messages), [messages]);
@@ -638,6 +640,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               <>
               {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
+                people={pingable}
                 agents={info.agents}
                 askAgent={askTarget}
                 onAskAgentChange={setAskAgent}

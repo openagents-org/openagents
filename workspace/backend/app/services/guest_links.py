@@ -730,7 +730,9 @@ _PUBLIC_METADATA = ("share_seed", "share_seed_kind", "share_owner", "share_reque
                     # The launcher's queue reports, so a jam shows a message waiting for a busy agent as queued.
                     "queue_id", "queued_message", "queue_status",
                     # A cloud copy's run: its cost and who paid.
-                    "jam_run")
+                    "jam_run",
+                    # People the message pings (services/jam_pings): [{id, name, kind}].
+                    "jam_mentions")
 _PUBLIC_PAYLOAD = ("content", "message_type", "sender_name", "sender_display_name", "sender_type", "attachments",
                    "reply_to", "quote", "status", "progress", "title")
 
