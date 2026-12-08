@@ -4,7 +4,7 @@ import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
 import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
 import { SaveCard } from '@/components/share/owner-panel';
-import { ForkButton, ReportLink } from '@/components/share/jam-fork-publish';
+import { ForkButton, ReportLink, VisitorAskBox } from '@/components/share/jam-fork-publish';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useT } from '@/lib/i18n';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
@@ -76,9 +76,11 @@ export default function SharedThreadPage({ params, searchParams }: {
   const canSave = !preview && !!user && !thread.guest && !thread.removed && info.canPost && info.access !== 'invited' && !info.published;
   // A published jam is read-only for someone who isn't in it already: they fork it to ask the agent.
   const readOnly = !preview && !!info.published && !thread.guest;
-  const fork = (variant: 'outline' | 'default') => (
-    <ForkButton token={token} idToken={idToken} variant={variant} onSignUp={() => goToCentralLogin(() => { void signIn(); }, { signUp: true })} />
-  );
+  const signUp = () => goToCentralLogin(() => { void signIn(); }, { signUp: true });
+  const agentName = info.agents[0]?.displayName || info.agents[0]?.name || '';
+  // In a published jam Fork is the one thing a visitor can do, so it is the page's main button.
+  const forkButton = <ForkButton token={token} idToken={idToken} variant={info.published ? 'default' : 'outline'} agent={agentName}
+    label={info.published ? t('jamFork.forkAgent') : undefined} onSignUp={signUp} />;
   const saveCard = canSave || savedNow
     ? <SaveCard saved={savedNow} signedIn onSave={() => {
         void thread.join(user?.displayName || user?.email?.split('@')[0] || 'Guest').then(() => setSavedNow(true)).catch(() => { /* the button stays */ });
@@ -100,15 +102,14 @@ export default function SharedThreadPage({ params, searchParams }: {
       cancelQueued={preview ? undefined : thread.cancelQueued}
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
-      headerActions={preview ? undefined : info.canFork ? fork('outline') : <ContinueInWorkspace token={token} />}
-      composerReplacement={readOnly ? (
+      headerActions={preview ? undefined : info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
+      composerReplacement={readOnly ? (info.canFork ? (
+        <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} />
+      ) : (
         <Alert role="note" className="bg-muted/40" data-jam-read-only="">
-          <AlertDescription className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1">{t('jamFork.readOnly', { agent: info.agents[0]?.name ?? '' })}</span>
-            {info.canFork && fork('default')}
-          </AlertDescription>
+          <AlertDescription>{t('jamFork.readOnly', { agent: agentName })}</AlertDescription>
         </Alert>
-      ) : undefined}
+      )) : undefined}
       ownerPanel={saveCard || info.published ? <div className="flex flex-col gap-2">{saveCard}{info.published && !preview && <ReportLink token={token} idToken={idToken} />}</div> : undefined}
       commentsClient={preview ? undefined : thread.commentsClient}
       addFromAgent={!preview && info.canAdd ? thread.addFromAgent : null}
