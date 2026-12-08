@@ -375,6 +375,11 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
         visibility="channel",
         network=str(workspace.id),
     )
+    # "@Name" of the owner or another guest pings that person (and keeps the agent out of it).
+    from app.services import jam_pings
+    pinged = jam_pings.find(db, workspace, channel, content, guest.id)
+    if pinged:
+        event.metadata["jam_mentions"] = pinged
     key = (body.idempotency_key or "").strip()
     if key:
         if len(key) > 128:
@@ -423,6 +428,7 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
         db.commit()
     from app.routers.sharing import _after_message_hooks
     _after_message_hooks(background_tasks, str(workspace.id), posted)
+    jam_pings.notify(db, workspace, channel, pinged, guest.display_name, content, background_tasks)
 
     from app.models import EventRecord
     record = db.get(EventRecord, posted.id)
@@ -535,6 +541,10 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
                  "sender_name": name, "sender_display_name": name},
         metadata={"share_owner": True}, visibility="channel", network=str(workspace.id),
     )
+    from app.services import jam_pings
+    pinged = jam_pings.find(db, workspace, channel, content, jam_pings.OWNER)
+    if pinged:
+        event.metadata["jam_mentions"] = pinged
     # The owner link alone names no account. When the owner is also signed in, that account
     # pays for what they ask a cloud copy; otherwise the copy asks them to sign in.
     person = resolve_current_user(db, authorization) if authorization else None
@@ -559,6 +569,7 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
         return _fail(svc.LinkError(502, "Your message couldn't be delivered. Try again."))
     from app.routers.sharing import _after_message_hooks
     _after_message_hooks(background_tasks, str(workspace.id), posted)
+    jam_pings.notify(db, workspace, channel, pinged, name, content, background_tasks)
     from app.models import EventRecord
     record = db.get(EventRecord, posted.id)
     return _ok(svc.serialize_event(record) if record is not None else {"id": posted.id})

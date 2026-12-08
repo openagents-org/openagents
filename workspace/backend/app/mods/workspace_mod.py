@@ -2233,6 +2233,8 @@ def _addresses_people_only(event) -> bool:
     `mentioned_humans`, or an `@<email>` token) — callers check separately
     that it mentions no agent."""
     payload = event.payload or {}
+    if (getattr(event, "metadata", None) or {}).get("jam_mentions"):
+        return True   # "@Name" of someone in a jam (services/jam_pings)
     people = payload.get("mentioned_humans")
     if isinstance(people, list) and any(isinstance(x, str) and "@" in x for x in people):
         return True

@@ -317,3 +317,26 @@ def decide_jam_report(workspace_id: str, body: ReportDecision, db: Session = Dep
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)
+
+
+# ── Pings: stop (or resume) the emails for one person in one jam (services/jam_pings) ───────
+
+@router.get("/pings/mute")
+def mute_pings(t: str = Query(...), on: int = Query(0), db: Session = Depends(get_db)):
+    """The link at the foot of a "mentioned you" email. `on=1` turns the emails back on."""
+    from fastapi.responses import HTMLResponse
+    from app.models import Workspace
+    from app.services import jam_pings
+    target = jam_pings.read_mute_token(t)
+    workspace = db.get(Workspace, target[0]) if target else None
+    if workspace is None:
+        return HTMLResponse("<p style='font-family:sans-serif;padding:40px'>This link isn't valid any more.</p>", status_code=404)
+    jam_pings.set_muted(db, workspace, target[1], muted=not on)
+    import html as _html
+    link = f"?t={_html.escape(t)}&on={0 if on else 1}"
+    text = ("You'll get an email again when someone mentions you in this jam." if on
+            else "You won't get emails from this jam any more. Mentions still show in the jam.")
+    return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenAgents Jam</title><div style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;max-width:480px;margin:80px auto;padding:0 24px;color:#18181b">
+<h2 style="font-size:18px">{text}</h2><p style="font-size:14px"><a href="{link}" style="color:#52525b">{'Stop the emails' if on else 'Turn them back on'}</a></p></div>""",
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})

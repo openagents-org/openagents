@@ -27,6 +27,8 @@ interface ComposerMentionMenuProps {
   activeIndex: number;
   availabilityOf: (agent: WorkspaceAgent) => AgentAvailability;
   onPick: (item: MentionItem) => void;
+  /** A person's picture, where the workspace's own (which needs the workspace roster) doesn't apply: a jam. */
+  personAvatar?: (person: MentionPerson) => React.ReactNode;
 }
 
 function MentionRow({ active, title, onPick, className, children }: {
@@ -53,7 +55,7 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 }
 
 /** The @ autocomplete above the composer; keyboard navigation stays in the textarea. */
-export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessions, activeIndex, availabilityOf, onPick }: ComposerMentionMenuProps) {
+export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessions, activeIndex, availabilityOf, onPick, personAvatar }: ComposerMentionMenuProps) {
   const t = useT();
   const peopleStart = offerAll ? 1 : 0;
   const agentsStart = peopleStart + people.length;
@@ -75,7 +77,7 @@ export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessi
       )}
       {people.map((person, i) => (
         <MentionRow key={person.email} active={activeIndex === peopleStart + i} onPick={() => onPick({ type: 'person', person })}>
-          <ItemMedia><HumanAvatar email={person.email} className="size-6" /></ItemMedia>
+          <ItemMedia>{personAvatar ? personAvatar(person) : <HumanAvatar email={person.email} className="size-6" />}</ItemMedia>
           <ItemContent className="min-w-0">
             <ItemTitle className="max-w-full"><span className="min-w-0 truncate">{person.name}</span></ItemTitle>
             {person.name !== person.email && <ItemDescription className="truncate">{person.email}</ItemDescription>}
