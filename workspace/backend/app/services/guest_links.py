@@ -629,6 +629,8 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
         "workspace": {"name": workspace.name if is_share_ws else f"Shared by {link.owner_name or 'the owner'}"},
         "owner": {"name": link.owner_name or "Owner"},
+        # The link to copy and pass on: the short address, not the one in the address bar.
+        "url": guest_url(link.token),
         **({"avatars": avatars} if avatars else {}),
         "agents": [{**a, "mine": a["name"] in mine} for a in channel_agents(db, workspace, channel)],
         "expiresAt": _aware(link.expires_at).isoformat() if link.expires_at else None,
