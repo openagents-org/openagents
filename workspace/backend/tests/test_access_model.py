@@ -315,6 +315,47 @@ class TestFilesKnowledge:
             expect = {r.id for r in records if am.allowed(db, w[p], am.resource_for_file(r), "read", w["wid"])}
             assert visible == expect, p
 
+    def test_files_from_a_direct_message_stay_with_its_two_parties(self, db, world):
+        w = world
+        # Web side: `dm:<a>,<b>`. DMs have no Channel row, which used to read
+        # as "the thread is gone" and opened the file to the whole workspace.
+        sent = am.resource_for_file(_file(db, w["wid"], "dm.png", owner="human:mia@acme.test", visibility=None,
+                                          channel="dm:human:mia@acme.test,human:vic@acme.test"))
+        assert _ex(db, w["mia"], sent).reason == "owner"
+        assert _ex(db, w["vic"], sent).reason == "participant"
+        assert _ex(db, w["adam"], sent).allowed is False
+        assert _ex(db, w["gus"], sent).allowed is False
+        assert _ex(db, w["orphan_bot"], sent).allowed is False
+        assert _ex(db, w["deploy_bot"], sent).reason == "inherited_from_owner"
+        assert am.resource_meta(db, w["wid"], w["vic"], sent)["effective_visibility"] == "private"
+        # Connector side: `dm:<peer>`, the agent being the other party.
+        reply = am.resource_for_file(_file(db, w["wid"], "reply.png", owner="openagents:orphan-bot", visibility=None,
+                                           channel="dm:human:vic@acme.test"))
+        assert _ex(db, w["vic"], reply).reason == "participant"
+        assert _ex(db, w["orphan_bot"], reply).reason == "owner"
+        assert _ex(db, w["mia"], reply).allowed is False
+        # Filed under someone else's DM: the two people in it get nothing.
+        planted = am.resource_for_file(_file(db, w["wid"], "planted.png", owner="human:gus@acme.test", visibility=None,
+                                             channel="dm:human:mia@acme.test,human:vic@acme.test"))
+        assert _ex(db, w["gus"], planted).reason == "owner"
+        assert _ex(db, w["vic"], planted).allowed is False
+        # Like DM messages, a DM without a signed-in person is not private.
+        bots = am.resource_for_file(_file(db, w["wid"], "bots.png", owner="openagents:orphan-bot", visibility=None,
+                                          channel="dm:openagents:deploy-bot,openagents:orphan-bot"))
+        assert _ex(db, w["gus"], bots).allowed is True
+        legacy = am.resource_for_file(_file(db, w["wid"], "legacy.png", owner="human:user", visibility=None,
+                                            channel="dm:human:user,openagents:orphan-bot"))
+        assert _ex(db, w["gus"], legacy).allowed is True
+        # An explicit visibility still beats the DM.
+        shown = am.resource_for_file(_file(db, w["wid"], "dm-pub.png", owner="human:mia@acme.test", visibility="public",
+                                           channel="dm:human:mia@acme.test,human:vic@acme.test"))
+        assert _ex(db, w["gus"], shown).reason == "public"
+        records = db.execute(select(FileRecord).where(FileRecord.workspace_id == w["wid"])).scalars().all()
+        for p in ("mia", "vic", "adam", "gus", "deploy_bot", "orphan_bot"):
+            visible = {r.id for r in am.filter_files(db, w["wid"], w[p], records)}
+            expect = {r.id for r in records if am.allowed(db, w[p], am.resource_for_file(r), "read", w["wid"])}
+            assert visible == expect, p
+
     def test_knowledge_rule_and_bulk_filter(self, db, world):
         w = world
         priv = _knowledge(db, w["wid"], "priv", owner="human:mia@acme.test", visibility="private")
@@ -410,7 +451,10 @@ class TestFileQueryBatching:
         records = []
         for owner in ['human:mia@acme.test', 'human:vic@acme.test', 'openagents:deploy-bot', 'openagents:orphan-bot', 'human:user']:
             for visibility in ['private', 'public', 'team', ' PUBLIC ', None, '', 'unknown']:
-                for channel in ['private-batch', 'public-batch', 'deleted-thread', None]:
+                for channel in ['private-batch', 'public-batch', 'deleted-thread', None, 'dm:human:mia@acme.test,human:vic@acme.test',
+                                'DM:human:vic@acme.test', 'dm:openagents:deploy-bot,human:gus@acme.test', 'dm:human:vic_x@acme.test',
+                                'dm:human:user,openagents:deploy-bot', 'dm:openagents:orphan-bot',
+                                'dm:human:mia@acme.test, human:vic@acme.test', 'dm:human:mia@acme.test,human:adam@acme.test,human:vic@acme.test']:
                     records.append(_file(db, w['wid'], str(len(records)), owner=owner, visibility=visibility, channel=channel))
         _grant(db, w['wid'], 'file', records[0].id, 'group', w['team'].id, rights=['read', 'share'])
         _grant(db, w['wid'], 'file', records[1].id, 'human', 'vic@acme.test', rights=['act'])

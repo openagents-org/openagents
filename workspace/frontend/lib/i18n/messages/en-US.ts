@@ -348,8 +348,7 @@ export const messages = {
   },
 
   desktopBundle: {
-    ready: 'A new version of Workspace is available',
-    readyHint: 'Refresh to start using it.',
+    ready: 'A new version is available',
     refresh: 'Refresh',
     later: 'Later',
   },

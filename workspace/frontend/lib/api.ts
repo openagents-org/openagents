@@ -967,6 +967,7 @@ class WorkspaceApi {
     source = 'human:user',
     replyTo?: string,
     metadata?: Record<string, unknown>,
+    attachments?: { fileId: string; filename: string; contentType: string; url: string }[],
   ): Promise<ONMEvent> {
     const isAgent = counterpart.startsWith('openagents:');
     return this.sendEvent({
@@ -975,6 +976,7 @@ class WorkspaceApi {
       target: counterpart,
       payload: {
         content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         sender_type: 'human',
         ...(senderId ? { sender_id: senderId } : {}),

@@ -124,10 +124,29 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
       setScrollKey((k) => k + 1);
 
       try {
+        // Upload files first, then send message with attachment metadata. A
+        // DM's files are filed under its canonical `dm:<a>,<b>` name (a legacy
+        // `human:user` session would name the wrong person), which keeps them
+        // visible to the two parties only.
+        let attachments: { fileId: string; filename: string; contentType: string; url: string }[] | undefined;
+        if (files.length > 0) {
+          const uploadChannel = isDM && dmCounterpart ? dmSessionId(myAddr, dmCounterpart) : currentSessionId;
+          const uploaded = await Promise.all(
+            files.map((pf) => workspaceApi.uploadFile(pf.file, uploadChannel))
+          );
+          attachments = uploaded.map((f) => ({
+            fileId: f.id,
+            filename: f.filename,
+            contentType: f.contentType,
+            url: workspaceApi.getFileUrl(f.id),
+          }));
+        }
+        const body = content || (attachments ? attachments.map((a) => a.filename).join(', ') : '');
+
         if (isDM && dmCounterpart) {
           // Direct message — targeted at the counterpart address, not a
-          // channel. Attachments/mentions aren't supported in DMs yet.
-          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, ...(options.metadata ? [options.metadata] : []));
+          // channel. Mentions aren't supported in DMs.
+          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, body, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, options.metadata, attachments);
           setOptimisticMessages(prev => acknowledgeMessage(prev, userOptimisticMsg.messageId, loadingOptimisticMsg.messageId, sent, loadingOptimisticMsg));
           // A legacy `human:user` conversation: the new message is stored under
           // the viewer's own address, so follow it to the canonical session.
@@ -141,20 +160,6 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           return;
         }
 
-        // Upload files first, then send message with attachment metadata
-        let attachments: { fileId: string; filename: string; contentType: string; url: string }[] | undefined;
-        if (files.length > 0) {
-          const uploaded = await Promise.all(
-            files.map((pf) => workspaceApi.uploadFile(pf.file, currentSessionId))
-          );
-          attachments = uploaded.map((f) => ({
-            fileId: f.id,
-            filename: f.filename,
-            contentType: f.contentType,
-            url: workspaceApi.getFileUrl(f.id),
-          }));
-        }
-
         // Uploading is separate from classification. Start routing feedback
         // only when the message is ready to reach the router.
         if (routingPending && files.length) setOptimisticMessages(previous => previous.map(message =>
@@ -162,7 +167,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
             ? { ...message, metadata: { ...message.metadata, _routingPending: true } } : message));
         const sent = await workspaceApi.sendMessage(
           currentSessionId,
-          content || (attachments ? attachments.map((a) => a.filename).join(', ') : ''),
+          body,
           currentUser.name,
           mentions.length > 0 ? mentions : undefined,
           attachments,
