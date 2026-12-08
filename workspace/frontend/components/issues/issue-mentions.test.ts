@@ -38,6 +38,15 @@ describe('issue mentions', () => {
     expect(mentionQuery('alice@example.com', 17)).toBeNull();
     expect(mentionQuery('@Alice has context', 18)).toBeNull();
   });
+  it('opens the picker for an @ typed straight after CJK text or punctuation', () => {
+    const value = '所以这个有视频吗@';
+    expect(mentionQuery(value, value.length)).toEqual({ start: 8, end: 9, query: '' });
+    expect(mentionQuery('视频吗@程', 5)?.query).toBe('程');
+    expect(mentionQuery('好的，@', 4)?.query).toBe('');
+    expect(mentionQuery('第一行\n@', 5)?.query).toBe('');
+    expect(mentionQuery('sam@', 4)).toBeNull();
+    expect(mentionQuery('a.b@', 4)).toBeNull();
+  });
   it('replaces only the active query and preserves the text after the caret', () => {
     const value = 'Ask @Ali about this';
     expect(
