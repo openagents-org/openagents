@@ -22,10 +22,10 @@ export interface CopyView {
 }
 
 const OPTIONS: { value: Hosting; Icon: typeof Laptop; title: MessageKey; pitch: MessageKey; facts: MessageKey[] }[] = [
-  { value: 'local', Icon: Laptop, title: 'jamSetup.hostingLocal', pitch: 'jamSetup.hostingLocalPitch',
-    facts: ['jamSetup.hostingLocalAvailable', 'jamSetup.hostingLocalReach', 'jamSetup.hostingLocalPays'] },
   { value: 'cloud', Icon: Cloud, title: 'jamSetup.hostingCloud', pitch: 'jamSetup.hostingCloudPitch',
     facts: ['jamSetup.hostingCloudAvailable', 'jamSetup.hostingCloudReach', 'jamSetup.hostingCloudPays'] },
+  { value: 'local', Icon: Laptop, title: 'jamSetup.hostingLocal', pitch: 'jamSetup.hostingLocalPitch',
+    facts: ['jamSetup.hostingLocalAvailable', 'jamSetup.hostingLocalReach', 'jamSetup.hostingLocalPays'] },
 ];
 const FACT_ICONS = [Clock, FolderLock, CreditCard];
 
@@ -40,16 +40,17 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
     (event.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-hosting="${next}"]`)?.focus();
   }
   return <div role="radiogroup" aria-labelledby="jam-hosting-heading" className="space-y-3" onKeyDown={onKey}>
-    <h2 id="jam-hosting-heading" className="text-base font-semibold tracking-tight">{t('jamSetup.hostingHeading')}</h2>
+    <h3 id="jam-hosting-heading" className="text-sm font-medium">{t('jamSetup.hostingHeading')}</h3>
     <div className="grid gap-3 sm:grid-cols-2">
       {OPTIONS.map(({ value: option, Icon, title, pitch, facts }) => {
         const chosen = value === option;
         return <button key={option} type="button" role="radio" aria-checked={chosen} tabIndex={chosen ? 0 : -1} data-hosting={option}
           onClick={() => change(option)}
-          className={`relative rounded-2xl border bg-card p-4 text-left shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 sm:p-5 ${chosen ? 'border-violet-600 ring-1 ring-violet-600' : 'hover:border-foreground/30'}`}>
+          className={`relative flex flex-col rounded-xl border bg-background p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 ${chosen ? 'border-violet-600 bg-violet-50/60 ring-1 ring-violet-600' : 'hover:border-foreground/30'}`}>
           <span className={`absolute right-4 top-4 grid size-5 place-items-center rounded-full border ${chosen ? 'border-violet-700 bg-violet-700 text-white' : 'bg-background'}`} aria-hidden>
             {chosen && <Check size={12} strokeWidth={3} />}</span>
-          <span className="flex items-center gap-2 pr-8 font-semibold"><Icon size={18} className={chosen ? 'text-violet-700' : 'text-muted-foreground'} />{t(title)}</span>
+          <span className="flex items-center gap-2 pr-8 font-semibold"><Icon size={18} className={chosen ? 'text-violet-700' : 'text-muted-foreground'} />{t(title)}
+            {option === 'cloud' && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-medium text-violet-800" data-hosting-recommended="">{t('jamSetup.hostingRecommended')}</span>}</span>
           <span className="mt-1.5 block text-sm text-muted-foreground">{t(pitch)}</span>
           <span className="mt-3 grid gap-1.5 text-xs">
             {facts.map((fact, i) => { const FactIcon = FACT_ICONS[i]; return <span key={fact} className="flex items-start gap-2"><FactIcon size={13} className="mt-0.5 shrink-0 text-muted-foreground" />{t(fact)}</span>; })}
