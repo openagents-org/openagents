@@ -220,6 +220,10 @@ class Config:
     # https://<host>/own/<slug>?token=…, and https://<host>/ is what an agent
     # reads to start a jam. Unset: links stay on FRONTEND_BASE_URL/jam/….
     JAM_HOST: str = os.environ.get("JAM_HOST", "").strip().lower()
+    # A cloud copy may use the jam's shared browser while it answers (hosted;
+    # services/jam_cloud/browser_tools). The provider's sandbox has to pass the tool server on.
+    # A provider that doesn't know the field ignores it. JAM_COPY_BROWSER=false switches it off.
+    JAM_COPY_BROWSER: bool = os.environ.get("JAM_COPY_BROWSER", "true").lower() in ("true", "1", "yes")
     # Safety checks before a jam is created or published (hosted; services/jam_safety).
     # The guardrail is our own prompt on an OpenAI-compatible endpoint; unset, it uses ROUTER_LLM_*.
     JAM_GUARDRAIL_BASE_URL: str = os.environ.get("JAM_GUARDRAIL_BASE_URL", "").strip()

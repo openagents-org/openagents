@@ -1788,3 +1788,83 @@ def test_who_may_add_to_a_jam(client, db, cloud, no_push, checkers):
     assert late.status_code == 403
     assert client.get("/v1/jam/add/ZZZZZ-ZZZZZ").status_code == 404
     assert client.post("/v1/jam/additions", json={"topics": []}, headers={"X-Jam-Add": "ZZZZZ-ZZZZZ"}).status_code == 404
+
+
+# ── The shared browser for a cloud copy's run (services/jam_cloud/browser_tools) ──
+
+def test_a_running_copy_can_use_the_jams_browser_and_only_its_own_tabs(client, db, cloud, no_push, monkeypatch):
+    from app.models import BrowserTab
+    from app.services.jam_cloud import browser_tools
+    monkeypatch.setattr(config, "JAM_COPY_BROWSER", True)
+    calls = []
+
+    class Reply:
+        def __init__(self, data=None, text=None, status=200):
+            self.status_code, self._data, self.text = status, data, text or ""
+            self.headers = {"content-type": "text/plain" if text is not None else "application/json"}
+
+        def json(self):
+            return {"code": 0, "data": self._data} if self.status_code < 400 else {"code": self.status_code, "message": self._data}
+
+    def api(method, path, workspace, **kw):
+        calls.append((method, path, kw.get("json") or kw.get("params")))
+        if (method, path) == ("POST", "/tabs"):
+            tab = BrowserTab(id="tab-1", workspace_id=str(workspace.id), url=kw["json"]["url"], title="Example", status="active", created_by=kw["json"]["source"])
+            db.add(tab); db.commit()
+            return Reply({"id": "tab-1", "url": tab.url, "title": "Example"})
+        if path.endswith("/snapshot"):
+            return Reply(text="heading: Example Domain\nlink: More information")
+        if path.endswith("/click"):
+            return Reply("Concurrent tab limit reached (5/5)", status=400)
+        return Reply({"ok": True})
+    monkeypatch.setattr(browser_tools, "_api", api)
+
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "browser-copy"})
+    token = _token(data["jam"])
+    maya = _guest(client, token, "Maya")
+    _post(client, token, maya["session"], "@browser-copy open example.com and tell me the heading")
+    run = cloud.started[-1]
+    # The run tells the provider where the browser tools are, with a pass made for this run.
+    tools = run["tools"]["browser"]
+    assert tools["url"] == f"https://api.test/v1/jam/copy-runs/{run['run_id']}/browser" and len(tools["token"]) == 64
+    assert "tools" not in cloud.started[0], "a readiness check gets no browser"
+    path, auth = f"/v1/jam/copy-runs/{run['run_id']}/browser", {"Authorization": f"Bearer {tools['token']}"}
+
+    def rpc(method, params=None, headers=auth):
+        return client.post(path, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, headers=headers)
+    def tool(name, **args):
+        result = rpc("tools/call", {"name": name, "arguments": args}).json()["result"]
+        return result["isError"], result["content"][0]["text"]
+
+    assert rpc("initialize", {"protocolVersion": "2025-06-18"}).json()["result"]["serverInfo"]["name"] == "openagents-jam-browser"
+    assert [t["name"] for t in rpc("tools/list").json()["result"]["tools"]][:3] == ["browser_open", "browser_navigate", "browser_read"]
+    assert rpc("tools/list", headers={"Authorization": "Bearer wrong"}).status_code == 401 and rpc("tools/list", headers={}).status_code == 401
+    err, text = tool("browser_open", url="file:///etc/passwd")
+    assert err and "http(s)" in text and calls == []
+    err, text = tool("browser_open", url="https://example.com")
+    assert not err and '"tab_id": "tab-1"' in text
+    assert calls[-1] == ("POST", "/tabs", {"url": "https://example.com", "network": network, "source": "openagents:browser-copy", "channel": data["jam"]["channel"]["name"]})
+    assert tool("browser_read", tab_id="tab-1") == (False, "heading: Example Domain\nlink: More information")
+    assert tool("browser_list")[1].count("tab-1") == 1
+    # The jam's tab limit comes back as something the agent can act on.
+    err, text = tool("browser_click", tab_id="tab-1", selector="a")
+    assert err and "browser_close" in text
+    # A tab somebody else opened in the jam is not the copy's to drive.
+    db.add(BrowserTab(id="tab-owner", workspace_id=network, url="https://mail.example", title="Mail", status="active", created_by="human:owner")); db.commit()
+    before = len(calls)
+    err, text = tool("browser_read", tab_id="tab-owner")
+    assert err and "isn't one of your open tabs" in text and len(calls) == before
+    assert tool("browser_close", tab_id="tab-1") == (False, '{\n "closed": true\n}')
+    # Once the run has ended, its pass opens nothing.
+    _finish(client, run, output="The heading is Example Domain.")
+    assert rpc("tools/list").status_code == 401
+
+
+def test_without_the_switch_a_run_gets_no_browser(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr(config, "JAM_COPY_BROWSER", False)
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "no-browser"})
+    maya = _guest(client, _token(data["jam"]), "Maya")
+    _post(client, _token(data["jam"]), maya["session"], "@no-browser hello")
+    assert "tools" not in cloud.started[-1]
+    assert client.post(f"/v1/jam/copy-runs/{cloud.started[-1]['run_id']}/browser", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                       headers={"Authorization": "Bearer x"}).status_code == 401

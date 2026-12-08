@@ -741,6 +741,10 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
                    "thread": thread_context(db, copy, run.trigger_event_id) if run.kind == "request" else []},
         "callback": {"url": f"{config.PUBLIC_API_BASE.rstrip('/')}/v1/jam/copy-runs/{run.id}/events", "token": token},
     }
+    from app.services.jam_cloud import browser_tools
+    if run.kind == "request" and browser_tools.enabled():
+        # Tool servers the sandbox connects for this run only: the jam's shared browser.
+        payload["tools"] = {"browser": {"url": browser_tools.url_for(run.id), "token": browser_tools.run_pass(run.id)}}
     try:
         answer = provider.start_run(payload)
     except provider.ProviderRefused as refused:
