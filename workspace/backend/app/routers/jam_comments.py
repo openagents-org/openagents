@@ -171,6 +171,13 @@ def fork_jam(token: str, db: Session = Depends(get_db), authorization: Optional[
     return _run(db, work)
 
 
+@router.get("/public/{token}/card")
+def jam_card(token: str, avatar: bool = False, db: Session = Depends(get_db)):
+    """Title, agent and owner of a published jam, for its link preview. 404 for any other jam."""
+    from app.services import jam_fork
+    return _run(db, lambda: jam_fork.card(db, token, avatar))
+
+
 @router.post("/public/{token}/report")
 def report_jam(token: str, body: ReportBody, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """Flag a published jam for the OpenAgents team."""

@@ -1555,6 +1555,12 @@ export const messages: Messages = {
   },
 
   jamFork: {
+    forkAgent: 'Fork 智能体',
+    askPlaceholder: '向 {agent} 提问…',
+    askTitle: 'Fork 这个 Jam，向 {agent} 提问',
+    askLead: '这个 Jam 是只读的。Fork 之后，在你自己的 Jam 里提问。',
+    askLeadSignUp: '这个 Jam 是只读的。免费注册并 Fork，在你自己的 Jam 里提问。',
+    point3SignUp: '这里的对话不会被复制。新账户附带免费额度，可用于你的前几次回答。',
     publicNotice: '这个 Jam 已公开。你可以阅读；Fork 之后即可向智能体提问。',
     fork: 'Fork',
     title: 'Fork 这个 Jam',

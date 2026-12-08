@@ -1570,6 +1570,12 @@ export const messages = {
   },
 
   jamFork: {
+    forkAgent: 'Fork agent',
+    askPlaceholder: 'Ask {agent}…',
+    askTitle: 'Fork this jam to ask {agent}',
+    askLead: 'This jam is read-only. Fork it and ask in a jam of your own.',
+    askLeadSignUp: 'This jam is read-only. Sign up free, fork it, and ask in a jam of your own.',
+    point3SignUp: 'The conversation here is not copied. New accounts come with free credits, which pay for your first answers.',
     publicNotice: 'This jam is public. You can read it; fork it to ask the agent.',
     fork: 'Fork',
     title: 'Fork this jam',

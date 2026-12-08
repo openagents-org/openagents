@@ -59,6 +59,25 @@ def guest_view(db, workspace, channel) -> dict:
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None}
 
 
+def card(db, token: str, avatar: bool = False) -> dict:
+    """What a link preview of a *published* jam may show: its title, its agent and its owner.
+    Any other jam has no card (404), so its preview stays the same for every jam."""
+    link, workspace, channel = svc.live_link(db, token)
+    if not is_published(workspace):
+        raise svc.LinkError(404, "No public card for this jam.")
+    agents = svc.channel_agents(db, workspace, channel)
+    first = next((a for a in agents if a.get("name") == channel.master_agent), agents[0] if agents else None) or {}
+    out = {"title": (channel.title or "").strip() or "Jam", "owner": svc.owner_name_for(db, workspace, channel),
+           "agent": first.get("displayName") or first.get("display_name") or first.get("name") or "",
+           "forks": len(_share(workspace).get("forks") or [])}
+    if avatar:
+        picture = svc.jam_avatars(db, workspace, []).get("owner")
+        # Only a picture the person uploaded: other addresses can be private or expire.
+        if picture and picture.startswith("data:image/"):
+            out["ownerAvatar"] = picture
+    return out
+
+
 def owner_view(db, workspace, channel) -> dict:
     share = _share(workspace)
     copy = _copy(db, workspace, channel)

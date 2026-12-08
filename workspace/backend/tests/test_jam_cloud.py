@@ -1474,11 +1474,15 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     token = _token(data["jam"])
     early = _guest(client, token, "Maya")            # in the jam before it went public
     assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "spam"}).status_code == 400   # nothing to report on a private jam
+    assert client.get(f"/v1/guest-links/public/{token}/card").status_code == 404                               # and no card for its link preview
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}).json()["code"] == 404           # the owner alone
     state = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
     assert state["published"] is True
     info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
     assert info["published"] is True and info["canFork"] is True      # publishing allows forking, whatever the setting
+    # A published jam's link preview shows its title, agent and owner.
+    card = client.get(f"/v1/guest-links/public/{token}/card").json()["data"]
+    assert card["title"] == info["thread"]["title"] and card["agent"] and card["owner"] == info["owner"]["name"] and card["forks"] == 0
     # Read-only for people who arrive now; those already in it keep posting.
     late = {"Authorization": f"Bearer {_account('Late Reader')}"}
     r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Late"}, headers=late)
@@ -1509,6 +1513,7 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     gone = client.post(f"/v1/jam/reports/{network}", json={"action": "unpublish"}, headers=reviewer).json()["data"]["jam"]
     assert gone["published"] is False and gone["open"] is False
     assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["published"] is False
+    assert client.get(f"/v1/guest-links/public/{token}/card").status_code == 404
     assert client.post(f"/v1/jam/reports/{network}", json={"action": "delete"}, headers=reviewer).status_code == 400
     client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
     # Unpublished: new people can join again.
