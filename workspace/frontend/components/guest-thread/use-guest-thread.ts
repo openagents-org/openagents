@@ -14,6 +14,7 @@ import {
   joinAsGuest,
   loadGuestSession,
   postGuestMessage,
+  requestGuestAddCode,
   cancelGuestQueued,
   bringGuestAgent,
   removeGuestAgent,
@@ -267,6 +268,8 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     return result;
   }, [token, refreshInfo]);
   const mintAgentCode = useCallback(() => mintGuestAgentCode(token, sessionRef.current), [token]);
+  // "Add from my agent" (an invited guest): the sentence for their own agent.
+  const addFromAgent = useMemo(() => ({ request: () => requestGuestAddCode(token, sessionRef.current) }), [token]);
   const renameAgent = useCallback(async (name: string, displayName: string) => {
     const result = await renameGuestAgent(token, sessionRef.current, name, displayName);
     void refreshInfo();
@@ -304,7 +307,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   return {
     status, info, messages: feed.messages, hasOlder: feed.hasOlder, olderState: feed.olderState, loadOlder: feed.loadOlder,
     needsName, requestName, bringAgent, mintAgentCode, refreshInfo, removeAgent, renameAgent,
-    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, cancelQueued, join, cancelName, endWith, removed, commentsClient,
+    deniedEmail, guest, nameRequest, sendTick: feed.sendTick, reload: load, send, retry, cancelQueued, join, cancelName, endWith, removed, commentsClient, addFromAgent,
   };
 }
 

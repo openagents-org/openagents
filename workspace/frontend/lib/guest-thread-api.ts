@@ -50,6 +50,8 @@ export interface GuestThreadInfo {
   /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
   canFork?: boolean;
   forkedFrom?: { title: string | null; owner: string | null } | null;
+  /** This guest may add topics and files from their own agent's session (an invite-only jam). */
+  canAdd?: boolean;
   thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };
   workspace: { name: string };
   owner: { name: string };
@@ -294,4 +296,10 @@ export function removeGuestAgent(token: string, session: string | null, name: st
     method: 'DELETE',
     headers: guestHeaders(token, session ? { 'X-Guest-Session': session } : {}),
   }, options);
+}
+
+
+/** The sentence an invited guest pastes into their own agent to add to this jam (an hour). */
+export function requestGuestAddCode(token: string, session: string | null, options: GuestApiOptions = {}): Promise<{ sentence: string; url: string; expiresInSeconds: number }> {
+  return request(linkUrl(token, '/add-code', options.baseUrl), { method: 'POST', headers: guestHeaders(token, session ? { 'X-Guest-Session': session } : {}) }, options);
 }

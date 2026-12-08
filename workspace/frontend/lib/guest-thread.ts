@@ -476,7 +476,8 @@ export function threadPeople(messages: WorkspaceMessage[], ownerName: string, cu
 // ── What the session covered ──
 
 /** One topic of the session the jam was shared from, as the agent summarised it. */
-export interface JamTopicSummary { id: string; title: string; summary: string }
+/** `addedBy`: who added it after the jam was created (from their own agent's session). */
+export interface JamTopicSummary { id: string; title: string; summary: string; addedBy?: string }
 
 /**
  * The jam's topics, read from the messages it was shared with (seeded with kind
@@ -487,7 +488,9 @@ export function jamTopics(messages: WorkspaceMessage[]): JamTopicSummary[] {
   for (const m of messages) {
     if ((m.metadata as Record<string, unknown> | undefined)?.share_seed_kind !== 'topic') continue;
     const match = /^##\s+(.+?)\s*\n([\s\S]*)$/.exec(m.content.trim());
-    topics.push({ id: m.messageId, title: (match ? match[1] : m.content.trim().split('\n')[0].replace(/^#+\s*/, '')).trim(), summary: (match ? match[2] : '').trim() });
+    const added = (m.metadata as { share_added?: { by?: string } } | undefined)?.share_added;
+    topics.push({ id: m.messageId, title: (match ? match[1] : m.content.trim().split('\n')[0].replace(/^#+\s*/, '')).trim(), summary: (match ? match[2] : '').trim(),
+      ...(added?.by ? { addedBy: added.by } : {}) });
   }
   return topics;
 }

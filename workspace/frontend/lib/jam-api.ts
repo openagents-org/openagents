@@ -295,6 +295,8 @@ export interface JamKnowledge {
   knowledge: string;
   mode: 'local' | 'cloud';
   status: JamCopy['status'];
+  /** When an agent's update replaced an earlier version that is still kept (the owner can go back). */
+  previousAt?: string | null;
 }
 
 export function fetchJamKnowledge(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamKnowledge> {
@@ -538,4 +540,15 @@ export async function decideJamReport(idToken: string, workspaceId: string, acti
     method: 'POST', headers: jamHeaders({}, idToken, true), body: JSON.stringify({ action }),
   }, options);
   return data.jam;
+}
+
+
+/** Go back to the knowledge from before the last update an agent made. */
+export function restoreJamKnowledge(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamKnowledge> {
+  return request<JamKnowledge>(url(`/v1/jam/copy/knowledge/restore?${q({ network: creds.slug })}`, options), { method: 'POST', headers: jamHeaders(creds, null, true), body: '{}' }, options);
+}
+
+/** The owner's sentence for their own agent: "Add to my jam with <address>" (an hour). */
+export function requestAddCode(creds: JamCredentials, options: GuestApiOptions = {}): Promise<{ sentence: string; url: string; expiresInSeconds: number }> {
+  return request(url(`/v1/jam/add-code?${q({ network: creds.slug })}`, options), { method: 'POST', headers: jamHeaders(creds, null, true), body: '{}' }, options);
 }

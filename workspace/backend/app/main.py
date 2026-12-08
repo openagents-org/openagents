@@ -734,6 +734,7 @@ class JamHostMiddleware:
     _TOKEN = re.compile(r"^/([A-Za-z0-9_-]{8,64})/?$")
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
     _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
+    _ADD = re.compile(r"^/add/([A-Za-z0-9-]{6,40})/?$")
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
@@ -831,8 +832,13 @@ class JamHostMiddleware:
                     await self._respond(send, 302, [(b"location", jam_landing().encode("latin-1")),
                                                     (b"cache-control", b"no-store"), (b"vary", b"sec-fetch-mode, sec-fetch-dest")])
                     return
+                added = self._ADD.match(path)
                 if path in self._REWRITE:
                     path = self._REWRITE[path]
+                    scope = {**scope, "path": path, "raw_path": path.encode()}
+                elif added and scope.get("method") in ("GET", "HEAD"):
+                    # "Add to my jam with https://<host>/add/<code>": what the agent reads (services/jam_additions).
+                    path = f"/v1/jam/add/{added.group(1)}"
                     scope = {**scope, "path": path, "raw_path": path.encode()}
                 elif path not in self._ALLOWED:
                     from app.services.guest_links import frontend_base

@@ -638,6 +638,8 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         "allowGuestAgents": bool(link.allow_guest_agents and link.can_post),
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
         "guest": {"id": guest.id, "name": guest.display_name} if guest else None,
+        # An invited guest may add topics and files from their own agent's session (services/jam_additions).
+        "canAdd": bool(guest) and _guest_may_add(db, workspace, link),
         **_fork_view(db, workspace, channel),
     }
 
@@ -732,7 +734,9 @@ _PUBLIC_METADATA = ("share_seed", "share_seed_kind", "share_owner", "share_reque
                     # A cloud copy's run: its cost and who paid.
                     "jam_run",
                     # People the message pings (services/jam_pings): [{id, name, kind}].
-                    "jam_mentions")
+                    "jam_mentions",
+                    # A topic added after the jam was created, and the line that says who added what (services/jam_additions).
+                    "share_added", "share_addition")
 _PUBLIC_PAYLOAD = ("content", "message_type", "sender_name", "sender_display_name", "sender_type", "attachments",
                    "reply_to", "quote", "status", "progress", "title")
 
@@ -1099,6 +1103,14 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
                   "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace")),
                   **_fork_view(db, workspace, channel, owner=True)},
     }
+
+
+def _guest_may_add(db: Session, workspace: Workspace, link) -> bool:
+    try:
+        from app.services import jam_additions
+        return jam_additions.guest_may_add(db, workspace, link)
+    except Exception:   # never keeps a jam from opening
+        return False
 
 
 def _fork_view(db: Session, workspace: Workspace, channel: Channel, owner: bool = False) -> dict:
