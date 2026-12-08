@@ -1660,3 +1660,40 @@ def test_publishing_is_refused_while_the_conversation_holds_a_secret(client, db,
     # The owner read it and says it isn't a secret: then it publishes.
     ok = client.post(f"/v1/jam/publish?network={network}", json={"on": True, "ignore": [found[0]["id"]]}, headers=owner)
     assert ok.status_code == 200 and ok.json()["data"]["published"] is True
+
+
+def test_a_readiness_check_that_cannot_reach_the_provider_is_tried_again_by_itself(client, db, cloud, no_push, monkeypatch):
+    """A restart of the provider must not leave a copy "failed" until somebody clicks Retry."""
+    import asyncio
+    from datetime import timedelta
+    cloud.answers.append(provider.ProviderError("The cloud agent service could not be reached."))
+    data, owner, network, _ = _created(client, draft={"files": [], "skills": []}, select={"files": [], "skills": []})
+    state = lambda: client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]["copy"]   # noqa: E731
+    assert state()["status"] == "checking" and state()["retrying"] is True and state()["error"] is None
+    # Asked again too soon, nothing is sent; once the wait is over the maintenance loop sends it.
+    asyncio.run(copies.reconcile(db))
+    assert len(cloud.started) == 1
+    run = db.query(JamCopyRun).filter(JamCopyRun.kind == "readiness").one()
+    run.started_at = run.started_at - timedelta(seconds=120)
+    db.commit()
+    asyncio.run(copies.reconcile(db))
+    assert len(cloud.started) == 2 and state()["retrying"] is False
+    _finish(client, cloud.started[1])
+    assert state()["status"] == "ready"
+
+
+def test_a_provider_that_stays_unreachable_ends_the_readiness_check_as_failed(client, db, cloud, no_push):
+    import asyncio
+    from datetime import timedelta
+    cloud.answers.extend(provider.ProviderError("down") for _ in range(copies.READINESS_ATTEMPTS))
+    data, owner, network, _ = _created(client, draft={"files": [], "skills": []}, select={"files": [], "skills": []})
+    for _ in range(copies.READINESS_ATTEMPTS):
+        run = db.query(JamCopyRun).filter(JamCopyRun.kind == "readiness").one()
+        db.refresh(run)
+        if run.state != "waiting":
+            break
+        run.started_at = run.started_at - timedelta(seconds=120)
+        db.commit()
+        asyncio.run(copies.reconcile(db))
+    copy = client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]["copy"]
+    assert copy["status"] == "failed" and "could not be reached" in copy["error"] and len(cloud.started) == copies.READINESS_ATTEMPTS
