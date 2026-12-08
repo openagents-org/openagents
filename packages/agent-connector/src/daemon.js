@@ -17,7 +17,7 @@ const {
   AUTH_MODE_KEY, CLI_LOGIN, MODEL_MODE_KEY, MODEL_DEFAULT, credentialKeys, isCliLogin, modelKeys, stripForCliLogin, typeEnvFor,
 } = require('./env');
 const { configuredModel } = require('./agent-model');
-const { getEnhancedEnv, whichBinary, IS_WINDOWS, defaultAgentWorkdir, resolveAgentWorkdir } = require('./paths');
+const { getEnhancedEnv, refreshLoginShellDirs, whichBinary, IS_WINDOWS, defaultAgentWorkdir, resolveAgentWorkdir } = require('./paths');
 const { hostFreeEnv } = require('./host-agent');
 const { LogWriter } = require('./log-writer');
 const { redactDiagnostic } = require('./adapters/health-status');
@@ -1289,6 +1289,9 @@ class Daemon {
       ? Array.from({ length: Math.min(RUNTIME_DETECT_GROUPS, types.length) }, (_, i) =>
         types.filter((_, j) => j % RUNTIME_DETECT_GROUPS === i))
       : [null];
+    // Ask the login shell for PATH here, once, when the shared answer has
+    // aged out — otherwise each of the children below starts a shell of its own.
+    try { await refreshLoginShellDirs(); } catch {}
     const found = new Map();
     await Promise.all(groups.map(async (group) => {
       const args = group ? ['runtimes', '--json', '--types', group.join(',')] : ['runtimes', '--json'];
