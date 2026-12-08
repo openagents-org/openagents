@@ -90,7 +90,7 @@ class CursorAdapter extends BaseAdapter {
           this._stoppingChannels.add(channel);
           await this._stopProcess(this._channelProcesses[channel]);
           delete this._channelProcesses[channel];
-          delete this._channelQueues[channel];
+          this._dropChannelQueue(channel);
         }
         delete this._channelSessions[channel];
         this._saveSessions();
