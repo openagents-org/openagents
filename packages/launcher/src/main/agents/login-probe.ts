@@ -172,18 +172,25 @@ export function credsVerdict(
   return value
 }
 
+// Colour codes and Windows line ends, taken off before any pattern reads the
+// output: "Provider:     Auto\r" is not "Auto" to a `$` anchor.
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g")
+const cleanStatus = (out: string): string => out.replace(ANSI_RE, "").replace(/\r/g, "")
+
 export function loginVerdict(
-  spec: Pick<HostedLoginSpec, "loggedInPattern" | "loggedOutPattern">,
-  out: string,
+  spec: Pick<HostedLoginSpec, "loggedInPattern" | "loggedOutPattern" | "signedIn">,
+  raw: string,
   code: number | null,
 ): boolean | null {
+  const out = cleanStatus(raw)
   if (spec.loggedInPattern?.test(out)) return true
+  if (spec.signedIn?.(out)) return true
   if (spec.loggedOutPattern?.test(out)) return false
   const definitive = !!out.trim() && code === 0
   if (!definitive) return null
   // A clean run that matched nothing means the opposite of whichever direction
   // the spec is written in.
-  if (spec.loggedInPattern) return false
+  if (spec.loggedInPattern || spec.signedIn) return false
   if (spec.loggedOutPattern) return true
   return null
 }

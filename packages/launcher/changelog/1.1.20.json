@@ -44,6 +44,35 @@
         "en": "Recommended agent names no longer overlap their buttons",
         "zh": "推荐智能体的名称不再与按钮重叠"
       }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Hermes set up with an API key is recognized as ready",
+        "zh": "使用 API 密钥配置的 Hermes 可正确识别为已就绪"
+      },
+      "description": {
+        "en": "Previously only an account sign-in counted, so a Hermes that worked could still show as not signed in.",
+        "zh": "此前仅识别账号登录方式，可正常使用的 Hermes 也可能显示为未登录。"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Direct messages no longer briefly show another agent's replies",
+        "zh": "私信中不再短暂出现其他智能体的回复"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "The startup log no longer grows without limit",
+        "zh": "启动日志不再无限增长"
+      },
+      "description": {
+        "en": "When the app was started from a terminal that was later closed, the log could grow to hundreds of megabytes.",
+        "zh": "从终端启动应用并关闭该终端后，日志可能增长至数百 MB。"
+      }
     }
   ]
 }
