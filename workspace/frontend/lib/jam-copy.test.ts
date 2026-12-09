@@ -41,7 +41,9 @@ describe('cloud copy agents', () => {
 describe('what a run cost', () => {
   it('reads the run from a reply, and ignores progress lines and the readiness introduction', () => {
     expect(jamRunOf({ metadata: { jam_run: { id: 'r1', status: 'done', costMicros: 4200, paidBy: ' Maya ', seconds: 8 } } }))
-      .toEqual({ id: 'r1', status: 'done', costMicros: 4200, paidBy: 'Maya', seconds: 8 });
+      .toEqual({ id: 'r1', status: 'done', costMicros: 4200, paidBy: 'Maya', seconds: 8, live: false });
+    // A live jam's scheduled post says so.
+    expect(jamRunOf({ metadata: { jam_run: { id: 'r2', status: 'done', live: true } } })?.live).toBe(true);
     expect(jamRunOf({ metadata: { jam_run: 'r1' } })).toBeNull();
     expect(jamRunOf({ metadata: { jam_run: { id: 'r0', kind: 'readiness' } } })).toBeNull();
     expect(jamRunOf({ metadata: {} })).toBeNull();
