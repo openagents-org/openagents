@@ -58,6 +58,14 @@ const SESSION_LINE_RE = /^session_id:\s*\S+$/;
 // and prints this to stdout, ahead of the reply, when one is unknown to the
 // installed version (e.g. `messaging` left over in `platform_toolsets.cli`).
 const TOOLSET_WARNING_RE = /^Warning: Unknown toolsets:/;
+// Status lines Hermes prints to stdout ahead of the reply: a model name it
+// rewrote ("⚠️  Normalized model 'deepseek-flash' to 'deepseek-v4-flash' for
+// deepseek.") and context compaction ("⟳ compacting context…"). Posted as the
+// reply's first line, the warning sign made a good answer read as an error
+// (daily errors dashboard, 2026-12-09).
+// Whole lines only (a token count after the compaction line is allowed), so
+// a reply that starts on the same line is never cut.
+const STATUS_LINE_RE = /^(?:\u26a0\ufe0f?\s*Normalized model '[^'\n]*' to '[^'\n]*'(?: for [^\n]+?)?\.?|\u27f3\s*compacting context(?:\u2026|\.{3})?(?:\s*(?:\([^)\n]*\)|[\d.,]+k?(?:\s*tokens)?(?:\s*(?:\u2192|->)\s*[\d.,]+k?(?:\s*tokens)?)?))?)$/i;
 // What Hermes prints, in place of a session_id, when `--resume` names a
 // session it no longer has. Upstream localises that line
 // (t("cli.resume.session_not_found")), so this only matches the English text;
@@ -569,6 +577,10 @@ class HermesAdapter extends BaseAdapter {
       // Only before the reply begins: the reply itself may quote the line.
       if (!lines.length && TOOLSET_WARNING_RE.test(stripped)) {
         this._log?.(`Hermes config: ${stripped} (check toolsets in ~/.hermes/config.yaml)`, 'warn');
+        continue;
+      }
+      if (!lines.length && STATUS_LINE_RE.test(stripped)) {
+        this._log?.(`Hermes: ${stripped}`);
         continue;
       }
       lines.push(line);

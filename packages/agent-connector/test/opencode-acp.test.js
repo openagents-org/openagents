@@ -134,7 +134,10 @@ let workDir;
 const agentHome = () => path.join(os.homedir(), '.openagents', 'agents', AGENT);
 
 before(() => {
-  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-opencode-acp-'));
+  // The real path: on macOS the temp dir lives under /var, a link to
+  // /private/var, and the mock CLI reports its cwd resolved, so the run's
+  // working directory compared unequal to the one it was given.
+  tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oa-opencode-acp-')));
   fakeBin = path.join(tmpRoot, 'fake-opencode-cli.js');
   fs.writeFileSync(fakeBin, FAKE_SCRIPT);
   capturePath = path.join(tmpRoot, 'capture.jsonl');
