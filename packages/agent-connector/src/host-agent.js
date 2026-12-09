@@ -26,33 +26,54 @@ const HOSTS = [
   { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID', exe: /^opencode(?:-cli)?$/i },
   { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null, exe: /^cursor-agent$/i },
   // Hermes sets nothing its commands could be told apart by in every mode,
-  // so it is only ever recognised by its process.
-  { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes$/i },
+  // so it is only ever recognised by its process (`processOnly`).
+  { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes(?:_cli)?$/i, processOnly: true },
 ];
 
 function has(v) { return typeof v === 'string' && v.trim() !== ''; }
 
 // Interpreters a host CLI may run under ("node …/bin/opencode", "python …/hermes").
 const INTERPRETER_RE = /^(?:node|nodejs|bun|deno|python[\d.]*)$/i;
+const isAbsolute = (p) => path.posix.isAbsolute(p) || path.win32.isAbsolute(p);
+const programBase = (p) => path.win32.basename(String(p || '')).replace(/\.(?:exe|cmd)$/i, '');
 
-/** The program names a process command line runs: its executable, and the script an interpreter runs. */
-function programNames(command) {
+/**
+ * The program names a process command line runs: its executable, and the
+ * script (or `-m` module) an interpreter runs, past the interpreter's flags.
+ * A path may hold spaces ("/Users/John Smith/.local/bin/hermes"): the longest
+ * run of words that names a file on disk is taken as one. Words in the
+ * arguments are never read ("zsh -c cd ~/opencode" runs zsh).
+ */
+function programNames(command, { exists = fs.existsSync } = {}) {
   const words = String(command || '').trim().split(/\s+/);
-  const base = (w) => path.win32.basename(String(w || '')).replace(/\.(?:exe|cmd)$/i, '');
-  const names = [base(words[0])];
-  if (INTERPRETER_RE.test(names[0]) && words[1]) names.push(base(words[1]));
+  const pathAt = (i) => {
+    for (let k = Math.min(words.length, i + 8); k > i + 1; k--) {
+      const candidate = words.slice(i, k).join(' ');
+      try { if (isAbsolute(candidate) && exists(candidate)) return [programBase(candidate), k]; } catch {}
+    }
+    return [programBase(words[i]), i + 1];
+  };
+  const [exe, next] = pathAt(0);
+  const names = [exe];
+  if (!INTERPRETER_RE.test(exe)) return names;
+  for (let i = next; i < words.length; i++) {
+    if (words[i] === '-m' && words[i + 1]) return [...names, words[i + 1].split('.')[0]];
+    if (words[i].startsWith('-')) continue;
+    return [...names, pathAt(i)[0]];
+  }
   return names;
 }
 
 /**
  * The command lines of this process's ancestors, nearest first; [] where they
- * cannot be read (Windows, or no `ps`). One `ps` call for the whole table.
+ * cannot be read (Windows, or no `ps`). One `ps` call for the whole table;
+ * `-ww` so a COLUMNS in the environment does not cut the lines short.
  */
 function ancestorCommands({ pid = process.pid, exec = execFileSync, platform = process.platform } = {}) {
   if (platform === 'win32') return [];
   let table;
   try {
-    table = exec('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    table = exec('ps', ['-ww', '-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return [];
   }
@@ -76,29 +97,30 @@ function ancestorCommands({ pid = process.pid, exec = execFileSync, platform = p
 /**
  * `{ type, label, sessionId }` for the agent running this process, or null.
  *
- * One host's variables settle it. Several mean one agent runs inside another
- * — OpenCode opened from a Codex session carries Codex's thread id too — and
- * the nearest of them among this process's ancestors is the one running the
- * command; without a process table, the first in HOSTS. With none set, an
- * ancestor still names a host that exports nothing (Hermes).
+ * The candidates are the hosts whose variables are set, plus those that set
+ * none (Hermes). The nearest of them among this process's ancestors is the
+ * one running the command: OpenCode opened from a Codex session carries
+ * Codex's thread id as well, and Hermes opened from one carries Codex's only.
+ * Without a process table (Windows), or when no ancestor is a candidate, the
+ * first host whose variables are set — the order before the tree was read.
+ * A program that sets variables (a desktop app's Codex) is never taken for a
+ * host on its process alone.
  *
  * `opts.ancestors` (nearest first) stands in for the process table in tests;
  * it is read only for the process's own environment.
  */
 function detectHostAgent(env = process.env, opts = {}) {
   const matched = HOSTS.filter((host) => host.match(env));
-  let host = matched.length === 1 ? matched[0] : null;
-  if (!host) {
-    const chain = opts.ancestors !== undefined ? opts.ancestors
-      : env === process.env ? ancestorCommands() : [];
-    const candidates = matched.length ? matched : HOSTS;
-    for (const command of chain) {
-      const names = programNames(command);
-      host = candidates.find((h) => names.some((n) => h.exe.test(n))) || null;
-      if (host) break;
-    }
-    if (!host) host = matched[0] || null;
+  const candidates = [...matched, ...HOSTS.filter((host) => host.processOnly)];
+  const chain = opts.ancestors !== undefined ? opts.ancestors
+    : env === process.env ? ancestorCommands() : [];
+  let host = null;
+  for (const command of chain) {
+    const names = programNames(command, opts);
+    host = candidates.find((h) => names.some((n) => h.exe.test(n))) || null;
+    if (host) break;
   }
+  if (!host) host = matched[0] || null;
   if (!host) return null;
   const sessionId = host.session && has(env[host.session]) ? env[host.session].trim() : null;
   return { type: host.type, label: host.label, sessionId };

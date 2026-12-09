@@ -1584,18 +1584,21 @@ describe('Daemon', () => {
     let reported = null;
     daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
     const keys = [];
-    daemon._listCursorModels = async ({ apiKey }) => { keys.push(apiKey); return { models: [{ id: 'auto', label: 'Auto' }] }; };
+    let typedEndpoint = 'unset';
+    daemon._listCursorModels = async ({ apiKey, endpoint }) => { keys.push(apiKey); typedEndpoint = endpoint; return { models: [{ id: 'auto', label: 'Auto' }] }; };
     const requests = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url) => { requests.push(url); return jsonResponse(401, {}); };
     try {
       await daemon._runNodeCommand(
         { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
-        { commandId: 'cm', action: 'list_models', args: { type: 'cursor', baseUrl: '', apiKey: 'crsr_typed_123456' } },
+        { commandId: 'cm', action: 'list_models', args: { type: 'cursor', baseUrl: 'https://relay.example.com/v1', apiKey: 'crsr_typed_123456' } },
       );
     } finally { globalThis.fetch = realFetch; }
     assert.equal(requests.length, 0);
     assert.deepEqual(keys, ['crsr_typed_123456']);
+    // A typed endpoint is not used: the agent would never run on it.
+    assert.equal(typedEndpoint, undefined);
     assert.equal(reported.ok, true);
     assert.deepEqual(reported.data.models, [{ id: 'auto', label: 'Auto' }]);
     assert.ok(!JSON.stringify(reported).includes('crsr_typed_123456'));
@@ -1640,9 +1643,8 @@ describe('Daemon', () => {
       assert.equal(seen.CURSOR_API_KEY, undefined);
       assert.equal(seen.CURSOR_AUTH_TOKEN, undefined);
       assert.equal(seen.HTTPS_PROXY, 'http://proxy:8080');
-      await daemon._listCursorModels({ apiKey: 'crsr_typed', endpoint: 'https://cursor.example.com' });
+      await daemon._listCursorModels({ apiKey: 'crsr_typed' });
       assert.equal(seen.CURSOR_API_KEY, 'crsr_typed');
-      assert.equal(seen.CURSOR_API_ENDPOINT, 'https://cursor.example.com');
     } finally {
       probe.runCommand = realRun;
       Installer.prototype.which = realWhich;

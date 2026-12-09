@@ -20,7 +20,9 @@ const { stripAnsi } = require('./adapters/utils');
 
 // A Cursor account lists ~350 (2026-12); keep them all, the picker is the only place to choose.
 const MAX_MODELS = 1000;
-const DEFAULT_TIMEOUT_MS = 30000;
+// Under the ~30 s the workspace's form waits for an answer (20 polls × 1.5 s),
+// so a slow CLI is reported as one and not as a generic failure.
+const DEFAULT_TIMEOUT_MS = 20000;
 
 // One `slug - Display Name` per line under an "Available models" heading:
 // "auto - Auto", "composer-2.5 - Composer 2.5  (current)". Only lines after
