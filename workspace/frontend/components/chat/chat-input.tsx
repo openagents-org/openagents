@@ -46,7 +46,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const [mentionIndex, setMentionIndex] = React.useState(0);
   const [isFocused, setIsFocused] = React.useState(false);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-  const files = useComposerFiles();
+  const files = useComposerFiles(conversationId);
   const { addFiles } = files;
   // Annotations from the preview panel arrive here as screenshots to attach.
   React.useEffect(() => subscribeComposerAttach((target, added) => {

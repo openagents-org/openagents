@@ -18,7 +18,7 @@
  * - GOOSE_MODE=auto runs tools without interactive approval (required for
  *   headless); only the built-in `developer` extension is enabled by default.
  *
- * Port of sdk/src/openagents/adapters/goose.py. Verified against block/goose
+ * Port of openagents-sdk/src/openagents/adapters/goose.py. Verified against block/goose
  * v1.38.0. Goose is currently Beta — real end-to-end runs are pending.
  */
 

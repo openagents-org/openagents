@@ -134,6 +134,19 @@ it('opens a live preview or web project an agent shares while the thread is open
   expect(mocks.layout.openArtifact).toHaveBeenLastCalledWith({kind:'file',id:'live'});
   expect(mocks.layout.openArtifact).toHaveBeenCalledTimes(2);
 });
+it('does not open an agent\'s preview over an unsaved Markdown draft',async()=>{
+  const {holdUnsavedDraft}=await import('@/lib/unsaved-draft');
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  const ask=vi.fn(()=>true), release=holdUnsavedDraft(ask);
+  try {
+    mocks.workspace.files=[previewFile('site',WEB)];
+    await act(async()=>root.render(React.createElement(Controller)));
+  } finally { release(); }
+  // Left alone, and without a question nobody prompted.
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+});
 it('does not open previews from people, other threads, other file types or long ago',async()=>{
   mocks.get.mockResolvedValue({artifact:null});
   await act(async()=>root.render(React.createElement(Controller)));

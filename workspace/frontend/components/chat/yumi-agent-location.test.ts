@@ -38,3 +38,24 @@ it('opens the matching setup directly and emits a fresh request for repeated cho
     expect(host.querySelector('output')?.textContent).toBe('connect:cloud');
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it('sends the choice to Yumi instead of leaving the conversation when it can', async () => {
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  const chosen: [string, string][] = [];
+  function State() {
+    const { viewMode } = useLayout();
+    return React.createElement('output', null, viewMode);
+  }
+  const choose = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.includes(label))!;
+  try {
+    await act(async () => root.render(React.createElement(I18nProvider, { initialLocale: 'en-US', hasStoredLocale: true,
+      children: React.createElement(LayoutProvider, { children: React.createElement(React.Fragment, null,
+        React.createElement(YumiAgentLocation, { onChoose: (method, label) => chosen.push([method, label]) }), React.createElement(State)) }) })));
+    const before = host.querySelector('output')?.textContent;
+    await act(async () => choose('On my computer').click());
+    await act(async () => choose('Use a cloud agent').click());
+    expect(chosen).toEqual([['desktop', 'On my computer'], ['cloud', 'Use a cloud agent']]);
+    expect(host.querySelector('output')?.textContent).toBe(before);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

@@ -165,7 +165,10 @@ function classifyOutputText(text) {
   // weekly limit · resets Nov 27, 2am" (twelve tests from one user, daily
   // errors dashboard 2026-11-26) and "You've hit your limit". The plan-cap
   // words are listed: "hit your rate/concurrency limit" means wait, not pay.
-  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|额度|余额/.test(text)
+  // OpenCode's used-up free tier, "Free usage limit reached. Connect a
+  // provider or subscribe to OpenCode", comes with a 429 but is the same kind
+  // of cap (daily errors dashboard, 2026-12-08).
+  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|free usage limit reached|额度|余额/.test(text)
     || /\bspend(?:ing)? limit\b|hit your (?:(?:weekly|daily|monthly|session|5-hour|plan) )?(?:usage |spend(?:ing)? )?limits?\b|subscription (?:has )?expired|(?:does not|doesn't) have an? (?:valid|active) [\w -]{0,24}subscription/.test(text)) return CODE.OUT_OF_CREDIT;
   if (/rate[- ]?limit|too many requests|\b429\b|overloaded|\b529\b/.test(text)) return CODE.RATE_LIMITED;
   // Ahead of the 403 rule below (see REGION_BLOCKED).
@@ -1099,4 +1102,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, codexProbeArgs, codexTranscriptReply, withPortableNodeFirst, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, withPortableNodeFirst, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };

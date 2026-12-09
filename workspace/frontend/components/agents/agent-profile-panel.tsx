@@ -16,6 +16,8 @@ import { toast } from 'sonner';
 import type { CloudAgentConfig } from '@/lib/types';
 import { useT } from '@/lib/i18n';
 import { AgentProfileHeader } from './agent-profile-header';
+import { AgentHealthCard } from './agent-health-card';
+import { AgentUsageCard } from './agent-usage-card';
 import { AgentDescriptionCard } from './agent-profile-description';
 import { ModelCard, ReadOnlyModelCard } from './agent-profile-model-card';
 import { InstalledSkillsCard } from './agent-profile-skills';
@@ -150,6 +152,8 @@ export function AgentProfilePanel({ docked = false }: { docked?: boolean } = {})
         <AgentProfileHeader agent={agent} canManage={canManage && !acenta} refreshWorkspace={refreshWorkspace} />
         <div className="mt-4 flex empty:hidden [&>button]:flex-1"><AgentSharingButton agentName={agent.agentName} /></div>
       </div>
+      <AgentHealthCard agent={agent} />
+      {!acenta && <AgentUsageCard agent={agent} />}
 
       {/* The settings people come here to change, first: the name is
           edited in the header above, then the model and the folder. The

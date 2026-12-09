@@ -605,6 +605,16 @@ export interface ViewBounds {
   height: number
 }
 
+/** core:update's answer. `errorCode` lets the renderer word a known failure in the user's language. */
+export interface CoreUpdateResult {
+  success: boolean
+  version?: string | null
+  error?: string
+  errorCode?: "still_loading_old"
+  installed?: string
+  pending?: { current: string; latest: string } | null
+}
+
 declare global {
   interface Window {
     api: {
@@ -805,8 +815,8 @@ declare global {
       cancelCliLogin(type: string): Promise<void>
       onCliLoginEvent(cb: (ev: CliLoginEvent) => void): () => void
       openAgentTerminal(agentName: string): Promise<void>
-      updateCore(): Promise<{ success: boolean; version?: string; error?: string }>
-      onCoreUpdate(cb: (info: { current: string; latest: string }) => void): void
+      updateCore(): Promise<CoreUpdateResult>
+      onCoreUpdate(cb: (info: { current: string; latest: string } | null) => void): void
 
       // ── Launcher self-update ──
       getUpdaterState(): Promise<UpdaterState>

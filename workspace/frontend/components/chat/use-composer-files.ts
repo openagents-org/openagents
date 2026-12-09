@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { toast } from 'sonner';
+import { useWorkspace } from '@/lib/workspace-context';
 
 // Keep in sync with the backend's MAX_FILE_SIZE (app/config.py); nginx's
 // /v1/files client_max_body_size allows extra headroom for multipart
@@ -21,12 +22,53 @@ export function isImageFile(file: File): boolean {
   return file.type.startsWith('image/');
 }
 
+// Queued files live per conversation, outside React, like the text drafts in
+// chat-message-cache: one composer serves every thread, so a single list would
+// carry a file queued in one thread into every thread opened after it. Keys
+// carry the workspace and the signed-in user too: DM ids like `dm:a,b` repeat
+// across workspaces, and the page can switch user without reloading.
+const NO_FILES: PendingFile[] = [];
+const filesByConversation = new Map<string, PendingFile[]>();
+const listeners = new Set<() => void>();
+
+export function pendingFilesKey(workspaceId: string, userId: string, conversationId: string | null): string {
+  return JSON.stringify([workspaceId, userId, conversationId ?? '']);
+}
+
+export function getPendingFiles(conversationId: string): PendingFile[] {
+  return filesByConversation.get(conversationId) ?? NO_FILES;
+}
+
+export function updatePendingFiles(conversationId: string, update: (files: PendingFile[]) => PendingFile[]) {
+  const next = update(getPendingFiles(conversationId));
+  if (next.length > 0) filesByConversation.set(conversationId, next);
+  else filesByConversation.delete(conversationId);
+  listeners.forEach((listener) => listener());
+}
+
+function subscribePendingFiles(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /**
- * Files queued in the composer before sending: picker, paste and
- * drag-and-drop all funnel through `addFiles`.
+ * Files queued in the composer of one conversation before sending: picker,
+ * paste and drag-and-drop all funnel through `addFiles`.
  */
-export function useComposerFiles() {
-  const [pendingFiles, setPendingFiles] = React.useState<PendingFile[]>([]);
+export function useComposerFiles(conversationId: string | null) {
+  const { workspace, currentUser } = useWorkspace();
+  const key = pendingFilesKey(workspace?.workspaceId ?? '', currentUser.id, conversationId);
+  const pendingFiles = React.useSyncExternalStore(
+    subscribePendingFiles,
+    () => getPendingFiles(key),
+    () => NO_FILES,
+  );
+  // Bound to the conversation the file was added in, so a preview that
+  // finishes reading after a thread switch still lands in that thread.
+  const setPendingFiles = React.useCallback(
+    (update: (files: PendingFile[]) => PendingFile[]) => updatePendingFiles(key, update),
+    [key],
+  );
   const [isDragging, setIsDragging] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const dragCountRef = React.useRef(0);
@@ -50,17 +92,14 @@ export function useComposerFiles() {
       newFiles.push({ file });
     }
     setPendingFiles((prev) => [...prev, ...newFiles]);
-  }, []);
+  }, [setPendingFiles]);
 
   const removeFile = (index: number) => {
-    setPendingFiles((prev) => {
-      const removed = prev[index];
-      if (removed.preview) URL.revokeObjectURL(removed.preview);
-      return prev.filter((_, i) => i !== index);
-    });
+    // Previews are data URLs (FileReader), so there is no object URL to revoke.
+    setPendingFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const clearFiles = () => setPendingFiles([]);
+  const clearFiles = () => setPendingFiles(() => []);
 
   // Handle paste — detect images from clipboard
   const handlePaste = (e: React.ClipboardEvent) => {

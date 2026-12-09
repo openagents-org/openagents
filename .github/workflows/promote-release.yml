@@ -40,10 +40,87 @@ concurrency:
 env:
   # Files that only exist on openagents-release. Keep in sync with the hosted
   # layer; promotion refuses to push a production tree that lacks any of them.
+  # OpenAgents Jam (share links, guest links on threads, cloud copies) lives
+  # only on openagents-release, so its files are listed here too.
   HOSTED_LAYER_FILES: |
     workspace/backend/app/services/campaign.py
     workspace/backend/app/services/analytics.py
     workspace/frontend/lib/posthog-config.ts
+    workspace/backend/app/services/jam_cloud/copies.py
+    .github/workflows/jam-tests.yml
+    workspace/backend/app/routers/guest_links.py
+    workspace/backend/app/routers/jam_setup.py
+    workspace/backend/app/services/guest_links.py
+    workspace/backend/app/services/room_agents.py
+    workspace/backend/app/services/share_instructions.md
+    workspace/backend/app/services/share_llms.md
+    workspace/backend/app/services/share_skill.md
+    workspace/backend/tests/test_share_links.py
+    workspace/frontend/app/jam/[token]/layout.tsx
+    workspace/frontend/app/jam/[token]/page.test.ts
+    workspace/frontend/app/jam/[token]/page.tsx
+    workspace/frontend/app/jam/own/[slug]/layout.tsx
+    workspace/frontend/app/jam/own/[slug]/page.test.ts
+    workspace/frontend/app/jam/own/[slug]/page.tsx
+    workspace/frontend/app/jam/setup/page.tsx
+    workspace/frontend/app/jams/layout.tsx
+    workspace/frontend/app/jams/page.tsx
+    workspace/frontend/app/jams/reports/page.tsx
+    workspace/frontend/components/chat/guest-link-panel.test.ts
+    workspace/frontend/components/chat/guest-link-panel.tsx
+    workspace/frontend/components/chat/guest-message.test.ts
+    workspace/frontend/components/guest-thread/add-agent-dialog.tsx
+    workspace/frontend/components/guest-thread/continue-in-workspace.test.ts
+    workspace/frontend/components/guest-thread/continue-in-workspace.tsx
+    workspace/frontend/components/guest-thread/guest-composer.tsx
+    workspace/frontend/components/guest-thread/guest-link-state.tsx
+    workspace/frontend/components/guest-thread/guest-message-row.tsx
+    workspace/frontend/components/guest-thread/guest-name-dialog.tsx
+    workspace/frontend/components/guest-thread/guest-thread-view.tsx
+    workspace/frontend/components/guest-thread/share-request-status.tsx
+    workspace/frontend/components/guest-thread/share-resources.test.ts
+    workspace/frontend/components/guest-thread/share-resources.tsx
+    workspace/frontend/components/guest-thread/use-guest-thread.ts
+    workspace/frontend/components/guest-thread/use-owner-jam.ts
+    workspace/frontend/components/guest-thread/use-share-resources.ts
+    workspace/frontend/components/guest-thread/use-thread-feed.ts
+    workspace/frontend/components/jams/jam-reports-view.test.ts
+    workspace/frontend/components/jams/jam-reports-view.tsx
+    workspace/frontend/components/jams/jams-view.test.ts
+    workspace/frontend/components/jams/jams-view.tsx
+    workspace/frontend/components/share/guest-link-dialog.tsx
+    workspace/frontend/components/share/guest-requests-banner.tsx
+    workspace/frontend/components/share/jam-artifact-picker.tsx
+    workspace/frontend/components/share/jam-conversation-picker.tsx
+    workspace/frontend/components/share/jam-file-preview.tsx
+    workspace/frontend/components/share/jam-guest-review.tsx
+    workspace/frontend/components/share/jam-setup.test.ts
+    workspace/frontend/components/share/jam-setup.tsx
+    workspace/frontend/components/share/keep-conversation-dialog.test.ts
+    workspace/frontend/components/share/keep-conversation-dialog.tsx
+    workspace/frontend/components/share/keep-workspace-banner.test.ts
+    workspace/frontend/components/share/keep-workspace-banner.tsx
+    workspace/frontend/components/share/owner-jam.tsx
+    workspace/frontend/components/share/owner-panel.tsx
+    workspace/frontend/components/share/workspace-guest-requests.test.ts
+    workspace/frontend/components/share/workspace-guest-requests.tsx
+    workspace/frontend/lib/guest-links.test.ts
+    workspace/frontend/lib/guest-links.ts
+    workspace/frontend/lib/guest-sender.ts
+    workspace/frontend/lib/guest-thread-api.test.ts
+    workspace/frontend/lib/guest-thread-api.ts
+    workspace/frontend/lib/guest-thread.test.ts
+    workspace/frontend/lib/guest-thread.ts
+    workspace/frontend/lib/jam-agents.test.ts
+    workspace/frontend/lib/jam-agents.ts
+    workspace/frontend/lib/jam-api.test.ts
+    workspace/frontend/lib/jam-api.ts
+    workspace/frontend/lib/jam-exchanges.test.ts
+    workspace/frontend/lib/jam-exchanges.ts
+    workspace/frontend/lib/share-requests.test.ts
+    workspace/frontend/lib/share-requests.ts
+    workspace/frontend/lib/share-resources.test.ts
+    workspace/frontend/lib/share-resources.ts
 
 jobs:
   promote:

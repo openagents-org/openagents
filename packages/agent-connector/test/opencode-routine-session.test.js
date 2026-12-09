@@ -12,6 +12,8 @@ const OpenCodeAdapter = require('../src/adapters/opencode');
 function makeAdapter() {
   const adapter = new OpenCodeAdapter({ workspaceId: 'ws', channelName: 'thread', token: 'token', agentName: 'opencode-test' });
   adapter._log = () => {};
+  // The 1.x path under test, even on a machine with OpenCode 2.x installed.
+  adapter._findOpencodeV2Cli = () => null;
   adapter.sendStatus = async () => {};
   adapter.sendResponse = async () => {};
   adapter._autoTitleChannel = async () => {};

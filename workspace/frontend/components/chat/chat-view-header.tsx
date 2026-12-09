@@ -85,7 +85,9 @@ export function ChatViewHeader({ sessionId, session, dm, onOpenProfile, canShare
       {(activeSessionIds.has(sessionId) || stopping) && (
         <Button variant="destructive" size="sm" onClick={() => stopAllAgents(sessionId)} disabled={stopping}>
           <Square data-icon="inline-start" className="fill-current" />
-          {stopping ? t('chat.stopping') : t('chat.stop')}
+          {/* With several agents here, say that this one stops them all (each
+              agent also has its own Stop above the composer). */}
+          {stopping ? t('chat.stopping') : sessionAgents.length > 1 ? t('chat.stopAll') : t('chat.stop')}
         </Button>
       )}
 

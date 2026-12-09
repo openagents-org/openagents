@@ -5,7 +5,14 @@ import { useLayout } from '@/components/layout/layout-context';
 import { useT } from '@/lib/i18n';
 import { Item } from '@/components/ui/item';
 
-export function YumiAgentLocation() {
+export type YumiSetupChoice = 'desktop' | 'terminal' | 'agent' | 'cloud';
+
+/**
+ * The four ways to connect a first agent. With `onChoose` the pick is sent to
+ * Yumi (as the choice's label, tagged `yumi_setup`), which answers with the
+ * matching setup card in the conversation; without it the pick opens Connect Agent.
+ */
+export function YumiAgentLocation({ onChoose }: { onChoose?: (method: YumiSetupChoice, label: string) => void }) {
   const t = useT();
   const { openConnectSetup } = useLayout();
   return (
@@ -19,7 +26,7 @@ export function YumiAgentLocation() {
           { method: 'cloud', icon: Cloud, title: 'yumiOnboarding.cloud', hint: 'yumiOnboarding.cloudHint' },
         ] as const).map(({ method, icon: Icon, title, hint }) => (
           <Item key={method} asChild variant="outline" className="items-start gap-2 p-3 text-left hover:border-foreground/20 hover:bg-muted/50">
-            <button type="button" onClick={() => openConnectSetup(method)}>
+            <button type="button" onClick={() => onChoose ? onChoose(method, t(title)) : openConnectSetup(method)}>
               {/* Item parts render block elements; spans keep the button's content valid. */}
               <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               <span className="flex min-w-0 flex-1 flex-col gap-1">

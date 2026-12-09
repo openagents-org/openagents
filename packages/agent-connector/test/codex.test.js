@@ -303,6 +303,79 @@ describe('Codex — what of stderr is quoted', () => {
     assert.strictEqual(detail, 'codex exited with code 1');
   });
 
+  // Field report 2026-11-14: "Codex stopped partway > …item_id=… dropping
+  // turn-scoped item for unknown turn id `0…" — history bookkeeping codex
+  // logs while resuming a thread, quoted because nothing else was in stderr.
+  const DROPPED = (n) => `2026-11-14T02:44:0${n}.123456Z  WARN codex_app_server_protocol::protocol::thread_history: `
+    + `dropping turn-scoped item for unknown turn id \`019a8${n}\` thread_id=\`01a1d7b9-09c0-7151-9017-5e1aaea1a2c8\` item_id="item_${n}"`;
+
+  it('never quotes the dropped turn-scoped item records', () => {
+    const stderr = [BANNER, DROPPED(1), DROPPED(2), DROPPED(3)].join('\n');
+    assert.strictEqual(CodexAdapter._failureDetail({ stderr, exitCode: 1 }), 'codex exited with code 1');
+    const withWarn = CodexAdapter._failureDetail({ stderr: [stderr, REFRESH].join('\n'), exitCode: 1 });
+    assert.ok(withWarn.includes('failed to refresh available models'), withWarn);
+    assert.ok(!withWarn.includes('turn-scoped'), withWarn);
+  });
+
+  // Review of the first fix: the same records coloured (FORCE_COLOR, --color
+  // always) were not read as log records at all, and so were quoted.
+  it('never quotes them coloured either', () => {
+    const coloured = (n) => DROPPED(n)
+      .replace(/^(\S+)\s+WARN /, '\x1b[2m$1\x1b[0m \x1b[33m WARN\x1b[0m ');
+    const stderr = [BANNER, coloured(1), coloured(2)].join('\n');
+    assert.strictEqual(CodexAdapter._failureDetail({ stderr, exitCode: 1 }), 'codex exited with code 1');
+  });
+
+  it("never quotes the analytics reducer's dropped-item records", () => {
+    const at = '2026-11-14T02:44:09.000000Z  WARN codex_analytics::reducer: ';
+    const stderr = [
+      BANNER,
+      `${at}dropping turn tool count update: missing turn state thread_id=t turn_id=u item_id=i`,
+      `${at}dropping sub-agent activity tool count update: missing turn state thread_id=t turn_id=u`,
+      `${at}dropping tool item analytics event: missing item started notification thread_id=t item_id=i`,
+    ].join('\n');
+    assert.strictEqual(CodexAdapter._failureDetail({ stderr, exitCode: 1 }), 'codex exited with code 1');
+  });
+
+  it('still quotes an ERROR that says the same words', () => {
+    const stderr = [BANNER, '2026-11-14T02:44:09.000000Z ERROR codex_core::x: dropping turn-scoped item for unknown turn id `t`'].join('\n');
+    assert.ok(CodexAdapter._failureDetail({ stderr, exitCode: 1 }).includes('turn-scoped'));
+  });
+
+  // A 401 followed by a run of them was read as a stale thread: the thread was
+  // dropped and the refused request sent a second time.
+  it('sees a refusal behind a run of bookkeeping records', () => {
+    const stderr = [
+      BANNER,
+      '2026-11-14T02:44:00.000000Z ERROR codex_core::client: unexpected status 401 Unauthorized',
+      ...[1, 2, 3, 4, 5, 6].map(DROPPED),
+    ].join('\n');
+    assert.strictEqual(CodexAdapter._serviceRefused({ stderr }), true);
+  });
+
+  // Review of the second fix: with those records left out, an earlier 401 came
+  // back into the last five lines, and a thread codex said was gone was kept.
+  it('drops a thread codex says is gone, whatever came before', () => {
+    const stderr = [
+      BANNER,
+      '2026-11-14T02:44:00.000000Z ERROR codex_models_manager::manager: failed to refresh available models: 401 Unauthorized',
+      ...[1, 2, 3, 4, 5, 6].map(DROPPED),
+      '2026-11-14T02:44:09.000000Z ERROR codex_exec: no rollout found for thread id thread-1',
+    ].join('\n');
+    assert.strictEqual(CodexAdapter._serviceRefused({ stderr }), false);
+    assert.strictEqual(CodexAdapter._serviceRefused({ errorMessage: 'no rollout found for thread id t', stderr: 'quota exceeded' }), false);
+  });
+
+  // Review of the third fix: a WARN mentioning another thread's missing
+  // rollout outranked the run's own 401, and a good thread was dropped.
+  it("keeps the thread when the run's own error is a refusal", () => {
+    const warn = '2026-11-14T02:44:00.000000Z  WARN codex_core::x: no rollout found for thread id different-thread';
+    assert.strictEqual(CodexAdapter._serviceRefused({ errorMessage: '401 Unauthorized', stderr: warn }), true);
+    // Nor does such a WARN alone count against a refusal at the end of stderr.
+    const stderr = [warn, '2026-11-14T02:44:01.000000Z ERROR codex_core::client: unexpected status 429 Too Many Requests'].join('\n');
+    assert.strictEqual(CodexAdapter._serviceRefused({ stderr }), true);
+  });
+
   it('says a lost connection is the network, after the quote and whatever its length', () => {
     const noise = Array.from({ length: 4 }, (_, i) => `ERROR other::module: ${'y'.repeat(200)} ${i}`);
     const detail = CodexAdapter._failureDetail({ stderr: [BANNER, ...noise, FINAL].join('\n'), exitCode: 1 });
@@ -783,7 +856,7 @@ describe('Codex — what counts as a stale thread', () => {
     const sent = [];
     const fake = Object.assign(Object.create(CodexAdapter.prototype), {
       agentEnv: {}, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
-      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '',
+      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '', _busyRetryMs: 0,
       _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
       _spawnCodex: async (cmd) => { calls.push(cmd); return results[calls.length - 1]; },
       sendStatus: async (ch, m) => { sent.push({ kind: 'status', m }); },
@@ -818,6 +891,9 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(calls.length, 2);
     assert.equal(sent[sent.length - 1].kind, 'error');
     assert.match(sent[sent.length - 1].m, /array_above_max_length/);
+    // The message itself is over the limit, so the conversation is kept.
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.ok(!sent.some((s) => s.kind === 'status'), JSON.stringify(sent));
   });
 
   it('only the run error or the stderr reason counts as a too-large thread', () => {
@@ -874,6 +950,95 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'usage limit', stderr: 'Error: invalid_encrypted_content' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'stream disconnected before completion' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({}), false);
+  });
+
+  // Daily errors dashboard, 2026-12-02/03: Responses bridges in front of other
+  // models refused the thread's compacted state on every message of a channel.
+  it('a thread whose compacted state the endpoint cannot replay is dropped, said so, and run fresh', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: {"error":{"message":"This compaction checkpoint cannot be '
+          + 'converted to a text summary for this upstream","type":"invalid_request_error"}}' },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /compacted summary/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a reply cut short by state the bridge cannot replay is posted, and the next message starts a new thread', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: 'Checking the POS code', turnStarted: true, turnFailed: true,
+        errorMessage: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state '
+          + 'that Rustponses cannot replay' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 1);
+    assert.equal(fake._channelThreads.general, undefined);
+    assert.equal(sent[0].kind, 'response');
+    assert.match(sent[sent.length - 1].m, /continues in a new one/);
+  });
+
+  // Daily errors dashboard, 2026-12-02: four messages in a row failed while
+  // another codex process held the channel's thread.
+  const BUSY = { exitCode: 1, responseText: '', turnStarted: false,
+    stderr: 'WARN codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request\n'
+      + 'Error: thread/resume: thread/resume failed: thread old-thread already has an active writer' };
+
+  it('a thread another codex process holds is resumed again once, since the writer may be a run of ours still exiting', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, { exitCode: 0, responseText: 'same thread', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(calls[1].includes('resume'));
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, [{ kind: 'response', m: 'same thread' }]);
+  });
+
+  it('a thread another codex process keeps holding is left to it, and the turn runs in a new one', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, BUSY, { exitCode: 0, responseText: 'fresh answer', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 3);
+    assert.ok(calls[1].includes('resume'));
+    assert.ok(!calls[2].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /Another Codex process/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a new thread that fails for another reason keeps the old one, and says nothing about moving on', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: This compaction checkpoint cannot be converted to a text summary' },
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: 'stream disconnected before completion' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent.map((s) => s.kind), ['error'], JSON.stringify(sent));
+  });
+
+  it('a stop during the new thread keeps the old one', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: "Invalid 'input[3].content': array too long [array_above_max_length]" },
+      { stopped: true, responseText: '', exitCode: null },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, []);
+  });
+
+  it('a LiteLLM context-window refusal counts as a too-large thread', () => {
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'litellm.ContextWindowExceededError: litellm.BadRequestError: '
+      + 'ContextWindowExceededError: Nvidia_nimException - This model\'s maximum context length is 196608 tokens' }), true);
+    assert.equal(CodexAdapter._threadUnreplayable({ errorMessage: 'usage limit', stderr: 'Error: This compaction checkpoint cannot be converted' }), false);
+    assert.equal(CodexAdapter._threadBusy({ errorMessage: 'stream disconnected before completion' }), false);
   });
 
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {
@@ -1022,5 +1187,101 @@ describe('Codex — an endpoint with a long list of models', () => {
     const detail = CodexAdapter._failureDetail({ errorMessage, exitCode: 1 }, { modelChosen: false });
     assert.match(detail, /sent its own default \(gpt-6\.1-sol\)/);
     assert.match(detail, /This endpoint serves vendor-model-0, .*…\./);
+  });
+});
+
+/**
+ * Daily errors 2026-12-01: codex agents on third-party models behind a local
+ * LiteLLM relay posted "Codex finished without producing a reply" 16 times,
+ * and the daemon log held nothing about those runs. A clean exit with no
+ * reply now logs what the run produced, and the channel is told which of the
+ * known shapes it was.
+ */
+describe('Codex — a clean exit with no reply', () => {
+  const run = async (events, stderr = '') => {
+    const logs = [];
+    const a = Object.assign(new CodexAdapter({
+      workspaceId: 'ws-empty-test', channelName: 'general', agentName: 'codex', token: 'test',
+      workingDir: os.tmpdir(), agentEnv: {},
+    }), {
+      _log(line) { logs.push(line); },
+      sendThinking: async () => {},
+      sendStatus: async () => {},
+    });
+    const output = events.map((event) => JSON.stringify(event)).join('\n') + '\n';
+    const script = `process.stdout.write(${JSON.stringify(output)}); process.stderr.write(${JSON.stringify(stderr)})`;
+    const result = await a._spawnCodex([process.execPath, '-e', script], process.env, 'general', 'hello');
+    return { result, logs };
+  };
+  const failure = async (result, customProvider = null) => {
+    const sent = [];
+    await CodexAdapter.prototype._sendRunFailure.call(
+      { _customProvider: customProvider, sendError: async (c, content) => { sent.push(content); } },
+      'chan', { stderr: '', exitCode: 0, ...result },
+    );
+    return sent[0];
+  };
+
+  it('keeps the reasoning, the token usage and the notes codex left', async () => {
+    const { result, logs } = await run([
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'reasoning', text: 'Thinking about it' } },
+      { type: 'item.completed', item: { type: 'error', message: 'skills scan reached its traversal limit' } },
+      { type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 40 } },
+    ], 'Reading prompt from stdin...\n');
+    assert.strictEqual(result.responseText, '');
+    assert.strictEqual(result.reasoningChars, 'Thinking about it'.length);
+    assert.deepStrictEqual(result.usage, { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 40 });
+    assert.deepStrictEqual(result.warnings, ['skills scan reached its traversal limit']);
+    const line = logs.find((l) => l.startsWith('Codex exited 0 with no reply'));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /reasoning×1/);
+    assert.match(line, /out 40/);
+    assert.match(line, /skills scan/);
+    assert.match(line, /Reading prompt from stdin/);
+  });
+
+  it('logs nothing extra for a run that replied', async () => {
+    const { logs } = await run([
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Hi' } },
+      { type: 'turn.completed', usage: { output_tokens: 3 } },
+    ]);
+    assert.ok(!logs.some((l) => l.startsWith('Codex exited 0 with no reply')));
+  });
+
+  it('says the model reasoned but wrote no answer', async () => {
+    const msg = await failure({ reasoningChars: 300, usage: { output_tokens: 90 } });
+    assert.match(msg, /finished without producing a reply/);
+    assert.match(msg, /reasoned about the task but ended its turn without writing an answer/);
+  });
+
+  it('says the model returned nothing at all', async () => {
+    const msg = await failure({ usage: { output_tokens: 0 } });
+    assert.match(msg, /empty response \(0 output tokens\)/);
+  });
+
+  it('says commands ran with no reply after them', async () => {
+    const msg = await failure({ ranTools: true, usage: { output_tokens: 500 } });
+    assert.match(msg, /ran commands, then the model ended its turn/);
+  });
+
+  it('names a third-party endpoint, and quotes a note beside the cause', async () => {
+    const msg = await failure(
+      { usage: { output_tokens: 0 }, warnings: ['model sent an empty message'] },
+      { baseUrl: 'http://127.0.0.1:4000/v1' },
+    );
+    assert.match(msg, /third-party endpoint \(127\.0\.0\.1:4000\)/);
+    assert.match(msg, /> Codex also noted: model sent an empty message/);
+  });
+
+  it('keeps the plain wording when the run left nothing to go on', async () => {
+    const msg = await failure({ usage: { output_tokens: 12 } });
+    assert.match(msg, /Codex finished without producing a reply\. Please try again\./);
+  });
+
+  it('a failed run still quotes its own reason, not these', async () => {
+    const msg = await failure({ exitCode: 1, errorMessage: 'stream disconnected before completion', reasoningChars: 10 });
+    assert.match(msg, /failed to complete this run/);
+    assert.doesNotMatch(msg, /reasoned about the task/);
   });
 });

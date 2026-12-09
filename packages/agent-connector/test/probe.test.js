@@ -1182,6 +1182,15 @@ describe('a spent relay account is out of credit, not a rejected key', () => {
       CODE.OUT_OF_CREDIT,
     );
     assert.equal(classifyFailure('Forbidden: Insufficient account balance'), CODE.OUT_OF_CREDIT);
+    // Volcengine Ark and Alibaba Cloud (daily errors dashboard, 2026-12-01).
+    assert.equal(
+      classifyFailure('HTTP 403: {"error":{"code":"AccountOverdueError","message":"The request failed because your account has an overdue balance. Request id: x"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(
+      classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
+      CODE.OUT_OF_CREDIT,
+    );
   });
 
   it('still reads a bare 403 as a rejected key', () => {
@@ -1314,6 +1323,13 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
       CODE.OUT_OF_CREDIT,
     );
     assert.equal(classifyFailure("You've hit your limit · resets 5pm"), CODE.OUT_OF_CREDIT);
+    // Daily errors dashboard, 2026-12-08: OpenCode's free tier used up, sent
+    // with a 429 — a cap, not a rate limit to wait out.
+    assert.equal(
+      classifyFailure('HTTP 429: Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Zen.'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(classifyFailure('HTTP 429: Too many requests'), CODE.RATE_LIMITED);
     assert.equal(classifyFailure("You've hit your usage limits for this period"), CODE.OUT_OF_CREDIT);
     assert.equal(classifyFailure("You've hit your rate limit, try again shortly"), CODE.RATE_LIMITED);
     assert.notEqual(classifyFailure("You've hit your concurrency limit"), CODE.OUT_OF_CREDIT);

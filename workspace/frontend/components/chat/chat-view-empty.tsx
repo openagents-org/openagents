@@ -50,7 +50,7 @@ export function ThreadEmpty({ dm, agents, hasConnectedAgent, onQuick }: {
   dm: { isDM: boolean; counterpart: string | null; title: string | null; withPerson: boolean; self: boolean };
   agents: WorkspaceAgent[];
   hasConnectedAgent: boolean;
-  onQuick: (text: string) => void;
+  onQuick: (text: string, metadata?: Record<string, unknown>) => void;
 }) {
   const dmBuiltin = dm.isDM ? agents.find((a) => a.builtin && `openagents:${a.agentName}` === dm.counterpart) : undefined;
   if (dmBuiltin) return <YumiDmIntro agentLabel={agentLabel(dmBuiltin)} showSetup={!agents.some((agent) => !agent.builtin)} onQuick={onQuick} />;

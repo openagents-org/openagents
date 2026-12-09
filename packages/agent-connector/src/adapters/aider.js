@@ -27,7 +27,7 @@
  *
  * Reuses all shared connectivity / dispatch / state machinery in BaseAdapter.
  *
- * Mirrors the Python adapter: sdk/src/openagents/adapters/aider.py
+ * Mirrors the Python adapter: openagents-sdk/src/openagents/adapters/aider.py
  */
 
 'use strict';
@@ -100,7 +100,7 @@ function classifyError(stderr, stdout) {
 
 // ---------------------------------------------------------------------------
 // Provider resolution — must stay behaviourally identical to the Python adapter
-// (sdk/src/openagents/adapters/aider.py). Aider routes through LiteLLM, so a
+// (openagents-sdk/src/openagents/adapters/aider.py). Aider routes through LiteLLM, so a
 // single generic LLM_API_KEY is injected into the provider-specific env var the
 // chosen model expects. Provider is chosen DETERMINISTICALLY:
 //   1. explicit AIDER_PROVIDER (not 'auto') wins;

@@ -72,6 +72,17 @@ def test_fork_copies_settings_agents_and_history(client, db, workspace, people):
     assert humans == ["mia@acme.test"]
 
 
+def test_fork_sorts_as_a_new_thread(client, db, workspace, people):
+    _seed(client, db, workspace)
+    newest_copied = max(m.timestamp for m in _messages(db, workspace, "src"))
+    before = int(time.time() * 1000)
+    data = _fork(client, workspace, "src", "mia").json()["data"]
+    fork = db.execute(select(Channel).where(Channel.name == data["name"])).scalar_one()
+    assert fork.last_event_at >= max(before, newest_copied)
+    source = db.execute(select(Channel).where(Channel.name == "src")).scalar_one()
+    assert fork.last_event_at >= (source.last_event_at or 0)
+
+
 def test_fork_and_original_diverge(client, db, workspace, people):
     _seed(client, db, workspace)
     before = len(_messages(db, workspace, "src"))

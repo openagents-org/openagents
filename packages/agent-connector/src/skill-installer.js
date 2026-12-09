@@ -77,6 +77,7 @@ function skillsDirForAgentType(agentType, workingDir) {
 const _ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;          // no leading dash, no slashes/dots-only
 const _REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;  // owner/repo
 const _PATH_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;    // each path segment
+const _COMMIT_RE = /^[0-9a-f]{40}$/;                     // pinned commit sha
 
 function _assertSafeId(id) {
   if (typeof id !== 'string' || id === '.' || id === '..' || !_ID_RE.test(id)) {
@@ -100,6 +101,32 @@ function _assertSafeSourcePath(sp) {
   }
 }
 
+/**
+ * Relative paths a catalog entry says must be present for the install to
+ * count (e.g. a setup guide under references/). Each segment gets the same
+ * guard as source_path so a crafted entry can't probe outside the skill dir.
+ */
+function _normalizeRequiredFiles(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new Error('required_files must be a list of relative paths');
+  return raw.map((file) => {
+    const segs = typeof file === 'string' ? file.split('/') : [];
+    if (!segs.length || segs.some((seg) => seg === '..' || !_PATH_SEG_RE.test(seg))) {
+      throw new Error(`unsafe required file "${file}"`);
+    }
+    return segs.join('/');
+  });
+}
+
+/** A catalog entry may pin the commit to fetch; only a full sha is accepted. */
+function _normalizeRef(ref) {
+  if (ref == null || ref === '') return '';
+  if (typeof ref !== 'string' || !_COMMIT_RE.test(ref)) {
+    throw new Error(`unsafe ref "${ref}" (expected a 40-character commit sha)`);
+  }
+  return ref;
+}
+
 function normalizeSkill(skill) {
   if (!skill || typeof skill !== 'object') {
     throw new Error('skill metadata missing');
@@ -117,6 +144,8 @@ function normalizeSkill(skill) {
     description: skill.description || '',
     sourceRepo,
     sourcePath,
+    requiredFiles: _normalizeRequiredFiles(skill.required_files || skill.requiredFiles),
+    ref: _normalizeRef(skill.ref),
   };
 }
 
@@ -147,23 +176,37 @@ function _safeSkillDir(skillsDir, id) {
  * @param {{skill: object, destDir: string, log?: function}} args
  */
 function defaultFetcher({ skill, destDir, log }) {
-  const { sourceRepo, sourcePath } = skill;
+  const { sourceRepo, sourcePath, ref } = skill;
   if (!sourceRepo) {
     throw new Error(`skill "${skill.id}" has no source_repo; cannot fetch`);
   }
   const _log = log || (() => {});
+  // Why the full checkout was skipped, so an incomplete install can say what
+  // to fix: install Git, or make GitHub reachable.
+  const gitMissing = !_gitAvailable();
+  let gitError = '';
 
   // ── Strategy 1: git sparse-checkout ──
-  if (_gitAvailable()) {
+  if (!gitMissing) {
     let tmp;
     try {
       tmp = fs.mkdtempSync(path.join(os.tmpdir(), `skill-${skill.id}-`));
       const repoUrl = `https://github.com/${sourceRepo}.git`;
       const sp = sourcePath || '.';
-      execFileSync('git', ['clone', '--depth', '1', '--filter=blob:none', '--sparse', repoUrl, tmp],
+      execFileSync('git', ['clone', '--depth', '1', '--filter=blob:none', '--sparse',
+        ...(ref ? ['--no-checkout'] : []), repoUrl, tmp],
         { stdio: 'pipe', timeout: 120000 });
+      if (ref) {
+        // Pinned: fetch just that commit instead of the default branch tip.
+        execFileSync('git', ['-C', tmp, 'fetch', '--depth', '1', '--filter=blob:none', 'origin', ref],
+          { stdio: 'pipe', timeout: 120000 });
+      }
       execFileSync('git', ['-C', tmp, 'sparse-checkout', 'set', sp],
         { stdio: 'pipe', timeout: 60000 });
+      if (ref) {
+        execFileSync('git', ['-C', tmp, 'checkout', '--detach', ref],
+          { stdio: 'pipe', timeout: 60000 });
+      }
       const srcDir = path.join(tmp, sp);
       if (!fs.existsSync(srcDir)) {
         throw new Error(`source path "${sp}" not found in ${sourceRepo}`);
@@ -172,15 +215,30 @@ function defaultFetcher({ skill, destDir, log }) {
       _log(`Fetched ${sourceRepo}/${sp} via git sparse-checkout`);
       return { partial: false };
     } catch (e) {
-      _log(`git fetch failed (${e && e.message ? e.message : e}); trying raw SKILL.md`);
+      // git's own last stderr line ("Could not resolve host…") says more
+      // than the "Command failed: git clone …" message wrapping it.
+      const stderr = e && e.stderr ? String(e.stderr).trim().split('\n').pop() : '';
+      gitError = stderr || (e && e.message ? e.message : String(e));
+      _log(`git fetch failed (${gitError})`);
+      // A copy cut short leaves some bundled files behind. Drop them so the
+      // fallback's result is SKILL.md alone, not a mix that looks complete.
+      _emptyDir(destDir);
     } finally {
       if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
     }
   }
 
+  // A skill that needs more than SKILL.md can't be installed from the
+  // single-file fallback, so fail now with the reason git didn't work.
+  const bundled = (skill.requiredFiles || []).filter((f) => f !== 'SKILL.md');
+  if (bundled.length) {
+    throw new Error(_incompleteInstallMessage(skill, bundled, { partial: true, gitMissing, gitError }));
+  }
+
   // ── Strategy 2: raw SKILL.md over HTTPS ──
+  _log('trying raw SKILL.md');
   const sp = (sourcePath || '').replace(/^\/+|\/+$/g, '');
-  for (const branch of ['main', 'master']) {
+  for (const branch of ref ? [ref] : ['main', 'master']) {
     const rawUrl = `https://raw.githubusercontent.com/${sourceRepo}/${branch}/${sp ? sp + '/' : ''}SKILL.md`;
     try {
       const body = _httpGetSync(rawUrl);
@@ -191,14 +249,17 @@ function defaultFetcher({ skill, destDir, log }) {
         // Only the SKILL.md was retrieved — any bundled scripts/references the
         // skill ships were NOT fetched. Signal "partial" so installSkill can
         // warn; skills that depend on those files may not be fully functional.
-        return { partial: true };
+        return { partial: true, gitMissing, gitError };
       }
     } catch {
       // try next branch
     }
   }
 
-  throw new Error(`could not fetch skill "${skill.id}" from ${sourceRepo}/${sourcePath}`);
+  const why = gitMissing
+    ? ' Git is not installed on the machine running this agent; install Git there and retry.'
+    : gitError ? ` git failed (${gitError.split('\n')[0].slice(0, 300)}); check that this machine can reach GitHub, then retry.` : '';
+  throw new Error(`could not fetch skill "${skill.id}" from ${sourceRepo}/${sourcePath}.${why}`);
 }
 
 /**
@@ -221,37 +282,52 @@ function installSkill({ skill, agentType, workingDir, fetcher, log }) {
 
   // Ensure the parent skills directory exists / is writable. A clear error
   // here distinguishes "no permission / bad working dir" from fetch failures.
+  let stagingDir;
   try {
-    fs.mkdirSync(destDir, { recursive: true });
+    fs.mkdirSync(skillsDir, { recursive: true });
+    _recoverLeftovers(skillsDir, null, _log);
+    // Fetch into a sibling staging dir and swap it in only once it checks
+    // out, so a failed reinstall leaves the previous install working. The
+    // leading dot keeps listInstalledSkills from reporting it; the pid lets
+    // a later install tell a crashed run's leftovers from a live one's.
+    stagingDir = fs.mkdtempSync(path.join(skillsDir, `.${norm.id}.staging-${process.pid}-`));
   } catch (e) {
-    throw new Error(
+    // e.g. a full disk: nothing was touched, so a previous install is intact.
+    throw _notePreviousInstall(new Error(
       `cannot create skills directory "${destDir}" for agent type "${agentType}": ` +
       `${e && e.message ? e.message : e}`
-    );
+    ), norm, destDir);
   }
 
-  // Re-installing: start clean so stale files from a prior version don't linger.
+  let fetchResult;
   try {
-    for (const entry of fs.readdirSync(destDir)) {
-      fs.rmSync(path.join(destDir, entry), { recursive: true, force: true });
+    const doFetch = fetcher || defaultFetcher;
+    fetchResult = doFetch({ skill: norm, destDir: stagingDir, log: _log }) || {};
+
+    // No silent success: a real install must produce a SKILL.md.
+    if (!_findSkillMd(stagingDir)) {
+      throw new Error(
+        `install of "${norm.id}" produced no SKILL.md in ${destDir} ` +
+        `(fetched from ${norm.sourceRepo}/${norm.sourcePath})`
+      );
     }
-  } catch {}
 
-  const doFetch = fetcher || defaultFetcher;
-  const fetchResult = doFetch({ skill: norm, destDir, log: _log }) || {};
+    // A partial fetch only vouches for SKILL.md, whatever else is on disk.
+    const missing = norm.requiredFiles.filter((f) =>
+      (fetchResult.partial === true && f !== 'SKILL.md') || !_isFile(path.join(stagingDir, f)));
+    if (missing.length) throw new Error(_incompleteInstallMessage(norm, missing, fetchResult));
 
-  // No silent success: a real install must produce a SKILL.md.
-  const skillMd = _findSkillMd(destDir);
-  if (!skillMd) {
-    throw new Error(
-      `install of "${norm.id}" produced no SKILL.md in ${destDir} ` +
-      `(fetched from ${norm.sourceRepo}/${norm.sourcePath})`
-    );
+    _replaceDir(stagingDir, destDir);
+  } catch (e) {
+    throw _notePreviousInstall(e, norm, destDir);
+  } finally {
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
   }
 
   // A partial fetch (SKILL.md only, bundled scripts/references missing) is a
   // known degraded state — succeed but WARN loudly so it isn't mistaken for a
-  // fully-functional install.
+  // fully-functional install. Skills that declare required files never get
+  // here partial: the check above fails them instead.
   const partial = fetchResult.partial === true;
   if (partial) {
     _log(
@@ -262,6 +338,125 @@ function installSkill({ skill, agentType, workingDir, fetcher, log }) {
 
   _log(`Installed skill "${norm.id}" → ${destDir}${partial ? ' (partial: SKILL.md only)' : ''}`);
   return { path: destDir, skillId: norm.id, partial };
+}
+
+/**
+ * Tell the caller the previous install is still in place, so the workspace
+ * keeps it removable next to the failure, and whether that install is itself
+ * missing required files (an older launcher's partial).
+ */
+function _notePreviousInstall(e, norm, destDir) {
+  if (e && typeof e === 'object' && _findSkillMd(destDir)) {
+    e.keptPrevious = true;
+    e.previousIncomplete = norm.requiredFiles.some((f) => !_isFile(path.join(destDir, f)));
+  }
+  return e;
+}
+
+function _isFile(p) {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+function _emptyDir(dir) {
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+/** Say what is missing and what the user can do about it. */
+function _incompleteInstallMessage(norm, missing, fetchResult) {
+  const head = `install of "${norm.id}" is incomplete, missing ${missing.join(', ')}.`;
+  const source = `github.com/${norm.sourceRepo}`;
+  if (fetchResult.gitMissing) {
+    return `${head} Git is not installed on the machine running this agent, and without it ` +
+      `only SKILL.md can be downloaded from ${source}. Install Git there and retry.`;
+  }
+  if (fetchResult.partial) {
+    const reason = String(fetchResult.gitError || '').split('\n')[0].slice(0, 300);
+    return `${head} Downloading the full skill from ${source} with git failed` +
+      `${reason ? ` (${reason})` : ''}. Check that this machine can reach GitHub, then retry.`;
+  }
+  return `${head} ${source}/${norm.sourcePath} does not ship these files.`;
+}
+
+// `.<id>.staging-<pid>-…` / `.<id>.previous-<pid>-…`, left behind when an
+// install is killed mid-way. Staging dirs from before the pid was added have
+// no pid and are always stale.
+const _LEFTOVER_RE = /^\.(.+)\.(staging|previous)-(?:(\d+)-)?/;
+
+function _pidAlive(pid) {
+  // installSkill is synchronous, so this process has no install in flight.
+  if (!pid || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); }
+}
+
+/**
+ * Clear what a crashed install left in `skillsDir` (only `onlyId`'s, if
+ * given). When the live dir is gone but a set-aside previous install
+ * survived, the newest previous is moved back rather than deleted, so the
+ * user keeps their last good install. Dirs owned by a still-running
+ * process (another daemon mid-install) are left alone. Best-effort.
+ */
+function _recoverLeftovers(skillsDir, onlyId, log) {
+  let names;
+  try { names = fs.readdirSync(skillsDir); } catch { return; }
+  const byId = new Map();
+  for (const name of names) {
+    const m = name.match(_LEFTOVER_RE);
+    if (!m || (onlyId && m[1] !== onlyId) || !_ID_RE.test(m[1])) continue;
+    if (_pidAlive(m[3] ? Number(m[3]) : 0)) continue;
+    if (!byId.has(m[1])) byId.set(m[1], []);
+    byId.get(m[1]).push({ name, kind: m[2] });
+  }
+  for (const [id, leftovers] of byId) {
+    let liveDir;
+    try { liveDir = _safeSkillDir(skillsDir, id); } catch { continue; }
+    if (!fs.existsSync(liveDir)) {
+      const restorable = leftovers
+        .filter((l) => l.kind === 'previous' && _findSkillMd(path.join(skillsDir, l.name)))
+        .sort((a, b) => _mtimeMs(path.join(skillsDir, b.name)) - _mtimeMs(path.join(skillsDir, a.name)));
+      if (restorable.length) {
+        try {
+          fs.renameSync(path.join(skillsDir, restorable[0].name), liveDir);
+          restorable[0].restored = true;
+          if (log) log(`Restored the previous install of "${id}" left by an interrupted install`);
+        } catch {}
+      }
+    }
+    for (const l of leftovers) {
+      if (l.restored) continue;
+      try { fs.rmSync(path.join(skillsDir, l.name), { recursive: true, force: true }); } catch {}
+    }
+  }
+}
+
+function _mtimeMs(p) {
+  try { return fs.statSync(p).mtimeMs; } catch { return 0; }
+}
+
+/**
+ * Move a verified staging dir into place. The previous install is set aside
+ * first and restored if the move fails, then removed once the new one is in.
+ */
+function _replaceDir(stagingDir, destDir) {
+  let backup = null;
+  if (fs.existsSync(destDir)) {
+    backup = path.join(path.dirname(destDir), `.${path.basename(destDir)}.previous-${process.pid}-${Date.now()}`);
+    fs.renameSync(destDir, backup);
+  }
+  try {
+    fs.renameSync(stagingDir, destDir);
+  } catch (e) {
+    if (backup) {
+      try { fs.renameSync(backup, destDir); } catch {}
+    }
+    throw new Error(`cannot move the new install into "${destDir}": ${e && e.message ? e.message : e}`);
+  }
+  if (backup) {
+    try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
+  }
 }
 
 /**
@@ -313,7 +508,9 @@ function installUploadedSkill({ skill, buffer, agentType, workingDir, log }) {
 function uninstallSkill({ skill, agentType, workingDir, log }) {
   const norm = normalizeSkill(skill);
   const _log = log || (() => {});
-  const destDir = _safeSkillDir(skillsDirForAgentType(agentType, workingDir), norm.id);
+  const skillsDir = skillsDirForAgentType(agentType, workingDir);
+  const destDir = _safeSkillDir(skillsDir, norm.id);
+  _recoverLeftovers(skillsDir, norm.id, _log);
   let removed = false;
   if (fs.existsSync(destDir)) {
     fs.rmSync(destDir, { recursive: true, force: true });
@@ -341,7 +538,8 @@ function listInstalledSkills({ agentType, workingDir }) {
   }
   const out = [];
   for (const ent of entries) {
-    if (!ent.isDirectory()) continue;
+    // Dot dirs are in-flight installs (staging) or set-aside previous ones.
+    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
     const dir = path.join(skillsDir, ent.name);
     const skillMd = _findSkillMd(dir);
     if (!skillMd) continue;

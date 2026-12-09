@@ -6,6 +6,7 @@
 
 const START_EVENT = 'oa:workspace-tour';
 const SEEN_KEY = 'oa:workspaceTourSeen';
+const SEEN_EVENT = 'oa:workspace-tour-seen';
 
 /** Open the tour from anywhere (the user menu), wherever it is mounted. */
 export function startWorkspaceTour(): void {
@@ -24,6 +25,13 @@ export function workspaceTourSeen(): boolean {
 
 export function markWorkspaceTourSeen(): void {
   try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* private mode: it may show again */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(SEEN_EVENT));
+}
+
+/** Called once the tour has been finished or skipped (for prompts that wait for it). */
+export function onWorkspaceTourSeen(listener: () => void): () => void {
+  window.addEventListener(SEEN_EVENT, listener);
+  return () => window.removeEventListener(SEEN_EVENT, listener);
 }
 
 export interface Box { top: number; left: number; width: number; height: number }

@@ -16,19 +16,7 @@ import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, redirectToLogin } from '@/lib/auth-redirects';
 import { roleLabel } from '@/lib/roles';
 import { useT } from '@/lib/i18n';
-
-/** Read the workspace token persisted by the main workspace view (see
- * setWorkspaceCookie in app/[workspaceId]/page.tsx). */
-function readCookieToken(workspaceId: string): string | null {
-  if (typeof document === 'undefined') return null;
-  const raw = document.cookie.split('; ').find((c) => c.startsWith('oa_workspace='));
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(decodeURIComponent(raw.slice('oa_workspace='.length)));
-    if (parsed?.slug === workspaceId && typeof parsed.token === 'string') return parsed.token;
-  } catch { /* malformed cookie */ }
-  return null;
-}
+import { readWorkspaceCookie } from '@/lib/workspace-cookie';
 
 /** A whole-screen message (sign in, no access, failed or still loading). */
 function FullPageState({ children }: { children: React.ReactNode }) {
@@ -53,7 +41,7 @@ function SettingsShell({ workspaceId, children }: { workspaceId: string; childre
   const [token, setToken] = useState<string | null>(null);
   useEffect(() => {
     if (urlToken) { setToken(urlToken); return; }
-    const fromCookie = readCookieToken(workspaceId);
+    const fromCookie = readWorkspaceCookie(workspaceId)?.token;
     if (fromCookie) { setToken(fromCookie); return; }
     if (authLoading) return;
     if (idToken) {

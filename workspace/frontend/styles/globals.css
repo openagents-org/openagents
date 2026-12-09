@@ -232,9 +232,11 @@
   animation: work-sweep 2.4s linear infinite;
 }
 .dark .thread-wip {
-  --work-rest: rgba(244, 244, 245, 0.025);
-  --work-highlight: rgba(244, 244, 245, 0.09);
-  --work-band: rgba(244, 244, 245, 0.14);
+  /* Near-black surfaces swallow low alphas; these need to be roughly double
+     the light theme's to read as clearly. */
+  --work-rest: rgba(244, 244, 245, 0.06);
+  --work-highlight: rgba(244, 244, 245, 0.16);
+  --work-band: rgba(244, 244, 245, 0.26);
 }
 
 @media (prefers-reduced-motion: reduce) {

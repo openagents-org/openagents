@@ -34,13 +34,57 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Quick check: Linux and Windows on Node 22, about 3-5 minutes. It gates PRs
+  # and the npm publish. macOS runners queue for 10+ minutes on this account,
+  # so the rest of the matrix runs only after merge and doesn't hold up the
+  # publish (2026-12-03).
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: ['22']
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+
+    # The suite ran with no node_modules at all until the OpenWorker adapter,
+    # whose mock server needs `ws` — the same package the adapter's WebSocket
+    # client uses at runtime. Without this the openworker tests would be skipped
+    # in CI while passing locally, which is the worst of both.
+    - name: Install dependencies
+      working-directory: packages/agent-connector
+      run: npm ci
+
+    - name: Run tests
+      working-directory: packages/agent-connector
+      # shell: bash ensures the `test/*.test.js` glob is expanded by bash
+      # even on Windows runners (PowerShell doesn't expand globs).
+      # mini.test.js (mini-SWE-agent) is excluded — that agent isn't part of the
+      # supported set and its stop/SIGTERM test is unreliable on Windows.
+      shell: bash
+      run: node --test $(ls test/*.test.js | grep -v 'mini\.test\.js')
+
+  # The rest of the matrix (macOS, Node 20 and 24), after merge only. It
+  # reports on develop but doesn't gate the publish: fix forward if it fails.
+  test-full:
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ['20', '22', '24']
+        exclude:
+          - { os: ubuntu-latest, node-version: '22' }
+          - { os: windows-latest, node-version: '22' }
 
     steps:
     - uses: actions/checkout@v4

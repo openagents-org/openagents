@@ -12,7 +12,7 @@
  *
  * Subclasses must implement _handleMessage(msg).
  *
- * Direct port of Python: sdk/src/openagents/adapters/base.py
+ * Direct port of Python: openagents-sdk/src/openagents/adapters/base.py
  */
 
 'use strict';
@@ -37,6 +37,7 @@ const { configuredModel } = require('../agent-model');
 const { buildThreadHistory } = require('./thread-history');
 const { publishResponseArtifacts } = require('./response-artifacts');
 const { ResponseOutbox } = require('./response-outbox');
+const { diskFullNotice } = require('./run-failure');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -87,7 +88,7 @@ function buildPresenceFields(busyChannels, channelQueues) {
  * has reviewed a shared instruction set (v1.1 M4). `ctx` is the
  * /shared-context response. Returns '' when nothing applies.
  */
-function buildSharedContextBlock(ctx) {
+function buildSharedContextBlock(ctx, { guest = false } = {}) {
   if (!ctx || !ctx.apply) return '';
   const lines = [
     'OWNER-REVIEWED SHARED INSTRUCTIONS (this request comes from a teammate, not your owner; ' +
@@ -95,9 +96,16 @@ function buildSharedContextBlock(ctx) {
     'them pause and ask for clarification in the thread):',
   ];
   const who = [];
-  if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
-  if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
-  if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  // A guest of a shared thread (OpenAgents Jam) knows the owner by name only:
+  // the owner's account address stays out of a prompt the guest can ask about.
+  // (A reply once told a guest to "ask the person who shared me (<owner's email>)".)
+  if (guest) {
+    who.push('Requester: a guest of this shared thread');
+  } else {
+    if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
+    if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
+    if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  }
   if (who.length) lines.push(who.join(' · '));
   const instructions = (ctx.shared_instructions || '').trim();
   lines.push('', instructions || '(The owner has not written shared instructions yet — ask your owner before doing anything beyond answering questions.)');
@@ -127,6 +135,11 @@ function buildSharedContextBlock(ctx) {
 // returns history from the start. A persisted cursor older than
 // CURSOR_RESUME_MAX_AGE_MS is ignored altogether (jump to head as before).
 const STALE_MESSAGE_MAX_AGE_MS = 60 * 60 * 1000;
+
+// Messages one thread can have waiting behind a busy agent. Past it a new
+// message is turned away with a notice rather than queued: an unbounded
+// queue was part of a multi-agent restart storm (issue #492).
+const MAX_CHANNEL_QUEUE = 20;
 const CURSOR_RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Heartbeat runs every 30s. A SINGLE failure is usually a transient blip (brief
@@ -448,8 +461,12 @@ class BaseAdapter {
       this._reportStatus(null); // joined OK → clear any prior error
       return true;
     } catch (e) {
-      const { reason, message } = classifyJoinError(e);
-      this._log(`${message} (status: ${e && e.statusCode != null ? e.statusCode : 'n/a'})`);
+      const { reason, message: classified } = classifyJoinError(e);
+      // The detail can quote the server's message; mask this agent's own
+      // token and credentials by value, which the shape rules can miss.
+      const message = this._redact(classified);
+      const status = httpStatusOf(e);
+      this._log(`${message} (status: ${status != null ? status : 'n/a'})`);
       this._reportStatus(reason, message);
       return false;
     }
@@ -786,13 +803,41 @@ class BaseAdapter {
    * queued there. A stop ends the queued work; it does not defer it.
    */
   _markStopRequested(channel) {
+    // What the stop drops is reported as such: without a closing status the
+    // workspace showed those messages as "Queued" for good (issue #492).
     if (channel) {
       this._channelStopGeneration[channel] = (this._channelStopGeneration[channel] || 0) + 1;
-      delete this._channelQueues[channel];
+      this._dropChannelQueue(channel);
     } else {
       this._stopGeneration++;
+      for (const ch of Object.keys(this._channelQueues)) this._dropChannelQueue(ch);
       this._channelQueues = {};
     }
+  }
+
+  /**
+   * Close out a queued message that will never run, so the workspace stops
+   * listing it as queued. Sent past the stop's mute on purpose — it is queue
+   * bookkeeping the chat log leaves out, not output — and not awaited: a
+   * stop must not wait on the network.
+   */
+  _reportQueueDropped(channel, msg) {
+    if (!msg || !msg._queueId || msg._queueClosed || !this.client) return;
+    Promise.resolve()
+      .then(() => this.client.sendMessage(this.workspaceId, channel, this.token, 'queued message dropped — the agent was stopped', {
+        senderType: 'agent',
+        senderName: this.agentName,
+        messageType: 'status',
+        metadata: { agent_mode: this._mode, queue_id: msg._queueId, queue_status: 'dropped' },
+        sessionId: this._sessionId,
+      }))
+      .catch(() => {});
+  }
+
+  /** Drop a channel's queue, reporting each message in it as dropped. */
+  _dropChannelQueue(channel) {
+    for (const msg of this._channelQueues[channel] || []) this._reportQueueDropped(channel, msg);
+    delete this._channelQueues[channel];
   }
 
   /** Stop generation for one channel; a channel-less stop counts for all. */
@@ -814,6 +859,36 @@ class BaseAdapter {
   }
 
   /**
+   * A DM is not a channel row with its own participant list, so the
+   * frontend names a DM stop by its own session id instead of the bare
+   * channel name: `<bare-channel>,openagents:<agentName>`. This adapter
+   * registers and announces DM work under the bare channel the inbound
+   * message carried, so an exact-key lookup on that composite value always
+   * misses and the stop silently does nothing (#1080).
+   *
+   * Resolve it back to the bare channel: prefer one this adapter is
+   * currently tracking work under (covers any composite convention, not
+   * only this one), then fall back to stripping this adapter's own address
+   * — the only suffix a DM-with-this-agent id can carry — so a stop on an
+   * idle DM still lands on the channel every other message in it uses.
+   */
+  _resolveStopChannel(channel) {
+    if (!channel) return channel;
+    const hasWork = (c) => (this._channelProcesses && Object.prototype.hasOwnProperty.call(this._channelProcesses, c))
+      || this._channelBusy.has(c);
+    if (hasWork(channel)) return channel;
+    const tracked = new Set([
+      ...(this._channelProcesses ? Object.keys(this._channelProcesses) : []),
+      ...this._channelBusy,
+    ]);
+    for (const key of tracked) {
+      if (channel.startsWith(`${key},`)) return key;
+    }
+    const ownSuffix = `,openagents:${this.agentName}`;
+    return channel.endsWith(ownSuffix) ? channel.slice(0, -ownSuffix.length) : channel;
+  }
+
+  /**
    * Stop what a user asked to stop, and nothing else.
    *
    * `channel` is the thread the Stop button was pressed in; the workspace
@@ -829,6 +904,7 @@ class BaseAdapter {
    *   4. announce the stop last — the UI reads the latest message.
    */
   async _handleUserStop(channel) {
+    channel = this._resolveStopChannel(channel);
     const channels = channel ? [channel] : this._channelsWithWork();
     // A repeat stop for a thread that has not started a new turn since its
     // last stop — the workspace client re-sends Stop after 3s while it still
@@ -1133,6 +1209,8 @@ class BaseAdapter {
       try {
         await this.client.reportSkillStatus(this.workspaceId, this.agentName, this.token, {
           skillId: reportSkillId, state: 'failed', error: msg, versionId,
+          keptPrevious: Boolean(e && e.keptPrevious),
+          previousIncomplete: Boolean(e && e.previousIncomplete),
         });
       } catch (e2) {
         this._log(`skill.install: also failed to report 'failed': ${e2 && e2.message ? e2.message : e2}`, 'warn');
@@ -1639,6 +1717,20 @@ class BaseAdapter {
         return;
       }
       if (!this._channelQueues[channel]) this._channelQueues[channel] = [];
+      if (this._channelQueues[channel].length >= MAX_CHANNEL_QUEUE) {
+        this._log(`Queue full in ${channel} (${MAX_CHANNEL_QUEUE}) — message not queued`, 'warn');
+        // Straight through the client: a thread still muted by a stop would
+        // swallow it through sendError, and the message would vanish unsaid.
+        try {
+          await this.client.sendMessage(this.workspaceId, channel, this.token, `This message was not queued: ${MAX_CHANNEL_QUEUE} messages are already waiting for this agent in this thread. Send it again once the agent has caught up, or stop the current task.`, {
+            senderType: 'agent',
+            senderName: this.agentName,
+            metadata: { status_kind: 'error' },
+            sessionId: this._sessionId,
+          });
+        } catch {}
+        return;
+      }
       const queueId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       msg._queueId = queueId;
       msg._acceptedGeneration = this._stopGenerationFor(channel);
@@ -1690,6 +1782,9 @@ class BaseAdapter {
       const generation = generationOf(current);
       try {
         if (!first && current._queueId && generation === this._stopGenerationFor(channel)) {
+          // Reported as processed (the workspace shows it from here on), so a
+          // stop landing before it runs does not report it as dropped too.
+          current._queueClosed = true;
           try { await this.sendStatus(channel, 'processing queued message', { queue_id: current._queueId, queue_status: 'processed' }); } catch {}
         }
         this._channelRequestContent[channel] = current.originalContent ?? current.content;
@@ -1715,6 +1810,7 @@ class BaseAdapter {
         // a message from before the stop never reaches the CLI.
         if (generation !== this._stopGenerationFor(channel)) {
           dropped++;
+          this._reportQueueDropped(channel, current);
         } else {
           this._channelRunGeneration[channel] = generation;
           // A turn the user asked for after the stop speaks normally again.
@@ -1836,7 +1932,7 @@ class BaseAdapter {
     this._requesterEmail[channel] = email;
     if (msg._sharedContextApplied) return true;
     const ctx = prefetchedContext === undefined ? await this._fetchSharedContext(channel, email) : prefetchedContext;
-    const block = buildSharedContextBlock(ctx);
+    const block = buildSharedContextBlock(ctx, { guest: isGuestMessage(msg) });
     if (!block) return false;
     if (msg.originalContent === undefined) msg.originalContent = msg.content;
     msg.content = block + '\n' + (msg.content || '');
@@ -2140,6 +2236,11 @@ class BaseAdapter {
       this._log('Could not save or deliver the final reply; check the local response outbox and disk permissions.', 'error');
       throw e;
     }
+    // The daemon re-tests an agent whose connection test is failing once it
+    // gets a reply through (Daemon._noteAgentReplied).
+    if (statusKind === 'completed' && typeof this.onReplyCompleted === 'function') {
+      try { this.onReplyCompleted(); } catch {}
+    }
   }
 
   _replyOutbox() {
@@ -2253,6 +2354,9 @@ class BaseAdapter {
    */
   async sendError(channel, error) {
     if (this._isMuted(channel)) return;
+    // A full disk surfaces as a bare errno from whichever write hit it first;
+    // say what it means and what to do instead.
+    error = diskFullNotice(error) || error;
     try {
       await this.client.sendMessage(this.workspaceId, channel, this.token, error, {
         senderType: 'agent',
@@ -2312,6 +2416,7 @@ class BaseAdapter {
 
 module.exports = BaseAdapter;
 module.exports.STALE_MESSAGE_MAX_AGE_MS = STALE_MESSAGE_MAX_AGE_MS;
+module.exports.MAX_CHANNEL_QUEUE = MAX_CHANNEL_QUEUE;
 module.exports.CURSOR_RESUME_MAX_AGE_MS = CURSOR_RESUME_MAX_AGE_MS;
 module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;

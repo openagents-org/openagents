@@ -18,6 +18,7 @@ const {
 } = require('./paths');
 const { isWslBinary, bridgedCommandString, wslHomeUnc } = require('./wsl');
 const { canBlock } = require('./probe-mode');
+const { readProbe, writeProbe, clearProbes } = require('./probe-cache');
 const { EnvManager } = require('./env');
 const { nodeDistUrls, installRegistry, userConfiguredRegistry } = require('./mirrors');
 const { resolveInstallableVersion, fetchPackument, unpinnedPackage } = require('./node-engines');
@@ -29,6 +30,7 @@ const { fixSpawnHelpers } = require('./node-pty-perms');
 const { isPostinstallStub } = require('./postinstall-stub');
 const { nativeBuildFor } = require('./native-build');
 const { classifyClineAuth } = require('./adapters/cline-stream');
+const { compareDshVersions } = require('./adapters/deepseek-runtime');
 const { codebuddySessionState } = require('./adapters/codebuddy-stream');
 
 /**
@@ -197,7 +199,7 @@ const versionRefresh = new Set();
 /** The version token in a `--version` output, or its first line. */
 function parseVersionOutput(raw) {
   // The optional `-prerelease` tail is NOT decoration. An agent pinned to a
-  // preview release (`@deepseek-ai/dsh@0.1.0-rc.6`) is gated on the exact
+  // preview release (`@deepseek-ai/dsh@0.1.0-rc.6`) is gated on its
   // version, and dropping the suffix reported a correctly installed rc.6 as
   // plain `0.1.0` — which then failed its own gate. Agents without a
   // prerelease segment match exactly as before.
@@ -228,9 +230,34 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/**
+ * How long a `--version` answer shared through probe-cache.js stands while the
+ * binary on disk is unchanged. Bounded because the signature cannot see every
+ * update: a shell-script shim stays the same file when what it runs is replaced.
+ */
+const SHARED_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Identity of the file a binary path runs — resolved path, size and mtime — or
+ * null when it cannot be told. Null on Windows: an npm `.cmd` shim is not
+ * rewritten when its package updates, and a WSL path is not a file here.
+ */
+function binarySignature(binary) {
+  if (process.platform === 'win32') return null;
+  try {
+    const real = fs.realpathSync(String(binary));
+    const st = fs.statSync(real, { bigint: true });
+    if (!st.isFile()) return null;
+    return `${real}:${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Drop the version and sign-in caches (called on install/uninstall). */
 function clearVersionCache() {
   versionCache.clear();
+  clearProbes('version');
   loginStatusCache.clear();
   keychainItemCache.clear();
 }
@@ -818,11 +845,22 @@ class Installer {
     const cached = versionCache.get(key);
     if (cached && (Date.now() - cached.ts) < VERSION_CACHE_TTL_MS) return cached.version;
 
+    // The same file as when another process last asked: its version has not
+    // changed, so do not run it again. See probe-cache.js.
+    const sig = binarySignature(binary);
+    if (sig) {
+      const shared = readProbe('version', key, { maxAgeMs: SHARED_VERSION_TTL_MS, sig });
+      if (typeof shared === 'string') {
+        versionCache.set(key, { version: shared, ts: Date.now() });
+        return shared;
+      }
+    }
+
     if (!canBlock()) {
       // A node CLI's `--version` takes 0.5s+ (seconds for one inside WSL).
       // Report the last known version — or unknown, which healthCheck already
       // handles — and let the next check pick up the answer.
-      this._refreshVersion(key, versionCmd);
+      this._refreshVersion(key, versionCmd, sig);
       return cached ? cached.version : null;
     }
 
@@ -838,11 +876,13 @@ class Installer {
     } catch {}
 
     versionCache.set(key, { version, ts: Date.now() });
+    // Only an answer is kept: a probe that failed may work next time.
+    if (sig && version) writeProbe('version', key, version, { sig });
     return version;
   }
 
   /** _detectVersion's probe, off the calling thread. */
-  _refreshVersion(key, versionCmd) {
+  _refreshVersion(key, versionCmd, sig) {
     if (versionRefresh.has(key)) return;
     versionRefresh.add(key);
     try {
@@ -853,10 +893,9 @@ class Installer {
         windowsHide: true,
       }, (err, stdout) => {
         versionRefresh.delete(key);
-        versionCache.set(key, {
-          version: err ? null : parseVersionOutput(String(stdout).trim()),
-          ts: Date.now(),
-        });
+        const version = err ? null : parseVersionOutput(String(stdout).trim());
+        versionCache.set(key, { version, ts: Date.now() });
+        if (sig && version) writeProbe('version', key, version, { sig });
       });
       if (child.stdin) child.stdin.end();
     } catch {
@@ -870,11 +909,12 @@ class Installer {
    *
    * Two gate shapes, in priority order:
    *
-   *   `install.supported_version` — EXACT match. For agents pinned to an
-   *   upstream preview whose configuration can change between releases, a floor
-   *   is the wrong shape: it happily admits the next preview, which is precisely
-   *   the version the adapter has not been written against. Declared by
-   *   deepseek (dsh is a developer preview).
+   *   `install.supported_version` — the release the adapter is written
+   *   against, used as a floor that orders prereleases (`0.2.1-rc.5` <
+   *   `0.2.2-rc.5`). For agents pinned to an upstream preview: the installer
+   *   and the Launcher install exactly this version, while a newer preview the
+   *   user installed is left to the adapter, which checks it composes before
+   *   running on it. Declared by deepseek (dsh is a developer preview).
    *
    *   `install.min_version` / `check_ready.min_version` — a floor (>=). The
    *   original behaviour, unchanged for every agent that does not declare
@@ -884,28 +924,29 @@ class Installer {
     const supported = (entry && entry.install && entry.install.supported_version) || null;
     if (supported) {
       // Compare the version-shaped token from each side, prerelease included.
-      // `compareVersions` cannot be used: it strips `-rc.N`, so rc.5 and rc.6
-      // would compare equal and the exact gate would admit the wrong preview.
+      // `compareVersions` cannot be used: it strips `-rc.N`, so rc.4 and rc.5
+      // would compare equal and the floor would admit the older preview.
       const norm = (v) => {
         const m = String(v == null ? '' : v).match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
         return m ? m[0] : null;
       };
       const got = norm(version);
       const want = norm(supported);
-      if (!got) {
+      const cmp = got && want ? compareDshVersions(got, want) : null;
+      if (cmp === null) {
         return {
           compatible: null,
           minVersion: supported,
-          message: `Version unknown (requires exactly ${supported})`,
+          message: `Version unknown (requires ${supported} or newer)`,
         };
       }
-      if (got !== want) {
+      if (cmp < 0) {
         return {
           compatible: false,
           minVersion: supported,
           message:
-            `${(entry.label || entry.name || 'This agent')} ${got} is not supported — ` +
-            `it is pinned to ${want} exactly (upstream ships it as a developer preview).`,
+            `${(entry.label || entry.name || 'This agent')} ${got} is too old — ` +
+            `it needs ${want} or newer.`,
         };
       }
       return { compatible: true, minVersion: supported, message: null };

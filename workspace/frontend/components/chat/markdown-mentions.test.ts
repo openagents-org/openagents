@@ -27,6 +27,13 @@ describe('mentions in Markdown', () => {
     );
     expect(html).not.toContain('data-mention');
   });
+  it('highlights mentions with CJK text right next to them', () => {
+    for (const content of ['你好@research请看', '@research看一下', '看一下这个@research-agent。']) {
+      expect(render(content)).toContain('data-mention="research');
+    }
+    expect(render('你好@research请看')).toContain('data-mention="research"');
+    expect(render('请看a@research 和 x.@research')).not.toContain('data-mention');
+  });
   it('renders mentions in emphasis and list items', () => {
     const html = render('**@human:guest-1**\n\n- @research-agent');
     expect(html).toContain('@Guest');

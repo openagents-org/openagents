@@ -181,10 +181,13 @@ function RecommendedChip({
         <ItemMedia>
           <AgentIcon type={entry.name} size={32} />
         </ItemMedia>
-        <ItemContent className="min-w-0">
-          <ItemTitle className="truncate">{name}</ItemTitle>
+        {/* The name keeps a floor of width; below it the action wraps under
+            the name instead of the two overlapping (Chinese labels, large
+            system text, a narrow window). A cut-off name is in the tooltip. */}
+        <ItemContent className="min-w-24 basis-24">
+          <ItemTitle className="w-full min-w-0"><span className="truncate">{name}</span></ItemTitle>
         </ItemContent>
-        <ItemActions className="gap-1 text-xs text-muted-foreground">
+        <ItemActions className="shrink-0 gap-1 whitespace-nowrap text-xs text-muted-foreground">
           {available ? <Download className="size-3.5" /> : <Plus className="size-3.5" />}
           {action}
         </ItemActions>
@@ -206,13 +209,15 @@ function RecommendedCard({
   const updates = useInstallStore((s) => s.updates)
   const status = entryStatus(entry, hasPendingUpdate(updates, entry.name))
   return (
-    <Item variant="outline" role="listitem" data-testid={`recommended-${entry.name}`} className="min-w-0 flex-nowrap">
+    // Wraps: with no room for name and button side by side, the button moves
+    // below rather than squeezing the name into the button.
+    <Item variant="outline" role="listitem" data-testid={`recommended-${entry.name}`} className="min-w-0">
       <ItemMedia>
         <AgentIcon type={entry.name} size={48} />
       </ItemMedia>
-      <ItemContent className="min-w-0">
+      <ItemContent className="min-w-32 basis-32">
         <ItemTitle className="w-full min-w-0">
-          <span className="truncate">{entry.label || entry.name}</span>
+          <span className="truncate" title={entry.label || entry.name}>{entry.label || entry.name}</span>
           {status === "update" ? (
             <button type="button" className="shrink-0" onClick={onUpdate} title={t("agents.shared.recommended.update")}
               data-testid={`recommended-update-${entry.name}`}>
@@ -226,7 +231,7 @@ function RecommendedCard({
           {describeEntry(entry, t) || t("install.card.noDescription")}
         </ItemDescription>
       </ItemContent>
-      <ItemActions>
+      <ItemActions className="shrink-0">
         <Button variant="outline" onClick={onInstall} data-testid={`recommended-add-${entry.name}`}>
           {status === "available" ? <Download data-icon="inline-start" /> : <Plus data-icon="inline-start" />}
           {t(status === "available" ? "agents.shared.recommended.installNow" : "agents.actions.addAgent")}

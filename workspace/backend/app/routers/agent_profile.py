@@ -253,6 +253,62 @@ def agent_profile(
 
 
 # ---------------------------------------------------------------------------
+# GET /v1/agents/{agent}/usage
+# ---------------------------------------------------------------------------
+
+USAGE_WINDOWS_DAYS = (7, 30)
+
+
+@router.get("/agents/{agent}/usage")
+def agent_usage(
+    agent: str = Path(...),
+    network: str = Query(..., description="Workspace ID or slug"),
+    db: Session = Depends(get_db),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """What this workspace recorded of the agent's work in the threads the
+    viewer can see: replies it posted and threads it replied in, over the
+    last 7 and 30 days. DMs and threads hidden from the viewer are left out,
+    so the profile says nothing about conversations they cannot open.
+
+    This is the only usage the workspace knows. Tokens, spend and quota live
+    with the agent's provider (and its sign-in on the device), which report
+    nothing here; the client says so rather than showing a zero.
+    """
+    from sqlalchemy import and_, case, or_
+    from app.models import EventRecord
+    from app.services.visibility import hidden_channel_targets
+    workspace, viewer, member, err = _resolve(db, network, agent, x_workspace_token, authorization)
+    if err is not None:
+        return err
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    day_ms = 24 * 60 * 60 * 1000
+    message_type = EventRecord.payload["message_type"].astext
+    conditions = [
+        EventRecord.network_id == str(workspace.id),
+        EventRecord.type == "workspace.message.posted",
+        EventRecord.source == f"openagents:{member.agent_name}",
+        EventRecord.target.like("channel/%"),
+        EventRecord.timestamp >= now_ms - max(USAGE_WINDOWS_DAYS) * day_ms,
+        or_(message_type.is_(None), message_type == "chat"),
+    ]
+    hidden = hidden_channel_targets(db, str(workspace.id), viewer)
+    if hidden:
+        conditions.append(EventRecord.target.notin_(hidden))
+    columns = []
+    for days in USAGE_WINDOWS_DAYS:
+        recent = EventRecord.timestamp >= now_ms - days * day_ms
+        columns += [func.count(case((recent, EventRecord.id))),
+                    func.count(func.distinct(case((recent, EventRecord.target))))]
+    row = db.execute(select(*columns).where(and_(*conditions))).one()
+    windows = [{"days": days, "since": now_ms - days * day_ms,
+                "replies": int(row[2 * i] or 0), "threads": int(row[2 * i + 1] or 0)}
+               for i, days in enumerate(USAGE_WINDOWS_DAYS)]
+    return success_response({"agent_name": member.agent_name, "generated_at": now_ms, "windows": windows})
+
+
+# ---------------------------------------------------------------------------
 # GET /v1/agents/{agent}/shared-context
 # ---------------------------------------------------------------------------
 
