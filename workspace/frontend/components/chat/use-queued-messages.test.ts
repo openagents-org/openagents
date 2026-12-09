@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceMessage } from '@/lib/types';
-import { agentBusyInThread, arrangeQueuedMessages, deriveQueuedMessages, unresolvedPending } from './use-queued-messages';
+import { agentBusyInThread, arrangeQueuedMessages, deriveQueuedMessages, queueHolder, unresolvedPending } from './use-queued-messages';
 
 const human = (id: string, content: string, messageType = 'chat'): WorkspaceMessage => ({
   messageId: id, senderId: 'me', senderAddress: 'human:me@example.com', sessionId: 't', senderType: 'human', senderName: 'me',
@@ -112,5 +112,74 @@ describe('agentBusyInThread', () => {
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:59:30Z')], now)).toBe(true);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:50:00Z')], now)).toBe(false);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [agent('a1', 'Done.')], now)).toBe(false);
+  });
+});
+
+// Issue #492: queued messages that will never run must not stay "Queued".
+describe('queued messages that will never run', () => {
+  const ids = (messages: WorkspaceMessage[]) => messages.map((m) => m.messageId);
+  const now = Date.parse('2026-12-08T12:00:00Z');
+  const queuedAt = (createdAt: string) => ({ ...status('s1', { queue_id: 'q1', queued_message: 'Also add pricing' }), createdAt });
+
+  it('closes an entry the agent reports as dropped, and puts the message back where it was sent', () => {
+    const messages = [
+      human('u1', 'Build the page'), human('u2', 'Also add pricing'),
+      status('s1', { queue_id: 'q1', queued_message: 'Also add pricing' }),
+      agent('a1', 'Stopped.'), status('s2', { queue_id: 'q1', queue_status: 'dropped' }),
+    ];
+    expect(deriveQueuedMessages(messages)).toEqual([]);
+    expect(ids(arrangeQueuedMessages(messages))).toEqual(['u1', 'u2', 'a1']);
+  });
+
+  it('drops the entries of an agent no longer busy in the thread (its daemon restarted)', () => {
+    const messages = [human('u2', 'Also add pricing'), queuedAt('2026-12-08T10:00:00Z')];
+    const holds = queueHolder([{ agentName: 'a', status: 'online', presenceState: 'idle', busyChannels: [], queueDepth: 0 }], 't', messages, now);
+    expect(deriveQueuedMessages(messages, new Set(), [], holds)).toEqual([]);
+    expect(ids(arrangeQueuedMessages(messages, [], holds))).toEqual(['u2']);
+    const offline = queueHolder([{ agentName: 'a', status: 'offline', presenceState: 'working', busyChannels: ['t'], queueDepth: 1 }], 't', messages, now);
+    expect(deriveQueuedMessages(messages, new Set(), [], offline)).toEqual([]);
+  });
+
+  it('keeps them while presence says the agent still has work, however long it has been silent', () => {
+    const messages = [human('u2', 'Also add pricing'), queuedAt('2026-12-08T10:00:00Z')];
+    for (const presence of [
+      { presenceState: 'working', busyChannels: ['t'], queueDepth: 0 },
+      { presenceState: 'working', busyChannels: ['other'], queueDepth: 1 },
+    ]) {
+      const holds = queueHolder([{ agentName: 'a', status: 'online', ...presence }], 't', messages, now);
+      expect(deriveQueuedMessages(messages, new Set(), [], holds)).toHaveLength(1);
+    }
+  });
+
+  it('keeps them for a connector that reports no presence', () => {
+    const messages = [queuedAt('2026-12-08T10:00:00Z')];
+    const holds = queueHolder([{ agentName: 'a', status: 'online', presenceState: null, busyChannels: [], queueDepth: 0 }], 't', messages, now);
+    expect(deriveQueuedMessages(messages, new Set(), [], holds)).toHaveLength(1);
+  });
+
+  it('shows a message once when a stop lands after it was reported as processed', () => {
+    const messages = [
+      human('u1', 'Build the page'), human('u2', 'Also add pricing'),
+      status('s1', { queue_id: 'q1', queued_message: 'Also add pricing' }),
+      agent('a1', 'Page is done'), status('s2', { queue_id: 'q1', queue_status: 'processed' }),
+      status('s3', { queue_id: 'q1', queue_status: 'dropped' }),
+    ];
+    expect(ids(arrangeQueuedMessages(messages))).toEqual(['u1', 'a1', 'u2']);
+  });
+
+  it('keeps them while the agent is busy here, by presence or a fresh step', () => {
+    const old = [human('u2', 'Also add pricing'), queuedAt('2026-12-08T10:00:00Z')];
+    const busy = queueHolder([{ agentName: 'a', status: 'online', presenceState: 'working', busyChannels: ['t'], queueDepth: 1 }], 't', old, now);
+    expect(deriveQueuedMessages(old, new Set(), [], busy)).toEqual([{ queueId: 'q1', content: 'Also add pricing' }]);
+    expect(ids(arrangeQueuedMessages(old, [], busy))).toEqual([]);
+
+    const fresh = [human('u2', 'Also add pricing'), queuedAt('2026-12-08T11:59:50Z')];
+    const lagging = queueHolder([{ agentName: 'a', status: 'online', presenceState: 'idle', busyChannels: [], queueDepth: 0 }], 't', fresh, now);
+    expect(deriveQueuedMessages(fresh, new Set(), [], lagging)).toEqual([{ queueId: 'q1', content: 'Also add pricing' }]);
+  });
+
+  it('counts every agent as holding its queue until the agent list has loaded', () => {
+    const messages = [queuedAt('2026-12-08T10:00:00Z')];
+    expect(deriveQueuedMessages(messages, new Set(), [], queueHolder([], 't', messages, now))).toHaveLength(1);
   });
 });

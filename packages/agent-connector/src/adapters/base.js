@@ -37,6 +37,7 @@ const { configuredModel } = require('../agent-model');
 const { buildThreadHistory } = require('./thread-history');
 const { publishResponseArtifacts } = require('./response-artifacts');
 const { ResponseOutbox } = require('./response-outbox');
+const { diskFullNotice } = require('./run-failure');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -134,6 +135,11 @@ function buildSharedContextBlock(ctx, { guest = false } = {}) {
 // returns history from the start. A persisted cursor older than
 // CURSOR_RESUME_MAX_AGE_MS is ignored altogether (jump to head as before).
 const STALE_MESSAGE_MAX_AGE_MS = 60 * 60 * 1000;
+
+// Messages one thread can have waiting behind a busy agent. Past it a new
+// message is turned away with a notice rather than queued: an unbounded
+// queue was part of a multi-agent restart storm (issue #492).
+const MAX_CHANNEL_QUEUE = 20;
 const CURSOR_RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Heartbeat runs every 30s. A SINGLE failure is usually a transient blip (brief
@@ -797,13 +803,41 @@ class BaseAdapter {
    * queued there. A stop ends the queued work; it does not defer it.
    */
   _markStopRequested(channel) {
+    // What the stop drops is reported as such: without a closing status the
+    // workspace showed those messages as "Queued" for good (issue #492).
     if (channel) {
       this._channelStopGeneration[channel] = (this._channelStopGeneration[channel] || 0) + 1;
-      delete this._channelQueues[channel];
+      this._dropChannelQueue(channel);
     } else {
       this._stopGeneration++;
+      for (const ch of Object.keys(this._channelQueues)) this._dropChannelQueue(ch);
       this._channelQueues = {};
     }
+  }
+
+  /**
+   * Close out a queued message that will never run, so the workspace stops
+   * listing it as queued. Sent past the stop's mute on purpose — it is queue
+   * bookkeeping the chat log leaves out, not output — and not awaited: a
+   * stop must not wait on the network.
+   */
+  _reportQueueDropped(channel, msg) {
+    if (!msg || !msg._queueId || msg._queueClosed || !this.client) return;
+    Promise.resolve()
+      .then(() => this.client.sendMessage(this.workspaceId, channel, this.token, 'queued message dropped — the agent was stopped', {
+        senderType: 'agent',
+        senderName: this.agentName,
+        messageType: 'status',
+        metadata: { agent_mode: this._mode, queue_id: msg._queueId, queue_status: 'dropped' },
+        sessionId: this._sessionId,
+      }))
+      .catch(() => {});
+  }
+
+  /** Drop a channel's queue, reporting each message in it as dropped. */
+  _dropChannelQueue(channel) {
+    for (const msg of this._channelQueues[channel] || []) this._reportQueueDropped(channel, msg);
+    delete this._channelQueues[channel];
   }
 
   /** Stop generation for one channel; a channel-less stop counts for all. */
@@ -1683,6 +1717,20 @@ class BaseAdapter {
         return;
       }
       if (!this._channelQueues[channel]) this._channelQueues[channel] = [];
+      if (this._channelQueues[channel].length >= MAX_CHANNEL_QUEUE) {
+        this._log(`Queue full in ${channel} (${MAX_CHANNEL_QUEUE}) — message not queued`, 'warn');
+        // Straight through the client: a thread still muted by a stop would
+        // swallow it through sendError, and the message would vanish unsaid.
+        try {
+          await this.client.sendMessage(this.workspaceId, channel, this.token, `This message was not queued: ${MAX_CHANNEL_QUEUE} messages are already waiting for this agent in this thread. Send it again once the agent has caught up, or stop the current task.`, {
+            senderType: 'agent',
+            senderName: this.agentName,
+            metadata: { status_kind: 'error' },
+            sessionId: this._sessionId,
+          });
+        } catch {}
+        return;
+      }
       const queueId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       msg._queueId = queueId;
       msg._acceptedGeneration = this._stopGenerationFor(channel);
@@ -1734,6 +1782,9 @@ class BaseAdapter {
       const generation = generationOf(current);
       try {
         if (!first && current._queueId && generation === this._stopGenerationFor(channel)) {
+          // Reported as processed (the workspace shows it from here on), so a
+          // stop landing before it runs does not report it as dropped too.
+          current._queueClosed = true;
           try { await this.sendStatus(channel, 'processing queued message', { queue_id: current._queueId, queue_status: 'processed' }); } catch {}
         }
         this._channelRequestContent[channel] = current.originalContent ?? current.content;
@@ -1759,6 +1810,7 @@ class BaseAdapter {
         // a message from before the stop never reaches the CLI.
         if (generation !== this._stopGenerationFor(channel)) {
           dropped++;
+          this._reportQueueDropped(channel, current);
         } else {
           this._channelRunGeneration[channel] = generation;
           // A turn the user asked for after the stop speaks normally again.
@@ -2302,6 +2354,9 @@ class BaseAdapter {
    */
   async sendError(channel, error) {
     if (this._isMuted(channel)) return;
+    // A full disk surfaces as a bare errno from whichever write hit it first;
+    // say what it means and what to do instead.
+    error = diskFullNotice(error) || error;
     try {
       await this.client.sendMessage(this.workspaceId, channel, this.token, error, {
         senderType: 'agent',
@@ -2361,6 +2416,7 @@ class BaseAdapter {
 
 module.exports = BaseAdapter;
 module.exports.STALE_MESSAGE_MAX_AGE_MS = STALE_MESSAGE_MAX_AGE_MS;
+module.exports.MAX_CHANNEL_QUEUE = MAX_CHANNEL_QUEUE;
 module.exports.CURSOR_RESUME_MAX_AGE_MS = CURSOR_RESUME_MAX_AGE_MS;
 module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;

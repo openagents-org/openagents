@@ -66,7 +66,7 @@ export function ThreadResources({ messages = [], queueMessages = [], pendingQueu
   }, [selectedRoutineId, selectedInThread]);
   const [editing, setEditing] = useState<string | null>(null);
   const [instruction, setInstruction] = useState('');
-  const { queued, cancel: cancelQueued } = useQueuedMessages(currentSessionId, queueMessages, pendingQueue);
+  const { queued, cancel: cancelQueued } = useQueuedMessages(currentSessionId, queueMessages, pendingQueue, agents);
   // A newly queued message opens the Queue tab; it disappears once the queue drains.
   const queuedCount = useRef(queued.length);
   useEffect(() => {

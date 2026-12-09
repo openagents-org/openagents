@@ -17,7 +17,7 @@ import { useComposingSignal } from '@/hooks/use-composing-signal';
 import { Spinner } from '@/components/ui/spinner';
 import { ShareDialog } from './share-dialog';
 import { HumanProfile } from './human-profile';
-import { arrangeQueuedMessages } from './use-queued-messages';
+import { arrangeQueuedMessages, queueHolder } from './use-queued-messages';
 import { useLayout } from '@/components/layout/layout-context';
 import { RoutineDetails } from '@/components/routines/routine-details';
 import { useRoutines } from '@/components/routines/use-routines';
@@ -121,7 +121,10 @@ export function ChatView() {
   const browserMessages = useThreadBrowserMessages(displayMessages);
   const { sessionPendingQueue, setPendingQueue } = usePendingQueue(currentSessionId);
   // Queued messages wait in the Queue tab, not in the chat log.
-  const chatLogMessages = useMemo(() => arrangeQueuedMessages(displayMessages, sessionPendingQueue), [displayMessages, sessionPendingQueue]);
+  const chatLogMessages = useMemo(
+    () => arrangeQueuedMessages(displayMessages, sessionPendingQueue, queueHolder(agents, currentSessionId, displayMessages)),
+    [displayMessages, sessionPendingQueue, agents, currentSessionId],
+  );
   useThreadActivity(currentSessionId, chatLogMessages, displayMessages);
 
   const handleSend = useChatSend({

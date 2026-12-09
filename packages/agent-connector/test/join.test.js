@@ -22,7 +22,7 @@ const { describe, it, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
+  detectHostAgent, ancestorCommands, programNames, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeProjectDir, findClaudeTranscript, snapshotTranscript,
   pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
   opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
@@ -51,6 +51,62 @@ describe('detectHostAgent', () => {
   });
   it('returns null outside any agent', () => {
     assert.equal(detectHostAgent({ PATH: '/usr/bin', HOME: '/h' }), null);
+    assert.equal(detectHostAgent({ PATH: '/usr/bin' }, { ancestors: ['/bin/zsh', '/usr/bin/login -fpl a'] }), null);
+  });
+
+  // Agent test 2026-12-09 (OC-4): OpenCode opened from a Codex session carries
+  // Codex's thread id as well, and `agn join` created a Codex agent.
+  it('picks the nearest of nested hosts from the process tree', () => {
+    const nested = { CODEX_THREAD_ID: 't-outer', OPENCODE: '1' };
+    const opencodeInCodex = ['/bin/zsh -c npx -y @openagents-org/agent-launcher@latest join X', 'node /Users/a/.opencode/bin/opencode', '/Applications/Codex.app/Contents/Resources/codex app-server'];
+    assert.deepEqual(detectHostAgent(nested, { ancestors: opencodeInCodex }), { type: 'opencode', label: 'OpenCode', sessionId: null });
+    const codexInOpencode = ['/bin/bash -c agn join X', '/usr/local/bin/codex', '/Users/a/.opencode/bin/opencode'];
+    assert.equal(detectHostAgent(nested, { ancestors: codexInOpencode }).type, 'codex');
+    // No process table: the fixed order, as before.
+    assert.equal(detectHostAgent(nested, { ancestors: [] }).type, 'codex');
+  });
+
+  it('recognises Hermes, which sets no variable, by its process', () => {
+    const chain = ['/bin/bash -c npx agn join X', '/Users/a/.hermes/hermes-agent/venv/bin/python /Users/a/.local/bin/hermes chat'];
+    assert.deepEqual(detectHostAgent({ PATH: '/usr/bin' }, { ancestors: chain }), { type: 'hermes', label: 'Hermes Agent', sessionId: null });
+  });
+
+  it('takes Hermes opened from a Codex session for Hermes', () => {
+    // Only Codex's variables are set: Hermes exports none of its own.
+    const chain = ['/bin/bash -c agn join X', '/usr/bin/python3 /Users/a/.local/bin/hermes chat', '/usr/local/bin/codex'];
+    assert.equal(detectHostAgent({ CODEX_THREAD_ID: 't' }, { ancestors: chain }).type, 'hermes');
+    assert.equal(detectHostAgent({ CODEX_THREAD_ID: 't' }, { ancestors: ['/bin/bash', '/usr/local/bin/codex'] }).type, 'codex');
+  });
+
+  it('does not take a desktop app for a host on its process alone', () => {
+    const chain = ['/bin/zsh', '/Applications/Codex.app/Contents/MacOS/Codex'];
+    assert.equal(detectHostAgent({ PATH: '/usr/bin' }, { ancestors: chain }), null);
+  });
+
+  it('reads the program, not a word in its arguments', () => {
+    const none = { exists: () => false };
+    assert.deepEqual(programNames('/bin/zsh -c cd ~/opencode && agn join X', none), ['zsh']);
+    assert.deepEqual(programNames('node /usr/lib/node_modules/opencode-ai/bin/opencode run', none), ['node', 'opencode']);
+    assert.deepEqual(programNames('C:\\Users\\a\\codex.exe exec', none), ['codex']);
+    // Past the interpreter's own flags, and a module run with -m.
+    assert.deepEqual(programNames('node --max-old-space-size=8192 /usr/lib/node_modules/@google/gemini-cli/bin/gemini', none), ['node', 'gemini']);
+    assert.deepEqual(programNames('python3 -u -m hermes_cli.main chat', none), ['python3', 'hermes_cli']);
+    // A path with a space, taken whole where it names a file.
+    const onDisk = { exists: (p) => p === '/Users/John Smith/.local/bin/hermes' || p === '/Users/John Smith/venv/bin/python' };
+    assert.deepEqual(programNames('/Users/John Smith/venv/bin/python /Users/John Smith/.local/bin/hermes chat', onDisk), ['python', 'hermes']);
+    const chain = ['/bin/zsh -c cd ~/opencode && agn join X', '/usr/local/bin/codex'];
+    assert.equal(detectHostAgent({ CODEX_THREAD_ID: 't', OPENCODE: '1' }, { ancestors: chain }).type, 'codex');
+  });
+
+  it('walks the process table from this process up, nearest first', () => {
+    const table = ['  10     1 /sbin/launchd', '  20    10 /Applications/Codex.app/Contents/Resources/codex app-server',
+      '  30    20 /bin/zsh -c opencode', '  40    30 node /x/bin/opencode', '  50    40 /bin/zsh -c agn join X', '  60    50 node /x/agn join X'].join('\n');
+    let psArgs = null;
+    const chain = ancestorCommands({ pid: 60, exec: (_cmd, args) => { psArgs = args; return table; }, platform: 'darwin' });
+    assert.ok(psArgs.includes('-ww'));
+    assert.deepEqual(chain.slice(0, 3), ['/bin/zsh -c agn join X', 'node /x/bin/opencode', '/bin/zsh -c opencode']);
+    assert.deepEqual(ancestorCommands({ pid: 60, exec: () => table, platform: 'win32' }), []);
+    assert.deepEqual(ancestorCommands({ pid: 60, exec: () => { throw new Error('no ps'); }, platform: 'linux' }), []);
   });
   it('sees the Codex sandbox', () => {
     assert.equal(sandboxedHost({ CODEX_SANDBOX: 'seatbelt' }), true);

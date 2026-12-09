@@ -204,7 +204,7 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   const detected = detectHostAgent(env);
   const type = flags.type || (detected && detected.type);
   if (!type) {
-    print("Could not tell which agent this is running in: no Claude Code, Codex, CodeBuddy, Gemini CLI, OpenCode or Cursor session variables are set.");
+    print("Could not tell which agent this is running in: no Claude Code, Codex, CodeBuddy, Gemini CLI, OpenCode, Cursor or Hermes Agent session was found.");
     print('Run this from inside that agent, or name its type: agn join <code> --type <type>');
     print('To connect this machine without an agent, use: agn device connect <code>');
     return 1;

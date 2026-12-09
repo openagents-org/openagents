@@ -196,7 +196,7 @@ class CodeBuddyAdapter extends BaseAdapter {
       this._stoppingChannels.add(channel);
       await this._stopProcess(proc);
       delete this._channelProcesses[channel];
-      delete this._channelQueues[channel];
+      this._dropChannelQueue(channel);
       try { await this.sendResponse(channel, message); } catch {}
     }
   }
