@@ -52,6 +52,58 @@ function timeOf(message: WorkspaceMessage): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+/** Whether `message` is a request that reached `agent`: sent or handed to it by someone else. */
+export function addressedTo(message: WorkspaceMessage, agent: string): boolean {
+  if (message.senderType === 'agent' && message.senderName === agent) return false;
+  return !!message.targetAgents?.includes(agent);
+}
+
+/** A browser clock this close to the server's is taken as right: a message takes a moment to arrive. */
+export const CLOCK_SKEW_TOLERANCE_MS = 10_000;
+
+/**
+ * How far the server's clock is from this browser's, learned from the thread.
+ * Message times are the server's and "now" is the browser's, so a browser
+ * running minutes fast would call a message it just sent unanswered.
+ */
+export interface ServerClock {
+  session: string;
+  /** The newest server time seen in the thread so far. */
+  newestAt: number;
+  /** Add to the browser's time to get the server's; 0 for a clock that agrees. */
+  offset: number;
+  /** Whether any message has arrived to measure `offset` from. */
+  measured: boolean;
+}
+
+/**
+ * Update the clock from the thread as it stands at browser time `now`. A
+ * message that arrives while the thread is open was just written, so its
+ * server time against `now` is the offset. What was there on arrival (or in
+ * another thread) says nothing — it may be days old — and only sets the
+ * baseline. Returns `prev` itself when there is nothing new to learn.
+ *
+ * A message stamped ahead of the browser proves the browser is behind. One
+ * stamped earlier may only have arrived late (a reconnect's backfill), so it
+ * never moves the estimate further back than an earlier arrival put it.
+ */
+export function observeServerClock(prev: ServerClock | null, messages: WorkspaceMessage[], now: number): ServerClock | null {
+  if (!messages.length) return prev;
+  const session = messages[messages.length - 1].sessionId;
+  let newest: number | null = null;
+  for (let i = messages.length - 1; i >= 0 && newest === null; i--) {
+    // An optimistic message carries the browser's own time.
+    if (!messages[i].messageId.startsWith('optimistic-')) newest = timeOf(messages[i]);
+  }
+  if (!prev || prev.session !== session) {
+    return { session, newestAt: newest ?? -Infinity, offset: prev?.offset ?? 0, measured: prev?.measured ?? false };
+  }
+  if (newest === null || newest <= prev.newestAt) return prev;
+  const sample = newest - now;
+  const offset = sample > CLOCK_SKEW_TOLERANCE_MS || !prev.measured ? sample : Math.max(sample, Math.min(prev.offset, 0));
+  return { session, newestAt: newest, offset: Math.abs(offset) > CLOCK_SKEW_TOLERANCE_MS ? offset : 0, measured: true };
+}
+
 function queueReport(message: WorkspaceMessage): { text: string; processed: boolean } | null {
   if (message.messageType !== 'status') return null;
   const meta = message.metadata as Record<string, unknown> | undefined;
@@ -70,6 +122,8 @@ function queueReport(message: WorkspaceMessage): { text: string; processed: bool
  * the message itself: handed to more agents afterwards, each is timed and
  * read from its own assignment, not from when the message was first sent.
  * `index` is the anchor's position in `messages`, when the caller has it.
+ * `now` is compared with the messages' server times: pass the server's time
+ * (see observeServerClock) where the browser's clock may be off.
  */
 export function deliveryState(
   messages: WorkspaceMessage[],
@@ -83,7 +137,10 @@ export function deliveryState(
   let working = false;
   let queued = false;
   let lastStepAt: number | null = null;
+  let failed = false;
   for (const m of index >= 0 ? messages.slice(index + 1) : []) {
+    // After an error, a reply to a newer request is not the recovery of this one.
+    if (failed && addressedTo(m, agent)) break;
     if (m.senderType !== 'agent' || m.senderName !== agent || m.messageType === 'loading') continue;
     const report = queueReport(m);
     if (report) {
@@ -96,7 +153,12 @@ export function deliveryState(
     }
     // While this message waits in the agent's queue, what it posts is about the work before it.
     if (queued) continue;
-    if (m.messageType === 'error') return 'failed';
+    // An error is the outcome unless the agent recovers and replies after it.
+    if (m.messageType === 'error') { failed = true; continue; }
+    if (failed) {
+      if (STEP_TYPES.has(m.messageType) || stopNoticeOutcome(m)) continue;
+      return 'done';
+    }
     if (stopNoticeOutcome(m)) return 'stopped';
     if (STEP_TYPES.has(m.messageType)) {
       working = true;
@@ -106,6 +168,7 @@ export function deliveryState(
     // A reply (any other posted type) closes the turn.
     return 'done';
   }
+  if (failed) return 'failed';
   if (queued) return 'queued';
   if (working) {
     if (!busyHere && lastStepAt !== null && now - lastStepAt > STALE_RUN_MS) return 'no_response';

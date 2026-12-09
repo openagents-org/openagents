@@ -6,12 +6,13 @@
  */
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { agentBusyInThread } from './use-queued-messages';
-import { deliveryState, isSettled, type DeliveryState } from '@/lib/delivery-status';
+import { deliveryState, isSettled, observeServerClock, type DeliveryState, type ServerClock } from '@/lib/delivery-status';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 
 interface ThreadDelivery {
   messages: WorkspaceMessage[];
   agents: WorkspaceAgent[];
+  /** The server's time, as near as the thread tells: message times are the server's. */
   now: number;
   /** Each message's position in `messages`. */
   indexOf: Map<string, number>;
@@ -36,13 +37,20 @@ export function ThreadDeliveryProvider({ messages, agents, children }: { message
     const id = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(id);
   }, []);
+  // The browser's clock may be minutes off the server's, which stamps the
+  // messages; each message that arrives here says by how much.
+  const [clock, setClock] = useState<ServerClock | null>(null);
+  useEffect(() => {
+    setClock((prev) => observeServerClock(prev, messages, Date.now()));
+  }, [messages]);
+  const serverNow = now + (clock?.offset ?? 0);
   // One index and one cache per thread state, so a row that re-renders reads
   // its answer rather than scanning the thread again.
   const value = useMemo<ThreadDelivery>(() => ({
-    messages, agents, now,
+    messages, agents, now: serverNow,
     indexOf: new Map(messages.map((m, i) => [m.messageId, i])),
     cache: new Map(), busy: new Map(),
-  }), [messages, agents, now]);
+  }), [messages, agents, serverNow]);
   return <ThreadDeliveryContext.Provider value={value}>{children}</ThreadDeliveryContext.Provider>;
 }
 
