@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Check, Copy, Flag, GitFork, Globe, SendHorizontal } from 'lucide-react';
+import { LiveSettingRow } from './jam-live';
 import { JamSafetyCheck } from './jam-safety-check';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -336,7 +337,7 @@ export function PublishButton({ creds, state, onChange, idToken }: { creds: JamC
                 </ul>
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
             {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
-            {!safety && published && <div className="mt-3 rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /></div>}
+            {!safety && published && <div className="mt-3 divide-y rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /><LiveSettingRow creds={creds} state={state} onChange={onChange} /></div>}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}
           </DialogBody>
           <DialogFooter>

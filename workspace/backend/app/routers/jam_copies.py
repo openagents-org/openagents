@@ -269,6 +269,27 @@ def publish_jam(body: Toggle, network: str = Query(...), db: Session = Depends(g
         return _fail(e)
 
 
+class LiveSetting(BaseModel):
+    on: bool
+    instruction: Optional[str] = Field(default=None, max_length=4000)
+    # {"type": "daily", "hour", "minute", "days"} or {"type": "interval", "intervalMinutes"}; times are UTC.
+    schedule: Optional[dict] = None
+
+
+@router.put("/live")
+def live_setting(body: LiveSetting, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                 authorization: Optional[str] = Header(None)):
+    """The owner of a published jam turns scheduled posts on (what to post, and when) or off."""
+    from app.services import jam_fork, jam_live
+    try:
+        workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
+        jam_live.set_live(db, workspace, channel, body.on, body.instruction, body.schedule)
+        return _ok(jam_fork.owner_view(db, workspace, channel))
+    except svc.LinkError as e:
+        db.rollback()
+        return _fail(e)
+
+
 @router.get("/forks")
 def list_forks(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
                authorization: Optional[str] = Header(None)):

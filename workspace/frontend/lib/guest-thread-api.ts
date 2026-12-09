@@ -55,6 +55,8 @@ export interface GuestThreadInfo {
   /** A published jam's own address (/<owner>/<name> on the Jam host), and its owner's profile page. */
   publicUrl?: string;
   ownerProfileUrl?: string | null;
+  /** A live jam: its agent posts by itself on this schedule. */
+  live?: import('./jam-live').JamLivePublic | null;
   /** This guest may add topics and files from their own agent's session (an invite-only jam). */
   canAdd?: boolean;
   thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };

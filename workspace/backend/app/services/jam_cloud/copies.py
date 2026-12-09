@@ -525,9 +525,19 @@ def payer_of(db, event: dict) -> Optional[dict]:
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if user is None:
         return None
-    name = (event.get("payload") or {}).get("sender_name")
+    return payer_for(user, (event.get("payload") or {}).get("sender_name"))
+
+
+def payer_for(user: User, name: Optional[str] = None) -> dict:
+    """An account as the payer of a run."""
+    email = (user.email or "").strip().lower()
     return {"user_id": str(user.id), "email": email, "name": name or user.display_name or email.split("@")[0],
             "subject": user.firebase_uid or email, "trial_eligible": _trial_eligible(user), "verified": bool(user.email_verified_at)}
+
+
+def _is_live(run) -> bool:
+    """A scheduled post of a live jam (services/jam_live): nobody asked, so nothing is said to an asker."""
+    return (run.trigger_event_id or "").startswith("live:")
 
 
 def credits_for(db, user: User) -> dict:
@@ -748,9 +758,12 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
     try:
         answer = provider.start_run(payload)
     except provider.ProviderRefused as refused:
-        _end(db, run, "refused", refused.message)
+        # A scheduled post that found its owner busy in another jam just skips this time.
+        _end(db, run, "cancelled" if _is_live(run) and refused.code == "busy_payer" else "refused", refused.message)
         db.commit()
-        if run.kind == "request":
+        if _is_live(run):
+            logger.info("jam copy %s: scheduled post refused (%s)", copy.id, refused.code)
+        elif run.kind == "request":
             _notice(db, workspace, copy, _refusal_text(copy, run, refused, payer), notice="jam_copy_refused")
         else:
             _set_status(db, copy, "failed", refused.message)
@@ -766,7 +779,9 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
             return False
         _end(db, run, "failed", str(e))
         db.commit()
-        if run.kind == "request":
+        if _is_live(run):
+            logger.info("jam copy %s: scheduled post could not start (%s)", copy.id, e)
+        elif run.kind == "request":
             _notice(db, workspace, copy, f"{copy.agent_name} can't be reached right now. Your message was posted; ask again in a moment.")
         else:
             _set_status(db, copy, "failed", "The cloud agent service could not be reached. Try again.")
@@ -823,7 +838,7 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
         if run.state in ("starting", "queued"):
             run.state = "running"
             db.commit()
-            if run.kind == "request":
+            if run.kind == "request" and not _is_live(run):
                 # The asker's message leaves the queue strip, and the jam shows the copy is on it.
                 await _post(db, workspace, copy, "Working on it…", message_type="status", metadata={"queue_id": run.id, "queue_status": "processed"})
         return {"ok": True}
@@ -876,10 +891,16 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
             _remove_deleted(db, copy, report)
         note = _closing_note(copy, locked, status, report, saved)
         text = "\n\n".join(part for part in (output, note) if part) or f"{copy.agent_name} had nothing to say."
-        await _reply(db, copy, text, status_kind="completed" if status == "done" else "error",
-                     attachments=published or None,
-                     metadata={"jam_run": {"id": locked.id, "status": status, "costMicros": locked.cost_micros,
-                                           "paidBy": locked.payer_name, "seconds": result.get("seconds")}})
+        live = _is_live(locked)
+        if live and not (status == "done" and output):
+            # A scheduled post that failed says nothing in public: its owner sees it on the schedule.
+            logger.info("jam copy %s: scheduled post ended %s", copy.id, status)
+        else:
+            await _reply(db, copy, text, status_kind="completed" if status == "done" else "error",
+                         attachments=published or None,
+                         metadata={"jam_run": {"id": locked.id, "status": status, "costMicros": locked.cost_micros,
+                                               "paidBy": locked.payer_name, "seconds": result.get("seconds"),
+                                               **({"live": True} if live else {})}})
     _advance(db, copy)
     return {"ok": True}
 

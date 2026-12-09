@@ -283,6 +283,15 @@ def _card(db, rows: list) -> list:
     users = {u.id: u for u in db.execute(select(User).where(User.id.in_(ids))).scalars().all()}
     handles = dict(db.execute(select(PublicProfile.user_id, PublicProfile.handle).where(PublicProfile.user_id.in_(ids))).all())
     links = {l.user_id: l for l in db.execute(select(ProfileLink).where(ProfileLink.user_id.in_(ids))).scalars().all()}
+    # Live jams (services/jam_live): which post by themselves, and when each last did.
+    from app.services import jam_live
+    jam_ids = [r.workspace_id for r in rows]
+    try:
+        with db.begin_nested():
+            live, posted = jam_live.live_ids(db, jam_ids), jam_live.last_posts(db, jam_ids)
+    except Exception:   # a card without its live mark is better than no card
+        logger.exception("jam public: could not read which jams are live")
+        live, posted = set(), {}
     out = []
     for r in rows:
         user, link = users.get(r.owner_user_id), links.get(r.owner_user_id)
@@ -293,6 +302,8 @@ def _card(db, rows: list) -> list:
             "title": r.title or "Jam", "agent": r.agent or "", "summary": r.summary or "", "forks": int(r.forks or 0),
             "publishedAt": svc._aware(r.published_at).isoformat() if r.published_at else None, "featured": r.featured_at is not None,
             "url": public_url(key, r.slug),
+            "live": str(r.workspace_id) in live,
+            "updatedAt": svc._aware(posted[r.workspace_id]).isoformat() if posted.get(r.workspace_id) else None,
             "by": {"name": (user.display_name if user is not None else None) or handles.get(r.owner_user_id) or "OpenAgents member",
                    "key": key, "handle": handles.get(r.owner_user_id),
                    # A hidden profile has no page to link to; its jams are still public.
@@ -315,7 +326,15 @@ def listing(db, key: Optional[str] = None, limit: int = 30, offset: int = 0) -> 
             return {"jams": [], "more": False}
         query = query.where(JamPublished.owner_user_id == user_id).order_by(JamPublished.published_at.desc())
     else:
+        # A jam that posted by itself this week comes before the rest, newest post first.
+        from sqlalchemy import case
+        from app.services import jam_live
+        from app.services.jam_cloud.models import JamCopyRun
+        posted = (select(func.max(JamCopyRun.finished_at)).where(
+            JamCopyRun.workspace_id == JamPublished.workspace_id, JamCopyRun.trigger_event_id.like(f"{jam_live.RUN_MARK}%"),
+            JamCopyRun.state == "done", JamCopyRun.finished_at >= jam_live.fresh_since()).correlate(JamPublished).scalar_subquery())
         query = query.order_by(JamPublished.featured_at.is_(None), JamPublished.featured_at.desc(),
+                               case((posted.is_(None), 1), else_=0), posted.desc(),
                                JamPublished.forks.desc(), JamPublished.published_at.desc())
     rows = db.execute(query.offset(offset).limit(limit + 1)).scalars().all()
     more, rows = len(rows) > limit, rows[:limit]

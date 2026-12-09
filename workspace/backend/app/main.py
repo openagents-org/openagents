@@ -286,6 +286,16 @@ async def _fire_due_in_thread():
             if claimed.rowcount == 0:
                 continue  # another replica already claimed this tick
 
+            if channel_name.startswith("jam-live:"):
+                # Hosted: a published jam's scheduled post. Its cloud copy writes it; no routine message.
+                try:
+                    from app.services import jam_live
+                    jam_live.fire(db, routine_id)
+                except Exception:
+                    db.rollback()
+                    logger.exception("live jam: routine %s could not be fired", routine_id)
+                continue
+
             workspace = db.execute(
                 select(Workspace).where(Workspace.id == workspace_id)
             ).scalar_one_or_none()

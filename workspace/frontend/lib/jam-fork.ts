@@ -2,6 +2,7 @@
 import { getApiBaseUrl } from './api-base';
 import { request, type GuestApiOptions } from './guest-thread-api';
 import { jamHeaders, type JamCredentials } from './jam-api';
+import type { JamLive } from './jam-live';
 
 /** What the owner page knows about publishing and forking (in `share` of the owner's jam). */
 export interface JamPublicState {
@@ -19,6 +20,8 @@ export interface JamPublicState {
   ownerKey?: string;
   /** The owner chose a profile name, so the address reads /<name>/… and not /~<random>/…. */
   hasHandle?: boolean;
+  /** Scheduled posts as the owner set them (a live jam); null when never set. */
+  live?: JamLive | null;
 }
 
 export interface JamForkEntry { id: string; owner: string | null; at: string | null; status: string; revoked: boolean }

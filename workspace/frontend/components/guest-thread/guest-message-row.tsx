@@ -101,7 +101,7 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
   const paid = run && run.costMicros > 0 ? run : null;
   // What was shared from the owner's session wasn't produced in the jam: it carries no place.
   const seeded = !!(message.metadata as Record<string, unknown> | undefined)?.share_seed;
-  const place = isAgent && !seeded ? (run ? t('jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
+  const place = isAgent && !seeded ? (run ? t(run.live ? 'jamFork.livePost' : 'jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
 
   return (
     <Message className={cn('gap-3', isAgent ? 'py-2' : 'py-1.5', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
