@@ -2079,3 +2079,37 @@ def test_a_live_jam_posts_on_its_schedule_on_the_owners_credits(client, db, clou
     assert again["lastStatus"] is None
     client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner)
     assert client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["share"]["live"]["on"] is False
+
+
+def test_a_routine_in_a_jam_runs_once_an_hour_at_the_most(client, db, cloud, no_push):
+    from datetime import datetime, timedelta, timezone
+    from app.models import RoutineRecord
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "pace-helper"})
+    base = {"network": network, "channel": data["jam"]["channel"]["name"], "source": "openagents:pace-helper", "name": "Check", "message": "Check it", "context": "Check the page."}
+    r = client.post("/v1/routines", json={**base, "interval_minutes": 15}, headers=owner)
+    assert r.json()["code"] != 0 and "once an hour" in r.json()["message"]
+    made = client.post("/v1/routines", json={**base, "interval_minutes": 60}, headers=owner).json()
+    assert made["code"] == 0, made
+    daily = client.post("/v1/routines", json={**base, "name": "Daily", "hour": 9, "minute": 0}, headers=owner).json()
+    assert daily["code"] == 0, daily
+    routine_id = made["data"]["id"]
+    r = client.patch(f"/v1/routines/{routine_id}", json={"network": network, "interval_minutes": 30}, headers=owner)
+    assert r.json()["code"] != 0 and "once an hour" in r.json()["message"]
+    assert client.patch(f"/v1/routines/{routine_id}", json={"network": network, "interval_minutes": 120}, headers=owner).json()["code"] == 0
+    # "Run now" keeps the same pace.
+    assert client.post(f"/v1/routines/{routine_id}/run?network={network}", headers=owner).json()["code"] == 0
+    row = db.get(RoutineRecord, routine_id)
+    row.last_fired_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    db.commit()
+    r = client.post(f"/v1/routines/{routine_id}/run?network={network}", headers=owner)
+    assert r.json()["code"] != 0 and "less than an hour ago" in r.json()["message"]
+    row.last_fired_at = datetime.now(timezone.utc) - timedelta(minutes=61)
+    db.commit()
+    assert client.post(f"/v1/routines/{routine_id}/run?network={network}", headers=owner).json()["code"] == 0
+
+
+def test_a_workspace_that_is_not_a_jam_keeps_short_routine_intervals(client, workspace):
+    from tests.test_routines import _create_payload, _headers
+    made = client.post("/v1/routines", json=_create_payload(workspace, interval_minutes=5), headers=_headers(workspace)).json()
+    assert made["code"] == 0, made
+    assert client.post(f"/v1/routines/{made['data']['id']}/run?network={workspace['id']}", headers=_headers(workspace)).json()["code"] == 0
