@@ -2113,3 +2113,42 @@ def test_a_workspace_that_is_not_a_jam_keeps_short_routine_intervals(client, wor
     made = client.post("/v1/routines", json=_create_payload(workspace, interval_minutes=5), headers=_headers(workspace)).json()
     assert made["code"] == 0, made
     assert client.post(f"/v1/routines/{made['data']['id']}/run?network={workspace['id']}", headers=_headers(workspace)).json()["code"] == 0
+
+
+def test_a_routine_set_for_the_cloud_copy_runs_on_the_owners_credits_and_only_the_owner_sets_one(client, db, cloud, no_push, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.models import RoutineRecord, Workspace
+    from tests.test_routine_backoff import _run_fire_due
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "watch-helper"}, headers={"Authorization": f"Bearer {_account('Maya Chen')}"})
+    token = _token(data["jam"])
+    body = {"network": network, "channel": data["jam"]["channel"]["name"], "source": "openagents:watch-helper", "name": "Price watch",
+            "message": "Report the price.", "context": "Check the page and report the price in one line.", "interval_minutes": 60}
+    # A guest can't set a routine, signed in or not, and can't run or cancel the owner's.
+    guest = {"Authorization": f"Bearer {_account('Late Reader')}"}
+    _guest(client, token, "Late")
+    assert client.post("/v1/routines", json=body, headers=guest).json()["code"] != 0
+    assert client.post("/v1/routines", json=body).json()["code"] != 0
+    made = client.post("/v1/routines", json=body, headers=owner).json()
+    assert made["code"] == 0, made
+    routine_id = made["data"]["id"]
+    assert client.post(f"/v1/routines/{routine_id}/run?network={network}", headers=guest).json()["code"] != 0
+    assert client.delete(f"/v1/routines/{routine_id}?network={network}", headers=guest).json()["code"] != 0
+    assert db.query(RoutineRecord).filter_by(workspace_id=network, status="active").count() == 1
+
+    # Its time comes. No computer listens for a cloud copy, so the copy is started on it, paid by the owner,
+    # and the result is posted in the jam (a private one here).
+    row = db.get(RoutineRecord, routine_id)
+    row.next_fires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    before, said = len(cloud.started), len(_messages(client, token))
+    _run_fire_due(monkeypatch)
+    db.expire_all()
+    assert len(cloud.started) == before + 1
+    job = cloud.started[-1]
+    assert "Price watch" in job["prompt"]["text"] and "report the price in one line" in job["prompt"]["text"]
+    assert job["payer"]["email"] == db.get(Workspace, network).creator_email
+    assert db.query(EventRecord).filter_by(network_id=network, source="system:routine").count() == 0
+    assert _finish(client, job, output="It is $12 today.").status_code == 200
+    posts = _messages(client, token)
+    assert len(posts) == said + 1 and posts[-1]["payload"]["content"].startswith("It is $12") and posts[-1]["metadata"]["jam_run"]["live"] is True
+    assert db.get(RoutineRecord, routine_id).last_fired_at is not None
