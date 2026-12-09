@@ -17,6 +17,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
+import { holdUnsavedDraft } from '@/lib/unsaved-draft';
 import type { WorkspaceFile } from '@/lib/types';
 
 /** Whether the viewer may change the file's content — `act` on the file,
@@ -40,6 +41,13 @@ export function ArtifactMarkdown({ file, revision }: { file: WorkspaceFile; revi
   const { content, loading, error, draft, setDraft, saving, dirty, handleSave, cancelEdit, conflict, forbidden } = preview;
   const canEdit = useCanEditFile(file.id);
   const readOnly = canEdit === false || forbidden;
+
+  // Opening another artifact or closing the panel would drop unsaved edits
+  // without a word; the panel's state asks first (see use-thread-view-state).
+  useEffect(() => {
+    if (!dirty) return;
+    return holdUnsavedDraft(() => window.confirm(t('files.discardEdits')));
+  }, [dirty, t]);
 
   // The panel's refresh reads the file again, but never over an open draft:
   // it waits, and runs once the draft is saved or cancelled.
