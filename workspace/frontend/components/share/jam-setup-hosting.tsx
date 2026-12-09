@@ -49,8 +49,7 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
           className={`relative flex flex-col rounded-xl border bg-background p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 ${chosen ? 'border-violet-600 bg-violet-50/60 ring-1 ring-violet-600' : 'hover:border-foreground/30'}`}>
           <span className={`absolute right-4 top-4 grid size-5 place-items-center rounded-full border ${chosen ? 'border-violet-700 bg-violet-700 text-white' : 'bg-background'}`} aria-hidden>
             {chosen && <Check size={12} strokeWidth={3} />}</span>
-          <span className="flex items-center gap-2 pr-8 font-semibold"><Icon size={18} className={chosen ? 'text-violet-700' : 'text-muted-foreground'} />{t(title)}
-            {option === 'cloud' && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-medium text-violet-800" data-hosting-recommended="">{t('jamSetup.hostingRecommended')}</span>}</span>
+          <span className="flex items-center gap-2 pr-8 font-semibold"><Icon size={18} className={chosen ? 'text-violet-700' : 'text-muted-foreground'} />{t(title)}</span>
           <span className="mt-1.5 block text-sm text-muted-foreground">{t(pitch)}</span>
           <span className="mt-3 grid gap-1.5 text-xs">
             {facts.map((fact, i) => { const FactIcon = FACT_ICONS[i]; return <span key={fact} className="flex items-start gap-2"><FactIcon size={13} className="mt-0.5 shrink-0 text-muted-foreground" />{t(fact)}</span>; })}
@@ -88,35 +87,35 @@ export function PackReview({ editable = true, knowledge, setKnowledge, gist, ski
   const t = useT();
   const [open, setOpen] = useState(false);
   const line = knowledgeGist(knowledge, gist);
-  return <section className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5" data-jam-pack="cloud" aria-labelledby="jam-pack-heading">
-    <h2 id="jam-pack-heading" className="text-base font-semibold tracking-tight">{t('jamSetup.packHeading')}</h2>
-    <ul className="mt-2 divide-y">
-      <li className="py-2.5 text-sm" data-jam-pack-knowledge={open ? 'open' : 'closed'}>
-        <div className="flex items-start gap-2.5"><BookOpenText size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">{t('jamSetup.packKnowledge')}
-            <span className="block break-words text-xs text-muted-foreground" data-jam-pack-knowledge-gist="">{knowledge.trim() ? line || t('jamSetup.packKnowledgeHint') : t('jamSetup.packNoKnowledge')}</span></span>
-          {(knowledge.trim() || editable) && <Button type="button" variant="ghost" size="xs" className="shrink-0 text-muted-foreground" aria-expanded={open}
+  const row = 'grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 py-2.5 text-sm sm:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)_auto]';
+  return <section className="border-t pt-4" data-jam-pack="cloud" aria-labelledby="jam-pack-heading">
+    <h3 id="jam-pack-heading" className="text-sm font-medium">{t('jamSetup.packHeading')}</h3>
+    <ul className="mt-1 divide-y">
+      <li data-jam-pack-knowledge={open ? 'open' : 'closed'}>
+        <div className={row}><BookOpenText size={15} className="mt-0.5 text-muted-foreground" />
+          <span className="font-medium">{t('jamSetup.packKnowledge')}</span>
+          <span className="col-span-2 col-start-2 row-start-2 break-words text-muted-foreground sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:truncate" data-jam-pack-knowledge-gist="">{knowledge.trim() ? line || t('jamSetup.packKnowledgeHint') : t('jamSetup.packNoKnowledge')}</span>
+          {(knowledge.trim() || editable) && <Button type="button" variant="ghost" size="xs" className="col-start-3 row-start-1 -my-0.5 shrink-0 text-muted-foreground sm:col-start-4" aria-expanded={open}
             onClick={() => setOpen(v => !v)} data-jam-pack-knowledge-toggle="">
             {open ? <ChevronUp data-icon="inline-start" /> : <ChevronDown data-icon="inline-start" />}{t(open ? 'jamSetup.packCollapse' : 'jamSetup.packExpand')}</Button>}
         </div>
         {open && <Textarea value={knowledge} onChange={e => setKnowledge(e.target.value)} readOnly={!editable} maxLength={100000} rows={10}
           placeholder={t('jamSetup.packKnowledgePlaceholder')} aria-label={t('jamSetup.packKnowledge')}
-          className="ml-6 mt-2 w-[calc(100%-1.5rem)] font-mono text-xs leading-relaxed" data-jam-pack-knowledge-text="" />}
+          className="mb-3 font-mono text-xs leading-relaxed" data-jam-pack-knowledge-text="" />}
       </li>
-      <li className="py-2.5 text-sm" data-jam-pack-skills="">
-        <span className="flex items-center gap-2.5"><Sparkles size={15} className="shrink-0 text-muted-foreground" />{t('jamSetup.packSkills')}</span>
+      <li className={row} data-jam-pack-skills=""><Sparkles size={15} className="mt-0.5 text-muted-foreground" />
+        <span className="font-medium">{t('jamSetup.packSkills')}</span>
         {skills.length > 0
-          ? <ul className="ml-6 mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5">
+          ? <ul className="col-span-2 col-start-2 flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5 sm:col-start-3">
               {skills.map((name, i) => <li key={name}><label className="flex items-center gap-2 text-xs" title={skillNotes[name] || undefined}>
                 <input type="checkbox" className="size-4 shrink-0" data-jam-pack-skill={name} checked={selectedSkills[i] ?? false} onChange={() => toggleSkill(i)} />
                 <span className="break-all font-mono">{name}</span></label></li>)}
             </ul>
-          : <p className="ml-6 mt-1.5 text-xs text-muted-foreground" data-jam-pack-no-skills="">{t(skillsOffered ? 'jamSetup.packNoSkills' : 'jamSetup.packSkillsNotListed')}</p>}
+          : <p className="col-span-2 col-start-2 text-muted-foreground sm:col-start-3" data-jam-pack-no-skills="">{t(skillsOffered ? 'jamSetup.packNoSkills' : 'jamSetup.packSkillsNotListed')}</p>}
       </li>
     </ul>
-    <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-pack-not-carried="">{t('jamSetup.packNotCarried')}</p>
-    <p className="mt-2 flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" role="note">
-      <ShieldAlert size={14} className="mt-0.5 shrink-0" />{t('jamSetup.packWarning')}</p>
+    <p className="mt-2 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground" role="note">
+      <ShieldAlert size={13} className="mt-0.5 shrink-0" /><span>{t('jamSetup.packWarning')} <span data-jam-pack-not-carried="">{t('jamSetup.packNotCarried')}</span></span></p>
   </section>;
 }
 

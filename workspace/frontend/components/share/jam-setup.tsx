@@ -429,12 +429,11 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
         : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
     </div>
     {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} /></div>}
-      </div>
-      {/* How the agent works: what a cloud copy is built from, and kept for a local agent so it can move later. */}
       {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
       {cloudCopies && cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
         skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
         toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} />}
+      </div>
     </section>
     <section className="space-y-3" aria-labelledby={formId + '-step-share'}>
       <StepHeading id={formId + '-step-share'} step={2} title={t('jamSetup.stepShare')} />

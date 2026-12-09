@@ -198,7 +198,6 @@ describe('live agent or cloud copy', () => {
     expect(radio('cloud').getAttribute('aria-checked')).toBe('true');
     expect(radio('local').getAttribute('aria-checked')).toBe('false');
     expect(host.querySelector('[data-jam-pack]')).not.toBeNull();
-    expect(radio('cloud').querySelector('[data-hosting-recommended]')).not.toBeNull();
     act(() => root.unmount()); root = createRoot(host);
     await render({ hosting: 'local' });
     expect(radio('local').getAttribute('aria-checked')).toBe('true');
