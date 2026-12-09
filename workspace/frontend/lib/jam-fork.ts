@@ -27,7 +27,7 @@ const base = (options: GuestApiOptions) => options.baseUrl ?? getApiBaseUrl();
 const q = (creds: JamCredentials) => new URLSearchParams({ network: creds.slug }).toString();
 
 /** A signed-in guest forks the jam behind this link. Resolves to their new jam's owner page. */
-export function forkJam(token: string, idToken: string, options: GuestApiOptions = {}): Promise<{ ownerUrl: string; guestUrl: string }> {
+export function forkJam(token: string, idToken: string, options: GuestApiOptions = {}): Promise<{ ownerUrl: string; guestUrl: string; slug?: string }> {
   return request(`${base(options)}/v1/guest-links/public/${encodeURIComponent(token)}/fork-jam`, { method: 'POST', headers: { Authorization: `Bearer ${idToken}` } }, options);
 }
 
@@ -71,6 +71,21 @@ export async function revokeFork(creds: JamCredentials, id: string, revoked: boo
     method: 'POST', headers: jamHeaders(creds, null, true), body: JSON.stringify({ revoked }),
   }, options);
   return data.forks ?? [];
+}
+
+const ASK_KEY = 'oa-jam-ask:';
+
+/** A message typed in a published jam, kept for the fork it is meant for: its owner page sends it once the agent is ready. */
+export function keepAskFor(slug: string, text: string) {
+  try { window.sessionStorage.setItem(ASK_KEY + slug, text); } catch { /* private mode: they type it again */ }
+}
+
+export function askKeptFor(slug: string): string | null {
+  try { return window.sessionStorage.getItem(ASK_KEY + slug); } catch { return null; }
+}
+
+export function dropAskFor(slug: string) {
+  try { window.sessionStorage.removeItem(ASK_KEY + slug); } catch { /* nothing kept */ }
 }
 
 /** Where a new jam's owner page opens in this app, from the address the server gives. */

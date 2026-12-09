@@ -44,9 +44,15 @@ def _copy(db, workspace, channel):
     return copy if copy is not None and copy.agent_name == channel.master_agent else None
 
 
-def can_fork(db, workspace, channel) -> bool:
+def allows_fork(workspace) -> bool:
+    """The owner's choice. A private jam is forked only once they allow it (`allow_fork`); a
+    published one is forked unless they switched that off (`no_fork`)."""
     share = _share(workspace)
-    if not (share.get("allow_fork") or share.get("published_at")):
+    return not share.get("no_fork") if share.get("published_at") else bool(share.get("allow_fork"))
+
+
+def can_fork(db, workspace, channel) -> bool:
+    if not allows_fork(workspace):
         return False
     copy = _copy(db, workspace, channel)
     return copy is not None and copy.status == "ready" and bool(copy.pack_version)
@@ -86,7 +92,7 @@ def owner_view(db, workspace, channel) -> dict:
     share = _share(workspace)
     copy = _copy(db, workspace, channel)
     origin = share.get("forked_from") or None
-    return {"published": bool(share.get("published_at")), "allowFork": bool(share.get("allow_fork")),
+    return {"published": bool(share.get("published_at")), "allowFork": allows_fork(workspace),
             # Publishing and forking both need the agent to run as a cloud copy that is ready.
             "cloudReady": copy is not None and copy.status == "ready",
             "sealed": bool(copy is not None and (copy.draft or {}).get("sealed")),
@@ -111,7 +117,10 @@ def _public_state(db, workspace, channel) -> dict:
 
 
 def set_allow_fork(db, workspace, allow: bool) -> None:
-    svc._set_share_flag(db, workspace, allow_fork=bool(allow))
+    if _share(workspace).get("published_at"):
+        svc._set_share_flag(db, workspace, no_fork=not allow)
+    else:
+        svc._set_share_flag(db, workspace, allow_fork=bool(allow))
     db.commit()
 
 
@@ -134,6 +143,9 @@ def _public_text(db, workspace, channel) -> list:
 
 def set_published(db, workspace, channel, on: bool, ignore=()) -> dict:
     if on:
+        # A fork's agent is someone else's work, sealed: the public place for it is the jam it came from.
+        if _share(workspace).get("forked_from"):
+            raise svc.LinkError(409, "A forked jam can't be published: its agent belongs to the jam it was forked from.")
         copy = _copy(db, workspace, channel)
         if copy is None:
             raise svc.LinkError(409, "Move the agent to the cloud to publish: a public jam's agent has to answer without your computer.")

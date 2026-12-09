@@ -26,6 +26,7 @@ export interface ShareJam {
   /** `claimed`: saved to someone's jams; `keptAsWorkspace`: made a full workspace. */
   share: { claimed: boolean; movedTo: MovedTo | null; keptAsWorkspace?: boolean } & import('./jam-fork').JamPublicState;
   pinnedArtifact?: PinnedArtifact | null;
+  leadOff?: boolean;
   /** `npx -y <launcher>`: the owner's "How to start" runs `up` then `start <agent>` with it. */
   launcherCommand?: string;
 }
@@ -71,6 +72,7 @@ export function jamToThreadInfo(jam: ShareJam): GuestThreadInfo {
     approvalMode: jam.link?.approvalMode ?? 'none',
     guestsCanPost: jam.link?.canPost ?? true,
     pinnedArtifact: jam.pinnedArtifact ?? null,
+    leadOff: !!jam.leadOff,
     allowGuestAgents: jam.link?.allowGuestAgents ?? false,
     guest: null,
   };
@@ -378,9 +380,10 @@ export async function fetchJamCredits(idToken: string, options: GuestApiOptions 
 // ── The artifact open for guests ──
 
 /** Open an artifact for guests (or close it: null). */
-export async function pinJamArtifact(creds: JamCredentials, ref: PinnedArtifact | null, options: GuestApiOptions = {}): Promise<PinnedArtifact | null> {
+/** `'none'`: the owner's "don't show to guests" (nothing pinned, and nothing opens by itself). */
+export async function pinJamArtifact(creds: JamCredentials, ref: PinnedArtifact | null | 'none', options: GuestApiOptions = {}): Promise<PinnedArtifact | null> {
   const data = await request<{ pinnedArtifact: PinnedArtifact | null }>(url(`/v1/guest-links/jam/pin?${q({ network: creds.slug })}`, options), {
-    method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify(ref ? { kind: ref.kind, id: ref.id } : { kind: null }),
+    method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify(ref === 'none' ? { kind: 'none' } : ref ? { kind: ref.kind, id: ref.id } : { kind: null }),
   }, options);
   return data?.pinnedArtifact ?? null;
 }

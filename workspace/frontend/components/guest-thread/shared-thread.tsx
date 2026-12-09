@@ -77,7 +77,8 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
   const elsewhere = (() => {
     try { return !!appUrl && typeof window !== 'undefined' && new URL(appUrl).origin !== window.location.origin; } catch { return false; }
   })();
-  const toApp = (fork: boolean) => { window.location.assign(fork ? `${appUrl}?fork=1` : appUrl!); };
+  // What a visitor typed goes along in the fragment, which is never sent to a server.
+  const toApp = (fork: boolean, ask?: string) => { window.location.assign(fork ? `${appUrl}?fork=1${ask ? `#ask=${encodeURIComponent(ask)}` : ''}` : appUrl!); };
   const signUp = () => { if (elsewhere) toApp(true); else goToCentralLogin(() => { void signIn(); }, { signUp: true }); };
   const agentName = info.agents[0]?.displayName || info.agents[0]?.name || '';
   // In a published jam Fork is the one thing a visitor can do, so it is the page's main button.
@@ -107,10 +108,10 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
       headerActions={preview ? undefined : info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
       composerReplacement={readOnly ? (info.canFork ? (
         <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} startOpen={forkNow}
-          elsewhere={elsewhere ? () => toApp(true) : undefined} />
+          elsewhere={elsewhere ? (ask?: string) => toApp(true, ask) : undefined} />
       ) : (
         <Alert role="note" className="bg-muted/40" data-jam-read-only="">
-          <AlertDescription>{t('jamFork.readOnly', { agent: agentName })}</AlertDescription>
+          <AlertDescription>{t('jamFork.readOnlyNoFork')}</AlertDescription>
         </Alert>
       )) : undefined}
       ownerPanel={saveCard || info.published ? <div className="flex flex-col gap-2">{saveCard}{info.published && !preview && <ReportLink token={token} idToken={idToken} />}</div> : undefined}

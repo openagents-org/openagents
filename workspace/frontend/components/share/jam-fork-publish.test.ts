@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   setAllowFork: vi.fn(), setResponseMode: vi.fn(), publishJam: vi.fn(), fetchForks: vi.fn(async () => [] as unknown[]), revokeFork: vi.fn(),
+  forkJam: vi.fn(), keepAskFor: vi.fn(),
 }));
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => ({ formatDate: () => 'D' }) }));
-vi.mock('@/lib/jam-fork', () => ({ ...api, forkJam: vi.fn(), reportJam: vi.fn(), ownerPathOf: vi.fn() }));
+vi.mock('@/lib/jam-fork', () => ({ ...api, reportJam: vi.fn(), ownerPathOf: vi.fn(() => '#forked') }));
 vi.mock('@/components/ui/responsive-dialog', () => {
   const pass = (tag: string) => ({ children, ...rest }: Record<string, unknown> & { children?: React.ReactNode }) =>
     React.createElement(tag, Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith('data-'))), children);
@@ -19,7 +20,7 @@ vi.mock('@/components/ui/responsive-dialog', () => {
 });
 
 import { GuestThreadError } from '@/lib/guest-thread-api';
-import { AnswerModeRow, ForkSettingRow, PublishButton } from './jam-fork-publish';
+import { AnswerModeRow, ForkSettingRow, PublishButton, VisitorAskBox } from './jam-fork-publish';
 
 const creds = { slug: 'jam-1', token: 'tok' };
 let host: HTMLDivElement;
@@ -96,5 +97,77 @@ describe('publishing a jam that holds a secret', () => {
     expect(host.querySelector('[data-jam-publish-blocked]')).not.toBeNull();
     expect(host.querySelector('[data-jam-safety-ignore]')).toBeNull();
     expect((host.querySelector('[data-jam-publish-confirm]') as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('a published jam for a visitor', () => {
+  beforeEach(() => { window.sessionStorage.clear(); });
+  const type = async (text: string) => {
+    const box = host.querySelector('[data-jam-visitor-input]') as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('signed in: sending makes their copy at once and keeps the message for it', async () => {
+    api.forkJam.mockResolvedValue({ ownerUrl: 'https://app.test/own/fork-1', guestUrl: 'g', slug: 'fork-1' });
+    await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: 'id', onSignUp: vi.fn(), agent: 'helper' }));
+    await type('Make the moons blue');
+    await click('[data-jam-visitor-send]');
+    expect(api.forkJam).toHaveBeenCalledWith('tok', 'id');
+    expect(api.keepAskFor).toHaveBeenCalledWith('fork-1', 'Make the moons blue');
+    expect(host.querySelector('[data-open]')).toBeNull();      // no dialog in the way
+  });
+
+  it('signed out: the dialog shows the message, and sign-up keeps it for the way back', async () => {
+    const onSignUp = vi.fn();
+    await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: null, onSignUp, agent: 'helper' }));
+    await type('Make the moons blue');
+    await click('[data-jam-visitor-send]');
+    expect(api.forkJam).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-jam-fork-ask]')!.textContent).toContain('Make the moons blue');
+    await click('[data-jam-fork-confirm]');
+    expect(onSignUp).toHaveBeenCalled();
+    expect(window.sessionStorage.getItem('oa-jam-fork-intent:tok')).toBe('ask:Make the moons blue');
+  });
+
+  it('back from sign-up: the kept message is sent to a new copy without another click', async () => {
+    window.sessionStorage.setItem('oa-jam-fork-intent:tok', 'ask:Make the moons blue');
+    api.forkJam.mockResolvedValue({ ownerUrl: 'https://app.test/own/fork-2', guestUrl: 'g', slug: 'fork-2' });
+    await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: 'id', onSignUp: vi.fn(), agent: 'helper' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(api.forkJam).toHaveBeenCalledWith('tok', 'id');
+    expect(api.keepAskFor).toHaveBeenCalledWith('fork-2', 'Make the moons blue');
+    expect(window.sessionStorage.getItem('oa-jam-fork-intent:tok')).toBeNull();
+  });
+
+  it('on a host without accounts the web app continues, with what was typed', async () => {
+    const elsewhere = vi.fn();
+    await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: null, onSignUp: vi.fn(), agent: 'helper', elsewhere }));
+    await type('Hello');
+    await click('[data-jam-visitor-send]');
+    expect(elsewhere).toHaveBeenCalledWith('Hello');
+  });
+});
+
+describe('publishing and forks', () => {
+  it('a forked jam can not be published, and says why', async () => {
+    await render(React.createElement(PublishButton, { creds, state: { cloudReady: true, published: false, forkedFrom: { title: 'Moonhop', owner: 'Tom' } }, onChange: vi.fn() }));
+    await click('[data-jam-publish]');
+    expect(host.querySelector('[data-jam-publish-fork]')!.textContent).toContain('jamFork.cantPublishFork');
+    expect(host.querySelector('[data-jam-publish-confirm]')).toBeNull();
+  });
+
+  it('the owner of a published jam can stop it being forked', async () => {
+    api.setAllowFork.mockResolvedValue({ cloudReady: true, published: true, allowFork: false });
+    const onChange = vi.fn();
+    await render(React.createElement(ForkSettingRow, { creds, state: { cloudReady: true, published: true, allowFork: true }, onChange }));
+    const toggle = host.querySelector('[data-jam-fork-allow]') as HTMLButtonElement;
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await click('[data-jam-fork-allow]');
+    expect(api.setAllowFork).toHaveBeenCalledWith(creds, false);
+    expect(onChange).toHaveBeenCalledWith({ cloudReady: true, published: true, allowFork: false });
   });
 });

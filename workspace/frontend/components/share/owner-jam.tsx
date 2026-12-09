@@ -1,7 +1,7 @@
 'use client';
 
 import { AnswerModeRow, ForkSettingRow, PublishButton } from './jam-fork-publish';
-import type { JamPublicState, JamResponseMode } from '@/lib/jam-fork';
+import { askKeptFor, dropAskFor, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
 import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,7 +18,8 @@ import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
 import { useOwnerJam } from '@/components/guest-thread/use-owner-jam';
 import { Button } from '@/components/ui/button';
 import { WithTooltip } from '@/components/ui/with-tooltip';
-import { agentDisplayName } from '@/lib/guest-thread';
+import { agentDisplayName, newPendingSend } from '@/lib/guest-thread';
+import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
@@ -70,6 +71,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const [saveNudged, dismissSaveNudge] = useDismissed(`oa-owner-save-nudge:${slug}`);
   /** The artifact the owner has open, ahead of the server (guests see it open). */
   const [pinOverride, setPinOverride] = useState<PinnedArtifact | null | undefined>(undefined);
+  const [leadOffOverride, setLeadOffOverride] = useState<boolean | undefined>(undefined);
   const pinTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pinTimer.current) clearTimeout(pinTimer.current); }, []);
 
@@ -98,10 +100,11 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const currentLink = guestLinks.links ? liveLink(guestLinks.links) : null;
   const info = useMemo(() => {
     if (!data) return null;
-    const base = jamToThreadInfo(data);
-    const withPin = pinOverride === undefined ? base : { ...base, pinnedArtifact: pinOverride };
+    const base = { ...jamToThreadInfo(data), forkedFrom: data.share?.forkedFrom ?? null };
+    const pinned = pinOverride === undefined ? base : { ...base, pinnedArtifact: pinOverride };
+    const withPin = leadOffOverride === undefined ? pinned : { ...pinned, leadOff: leadOffOverride };
     return currentLink ? { ...withPin, approvalMode: currentLink.approvalMode ?? 'none', guestsCanPost: currentLink.canPost } : withPin;
-  }, [data, currentLink, pinOverride]);
+  }, [data, currentLink, pinOverride, leadOffOverride]);
 
   // How many guests there are (for the owner panel); again after the settings close.
   useEffect(() => {
@@ -114,8 +117,10 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   }, [jam.status, threadName, linkOpen, linksClient]);
 
   // What the owner opens is what guests see open; settle quick open/close flips first.
-  const changePin = useCallback((ref: PinnedArtifact | null) => {
-    setPinOverride(ref);
+  const changePin = useCallback((ref: PinnedArtifact | null | 'none') => {
+    setPinOverride(ref === 'none' ? null : ref);
+    // "Don't show to guests" also stops the jam's main artifact opening by itself; showing one again undoes that.
+    if (ref === 'none') setLeadOffOverride(true); else if (ref) setLeadOffOverride(false);
     if (pinTimer.current) clearTimeout(pinTimer.current);
     pinTimer.current = setTimeout(() => { void pinJamArtifact(jam.creds, ref).catch(() => {}); }, 500);
   }, [jam.creds]);
@@ -135,6 +140,36 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
     autoSaved.current = true;
     claimShare({ ...jam.creds }, idToken).then(() => { setSavedHere(true); void jam.refresh(); }).catch(() => { /* the card still offers it */ });
   }, [loading, user, idToken, unclaimed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Ask privately": the message typed in the published jam this one was forked from. It is sent
+  // here, as this person's first request, as soon as their copy of the agent is ready.
+  const [pendingAsk, setPendingAsk] = useState<{ text: string; failed: boolean } | null>(null);
+  useEffect(() => { const kept = askKeptFor(slug); if (kept) setPendingAsk({ text: kept, failed: false }); }, [slug]);
+  const sendRef = useRef(jam.send);
+  sendRef.current = jam.send;
+  const askAgent = data?.agents[0]?.name ?? '';
+  useEffect(() => {
+    if (!pendingAsk || pendingAsk.failed || jam.status !== 'ready' || !copyClient || loading || !idToken) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = async () => {
+      try {
+        const copy = await copyClient.load();
+        if (!live) return;
+        if (copy?.status === 'ready') {
+          dropAskFor(slug);
+          setPendingAsk(null);
+          const text = pendingAsk.text;
+          sendRef.current(newPendingSend(askAgent && !text.includes(`@${askAgent}`) ? `@${askAgent} ${text}` : text));
+          return;
+        }
+        if (copy?.status === 'failed') { dropAskFor(slug); setPendingAsk({ text: pendingAsk.text, failed: true }); return; }
+      } catch { /* try again */ }
+      timer = setTimeout(() => { void check(); }, 1500);
+    };
+    void check();
+    return () => { live = false; if (timer) clearTimeout(timer); };
+  }, [pendingAsk, jam.status, copyClient, loading, idToken, slug, askAgent]);
 
   if (jam.status === 'moved') {
     const href = jam.movedTo ? threadPath(jam.movedTo.slug, jam.movedTo.channel) : null;
@@ -174,6 +209,14 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   // save card in the sidebar (and Keep in the header), so a third save prompt up top is only noise.
   const topBanner = (
     <>
+      {pendingAsk && (
+        <DismissibleStrip tone={pendingAsk.failed ? 'warning' : 'muted'} icon={pendingAsk.failed ? <ShieldAlert /> : <Spinner />}
+          onDismiss={() => { dropAskFor(slug); setPendingAsk(null); }} data-owner-pending-ask={pendingAsk.failed ? 'failed' : 'waiting'}>
+          {pendingAsk.failed
+            ? t('jamFork.pendingAskFailed', { agent: firstAgent ? agentDisplayName(firstAgent) : '', text: pendingAsk.text })
+            : t('jamFork.pendingAsk', { agent: firstAgent ? agentDisplayName(firstAgent) : '' })}
+        </DismissibleStrip>
+      )}
       {!phoneWarned && (
         <DismissibleStrip tone="warning" icon={<ShieldAlert />} onDismiss={dismissPhoneWarning} className="lg:hidden" data-owner-phone-warning="">
           {t('shareJam.phoneWarning')}
