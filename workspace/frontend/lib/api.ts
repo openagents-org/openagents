@@ -16,6 +16,9 @@ import type {
   CloudAgentProvider,
   HostedAgent,
   HostedAgentProvider,
+  ExternalAgent,
+  ExternalAgentApp,
+  ExternalAgentSetup,
   AcentaAccount,
   AcentaUsage,
   DMConversation,
@@ -1829,6 +1832,44 @@ class WorkspaceApi {
     await this.request<unknown>(`/v1/hosted-agents/${encodeURIComponent(agentName)}?network=${this.requireWorkspace()}`, {
       method: 'DELETE',
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Agents from other apps (ChatGPT, Grok, Claude, Meta AI) over MCP
+  // ---------------------------------------------------------------------------
+
+  async listExternalAgents(): Promise<ExternalAgent[]> {
+    const res = await this.request<{ external_agents: ExternalAgent[] }>(
+      `/v1/external-agents?network=${this.requireWorkspace()}`
+    );
+    return res.external_agents;
+  }
+
+  async addExternalAgent(agentName: string, app: ExternalAgentApp, displayName?: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>('/v1/external-agents', {
+      method: 'POST',
+      body: JSON.stringify({ network: this.requireWorkspace(), agent_name: agentName, app, display_name: displayName || null }),
+    });
+  }
+
+  /** A fresh link code and setup message, to connect or reconnect the other app. */
+  async newExternalAgentLinkCode(agentName: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/link-code?network=${this.requireWorkspace()}`, { method: 'POST' });
+  }
+
+  /** Set the wake-up webhook; an empty address clears it. Omit the key to keep the saved one. */
+  async setExternalAgentWebhook(agentName: string, url: string, key?: string): Promise<ExternalAgent> {
+    return this.request<ExternalAgent>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}?network=${this.requireWorkspace()}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ webhook_url: url, ...(key !== undefined && { webhook_key: key }) }),
+      });
+  }
+
+  async testExternalAgentWebhook(agentName: string): Promise<{ ok: boolean; status: number | null; error: string | null }> {
+    return this.request(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/test-webhook?network=${this.requireWorkspace()}`, { method: 'POST' });
   }
 
   /** Mint a one-time Google OAuth consent URL. Authenticated via headers so

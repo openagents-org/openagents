@@ -14,6 +14,7 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useAgentAvailability } from '@/hooks/use-agent-availability';
 import { availabilityLabel, isAvailable } from '@/lib/collab';
 import type { DeliveryState } from '@/lib/delivery-status';
+import { externalAppLabel, externalAppOf } from '@/lib/external-agents';
 import { agentLabel } from '@/lib/helpers';
 import { useT } from '@/lib/i18n';
 import type { WorkspaceAgent } from '@/lib/types';
@@ -50,16 +51,21 @@ export function DeliveryBadges({ names, states, agents }: { names: string[]; sta
         const availability = agent ? availabilityOf(agent) : null;
         // Not picked up yet by an agent that cannot take it: say why, not just "waiting".
         const blocked = (state === 'waiting' || state === 'no_response') && availability && !isAvailable(availability) && availability !== 'waiting';
-        const stateLabel = blocked ? availabilityLabel(t, availability) : t(`delivery.${state}`);
-        const hint = blocked ? t('delivery.blockedHint') : t(`delivery.${state}Hint`);
+        // An agent in another app answers when that app is woken or next checks in:
+        // a slow pickup is expected there, not a fault.
+        const externalApp = externalAppOf(agent?.agentType);
+        const elsewhere = !!externalApp && !blocked && (state === 'waiting' || state === 'no_response');
+        const app = externalApp ? externalAppLabel(externalApp) ?? t('connect.externalOtherApp') : '';
+        const stateLabel = elsewhere ? t('delivery.external', { app }) : blocked ? availabilityLabel(t, availability) : t(`delivery.${state}`);
+        const hint = elsewhere ? t('delivery.externalHint', { app }) : blocked ? t('delivery.blockedHint') : t(`delivery.${state}Hint`);
         return (
           <WithTooltip key={name} label={`${label} · ${stateLabel} — ${hint}`}>
-            <Badge variant={blocked ? 'warning' : STATE_VARIANT[state]} className="max-w-full" data-delivery-state={state}>
+            <Badge variant={elsewhere ? 'outline' : blocked ? 'warning' : STATE_VARIANT[state]} className="max-w-full" data-delivery-state={state}>
               <ArrowRight aria-hidden="true" className="opacity-60" strokeWidth={1.6} />
               <AgentAvatar name={name} size={14} />
               <span className="max-w-40 truncate">{label}</span>
               <span className="inline-flex items-center gap-1 opacity-80">
-                {blocked ? <TriangleAlert aria-hidden="true" /> : STATE_ICON[state]}
+                {elsewhere ? STATE_ICON.waiting : blocked ? <TriangleAlert aria-hidden="true" /> : STATE_ICON[state]}
                 {/* Done is the usual end: a tick, the word only in the tooltip. */}
                 {(blocked || state !== 'done') && stateLabel}
               </span>
