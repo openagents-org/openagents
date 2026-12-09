@@ -71,6 +71,8 @@ export interface GuestThreadInfo {
   guestsCanPost?: boolean;
   /** Open for guests when they arrive (the owner's open artifact). */
   pinnedArtifact?: PinnedArtifact | null;
+  /** The owner chose "don't show to guests": the jam's main artifact doesn't open by itself. */
+  leadOff?: boolean;
   /** `invited`: only invited, signed-in people get in (Google Docs' "Restricted"). */
   access?: 'link' | 'signed_in' | 'invited';
   /** Guests may bring their own agents into the jam. */

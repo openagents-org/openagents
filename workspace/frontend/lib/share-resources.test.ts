@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
-import { artifactCount, guestResourceSource, jamResourceSource, routineForFormat, toShareResources } from './share-resources';
+import { artifactCount, guestResourceSource, mainArtifact, jamResourceSource, routineForFormat, toShareResources } from './share-resources';
 
 const RAW = {
   files: [
@@ -63,5 +63,20 @@ describe('share resources', () => {
   it('fails a file read that the server refuses', async () => {
     const fetchImpl = vi.fn(async () => new Response('no', { status: 404 }));
     await expect(guestResourceSource('tok', { fetchImpl: fetchImpl as unknown as typeof fetch }).fetchFile('x')).rejects.toThrow('HTTP 404');
+  });
+});
+
+describe('the artifact a jam leads with', () => {
+  const file = (name: string, contentType: string, createdAt: string | null = null) => ({ id: name, name, path: name, contentType, size: 1, createdAt, uploadedBy: 'openagents:a' });
+  it('is a web page before a picture, a picture before a document, a document before data', () => {
+    const data = file('rows.csv', 'text/csv'), doc = file('report.md', 'text/markdown'), pic = file('chart.png', 'image/png'), page = file('game.html', 'text/html');
+    expect(mainArtifact([data, doc, pic, page])?.name).toBe('game.html');
+    expect(mainArtifact([data, doc, pic])?.name).toBe('chart.png');
+    expect(mainArtifact([data, doc])?.name).toBe('report.md');
+    expect(mainArtifact([data])?.name).toBe('rows.csv');
+    expect(mainArtifact([])).toBeNull();
+  });
+  it('is the newest of its kind', () => {
+    expect(mainArtifact([file('a.html', 'text/html', '2026-12-01T10:00:00Z'), file('b.html', 'text/html', '2026-12-02T10:00:00Z')])?.name).toBe('b.html');
   });
 });

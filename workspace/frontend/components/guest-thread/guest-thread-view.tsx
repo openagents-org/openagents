@@ -78,7 +78,7 @@ import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
 import { ShareArtifactViewer, ShareResourceShelf, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
 import { useShareResources } from './use-share-resources';
-import type { ShareResourceSource, ShareResources } from '@/lib/share-resources';
+import { mainArtifact, type ShareResourceSource, type ShareResources } from '@/lib/share-resources';
 import type { AttachmentSource } from '@/components/chat/message-attachments';
 import { GuestRequestsBanner, type PendingGuestRequest } from '@/components/share/guest-requests-banner';
 import { isReleasedCopy, isShareNotice, requestDecisions, requestStatus, shareRequestOf, type ShareRequestStatus } from '@/lib/share-requests';
@@ -129,7 +129,8 @@ interface GuestThreadViewProps {
   /** A strip at the top of the conversation (owner page: "not saved yet", phone warning). */
   topBanner?: ReactNode;
   /** Owner page: the artifact the owner opens is open for guests (null = closed). */
-  onPinChange?: (ref: PinnedArtifact | null) => void;
+  /** `'none'`: "don't show to guests" — nothing is pinned and the jam's main artifact doesn't open by itself. */
+  onPinChange?: (ref: PinnedArtifact | null | 'none') => void;
   /** Guest page: where "I closed the owner's artifact" is remembered (sessionStorage). */
   pinStorageKey?: string;
   /** Guest page in the owner's preview: read only, nothing posts. */
@@ -317,7 +318,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const [selection, setSelection] = useState<ShareSelection | null>(null);
   const openSelection = useFreshSelection(selection, resources);
   const wide = useWideLayout();
-  const pin = info.pinnedArtifact ?? null;
+  // What opens by itself: the artifact the owner put up, or else the jam's main one (its "lead"),
+  // so a jam shows what was made in it and not only the conversation.
+  const ownerPin = info.pinnedArtifact ?? null;
+  const lead = useMemo(() => (info.leadOff ? null : mainArtifact(resources.files)), [info.leadOff, resources.files]);
+  const leadKey = lead ? `file:${lead.id}` : '';
+  const pin = ownerPin ?? (lead ? { kind: 'file' as const, id: lead.id } : null);
   const pinKey = pin ? `${pin.kind}:${pin.id}` : '';
   const pinnedSelection = selectionForPin(pin, resources);
   // Someone opens or closes an artifact. The owner's choice is what guests see open.
@@ -423,18 +429,33 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const attachmentSource = useMemo(() => (resourceSource ? shareAttachmentSource(resourceSource, (next) => openRef.current(next)) : undefined), [resourceSource]);
   // The owner's open artifact opens here too (desktop only; on a phone a banner offers it).
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
+  // Without an owner's choice the jam's lead opens: when the page loads (unless this person closed
+  // it), and again when the agent makes a newer one, so a change they asked for comes up by itself.
   const appliedPin = useRef<string | null>(null);
+  const seenLead = useRef<string | null>(null);
   useEffect(() => {
     if (!resourceSource || !wide || appliedPin.current === pinKey) return;
     if (!pinKey) { appliedPin.current = pinKey; return; }
     if (!pinnedSelection) return; // wait for the shelf to know it
     const first = appliedPin.current === null;
     appliedPin.current = pinKey;
+    if (!ownerPin) {
+      const firstSight = seenLead.current === null;
+      seenLead.current = leadKey;
+      // An owner's page stays as they left it (what they open is what guests are shown),
+      // except in a fork: its owner came for the artifact they were just looking at.
+      if (isOwner && !info.forkedFrom) return;
+      if (!firstSight) setSelection(pinnedSelection);   // the agent made a newer one
+      else if (isOwner || !pinClosed(pinStorageKey)) setSelection((prev) => prev ?? pinnedSelection);
+      return;
+    }
+    seenLead.current = leadKey;
     if (isOwner) { if (first) setSelection((prev) => prev ?? pinnedSelection); return; }
     if (pinClosed(pinStorageKey)) return;
     setSelection(pinnedSelection);
   }, [pinKey, pinnedSelection?.id, wide, resourceSource]); // eslint-disable-line react-hooks/exhaustive-deps
-  const showPinBanner = !isOwner && !wide && !!pinnedSelection && selectionKey(openSelection) !== pinKey;
+  // On a phone the artifact would cover the conversation, so a strip offers it.
+  const showPinBanner = (!isOwner || (!ownerPin && !!info.forkedFrom)) && !wide && !!pinnedSelection && selectionKey(openSelection) !== pinKey;
   const guestsSeeOpen = isOwner && !!openSelection && selectionKey(openSelection) === pinKey;
 
   const handleSubmit = () => {
@@ -560,8 +581,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             <Alert role="status" className={cn(BANNER_STRIP, 'bg-primary/5')} data-pin-banner="">
               <PanelRight />
               <AlertDescription className="flex min-w-0 items-center gap-2 text-xs">
-                <span className="min-w-0 flex-1 truncate">{t('guestThread.ownerShowing', { owner: info.owner.name, name: pinnedSelection.kind === 'file' ? pinnedSelection.name : pinnedSelection.title })}</span>
-                <Button size="xs" variant="outline" onClick={() => openArtifact(pinnedSelection)} data-pin-banner-open="">{t('guestThread.ownerShowingOpen')}</Button>
+                <span className="min-w-0 flex-1 truncate">{t(ownerPin ? 'guestThread.ownerShowing' : 'guestThread.mainArtifact', { owner: info.owner.name, name: pinnedSelection.kind === 'file' ? pinnedSelection.name : pinnedSelection.title })}</span>
+                <Button size="xs" variant={ownerPin ? 'outline' : 'default'} onClick={() => openArtifact(pinnedSelection)} data-pin-banner-open="">{t('guestThread.ownerShowingOpen')}</Button>
               </AlertDescription>
             </Alert>
           )}
@@ -671,7 +692,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           </div>
           {/* Desktop: the artifact beside the conversation, as the workspace's preview panel. */}
           {resourceSource && openSelection && wide && (
-            <aside className={cn('relative flex min-w-80 shrink-0 flex-col border-l', panelWidth === null && 'w-[min(46%,720px)]')} style={panelWidth === null ? undefined : { width: panelWidth }}
+            <aside className={cn('relative flex min-w-80 shrink-0 flex-col border-l', panelWidth === null && (info.published && !isOwner ? 'w-[min(60%,1100px)]' : 'w-[min(46%,720px)]'))} style={panelWidth === null ? undefined : { width: panelWidth }}
               aria-label={t('artifactPanel.title')} data-share-artifact-panel="" ref={panelRef}>
               {/* Drag the edge to give the artifact more or less room; double-click goes back to the usual width. */}
               <div role="separator" aria-orientation="vertical" aria-label={t('jamShelf.resizePanel')} tabIndex={0} title={t('jamShelf.resizePanel')}
@@ -688,7 +709,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   if (now) { resizePanel(now.left + (e.key === 'ArrowLeft' ? -24 : 24)); storePanelWidth(); }
                 }} />
               <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact} comments={commentsSetup}
-                {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : null) } : {})} />
+                {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : 'none') } : {})} />
             </aside>
           )}
           </div>
@@ -704,7 +725,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               <SheetDescription>{t('artifactPanel.title')}</SheetDescription>
             </SheetHeader>
             {openSelection && <ShareArtifactViewer source={resourceSource} selection={openSelection} onClose={closeArtifact} comments={commentsSetup}
-                {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : null) } : {})} />}
+                {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: openSelection.kind, id: openSelection.id } : 'none') } : {})} />}
           </SheetContent>
         </Sheet>
       )}

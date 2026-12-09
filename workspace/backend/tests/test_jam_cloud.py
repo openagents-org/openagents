@@ -1490,7 +1490,17 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     assert client.post(f"/v1/guest-links/public/{token}/comments", json={"artifact": "index.html", "body": "hi"}, headers=late).status_code == 403
     assert _post(client, token, early["session"], "still here").status_code == 200
     assert len(_messages(client, token)) > 0
-    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).json()["code"] == 0
+    forked = client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).json()
+    assert forked["code"] == 0
+    # A fork can't be published in its turn: its agent belongs to the jam it came from.
+    r = client.post(f"/v1/jam/publish?network={forked['data']['slug']}", json={"on": True}, headers=late)
+    assert r.json()["code"] == 409 and "forked" in r.json()["message"]
+    # The owner can stop forking of the published jam: it is then only read. And allow it again.
+    assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": False}, headers=owner).json()["data"]["allowFork"] is False
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["canFork"] is False
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).status_code == 403
+    assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": True}, headers=owner).json()["data"]["allowFork"] is True
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["canFork"] is True
     # Reported: kept for the team, never shown in the jam.
     assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "This is spam."}, headers=late).json()["data"] == {"reported": True}
     assert not any("spam" in (m["payload"].get("content") or "") for m in _messages(client, token))

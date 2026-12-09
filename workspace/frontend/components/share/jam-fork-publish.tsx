@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, Copy, Flag, GitFork, Globe } from 'lucide-react';
+import { Check, Copy, Flag, GitFork, Globe, SendHorizontal } from 'lucide-react';
 import { JamSafetyCheck } from './jam-safety-check';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { GuestThreadError } from '@/lib/guest-thread-api';
 import type { JamCredentials } from '@/lib/jam-api';
-import { fetchForks, forkJam, ownerPathOf, publishJam, reportJam, revokeFork, setAllowFork, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
+import { fetchForks, forkJam, keepAskFor, ownerPathOf, publishJam, reportJam, revokeFork, setAllowFork, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
 import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
 import { cn } from '@/lib/utils';
 import { useFormatters, useT } from '@/lib/i18n';
@@ -23,12 +23,34 @@ const said = (e: unknown, fallback: string) => (e instanceof GuestThreadError &&
 const FORK_INTENT = 'oa-jam-fork-intent:';
 
 /** Remember that this visitor was on their way to fork, so the dialog is back when sign-up returns them here. */
-function rememberForkIntent(token: string, on: boolean) {
-  try { if (on) window.sessionStorage.setItem(FORK_INTENT + token, '1'); else window.sessionStorage.removeItem(FORK_INTENT + token); } catch { /* private mode: they click Fork again */ }
+function rememberForkIntent(token: string, on: boolean, ask?: string) {
+  try { if (on) window.sessionStorage.setItem(FORK_INTENT + token, ask ? `ask:${ask}` : '1'); else window.sessionStorage.removeItem(FORK_INTENT + token); } catch { /* private mode: they click Fork again */ }
 }
 
-function hadForkIntent(token: string): boolean {
-  try { return window.sessionStorage.getItem(FORK_INTENT + token) === '1'; } catch { return false; }
+/** `fork`: they were on their way to fork. `ask`: they had also typed the message to send to their copy. */
+function forkIntent(token: string): { ask: string | null } | null {
+  try {
+    const kept = window.sessionStorage.getItem(FORK_INTENT + token);
+    return kept === null ? null : { ask: kept.startsWith('ask:') ? kept.slice(4) : null };
+  } catch { return null; }
+}
+
+/** A message carried from the jam's page on another host, in the address's fragment (never sent to a server). */
+function takeAskFromAddress(): string | null {
+  try {
+    const found = /^#ask=(.*)$/.exec(window.location.hash);
+    if (!found) return null;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    return decodeURIComponent(found[1]) || null;
+  } catch { return null; }
+}
+
+/** Fork the jam for this signed-in person and go to their copy; a typed message waits there for the agent. */
+async function forkAndGo(token: string, idToken: string, ask?: string | null) {
+  const made = await forkJam(token, idToken);
+  rememberForkIntent(token, false);
+  if (ask && made.slug) keepAskFor(made.slug, ask);
+  window.location.assign(ownerPathOf(made.ownerUrl));
 }
 
 /**
@@ -36,29 +58,33 @@ function hadForkIntent(token: string): boolean {
  * in a published one (`asking`: the dialog then leads with why they need a jam of their own).
  * Signed out, its button goes to sign-up and the dialog is open again on the way back.
  */
-export function ForkDialog({ token, idToken, onSignUp, open, onOpenChange, agent, asking = false }: {
+export function ForkDialog({ token, idToken, onSignUp, open, onOpenChange, agent, asking = false, ask = null }: {
   token: string; idToken: string | null; onSignUp: () => void; open: boolean; onOpenChange: (open: boolean) => void; agent?: string; asking?: boolean;
+  /** The message they typed: it is sent to their copy once they have one. */
+  ask?: string | null;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const go = async () => {
-    if (!idToken) { rememberForkIntent(token, true); onSignUp(); return; }
+    if (!idToken) { rememberForkIntent(token, true, ask ?? undefined); onSignUp(); return; }
     setBusy(true); setError(null);
-    try {
-      const made = await forkJam(token, idToken);
-      rememberForkIntent(token, false);
-      window.location.assign(ownerPathOf(made.ownerUrl));
-    } catch (e) { setError(said(e, t('jamFork.failed'))); setBusy(false); }
+    try { await forkAndGo(token, idToken, ask); } catch (e) { setError(said(e, t('jamFork.failed'))); setBusy(false); }
   };
   return (
     <Dialog open={open} onOpenChange={(next) => { if (busy) return; if (!next) { setError(null); rememberForkIntent(token, false); } onOpenChange(next); }}>
       <DialogContent className="sm:max-w-md" data-jam-fork-dialog={asking ? 'asking' : ''}>
         <DialogHeader>
-          <DialogTitle>{asking && agent ? t('jamFork.askTitle', { agent }) : t('jamFork.title')}</DialogTitle>
-          <DialogDescription>{asking ? t(idToken ? 'jamFork.askLead' : 'jamFork.askLeadSignUp') : t('jamFork.lead')}</DialogDescription>
+          <DialogTitle>{ask && agent ? t('jamFork.askSendTitle', { agent }) : asking && agent ? t('jamFork.askTitle', { agent }) : t('jamFork.title')}</DialogTitle>
+          <DialogDescription>{ask && !idToken ? t('jamFork.askSendLead') : asking ? t(idToken ? 'jamFork.askLead' : 'jamFork.askLeadSignUp') : t('jamFork.lead')}</DialogDescription>
         </DialogHeader>
         <DialogBody>
+          {ask && (
+            <div className="mb-3 rounded-lg border bg-muted/40 p-3 text-sm" data-jam-fork-ask="">
+              <p className="pb-1 text-xs font-medium text-muted-foreground">{t('jamFork.askYourMessage')}</p>
+              <p className="line-clamp-4 whitespace-pre-wrap break-words">{ask}</p>
+            </div>
+          )}
           <ul className="list-disc space-y-1 pl-5 text-sm">
             <li>{t('jamFork.point1')}</li>
             <li>{t('jamFork.point2')}</li>
@@ -69,7 +95,7 @@ export function ForkDialog({ token, idToken, onSignUp, open, onOpenChange, agent
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
           <Button disabled={busy} onClick={() => void go()} data-jam-fork-confirm="">
-            {busy && <Spinner data-icon="inline-start" />}{t(idToken ? 'jamFork.confirm' : 'jamFork.signUpToFork')}
+            {busy && <Spinner data-icon="inline-start" />}{t(ask ? (idToken ? 'jamFork.askPrivately' : 'jamFork.askSignUpSend') : idToken ? 'jamFork.confirm' : 'jamFork.signUpToFork')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -96,38 +122,64 @@ export function ForkButton({ token, idToken, onSignUp, variant = 'outline', labe
 }
 
 /**
- * A published jam's message box for a visitor. It looks like the box people in the jam type
- * in, and the first thing typed opens the Fork dialog: asking the agent takes a jam of one's own.
- * Back from sign-up, the dialog is open again.
+ * A published jam's message box for a visitor: "ask privately". They type and send; the message
+ * goes to a copy of the agent in a jam of their own, which is made (forked) for them on the way.
+ * Signed in, that happens at once. Signed out, sign-up comes first and the message is kept: back
+ * from sign-up it is sent without another click. On a host without accounts the web app's page
+ * takes over, with the message in the address's fragment.
  */
 export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = true, startOpen = false, elsewhere }: {
   token: string; idToken: string | null; onSignUp: () => void; agent: string; authReady?: boolean;
   /** Arrived to fork (`?fork=1`, from the jam's page on another host): the dialog is open. */
   startOpen?: boolean;
-  /** The page is shown on a host without accounts: forking continues on the web app's page. */
-  elsewhere?: () => void;
+  /** The page is shown on a host without accounts: the web app's page continues, with what was typed. */
+  elsewhere?: (ask?: string) => void;
 }) {
   const t = useT();
+  const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
+  const [dialogAsk, setDialogAsk] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [resumed, setResumed] = useState(false);
+  const forkNow = async (ask: string) => {
+    if (!idToken) return;
+    setBusy(true); setError(null);
+    try { await forkAndGo(token, idToken, ask); } catch (e) { setError(said(e, t('jamFork.failed'))); setBusy(false); }
+  };
   useEffect(() => {
     if (resumed || !authReady) return;
     setResumed(true);
-    if (startOpen || hadForkIntent(token)) setOpen(true);
-  }, [token, authReady, resumed, startOpen]);
-  const ask = () => { if (elsewhere) elsewhere(); else setOpen(true); };
+    // Back from sign-up, or sent from the jam's page on another host: carry on with what they typed.
+    const intent = forkIntent(token);
+    const ask = takeAskFromAddress() ?? intent?.ask ?? null;
+    if (ask) {
+      setText(ask);
+      if (idToken) void forkNow(ask); else { setDialogAsk(ask); setOpen(true); }
+    } else if (startOpen || intent) setOpen(true);
+  }, [token, authReady, resumed, startOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const send = () => {
+    const ask = text.trim();
+    if (busy) return;
+    if (elsewhere) { elsewhere(ask || undefined); return; }
+    if (!ask) { setDialogAsk(null); setOpen(true); return; }
+    if (idToken) void forkNow(ask); else { setDialogAsk(ask); setOpen(true); }
+  };
   return (
     <div className="flex flex-col gap-1.5" data-jam-visitor-ask="">
       <div className="flex items-end gap-2 rounded-xl border bg-background p-2 shadow-xs focus-within:ring-2 focus-within:ring-ring/40">
-        <Textarea value="" rows={1} placeholder={t('jamFork.askPlaceholder', { agent })} aria-label={t('jamFork.askPlaceholder', { agent })}
-          className="min-h-9 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 shadow-none focus-visible:ring-0"
-          onChange={ask} onPaste={(e) => { e.preventDefault(); ask(); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); ask(); } }} data-jam-visitor-input="" />
-        <Button size="sm" onClick={ask} data-jam-visitor-fork="">
-          <GitFork data-icon="inline-start" />{t('jamFork.forkAgent')}
+        <Textarea value={text} rows={1} maxLength={4000} disabled={busy} placeholder={t('jamFork.askPlaceholder', { agent })} aria-label={t('jamFork.askPlaceholder', { agent })}
+          className="max-h-40 min-h-9 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 shadow-none focus-visible:ring-0"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} data-jam-visitor-input="" />
+        <Button size="sm" disabled={busy} onClick={send} data-jam-visitor-send="">
+          {busy ? <Spinner data-icon="inline-start" /> : <SendHorizontal data-icon="inline-start" />}{t(busy ? 'jamFork.askForking' : 'jamFork.askPrivately')}
         </Button>
       </div>
-      <p className="px-1 text-xs text-muted-foreground">{t('jamFork.readOnly', { agent })}</p>
-      <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} asking />
+      {error
+        ? <p className="px-1 text-xs text-destructive" role="alert" data-jam-visitor-error="">{error}</p>
+        : <p className="px-1 text-xs text-muted-foreground">{t('jamFork.readOnly', { agent })}</p>}
+      <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} asking ask={dialogAsk} />
     </div>
   );
 }
@@ -274,7 +326,8 @@ export function PublishButton({ creds, state, onChange, idToken }: { creds: JamC
               onIgnore={(finding, on) => setIgnored((now) => { const next = new Set(now); if (on) next.add(finding.id); else next.delete(finding.id); return next; })} />}
             {safety?.blocked && safety.checkers.some((c) => c.findings.some((f) => f.blocking && !f.overridable))
               && <p className="mt-3 text-sm text-muted-foreground" data-jam-publish-blocked="">{t('jamSafety.publishBlocked')}</p>}
-            {!safety && !published && (state.cloudReady
+            {!safety && !published && state.forkedFrom && <p className="text-sm" data-jam-publish-fork="">{t('jamFork.cantPublishFork')}</p>}
+            {!safety && !published && !state.forkedFrom && (state.cloudReady
               ? <ul className="list-disc space-y-1 pl-5 text-sm">
                   <li>{t('jamFork.publish1')}</li>
                   <li>{t('jamFork.publish2')}</li>
@@ -283,11 +336,12 @@ export function PublishButton({ creds, state, onChange, idToken }: { creds: JamC
                 </ul>
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
             {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
+            {!safety && published && <div className="mt-3 rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /></div>}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t(published && state.publicUrl ? 'common.close' : 'common.cancel')}</Button>
-            {(published || state.cloudReady) && <Button variant={published ? 'destructive' : 'default'} disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
+            {(published || (state.cloudReady && !state.forkedFrom)) && <Button variant={published ? 'destructive' : 'default'} disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
               {busy && <Spinner data-icon="inline-start" />}{t(safety ? 'jamSafety.publishAnyway' : published ? 'jamFork.unpublish' : 'jamFork.publish')}</Button>}
           </DialogFooter>
         </DialogContent>
@@ -315,7 +369,7 @@ export function ForkSettingRow({ creds, state, onChange }: { creds: JamCredentia
   }, [creds, count]);
   // Forking gives the fork a sealed cloud copy: there is nothing to fork while the agent runs on a computer.
   const possible = !!state.cloudReady;
-  const allowed = possible && (!!state.allowFork || !!state.published);
+  const allowed = possible && !!state.allowFork;
   return (
     <div data-guest-link-section="fork" data-jam-fork-settings="">
       <label className={cn('flex cursor-pointer items-center justify-between gap-3 px-3 py-2', !possible && 'cursor-default opacity-60')}>
@@ -323,7 +377,7 @@ export function ForkSettingRow({ creds, state, onChange }: { creds: JamCredentia
           <span className="flex items-center gap-1.5 text-sm font-medium leading-tight">{t('jamFork.allow')}{busy && <Spinner className="size-3.5" />}</span>
           <span className="text-xs text-muted-foreground">{t(!possible ? 'jamFork.allowNeedsCloud' : state.published ? 'jamFork.allowPublished' : 'jamFork.allowHint')}</span>
         </span>
-        <Switch checked={allowed} disabled={busy || !possible || !!state.published} aria-label={t('jamFork.allow')} data-jam-fork-allow=""
+        <Switch checked={allowed} disabled={busy || !possible} aria-label={t('jamFork.allow')} data-jam-fork-allow=""
           onCheckedChange={(on) => {
             setError(null); setBusy(true);
             setAllowFork(creds, on).then(onChange).catch((e) => setError(said(e, t('jamFork.failed')))).finally(() => setBusy(false));

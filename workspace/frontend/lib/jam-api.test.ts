@@ -48,6 +48,7 @@ describe('jam data mapping', () => {
       approvalMode: 'none',
       guestsCanPost: true,
       pinnedArtifact: null,
+      leadOff: false,
       allowGuestAgents: false,
       guest: null,
     });

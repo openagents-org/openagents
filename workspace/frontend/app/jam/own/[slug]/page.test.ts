@@ -484,6 +484,21 @@ it('pins what the owner opens for guests, unpins on close, and can hide it while
   expect(pins().at(-1)).toEqual({ kind: 'file', id: 'f-md' });
 });
 
+it('opens the main artifact for the owner of a fork, and leaves any other owner’s page as it was', async () => {
+  serve(ownerServer());
+  await open();
+  await wait(50);
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  serve(ownerServer({ ...JAM, share: { ...((JAM as Record<string, unknown>).share as object), forkedFrom: { title: 'Notes', owner: 'Tom' } } }));
+  await open();
+  await wait(50);
+  expect(host.querySelector('[data-share-artifact-panel]')).not.toBeNull();
+  await wait(600);
+  expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/jam/pin'))).toBe(false);
+});
+
 it('reopens the artifact guests see when the owner comes back, without pinning again', async () => {
   serve(ownerServer({ ...JAM, pinnedArtifact: { kind: 'file', id: 'f-md' } }));
   await open();
@@ -513,7 +528,7 @@ it('"Don’t show to guests" unpins but keeps the artifact open for the owner', 
   await act(async () => { (document.querySelector('[data-guests-see-hide]') as HTMLElement).click(); });
   await wait(600);
   const pin = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/jam/pin')).map((c) => JSON.parse(String((c[1] as RequestInit).body)));
-  expect(pin).toEqual([{ kind: null }]);
+  expect(pin).toEqual([{ kind: 'none' }]);   // nothing pinned, and the main artifact doesn't open by itself either
   expect(host.querySelector('[data-share-artifact-panel]')).not.toBeNull();
   expect(host.querySelector('[data-guests-see="off"]')).not.toBeNull();
 });

@@ -46,6 +46,27 @@ export interface ShareResources {
 
 export const EMPTY_RESOURCES: ShareResources = { files: [], browsers: [], routines: [] };
 
+/**
+ * The artifact a jam leads with when its owner hasn't put one up: a web page first (a game, an
+ * app), then a picture, then a document, then anything else; within a kind, the newest.
+ */
+export function mainArtifact(files: ShareFile[]): ShareFile | null {
+  const rank = (file: ShareFile): number => {
+    const name = (file.path || file.name).toLowerCase(), type = (file.contentType || '').toLowerCase();
+    if (type.includes('html') || /\.html?$/.test(name)) return 0;
+    if (type.startsWith('image/')) return 1;
+    if (type === 'application/pdf' || /\.(md|markdown|pdf|txt|docx?)$/.test(name)) return 2;
+    return 3;
+  };
+  let best: ShareFile | null = null;
+  for (const file of files) {
+    if (!best) { best = file; continue; }
+    const byKind = rank(file) - rank(best);
+    if (byKind < 0 || (byKind === 0 && (file.createdAt || '') > (best.createdAt || ''))) best = file;
+  }
+  return best;
+}
+
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') as Record<string, unknown>[] : []);

@@ -492,6 +492,7 @@ it('turns a file named in a message into a link that opens the jam’s copy', as
   expect(marker.compareDocumentPosition(host.querySelector('[data-file-ref="notes.md"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // Only files the jam has become links.
   expect(host.querySelector('[data-file-ref="missing.md"]')).toBeNull();
+  await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
   await act(async () => { (host.querySelector('[data-file-ref="notes.md"]') as HTMLElement).click(); });
   expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
@@ -534,7 +535,7 @@ it('opens the file whose path is named before one that only shares its name', as
   serve((url) => {
     if (url.endsWith('/resources')) return ok({ files, browsers: [], routines: [] });
     if (url.includes('/files/')) { opened.push(url); return new Response('# Notes', { status: 200, headers: { 'Content-Type': 'text/markdown' } }); }
-    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
+    return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok({ ...INFO, leadOff: true });
   });
   await open();
   await act(async () => { (host.querySelector('[data-file-ref="report.md"]') as HTMLElement).click(); });
@@ -624,6 +625,48 @@ it('turning Ask off is for one message: the next one asks the only agent again',
   await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
   await settle();
   expect(posts).toEqual(['just a comment', '@claude-code please change the title']);
+});
+
+const LEAD_FILES = [
+  { id: 'f-md', name: 'notes.md', path: 'notes.md', contentType: 'text/markdown', size: 10, createdAt: '2026-12-01T10:00:00Z', uploadedBy: 'openagents:claude-code' },
+  { id: 'f-game', name: 'game.html', path: 'game.html', contentType: 'text/html', size: 40, createdAt: '2026-12-01T09:00:00Z', uploadedBy: 'openagents:claude-code' },
+];
+function leadServer(info: Record<string, unknown> = {}, files: () => unknown[] = () => LEAD_FILES) {
+  return (url: string) => {
+    if (url.endsWith('/resources')) return ok({ files: files(), browsers: [], routines: [] });
+    if (url.includes('/files/')) return new Response('<h1>Game</h1>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+    return url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok({ ...INFO, ...info });
+  };
+}
+
+it('opens the jam’s main artifact by itself when the owner is showing none: the page before the document', async () => {
+  sessionStorage.clear();
+  serve(leadServer());
+  await open();
+  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('game.html');
+  // Closed by this visitor: it stays closed when they come back.
+  await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await open();
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+  sessionStorage.clear();
+});
+
+it('opens nothing by itself once the owner chose not to show guests anything', async () => {
+  sessionStorage.clear();
+  serve(leadServer({ leadOff: true }));
+  await open();
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+});
+
+it('on a phone offers the jam’s main artifact in a strip', async () => {
+  sessionStorage.clear();
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  serve(leadServer());
+  await open();
+  expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
+  expect(host.querySelector('[data-pin-banner]')?.textContent).toContain('guestThread.mainArtifact:{"owner":"Alex","name":"game.html"}');
 });
 
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {

@@ -639,6 +639,7 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         "access": link.access or "link",
         "allowGuestAgents": bool(link.allow_guest_agents and link.can_post),
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
+        "leadOff": lead_off(workspace),
         "guest": {"id": guest.id, "name": guest.display_name} if guest else None,
         # An invited guest may add topics and files from their own agent's session (services/jam_additions).
         "canAdd": bool(guest) and _guest_may_add(db, workspace, link),
@@ -1099,6 +1100,7 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         "agents": channel_agents(db, workspace, channel),
         "link": serialize_link(links[0]) if links else None,
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
+        "leadOff": lead_off(workspace),
         # For the owner's "How to start": the launcher to run (`up`, then `start <agent>`).
         "launcherCommand": _launcher_command(),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
@@ -1802,14 +1804,30 @@ def pinned_for_share(db: Session, workspace: Workspace, channel: Channel) -> Opt
     return {"kind": ref["kind"], "id": ref["id"]}
 
 
+def lead_off(workspace: Workspace) -> bool:
+    """The owner chose "don't show to guests": the jam's main artifact doesn't open by itself either."""
+    return bool(((workspace.settings or {}).get("openagents_share") or {}).get("no_lead"))
+
+
 def set_pinned(db: Session, workspace: Workspace, channel: Channel, kind: Optional[str], ref_id: Optional[str]) -> Optional[dict]:
-    """Open an artifact for everyone who opens the link (or close it: kind None)."""
+    """Open an artifact for everyone who opens the link (or close it: kind None).
+
+    With nothing pinned the pages open the jam's main artifact by themselves. kind "none" is the
+    owner's "don't show to guests": nothing pinned and nothing opened; pinning again undoes it.
+    """
+    if kind == "none":
+        channel.pinned_artifact = None
+        _set_share_flag(db, workspace, no_lead=True)
+        db.commit()
+        return None
     if not kind:
         channel.pinned_artifact = None
         db.commit()
         return None
     if kind not in ("file", "browser") or not ref_id:
         raise LinkError(400, "kind must be 'file' or 'browser' with an id")
+    if lead_off(workspace):
+        _set_share_flag(db, workspace, no_lead=False)
     channel.pinned_artifact = {"kind": kind, "id": ref_id}
     if pinned_for_share(db, workspace, channel) is None:
         db.rollback()

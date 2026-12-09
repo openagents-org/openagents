@@ -1104,6 +1104,13 @@ def test_the_artifact_the_owner_has_open_opens_for_guests(client, db, no_push):
     assert client.get(f"/v1/guest-links/jam?network={data['slug']}", headers=h).json()["data"]["pinnedArtifact"]["id"] == fid
     client.put(url, json={"kind": None}, headers=h)
     assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["pinnedArtifact"] is None
+    # Nothing pinned: the page opens the jam's main artifact by itself, until the owner says not to.
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["leadOff"] is False
+    assert client.put(url, json={"kind": "none"}, headers=h).status_code == 200
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["leadOff"] is True
+    assert client.get(f"/v1/guest-links/jam?network={data['slug']}", headers=h).json()["data"]["leadOff"] is True
+    assert client.put(url, json={"kind": "file", "id": fid}, headers=h).status_code == 200
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["leadOff"] is False
 
 
 # --- invite-only jams (like Google Docs "restricted") -------------------------
