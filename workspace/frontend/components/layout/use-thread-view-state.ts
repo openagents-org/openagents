@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import type { ArtifactReference } from '@/lib/thread-artifacts';
+import { sameArtifact, type ArtifactReference } from '@/lib/thread-artifacts';
+import { mayDiscardDraft } from '@/lib/unsaved-draft';
 
 export type BrowserView = 'compact' | 'minimized' | 'fullscreen' | 'closed';
 export interface ThreadViewState {
@@ -63,6 +64,12 @@ export function useThreadViewState(workspace: string, viewer: string, thread: st
   const state = useMemo(() => ({ ...entry.value, ...browserState }), [entry.value, browserState]);
   const update = useCallback((patch: Partial<ThreadViewState>, persist = true) => {
     if (!key) return;
+    // Showing another artifact, or closing the panel, unmounts the one that is
+    // open — and with it a Markdown draft not saved yet. Ask before that.
+    const shown = cache.current.get(key)?.value;
+    const leavesArtifact = !!shown?.previewOpen && !!shown.selectedArtifact && (patch.previewOpen === false
+      || (patch.selectedArtifact !== undefined && !sameArtifact(patch.selectedArtifact, shown.selectedArtifact)));
+    if (leavesArtifact && !mayDiscardDraft()) return;
     const { selectedBrowser, browserView, browserWatchOnly, ...rest } = patch;
     const browserPatch: Partial<BrowserState> = Object.fromEntries(
       Object.entries({ selectedBrowser, browserView, browserWatchOnly }).filter(([, value]) => value !== undefined));

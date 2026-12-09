@@ -59,6 +59,10 @@ vi.mock('@/hooks/use-copy-to-clipboard', () => ({
   useCopyToClipboard: () => ({ isCopied: false, copyToClipboard: vi.fn() }),
 }));
 vi.mock('@/components/agents/agent-avatar', () => ({ AgentAvatar: () => null }));
+// Health and usage have their own stores and requests; this suite is about the settings.
+vi.mock('./agent-health-card', () => ({ AgentHealthCard: () => null }));
+vi.mock('./agent-usage-card', () => ({ AgentUsageCard: () => null }));
+vi.mock('@/hooks/use-agent-availability', () => ({ useAgentAvailability: () => () => 'online' }));
 vi.mock('@/lib/i18n', () => ({
   useT: () => (key: string, values?: Record<string, string>) =>
     values?.error ? `${key}: ${values.error}` : key,

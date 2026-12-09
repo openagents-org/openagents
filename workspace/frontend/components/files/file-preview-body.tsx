@@ -16,6 +16,7 @@ import { ImageStage } from './image-stage';
 import { AudioStage, VideoStage } from './media-stage';
 import { isHtml, type LoadStrategy } from './preview-load';
 import { MarkdownEditStage, TextStage, UnsupportedStage } from './preview-stages';
+import { MarkdownConflictAlert } from './markdown-conflict-alert';
 import { SheetStage, delimiterFor } from './sheet-stage';
 import { isXlsx } from './xlsx';
 import { XlsxStage } from './xlsx-stage';
@@ -174,7 +175,14 @@ export function FilePreviewBody({
 
     case 'markdown':
       if (content === null) return null;
-      if (draft !== null) return <MarkdownEditStage draft={draft} onChange={setDraft} onSave={handleSave} />;
+      if (draft !== null) {
+        return (
+          <div className="flex h-full min-h-0 flex-col">
+            {preview.conflict && <MarkdownConflictAlert saving={preview.saving} onOverwrite={() => void preview.overwriteLatest()} onDiscard={() => void preview.discardForLatest()} />}
+            <div className="min-h-0 flex-1"><MarkdownEditStage draft={draft} onChange={setDraft} onSave={handleSave} /></div>
+          </div>
+        );
+      }
       return (
         <div className="mx-auto max-w-3xl p-5 text-sm">
           <MarkdownContent content={content} agentNames={[]} />

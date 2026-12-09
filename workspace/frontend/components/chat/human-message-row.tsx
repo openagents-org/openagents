@@ -13,6 +13,7 @@ import { HumanAvatar } from './human-avatar';
 import { MarkdownContent } from './markdown-content';
 import { MessageAttachments, type MessageAttachment } from './message-attachments';
 import { MessageAudience } from './message-audience';
+import { SendStatus } from './send-status';
 import { MessageReactions } from './message-reactions';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
 import { Button } from '@/components/ui/button';
@@ -95,6 +96,7 @@ export function HumanMessageRow({ message, agents, agentNames, agentLabels, huma
           </BubbleContent>
         </Bubble>
         {!approval && !recalled && <MessageAudience message={message} isSender={isCurrentUser} agents={agents} />}
+        {isCurrentUser && <SendStatus message={message} />}
         {!approval && !recalled && <MessageReactions messageId={message.messageId}
           onReply={onReply ? () => onReply(message) : undefined}
           onRecall={canRecall ? () => onRecall(message) : undefined} />}

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { workspaceApi } from '@/lib/api';
+import { addressedTo } from '@/lib/delivery-status';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 
 export interface QueuedMessage {
@@ -117,6 +118,24 @@ export function agentBusyInThread(agent: Pick<WorkspaceAgent, 'agentName' | 'bus
   if (!last || !STEP_TYPES.has(last.messageType)) return false;
   const at = last.createdAt ? Date.parse(last.createdAt) : NaN;
   return Number.isFinite(at) && now - at < RECENT_STEP_MS;
+}
+
+/**
+ * Whether the agent has a run going in this thread, for the run strip and its
+ * Stop. agentBusyInThread lets a finished reply overrule presence, which is
+ * right until the agent is asked again: an adapter that posts no steps then
+ * has nothing in the thread to show for the new run. So presence counts once
+ * a request to the agent is newer than the last thing it posted.
+ */
+export function agentRunningInThread(agent: Pick<WorkspaceAgent, 'agentName' | 'busyChannels'>, channel: string, messages: WorkspaceMessage[], now = Date.now()): boolean {
+  if (agentBusyInThread(agent, channel, messages, now)) return true;
+  if (!(agent.busyChannels ?? []).includes(channel)) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.senderType === 'agent' && msg.senderName === agent.agentName && msg.messageType !== 'loading') return false;
+    if (addressedTo(msg, agent.agentName)) return true;
+  }
+  return false;
 }
 
 /** Pending entries the agent has not reported on yet. Its queue report

@@ -207,3 +207,97 @@ def test_reclassify_checks_current_eligibility(client, workspace, thread, db, ch
         response = reclassify(client, workspace, event, user='ben' if change == 'other-sender' else 'ann')
         assert response.status_code == code, response.text
         invoke.assert_not_called()
+
+
+def reclassify_many(client, ws, event, agents, user='ann'):
+    return client.post(f"/v1/events/{event['id']}/routing?network={ws['id']}", headers=_bearer(user),
+                       json={'agents': agents, 'reclassify': True})
+
+
+def conversation_message(client, workspace, thread, db):
+    event = post(client, workspace, thread)
+    original = db.get(EventRecord, event['id'])
+    metadata = dict(original.metadata_)
+    metadata.pop('routing_choice')
+    original.metadata_ = metadata
+    db.commit()
+    return event
+
+
+def test_sender_can_send_one_message_to_several_agents_once_each(client, workspace, thread, db):
+    db.get(WorkspaceMember, (workspace['id'], 'agent-alpha')).status = 'online'
+    db.commit()
+    event = conversation_message(client, workspace, thread, db)
+    with patch('app.services.cloud_agent.invoke_cloud_agents') as invoke:
+        first = reclassify_many(client, workspace, event, ['agent-alpha', 'agent-beta'])
+        assert first.status_code == 200, first.text
+        data = first.json()['data']
+        assert data['results'] == {'agent-alpha': 'assigned', 'agent-beta': 'assigned'}
+        assert data['agents'] == ['agent-alpha', 'agent-beta']
+        # A retry (double click, lost reply) dispatches nobody twice.
+        again = reclassify_many(client, workspace, event, ['agent-alpha', 'agent-beta']).json()['data']
+        assert again['results'] == {'agent-alpha': 'already_assigned', 'agent-beta': 'already_assigned'}
+        assert invoke.call_count == 2
+    ids = data['assignment_event_ids']
+    for agent in ('agent-alpha', 'agent-beta'):
+        dispatched = db.get(EventRecord, ids[agent])
+        assert dispatched.metadata_['target_agents'] == [agent]
+        assert dispatched.payload['content'] == event['payload']['content']
+        assert dispatched.payload['attachments'] == event['payload']['attachments']
+    original = db.get(EventRecord, event['id'])
+    db.refresh(original)
+    assert original.source == 'human:ann@acme.test'
+    assert original.payload['content'] == event['payload']['content']
+    assert original.metadata_['routing_choice']['agents'] == ['agent-alpha', 'agent-beta']
+
+
+def test_partial_failure_retries_only_the_agent_that_failed(client, workspace, thread, db):
+    db.get(WorkspaceMember, (workspace['id'], 'agent-alpha')).status = 'offline'
+    db.commit()
+    event = conversation_message(client, workspace, thread, db)
+    with patch('app.services.cloud_agent.invoke_cloud_agents') as invoke:
+        first = reclassify_many(client, workspace, event, ['agent-alpha', 'agent-beta']).json()['data']
+        assert first['results']['agent-beta'] == 'assigned'
+        assert first['results']['agent-alpha'] not in ('assigned', 'already_assigned')
+        assert first['agents'] == ['agent-beta']
+        db.get(WorkspaceMember, (workspace['id'], 'agent-alpha')).status = 'online'
+        db.commit()
+        retry = reclassify_many(client, workspace, event, ['agent-alpha', 'agent-beta']).json()['data']
+        assert retry['results'] == {'agent-alpha': 'assigned', 'agent-beta': 'already_assigned'}
+        assert retry['agents'] == ['agent-beta', 'agent-alpha']
+        assert invoke.call_count == 2
+    beta_runs = db.scalars(select(EventRecord).where(EventRecord.target == f'channel/{thread.name}')).all()
+    assert sum(1 for e in beta_runs if (e.metadata_ or {}).get('routing_assignment', {}).get('agent') == 'agent-beta') == 1
+
+
+def test_adding_agents_after_a_single_assignment_keeps_the_first(client, workspace, thread, db):
+    db.get(WorkspaceMember, (workspace['id'], 'agent-alpha')).status = 'online'
+    db.commit()
+    event = conversation_message(client, workspace, thread, db)
+    with patch('app.services.cloud_agent.invoke_cloud_agents'):
+        first = reclassify(client, workspace, event, agent='agent-beta').json()['data']
+        more = reclassify_many(client, workspace, event, ['agent-beta', 'agent-alpha']).json()['data']
+    assert more['results'] == {'agent-beta': 'already_assigned', 'agent-alpha': 'assigned'}
+    assert more['agents'] == ['agent-beta', 'agent-alpha']
+    assert more['assignment_event_ids']['agent-beta'] == first['assignment_event_id']
+
+
+def test_several_agents_needs_reclassify_and_a_list(client, workspace, thread, db):
+    event = conversation_message(client, workspace, thread, db)
+    bad = client.post(f"/v1/events/{event['id']}/routing?network={workspace['id']}", headers=_bearer('ann'),
+                      json={'agents': ['agent-beta']})
+    assert bad.status_code == 400
+    assert reclassify_many(client, workspace, event, []).status_code == 400
+    assert reclassify_many(client, workspace, event, ['agent-beta'], user='ben').status_code == 403
+
+
+def test_more_than_twenty_agents_is_refused_before_any_dispatch(client, workspace, thread, db):
+    event = conversation_message(client, workspace, thread, db)
+    with patch('app.services.cloud_agent.invoke_cloud_agents') as invoke:
+        too_many = reclassify_many(client, workspace, event, [f'agent-{n}' for n in range(21)])
+        assert too_many.status_code == 422, too_many.text
+        invoke.assert_not_called()
+        # Twenty is still read: these names are unknown, so each is refused on its own.
+        at_limit = reclassify_many(client, workspace, event, [f'agent-{n}' for n in range(20)])
+        assert at_limit.status_code != 422, at_limit.text
+    assert 'routing_choice' not in db.get(EventRecord, event['id']).metadata_
