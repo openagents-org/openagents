@@ -48,7 +48,7 @@ describe('what a run cost', () => {
     expect(jamRunOf({ metadata: { jam_run: { id: 'r0', kind: 'readiness' } } })).toBeNull();
     expect(jamRunOf({ metadata: {} })).toBeNull();
     expect(jamRunOf({ metadata: { jam_run: { id: 'r2', costMicros: 'x', paidBy: null } } }))
-      .toEqual({ id: 'r2', status: null, costMicros: 0, paidBy: null, seconds: null });
+      .toEqual({ id: 'r2', status: null, costMicros: 0, paidBy: null, seconds: null, live: false });
   });
 
   it.each([
