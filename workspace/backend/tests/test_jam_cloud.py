@@ -1949,6 +1949,8 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
 
     def web_app(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
+        if request.url.path.endswith("/old-name"):   # the page forwards an earlier name to the address now
+            return httpx.Response(307, headers={"location": "https://jam.example.test/maya-chen/bakery"})
         return httpx.Response(200, text="<html>jam</html>", headers={"content-type": "text/html; charset=utf-8"})
 
     monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
@@ -1957,6 +1959,8 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     assert page.status_code == 200 and page.text == "<html>jam</html>" and seen == ["/jam/p/maya-chen/bakery"]
     assert "x-frame-options" not in page.headers and page.headers["x-robots-tag"] == "noindex"
     assert client.get(f"/~{public_id}/bakery", headers=h).status_code == 200 and seen[-1] == f"/jam/p/~{public_id}/bakery"
+    r = client.get("/maya-chen/old-name", headers=h, follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "https://jam.example.test/maya-chen/bakery"
     r = client.get("/maya-chen", headers=h, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "https://site.example.test/u/maya-chen"
     r = client.get(f"/{token}", headers=h, follow_redirects=False)
