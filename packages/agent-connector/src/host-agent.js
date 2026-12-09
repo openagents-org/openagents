@@ -11,30 +11,97 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { createHash, randomUUID } = require('crypto');
 const { rememberWorkspaceSessions } = require('./session-origins');
 
-// Checked in order; the first match wins. `session` is the env var holding
-// the host's own session id, when the host exports one.
+// `match` reads the variables a host sets for the commands it runs; `session`
+// is the one holding its own session id, when it exports one. `exe` is the
+// host's program name, as its process shows it.
 const HOSTS = [
-  { type: 'claude', label: 'Claude Code', match: (e) => has(e.CLAUDE_CODE_SESSION_ID) || has(e.CLAUDECODE), session: 'CLAUDE_CODE_SESSION_ID' },
-  { type: 'codex', label: 'Codex', match: (e) => has(e.CODEX_SESSION_ID) || has(e.CODEX_THREAD_ID), session: 'CODEX_SESSION_ID' },
-  { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID' },
-  { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID' },
-  { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID' },
-  { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null },
+  { type: 'claude', label: 'Claude Code', match: (e) => has(e.CLAUDE_CODE_SESSION_ID) || has(e.CLAUDECODE), session: 'CLAUDE_CODE_SESSION_ID', exe: /^claude$/i },
+  { type: 'codex', label: 'Codex', match: (e) => has(e.CODEX_SESSION_ID) || has(e.CODEX_THREAD_ID), session: 'CODEX_SESSION_ID', exe: /^codex$/i },
+  { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID', exe: /^codebuddy$/i },
+  { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID', exe: /^gemini$/i },
+  { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID', exe: /^opencode(?:-cli)?$/i },
+  { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null, exe: /^cursor-agent$/i },
+  // Hermes sets nothing its commands could be told apart by in every mode,
+  // so it is only ever recognised by its process.
+  { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes$/i },
 ];
 
 function has(v) { return typeof v === 'string' && v.trim() !== ''; }
 
-/** `{ type, label, sessionId }` for the agent running this process, or null. */
-function detectHostAgent(env = process.env) {
-  for (const host of HOSTS) {
-    if (!host.match(env)) continue;
-    const sessionId = host.session && has(env[host.session]) ? env[host.session].trim() : null;
-    return { type: host.type, label: host.label, sessionId };
+// Interpreters a host CLI may run under ("node …/bin/opencode", "python …/hermes").
+const INTERPRETER_RE = /^(?:node|nodejs|bun|deno|python[\d.]*)$/i;
+
+/** The program names a process command line runs: its executable, and the script an interpreter runs. */
+function programNames(command) {
+  const words = String(command || '').trim().split(/\s+/);
+  const base = (w) => path.win32.basename(String(w || '')).replace(/\.(?:exe|cmd)$/i, '');
+  const names = [base(words[0])];
+  if (INTERPRETER_RE.test(names[0]) && words[1]) names.push(base(words[1]));
+  return names;
+}
+
+/**
+ * The command lines of this process's ancestors, nearest first; [] where they
+ * cannot be read (Windows, or no `ps`). One `ps` call for the whole table.
+ */
+function ancestorCommands({ pid = process.pid, exec = execFileSync, platform = process.platform } = {}) {
+  if (platform === 'win32') return [];
+  let table;
+  try {
+    table = exec('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return [];
   }
-  return null;
+  const procs = new Map();
+  for (const line of String(table).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+  }
+  const chain = [];
+  let current = procs.get(pid);
+  for (let depth = 0; current && depth < 32; depth++) {
+    const parent = procs.get(current.ppid);
+    if (!parent || current.ppid === pid) break;
+    chain.push(parent.command);
+    if (current.ppid <= 1) break;
+    current = parent;
+  }
+  return chain;
+}
+
+/**
+ * `{ type, label, sessionId }` for the agent running this process, or null.
+ *
+ * One host's variables settle it. Several mean one agent runs inside another
+ * — OpenCode opened from a Codex session carries Codex's thread id too — and
+ * the nearest of them among this process's ancestors is the one running the
+ * command; without a process table, the first in HOSTS. With none set, an
+ * ancestor still names a host that exports nothing (Hermes).
+ *
+ * `opts.ancestors` (nearest first) stands in for the process table in tests;
+ * it is read only for the process's own environment.
+ */
+function detectHostAgent(env = process.env, opts = {}) {
+  const matched = HOSTS.filter((host) => host.match(env));
+  let host = matched.length === 1 ? matched[0] : null;
+  if (!host) {
+    const chain = opts.ancestors !== undefined ? opts.ancestors
+      : env === process.env ? ancestorCommands() : [];
+    const candidates = matched.length ? matched : HOSTS;
+    for (const command of chain) {
+      const names = programNames(command);
+      host = candidates.find((h) => names.some((n) => h.exe.test(n))) || null;
+      if (host) break;
+    }
+    if (!host) host = matched[0] || null;
+  }
+  if (!host) return null;
+  const sessionId = host.session && has(env[host.session]) ? env[host.session].trim() : null;
+  return { type: host.type, label: host.label, sessionId };
 }
 
 /** Whether this process runs inside a sandbox that a background daemon would inherit. */
@@ -488,7 +555,7 @@ function opencodeProviderReachable(model, env = process.env) {
 }
 
 module.exports = {
-  detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
+  detectHostAgent, ancestorCommands, programNames, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeConfigDir, claudeProjectDir, claudeTranscripts, findClaudeTranscript, snapshotTranscript, stageTranscript,
   pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
   opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
