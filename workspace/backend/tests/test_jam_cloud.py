@@ -1990,3 +1990,92 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     assert client.delete(f"/v1/jams/{data['jam']['slug']}", headers={"Authorization": f"Bearer {_account('Maya Chen')}"}).status_code == 200
     db.expire_all()
     assert db.get(JamPublished, network) is None and client.get("/v1/jam/public/at/maya-chen/bakery").status_code == 404
+
+
+# ── Live jams: a published jam whose agent posts on a schedule ─────────────
+
+def test_a_live_jam_posts_on_its_schedule_on_the_owners_credits(client, db, cloud, no_push, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import time
+    from app.models import RoutineRecord, Workspace
+    from app.services import jam_live
+    from tests.test_routine_backoff import _run_fire_due
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "news-helper", "title": "Daily news"},
+                                  headers={"Authorization": f"Bearer {_account('Maya Chen')}"})
+    token = _token(data["jam"])
+    daily = {"on": True, "instruction": "Post today's top three AI stories.", "schedule": {"type": "daily", "hour": 9, "minute": 0, "days": None}}
+    # Only a published jam posts by itself, only its owner sets it, and not more often than hourly.
+    assert client.put(f"/v1/jam/live?network={network}", json=daily, headers=owner).json()["code"] == 409
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]["live"] is None
+    assert client.put(f"/v1/jam/live?network={network}", json=daily).json()["code"] == 404
+    r = client.put(f"/v1/jam/live?network={network}", json={**daily, "schedule": {"type": "interval", "intervalMinutes": 15}}, headers=owner)
+    assert r.json()["code"] == 400 and "hour" in r.json()["message"]
+    assert client.put(f"/v1/jam/live?network={network}", json={**daily, "instruction": "  "}, headers=owner).json()["code"] == 400
+    live = client.put(f"/v1/jam/live?network={network}", json=daily, headers=owner).json()["data"]["live"]
+    assert live["on"] is True and live["instruction"] == daily["instruction"] and live["schedule"] == {"type": "daily", "hour": 9, "minute": 0, "days": None}
+    assert live["nextAt"] and live["lastAt"] is None
+    # A visitor learns that it posts and how often, never what it was told to post.
+    seen = client.get(f"/v1/guest-links/public/{token}").json()["data"]["live"]
+    assert seen["schedule"]["type"] == "daily" and "instruction" not in seen
+    shown = client.get(f"/v1/guest-links/public/{token}/resources").json()["data"]["routines"]
+    assert [r["name"] for r in shown] == ["Live updates"] and "message" not in shown[0]
+
+    # Its time comes: the scheduler hands it to the cloud copy, paid by the owner. No routine message is posted.
+    routine = db.query(RoutineRecord).filter_by(workspace_id=network, status="active").one()
+    routine.next_fires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    before, said = len(cloud.started), len(_messages(client, token))
+    _run_fire_due(monkeypatch)
+    db.expire_all()
+    assert len(cloud.started) == before + 1
+    job = cloud.started[-1]
+    assert daily["instruction"] in job["prompt"]["text"]
+    assert job["payer"]["email"] == db.get(Workspace, network).creator_email and job["payer"].get("system") is None
+    assert db.get(RoutineRecord, routine.id).next_fires_at.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc)
+    assert len(_messages(client, token)) == said                       # nothing in the thread until the post is written
+    assert jam_live.fire(db, routine.id) == "busy"                      # one post at a time
+    assert _callback(client, job, {"event": "started", "run_id": job["run_id"]}).status_code == 200
+    assert _finish(client, job, output="1. A story. 2. Another. 3. A third.", cost=1200).status_code == 200
+    posts = _messages(client, token)
+    assert posts[-1]["payload"]["content"].startswith("1. A story.") and posts[-1]["metadata"]["jam_run"]["live"] is True
+    assert not any(m["source"] == "system:routine" for m in posts)
+    assert not any((m["payload"].get("content") or "").startswith("Working on it") for m in posts[said:])
+    live = client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["share"]["live"]
+    assert live["lastStatus"] == "done" and live["lastAt"] and live["stopped"] is False
+
+    # The feed says it is live and when it last posted, and puts it before jams that don't post.
+    _, other_owner, other_network = _ready(client, cloud, draft={"agent_name": "quiet-helper", "title": "Quiet one"},
+                                           headers={"Authorization": f"Bearer {_account('Omar Diaz')}"})
+    client.post(f"/v1/jam/publish?network={other_network}", json={"on": True}, headers=other_owner)
+    from app.services.jam_cloud.models import JamPublished
+    db.get(JamPublished, other_network).forks = 9
+    db.commit()
+    cards = client.get("/v1/jam/public/explore").json()["data"]["jams"]
+    assert [(c["forks"], c["live"], bool(c["updatedAt"])) for c in cards] == [(0, True, True), (9, False, False)]
+
+    # A fork gets the agent and the files, and none of the posts or the schedule.
+    reader = {"Authorization": f"Bearer {_account('Late Reader')}"}
+    fork = client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=reader).json()["data"]
+    assert db.query(RoutineRecord).filter_by(workspace_id=fork["slug"]).count() == 0
+    fork_token = fork["guestUrl"].rsplit("/", 1)[1]
+    assert not any("A story" in (m["payload"].get("content") or "") for m in _messages(client, fork_token))
+
+    # A post that fails says nothing in public; three in a row stop the schedule, and the owner sees why.
+    said = len(_messages(client, token))
+    for _ in range(3):
+        cloud.answers.append(provider.ProviderRefused("no_credits", "Out of credits."))
+        time.sleep(1.05)   # a run is named by the second it was due
+        assert jam_live.fire(db, routine.id) == "started"
+    assert len(_messages(client, token)) == said
+    assert jam_live.fire(db, routine.id) == "stopped"
+    live = client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["share"]["live"]
+    assert live["on"] is False and live["stopped"] is True and live["lastError"] == "Out of credits."
+    assert "live" not in client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert client.get("/v1/jam/public/explore").json()["data"]["jams"][0]["live"] is False
+
+    # Turning it on again starts a fresh schedule (the instruction is kept); unpublishing stops it.
+    again = client.put(f"/v1/jam/live?network={network}", json={"on": True, "schedule": {"type": "interval", "intervalMinutes": 120}}, headers=owner).json()["data"]["live"]
+    assert again["on"] is True and again["instruction"] == daily["instruction"] and again["schedule"] == {"type": "interval", "intervalMinutes": 120}
+    assert again["lastStatus"] is None
+    client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner)
+    assert client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]["share"]["live"]["on"] is False

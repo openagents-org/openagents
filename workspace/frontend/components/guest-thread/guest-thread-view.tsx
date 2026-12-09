@@ -41,6 +41,7 @@ import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
 import { GuestThreadError, type GuestIdentity, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
 import { AgentPlacePopover, type AgentPlaceKind } from './agent-place-popover';
 import { Clamped } from '@/components/share/clamped';
+import { LiveBadge } from '@/components/share/jam-live';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import type { ArtifactCommentsSetup } from './artifact-comments';
 import type { CommentsClient } from '@/lib/jam-comments';
@@ -558,6 +559,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   <Globe aria-hidden="true" />{t('jamFork.public')}
                 </Badge>
               )}
+              {info.published && info.live && <LiveBadge live={info.live} />}
               {info.published && !isOwner && (info.ownerProfileUrl
                 ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline md:inline" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
                 : <span className="hidden shrink-0 truncate text-sm text-muted-foreground md:inline">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}

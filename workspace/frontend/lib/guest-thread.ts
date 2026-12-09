@@ -87,6 +87,8 @@ export interface JamRun {
   costMicros: number;
   paidBy: string | null;
   seconds: number | null;
+  /** A scheduled post of a live jam: nobody asked for it. */
+  live: boolean;
 }
 
 /** The run behind a cloud copy's reply (what it cost and who paid); null for other
@@ -103,6 +105,7 @@ export function jamRunOf(message: Pick<WorkspaceMessage, 'metadata'>): JamRun | 
     costMicros: Number.isFinite(cost) && cost > 0 ? cost : 0,
     paidBy: typeof run.paidBy === 'string' && run.paidBy.trim() ? run.paidBy.trim() : null,
     seconds: typeof run.seconds === 'number' ? run.seconds : null,
+    live: run.live === true,
   };
 }
 

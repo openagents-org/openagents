@@ -66,7 +66,9 @@ def guest_view(db, workspace, channel) -> dict:
     return {"published": bool(share.get("published_at")), "canFork": can_fork(db, workspace, channel),
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
             # A published jam's own address (/<owner>/<name> on the Jam host), and its owner's profile.
-            **({"publicUrl": public["publicUrl"], "ownerProfileUrl": public.get("ownerProfileUrl")} if public else {})}
+            **({"publicUrl": public["publicUrl"], "ownerProfileUrl": public.get("ownerProfileUrl")} if public else {}),
+            # A live jam: its agent posts by itself ({"schedule", "nextAt", "lastAt"}; services/jam_live).
+            **({"live": live} if (live := _live(db, workspace, channel, public=True)) else {})}
 
 
 def card(db, token: str, avatar: bool = False) -> dict:
@@ -98,8 +100,19 @@ def owner_view(db, workspace, channel) -> dict:
             "sealed": bool(copy is not None and (copy.draft or {}).get("sealed")),
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
             "forks": len(share.get("forks") or []),
+            # Scheduled posts as the owner set them (services/jam_live); None when never set.
+            "live": _live(db, workspace, channel),
             # While published: {"publicUrl", "publicName", "ownerKey", "hasHandle"} (services/jam_public).
             **_public_state(db, workspace, channel)}
+
+
+def _live(db, workspace, channel, public: bool = False) -> Optional[dict]:
+    from app.services import jam_live
+    try:
+        return jam_live.public_view(db, workspace, channel) if public else jam_live.owner_view(db, workspace, channel)
+    except Exception:
+        logger.exception("jam live: could not read the schedule of %s", workspace.id)
+        return None
 
 
 def _public_state(db, workspace, channel) -> dict:
@@ -167,6 +180,8 @@ def set_published(db, workspace, channel, on: bool, ignore=()) -> dict:
                 link.access = "link"
     else:
         svc._set_share_flag(db, workspace, published_at=None)
+        from app.services import jam_live
+        jam_live.stop(db, workspace, channel)   # a private jam doesn't post by itself
     from app.services import jam_public
     jam_public.sync(db, workspace, channel, on)
     db.commit()
