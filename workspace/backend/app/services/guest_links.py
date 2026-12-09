@@ -1755,13 +1755,18 @@ def _forget_cloud_copies(db: Session, workspace: Workspace) -> None:
     """A deleted jam's cloud copy (hosted): its pack and saved files go too."""
     try:
         from app.services.jam_cloud import copies
-        from app.services.jam_cloud.models import JamCopy, ensure_tables
+        from app.services.jam_cloud.models import JamCopy, JamPublished, ensure_tables
         if not ensure_tables(db):
             return
         for copy in db.execute(select(JamCopy).where(JamCopy.workspace_id == str(workspace.id))).scalars():
             copy.status = "off"
             copies.delete_objects(db, copy)
         db.commit()
+        # Its public name is free again, and it leaves the owner's profile and the feed.
+        published = db.get(JamPublished, str(workspace.id))
+        if published is not None:
+            db.delete(published)
+            db.commit()
     except Exception:
         logger.exception("share: could not clean up cloud copies of %s", workspace.id)
         db.rollback()

@@ -65,7 +65,13 @@ def owner_key(db, user_id: str) -> str:
     profile = db.get(PublicProfile, user_id)
     if profile is not None and profile.handle not in NOT_A_PERSON:
         return profile.handle
-    return f"~{ensure_link(db, user_id).public_id}"
+    link = db.get(ProfileLink, user_id)
+    if link is None:
+        # The person's random address is made the first time it is needed, and kept at once:
+        # a request that only reads would otherwise drop it and hand out a different one next time.
+        link = ensure_link(db, user_id)
+        db.commit()
+    return f"~{link.public_id}"
 
 
 def user_for_key(db, key: str) -> Optional[str]:
@@ -150,6 +156,10 @@ def sync(db, workspace: Workspace, channel: Channel, on: bool) -> Optional[JamPu
     try:
         if not ensure_tables(db):
             return None
+        if on:
+            owner = _owner_user(db, workspace)
+            if owner is not None:
+                owner_key(db, owner.id)   # the owner's address exists before the jam's does
         with db.begin_nested():
             row = db.get(JamPublished, str(workspace.id))
             if not on:
@@ -198,20 +208,22 @@ def state(db, workspace: Workspace, channel: Optional[Channel] = None) -> dict:
     try:
         if not _share(workspace).get("published_at") or not ensure_tables(db):
             return {}
-        with db.begin_nested():
-            row = db.get(JamPublished, str(workspace.id))
-            if row is None or row.published_at is None:
-                if channel is None:
-                    return {}
-                row = sync(db, workspace, channel, True)   # published before public names existed
-                if row is None:
-                    return {}
-            title = ((channel.title if channel is not None else None) or "").strip()
-            if title and title[:200] != row.title:
-                row.title = title[:200]
-            key = owner_key(db, row.owner_user_id)
-            return {"publicUrl": public_url(key, row.slug), "publicName": row.slug, "ownerKey": key, "hasHandle": not key.startswith("~")}
+        row = db.get(JamPublished, str(workspace.id))
+        if row is None or row.published_at is None:
+            if channel is None:
+                return {}
+            row = sync(db, workspace, channel, True)   # published before public names existed
+            if row is None:
+                return {}
+            db.commit()
+        title = ((channel.title if channel is not None else None) or "").strip()
+        if title and title[:200] != row.title:
+            row.title = title[:200]
+            db.commit()
+        key, slug = owner_key(db, row.owner_user_id), row.slug
+        return {"publicUrl": public_url(key, slug), "publicName": slug, "ownerKey": key, "hasHandle": not key.startswith("~")}
     except Exception:
+        db.rollback()
         logger.exception("jam public: no public address for %s", workspace.id)
         return {}
 

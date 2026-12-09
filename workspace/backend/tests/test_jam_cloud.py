@@ -1972,3 +1972,7 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     again = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
     assert again["publicUrl"] == "https://jam.example.test/maya-chen/bakery"
     assert db.get(JamPublished, network).slug == "bakery"
+    # A deleted jam gives its name back.
+    assert client.delete(f"/v1/jams/{data['jam']['slug']}", headers={"Authorization": f"Bearer {_account('Maya Chen')}"}).status_code == 200
+    db.expire_all()
+    assert db.get(JamPublished, network) is None and client.get("/v1/jam/public/at/maya-chen/bakery").status_code == 404
