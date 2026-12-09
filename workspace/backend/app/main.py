@@ -823,6 +823,9 @@ class JamHostMiddleware:
             async with cls._web_client.stream("GET", base + path + (f"?{query}" if query else ""), headers=headers) as r:
                 out = [(k.encode("latin-1"), r.headers[k].encode("latin-1"))
                        for k in self._WEB_RESPONSE_HEADERS if k in r.headers]
+                if framed and "location" in r.headers:
+                    # A published jam opened under an earlier name: the page forwards to its address now.
+                    out.append((b"location", r.headers["location"].encode("latin-1")))
                 if page:  # the page carries a secret in its address: never cached, never framed
                     out = [h for h in out if h[0] != b"cache-control"] + [
                         (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"),
