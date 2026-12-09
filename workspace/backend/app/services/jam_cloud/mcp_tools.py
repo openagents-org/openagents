@@ -12,8 +12,8 @@ from app.services.jam_cloud import copies, packs
 PREPARE_PROPERTIES = {
     "hosting": {"type": "string", "enum": ["local", "cloud"],
                 "description": "Proposed: 'cloud' leaves a cloud copy that answers from the approved pack at any time, paid from "
-                               "each asker's own credits; 'local' (default) expects the person to connect their own agent. "
-                               "The person decides on the review page."},
+                               "each asker's own credits; 'local' expects the person to connect their own agent. Left out, "
+                               "the review page starts on a cloud copy. The person decides on the review page."},
     "knowledge": {"type": "string", "maxLength": packs.MAX_KNOWLEDGE_CHARS,
                   "description": "For a cloud copy: markdown written for another agent, saying what it needs to know to do this "
                                  "role without this conversation (decisions, conventions, how the files fit together). "

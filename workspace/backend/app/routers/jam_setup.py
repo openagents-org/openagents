@@ -60,7 +60,8 @@ class SetupDraft(PublishRequest):
     invited_emails: list[Email] = Field(default_factory=list, max_length=100)
     # How the agent takes part (the person decides on the review page): "local" connects their own
     # agent from their computer; "cloud" leaves a copy that runs from a pack (hosted servers only).
-    hosting: Literal["local", "cloud"] = "local"
+    # Left out: the agent has no proposal, and the page starts on a cloud copy where one can run.
+    hosting: Literal["local", "cloud"] | None = None
     knowledge: str | None = Field(default=None, max_length=100_000)   # how the agent works, for a copy of it (kept privately)
     knowledge_summary: str | None = Field(default=None, max_length=300)  # one sentence on what that covers, shown before it is expanded
     skills: list[SkillName] = Field(default_factory=list, max_length=20)  # skills the person may hand to a cloud copy (names)

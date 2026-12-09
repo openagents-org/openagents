@@ -193,15 +193,15 @@ describe('live agent or cloud copy', () => {
     expect(await sent(save)).toMatchObject({ hosting: 'local', skills: [], include_knowledge: false });
   });
 
-  it('starts on the live agent unless the agent proposed a cloud copy', async () => {
+  it('starts on a cloud copy unless the agent says the person asked for their live agent', async () => {
     await render({});
-    expect(radio('local').getAttribute('aria-checked')).toBe('true');
-    expect(radio('cloud').getAttribute('aria-checked')).toBe('false');
-    expect(host.querySelector('[data-jam-pack]')).toBeNull();
-    act(() => root.unmount()); root = createRoot(host);
-    await render({ hosting: 'cloud' });
     expect(radio('cloud').getAttribute('aria-checked')).toBe('true');
+    expect(radio('local').getAttribute('aria-checked')).toBe('false');
     expect(host.querySelector('[data-jam-pack]')).not.toBeNull();
+    act(() => root.unmount()); root = createRoot(host);
+    await render({ hosting: 'local' });
+    expect(radio('local').getAttribute('aria-checked')).toBe('true');
+    expect(host.querySelector('[data-jam-pack]')).toBeNull();
   });
 
   it('sends the cloud choice with the skills and knowledge the person kept', async () => {
@@ -268,7 +268,7 @@ describe('live agent or cloud copy', () => {
   });
 
   it('a live agent open to anyone with the link asks for approval first, and says why', async () => {
-    const save = await render({ guest_agent_access: 'open', access: 'link' });
+    const save = await render({ hosting: 'local', guest_agent_access: 'open', access: 'link' });
     await openSettings();
     expect(policySelect().value).toBe('approval');
     expect(policySelect().querySelector<HTMLOptionElement>('option[value="open"]')!.disabled).toBe(true);
@@ -278,7 +278,7 @@ describe('live agent or cloud copy', () => {
   });
 
   it('an invite-only live jam may run requests without approval; back on a link it needs approval again', async () => {
-    const save = await render({ guest_agent_access: 'open', access: 'invited', invited_emails: ['sam@example.com'] });
+    const save = await render({ hosting: 'local', guest_agent_access: 'open', access: 'invited', invited_emails: ['sam@example.com'] });
     await openSettings();
     expect(policySelect().value).toBe('open');
     expect(host.querySelector('[data-jam-policy-note]')).toBeNull();
@@ -291,7 +291,7 @@ describe('live agent or cloud copy', () => {
   });
 
   it('a cloud copy may run requests for anyone with the link', async () => {
-    const save = await render({ guest_agent_access: 'open', access: 'link' });
+    const save = await render({ hosting: 'local', guest_agent_access: 'open', access: 'link' });
     await openSettings();
     expect(policySelect().value).toBe('approval');
     await act(async () => { radio('cloud').click(); });
@@ -302,17 +302,17 @@ describe('live agent or cloud copy', () => {
   });
 
   it('keeps a choice the person made themselves (approval stays approval in the cloud)', async () => {
-    const save = await render({ guest_agent_access: 'approval', access: 'link' });
+    const save = await render({ hosting: 'local', guest_agent_access: 'approval', access: 'link' });
     await act(async () => { radio('cloud').click(); });
     expect(await sent(save)).toMatchObject({ hosting: 'cloud', guest_agent_access: 'approval' });
   });
 
   it('the choice works from the keyboard', async () => {
     await render({});
-    await act(async () => { radio('local').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
-    expect(radio('cloud').getAttribute('aria-checked')).toBe('true');
-    expect(radio('cloud').tabIndex).toBe(0);
-    expect(radio('local').tabIndex).toBe(-1);
+    await act(async () => { radio('cloud').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+    expect(radio('local').getAttribute('aria-checked')).toBe('true');
+    expect(radio('local').tabIndex).toBe(0);
+    expect(radio('cloud').tabIndex).toBe(-1);
   });
 });
 

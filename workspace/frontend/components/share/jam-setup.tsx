@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil, PanelBottomOpen } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AgentIcon } from '@/components/icons/agent-icons';
 import { AGENT_NAME_MAX, GUEST_CAPABLE_TYPES, agentNameProblem, suggestAgentName } from '@/lib/jam-agents';
@@ -13,7 +13,6 @@ import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { JamArtifactPicker } from './jam-artifact-picker';
 import { JamConversationPicker } from './jam-conversation-picker';
 import { plainPreview } from '@/lib/jam-exchanges';
-import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { JamLogo } from '@/components/jam/jam-logo';
@@ -179,8 +178,17 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const editor = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<JamSelection | null>(null);
   const returnTo = useRef<HTMLElement | null>(null);
-  const sheetNavigated = useRef(false);
-  const [mobileReview, setMobileReview] = useState(false);
+  // The review card sits beside the steps on a wide screen and after them on a phone, where
+  // a bar at the bottom leads to it until it is on screen.
+  const review = useRef<HTMLElement>(null);
+  const [reviewInView, setReviewInView] = useState(false);
+  useEffect(() => {
+    const node = review.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setReviewInView(entry.isIntersecting));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [pane, setPane] = useState<'Messages' | 'Artifacts' | 'Settings'>('Messages');
   const [context, setContext] = useState<number | null>(null);
   const [title, setTitle] = useState(draft.title);
@@ -218,7 +226,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const [emails, setEmails] = useState(draft.invited_emails.join(', '));
   // What the person asked for; `policy` below is what the jam can have.
   const [wantedPolicy, setPolicy] = useState(draft.guest_agent_access);
-  const [hosting, setHosting] = useState<Hosting>(cloudCopies && draft.hosting === 'cloud' ? 'cloud' : 'local');
+  // A cloud copy unless the agent's draft says the person asked for their live agent.
+  const [hosting, setHosting] = useState<Hosting>(cloudCopies && draft.hosting !== 'local' ? 'cloud' : 'local');
   const offeredSkills = draft.skills ?? [];
   // The agent's account of how it works. The owner reads it here and may change it.
   const [knowledge, setKnowledge] = useState(draft.knowledge ?? '');
@@ -278,9 +287,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
       ...(draft.knowledge != null || knowledge.trim() ? { knowledge: knowledge.trim() } : {}) };
   }
   function previewGuest() {
-    sheetNavigated.current = mobileReview;
-    returnTo.current = mobileReview ? document.getElementById(formId + '-review') : document.activeElement as HTMLElement;
-    setMobileReview(false);
+    returnTo.current = document.activeElement as HTMLElement;
     // The guest view reads what guests will read: the kept topics as the agent's summaries.
     setPreview({ ...selection(), excerpts: messageIds });
   }
@@ -290,7 +297,6 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     setBusy(true); setError('');
     try {
       await save(selection());
-      setMobileReview(false);
     } catch (e) {
       const report = safetyOf(e);
       // Refused by the safety check: the card shows what it found in the text as it is now.
@@ -302,10 +308,8 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const fileCount = fileIds.length;
 
   function showEditor(pane: 'Messages' | 'Artifacts' | 'Settings', messageIndex: number | null = null) {
-    sheetNavigated.current = mobileReview;
     setPane(pane);
     setContext(messageIndex);
-    setMobileReview(false);
     requestAnimationFrame(() => {
       editor.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
       editor.current?.scrollIntoView({ block: 'start' });
@@ -398,12 +402,16 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
     setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
   }} />}<div hidden={!!preview}><form id={formId} onSubmit={confirm} onKeyDown={event => {
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
-  }} className="grid items-start gap-x-6 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(300px,33%)] lg:pb-0">
-    <header className="space-y-3 lg:col-span-2">
-      <h1 className="max-w-4xl text-[clamp(2rem,4vw,3.125rem)] font-semibold leading-tight tracking-[-0.055em]">{t('jamSetup.heading')}</h1>
-      <p className="text-sm text-muted-foreground sm:text-base">{t(hasTopics ? 'jamSetup.subheadingTopics' : 'jamSetup.subheading')}</p>
+  }} className="grid items-start gap-x-8 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(320px,35%)] lg:pb-0">
+    <header className="space-y-2 lg:col-span-2">
+      <h1 className="max-w-4xl text-[clamp(1.75rem,3.2vw,2.5rem)] font-semibold leading-tight tracking-[-0.045em]">{t('jamSetup.heading')}</h1>
+      <p className="max-w-2xl text-sm text-muted-foreground sm:text-base">{t(hasTopics ? 'jamSetup.subheadingTopics' : 'jamSetup.subheading')}</p>
     </header>
-    <div className="max-w-xl space-y-1.5 lg:col-span-2" data-jam-agent-name-field="">
+    <div className="min-w-0 space-y-8">
+    <section className="space-y-3" aria-labelledby={formId + '-step-agent'}>
+      <StepHeading id={formId + '-step-agent'} step={1} title={t('jamSetup.stepAgent')} />
+      <div className="space-y-5 rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
+    <div className="max-w-xl space-y-1.5" data-jam-agent-name-field="">
       <Label htmlFor={formId + '-agent-name'}>{t('jamSetup.agentName')}</Label>
       <div className="flex items-center gap-2">
         {/* The mascot guests will see for this name; it changes as the name is typed. */}
@@ -420,20 +428,22 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
           </p>
         : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
     </div>
-    {cloudCopies && <div className="space-y-4 lg:col-span-2" data-jam-hosting="">
-      <HostingChoice value={hosting} change={setHosting} />
-      {/* How the agent works: what a cloud copy is built from, and kept for a local agent so it can move later. */}
+    {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} /></div>}
       {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
-      {cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
+      {cloudCopies && cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
         skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
         toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} />}
-    </div>}
+      </div>
+    </section>
+    <section className="space-y-3" aria-labelledby={formId + '-step-share'}>
+      <StepHeading id={formId + '-step-share'} step={2} title={t('jamSetup.stepShare')} />
     <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <div className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
+      <div className="flex items-start gap-3 px-4 pb-3 pt-4 sm:px-5">
         <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-background shadow-xs">
           <AgentIcon name={draft.agent_type || 'default'} size={24} /></span>
-        <div className="min-w-0"><h2 className="text-base font-semibold tracking-tight">{t('jamSetup.sessionTitle', { agent: typeName })}</h2>
-          <p className="truncate text-xs text-muted-foreground">{owner}{firstDay ? ` · ${firstDay}${lastDay && lastDay !== firstDay ? ' – ' + lastDay : ''}` : ''}</p></div>
+        <div className="min-w-0"><h3 className="text-base font-semibold tracking-tight">{t('jamSetup.sessionTitle', { agent: typeName })}</h3>
+          <p className="mt-0.5 text-sm leading-snug text-muted-foreground" data-jam-session-hint="">{t(hasTopics ? 'jamSetup.sessionHintTopics' : 'jamSetup.sessionHint')}</p>
+          <p className="mt-1 truncate text-xs text-muted-foreground">{owner}{firstDay ? ` · ${firstDay}${lastDay && lastDay !== firstDay ? ' – ' + lastDay : ''}` : ''}</p></div>
       </div>
       <nav aria-label={t('jamSetup.sectionsLabel')} className="grid grid-cols-3 border-b px-1 sm:flex sm:items-center sm:gap-3 sm:px-5">
         {(['Messages', 'Artifacts', 'Settings'] as const).map((name, i) => {
@@ -482,23 +492,24 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
         </select></label>
     </section></div>}
     </div>
-    <aside id="jam-proof" className="sticky top-4 hidden max-h-[calc(100dvh-14.5rem)] min-h-96 min-w-0 overflow-y-auto rounded-2xl border bg-card shadow-sm lg:block">
-      {proof}
-    </aside>
-    <Sheet open={mobileReview} onOpenChange={open => { if (open) sheetNavigated.current = false; setMobileReview(open); }}>
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 pt-2 pb-[max(.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
-        <SheetTrigger asChild><Button id={formId + '-review'} type="button" className="h-11 w-full justify-between bg-violet-700 px-4 text-white hover:bg-violet-800">
-          <span className="inline-flex items-center gap-2"><PanelBottomOpen size={16} />{t('jamSetup.reviewSelection')}</span><span>{t('jamSetup.itemCount', { count: totalSelected })} <span aria-hidden>↑</span></span>
-        </Button></SheetTrigger>
-      </div>
-      <SheetContent onCloseAutoFocus={event => { if (sheetNavigated.current) event.preventDefault(); }} side="bottom" className="max-h-[90dvh] gap-0 overflow-y-auto rounded-t-2xl pb-[env(safe-area-inset-bottom)]" showCloseButton={false}>
-        <div className="flex items-center justify-between border-b px-5 py-3"><SheetTitle>{t('jamSetup.reviewSelection')}</SheetTitle>
-          <Button size="icon-sm" variant="ghost" type="button" aria-label={t('jamSetup.closeSelection')} onClick={() => setMobileReview(false)}><X size={16} /></Button></div>
-        <SheetDescription className="sr-only">{t('jamSetup.reviewDescription')}</SheetDescription>
-        {proof}
-      </SheetContent>
-    </Sheet>
+    </section>
+    </div>
+    <section id="jam-proof" ref={review} className="min-w-0 scroll-mt-3 space-y-3 lg:sticky lg:top-4" aria-labelledby={formId + '-step-review'}>
+      <StepHeading id={formId + '-step-review'} step={3} title={t('jamSetup.stepReview')} />
+      <div className="overflow-clip rounded-2xl border bg-card shadow-sm lg:max-h-[calc(100dvh-7.5rem)] lg:overflow-y-auto">{proof}</div>
+    </section>
+    {!reviewInView && <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 pt-2 pb-[max(.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+      <Button id={formId + '-review'} type="button" className="h-11 w-full justify-between bg-violet-700 px-4 text-white hover:bg-violet-800"
+        onClick={() => review.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
+        <span>{t('jamSetup.stepReview')}</span><span>{t('jamSetup.itemCount', { count: totalSelected })} <span aria-hidden>↓</span></span>
+      </Button>
+    </div>}
   </form></div></JamFileSource>;
+}
+
+function StepHeading({ id, step, title }: { id: string; step: number; title: string }) {
+  return <h2 id={id} className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-violet-700 text-xs font-semibold tabular-nums text-white" aria-hidden>{step}</span>{title}</h2>;
 }
 
 export function JamSetupShell({ children, status, wide = true }: {
