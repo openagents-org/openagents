@@ -34,6 +34,24 @@ const DETAIL_CAP = 300;
 const CONFIG_FILE = '(?:settings|providers|config)\\.(?:json|ya?ml|toml)';
 const UNREADABLE = '(?:invalid|malformed|corrupt|syntax error|unexpected token|(?:could not|cannot|failed to|unable to) parse)';
 
+// A full disk, as Node (ENOSPC), POSIX tools, Windows and SQLite word it.
+// Linux also raises ENOSPC for "System limit for number of file watchers
+// reached" (inotify), which freeing disk space does not fix: not this.
+const DISK_FULL_RE = /\bENOSPC\b(?![^\n]*file watchers)|no space left on device|not enough space on the disk|database or disk is full|\bSQLITE_FULL\b/i;
+// Node's own errno text ("ENOSPC: no space left on device, write"): a write
+// on this device failed. The bare phrase can come from elsewhere — a tool's
+// output about a container or another machine the agent was working on.
+const NODE_DISK_FULL_RE = /\bENOSPC: no space left on device\b/;
+
+/**
+ * What the channel reads when the device running the agent is out of disk
+ * space. A shared agent's users don't know which device that is, hence the
+ * pointer to its owner.
+ */
+const DISK_FULL_GUIDANCE = 'The device this agent runs on is out of disk space, so it could not save '
+  + 'the files this reply needs. Free up space on that device, then send the message again. '
+  + "If someone shared this agent with you, ask its owner to do this.";
+
 /**
  * Failure kinds, in the order they are tested. Earlier wins, so the more
  * specific causes come first: "authentication failed or timed out" is an auth
@@ -46,6 +64,9 @@ const UNREADABLE = '(?:invalid|malformed|corrupt|syntax error|unexpected token|(
  * as the HTTP status or the error itself.
  */
 const PATTERNS = [
+  // The device itself, not the CLI or its provider: nothing else this turn
+  // does can succeed until space is freed, so it outranks every other cause.
+  ['disk', DISK_FULL_RE],
   ['session', /Error resuming session|Invalid session identifier|No previous sessions found/i],
   ['auth', /authentication (?:required|failed)|not authenticated|no valid credentials|please (?:sign|log) in|(?:sign|log)[ -]?in (?:is )?required|not (?:signed|logged) in|Please set an Auth method|API key not valid|API[_ ]?KEY[_ ]?INVALID|UNAUTHENTICATED|PERMISSION_DENIED|invalid_grant|re-?authenticate|IneligibleTier|account is not eligible|\bunauthorized\b|\b403\b[^\n]{0,24}\bforbidden\b|\bforbidden\b[^\n]{0,24}\b403\b|\berror["']?[:=]\s*["']?forbidden\b|(?:invalid|incorrect)[^\n]{0,20}(?:api.?key|token|credential)|api[_ -]?key (?:is )?(?:missing|required|not set|unset)|\b(?:status|HTTP):? 40[13]\b|GEMINI_API_KEY/i],
   ['quota', /RESOURCE_EXHAUSTED|\bquota\b|exhausted your capacity|rate.?limit|too many requests|\b429\b|overloaded/i],
@@ -66,6 +87,8 @@ const PATTERNS = [
  */
 function defaultGuidance(kind, cli) {
   switch (kind) {
+    case 'disk':
+      return DISK_FULL_GUIDANCE;
     case 'session':
       return `${cli} could not resume this channel's previous session.`;
     case 'auth':
@@ -210,8 +233,29 @@ function isClassifiedError(e) {
   return !!(e && e.classified);
 }
 
+/** True when the text is a full disk's error, in any of the wordings above. */
+function isDiskFullText(text) {
+  return DISK_FULL_RE.test(String(text || ''));
+}
+
+/**
+ * The disk-full notice for an error text carrying Node's out-of-space errno
+ * ("ENOSPC: no space left on device, write"), or null for any other text —
+ * including one that already leads with the notice. Adapters post exception
+ * messages from dozens of catch blocks; sendError runs every one through this
+ * so none of them reaches the channel as a raw errno.
+ */
+function diskFullNotice(text) {
+  const s = String(text || '');
+  if (!NODE_DISK_FULL_RE.test(s) || s.includes(DISK_FULL_GUIDANCE)) return null;
+  return `${DISK_FULL_GUIDANCE}\n\nDetails: ${cap(oneLine(s))}`;
+}
+
 module.exports = {
   DETAIL_CAP,
+  DISK_FULL_GUIDANCE,
+  isDiskFullText,
+  diskFullNotice,
   classifiedError,
   isClassifiedError,
   PATTERNS,

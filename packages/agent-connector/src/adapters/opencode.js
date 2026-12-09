@@ -36,6 +36,13 @@ const EventEmitter = require('events');
 const { OpenCodeServer } = require('./opencode-server');
 const { OpenCodeAcpRunner } = require('./opencode-acp');
 const { findOpencodeV2Cli, opencodeRuntimePreference, RUNTIME_ENV } = require('../opencode-v2');
+const { DISK_FULL_GUIDANCE, isDiskFullText } = require('./run-failure');
+
+// OpenCode's own refusal of `--session`, alone on its line ("Error: Session
+// not found"). Not the phrase anywhere: a remote MCP server whose session
+// expired mid-turn answers "…(HTTP 404): Session not found", and rerunning
+// that turn in a new session would repeat the tool calls it already made.
+const SESSION_MISSING_RE = /^\s*(?:Error:\s*)?Session not found\.?\s*$/im;
 
 // The launcher's own CLI, whose `mcp-server` command serves the workspace tools.
 const WORKSPACE_MCP_BIN = path.resolve(__dirname, '..', '..', 'bin', 'agent-connector.js');
@@ -200,6 +207,8 @@ const FAILURE_MESSAGES = {
   shared_db_migrated: "OpenCode could not open its session database: a newer OpenCode (2.x, or the OpenCode desktop app) on this device has converted it to a format the OpenCode CLI that OpenAgents runs cannot read, and running it on a database of its own did not help either. Reinstall OpenCode from the launcher, or set OPENCODE_DB in this agent's configuration to the full path of a new file, then retry.",
   malformed_tool_call: "The model sent back a tool call OpenCode could not read (it named no tool), so the run stopped. This comes from the model or the endpoint serving it, not from this agent's settings: retry, and if it keeps happening, switch this agent to another model or provider.",
   config_invalid: 'OpenCode would not start because one of its config files is invalid — the file and what is wrong with it are below. OpenCode reads it on every run, so every message fails until it is fixed: correct or remove that entry, then retry.',
+  session_missing: "OpenCode no longer has this conversation's session. Send the message again to start a new one; if it keeps happening, open diagnostics.",
+  disk_full: DISK_FULL_GUIDANCE,
   unknown_error: 'OpenCode failed for an undetermined reason. Open diagnostics or retry.',
 };
 
@@ -1095,13 +1104,35 @@ class OpenCodeAdapter extends BaseAdapter {
     try {
       let responseText;
       const ownBefore = fs.existsSync(ownDbPath());
-      try {
-        responseText = await this._runOpencode(content, msgChannel);
-      } catch (e) {
-        if (!(e && e.category === 'shared_db_migrated') || !this._moveToOwnDatabase(ownBefore)) throw e;
-        await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
-          + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
-        responseText = await this._runOpencode(content, msgChannel);
+      // Two failures the adapter recovers from, each at most once and in
+      // either order: a session OpenCode no longer has (its database was
+      // reset or replaced), and a shared database a newer OpenCode converted
+      // — one event can cause both.
+      let sessionRetried = false;
+      let movedDatabase = false;
+      for (;;) {
+        try {
+          responseText = await this._runOpencode(content, msgChannel);
+          break;
+        } catch (e) {
+          // e.sessionRetried: a subclass (MiMo Code) already ran it again.
+          if (e && e.category === 'session_missing' && !sessionRetried && !e.sessionRetried
+            && this._channelSessions[msgChannel]) {
+            // Every later message would resume it and fail the same way.
+            sessionRetried = true;
+            this._log(`OpenCode has no session ${this._channelSessions[msgChannel]} for ${msgChannel} — starting a new one`, 'warn');
+            delete this._channelSessions[msgChannel];
+            this._saveSessions();
+            continue;
+          }
+          if (e && e.category === 'shared_db_migrated' && !movedDatabase && this._moveToOwnDatabase(ownBefore)) {
+            movedDatabase = true;
+            await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
+              + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
+            continue;
+          }
+          throw e;
+        }
       }
 
       if (this._stoppingChannels.has(msgChannel)) {
@@ -2162,6 +2193,7 @@ class OpenCodeAdapter extends BaseAdapter {
     const code = e && e.code;
     if (code === 'ENOENT') return 'cli_not_found';
     if (code === 'EACCES' || code === 'EPERM') return 'cli_not_executable';
+    if (isDiskFullText(e && e.message)) return 'disk_full';
     return 'unknown_error';
   }
 
@@ -2344,6 +2376,17 @@ class OpenCodeAdapter extends BaseAdapter {
     let category;
     if (isPostinstallStubOutput(hay)) {
       category = 'install_incomplete';
+    } else if (isDiskFullText(hay)) {
+      // The device is out of space: nothing else is worth reporting until
+      // that is fixed, and "could not write its session database" (below)
+      // left the user guessing which of three causes it was.
+      category = 'disk_full';
+    } else if (SESSION_MISSING_RE.test(`${msg}\n${stderr || ''}`)) {
+      // `--session` naming a session OpenCode no longer has: its database was
+      // reset or replaced (an agent moved onto a database of its own), or the
+      // agent moved machines. _handleMessage drops the binding and runs the
+      // turn once more in a new session (daily errors dashboard, 2026-12-09).
+      category = 'session_missing';
     } else if (has(/or newer is required to use the free tier/)) {
       // OpenCode's service turning an old CLI away from its free models
       // (daily errors dashboard, 2026-12-07). Read before the provider

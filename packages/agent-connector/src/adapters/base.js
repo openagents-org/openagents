@@ -37,6 +37,7 @@ const { configuredModel } = require('../agent-model');
 const { buildThreadHistory } = require('./thread-history');
 const { publishResponseArtifacts } = require('./response-artifacts');
 const { ResponseOutbox } = require('./response-outbox');
+const { diskFullNotice } = require('./run-failure');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -2353,6 +2354,9 @@ class BaseAdapter {
    */
   async sendError(channel, error) {
     if (this._isMuted(channel)) return;
+    // A full disk surfaces as a bare errno from whichever write hit it first;
+    // say what it means and what to do instead.
+    error = diskFullNotice(error) || error;
     try {
       await this.client.sendMessage(this.workspaceId, channel, this.token, error, {
         senderType: 'agent',
