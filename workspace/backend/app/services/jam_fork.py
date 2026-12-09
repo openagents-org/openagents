@@ -8,7 +8,8 @@ owner sees and edits the knowledge, on the original jam. The conversation is not
 
 **Publish.** The owner of a jam whose agent runs as a cloud copy makes it public: anyone with
 the link reads it, nobody new can post, and visitors fork it to ask the agent. It can be
-unpublished at any time. (A gallery will list published jams later.)
+unpublished at any time. Its public address, its place on the owner's profile and in the feed
+are in services/jam_public.
 
 Flags live in the jam workspace's `settings.openagents_share`: `allow_fork`, `published_at`,
 `forked_from`, `forks`, `reports` (with `reported_at`, `reports_reviewed_at`). No table.
@@ -55,8 +56,11 @@ def guest_view(db, workspace, channel) -> dict:
     """What a guest's page needs: is it public, may it be forked, was it forked from somewhere."""
     share = _share(workspace)
     origin = share.get("forked_from") or None
+    public = _public_state(db, workspace, channel)
     return {"published": bool(share.get("published_at")), "canFork": can_fork(db, workspace, channel),
-            "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None}
+            "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
+            # A published jam's own address (/<owner>/<name> on the Jam host), and its owner's profile.
+            **({"publicUrl": public["publicUrl"], "ownerProfileUrl": public.get("ownerProfileUrl")} if public else {})}
 
 
 def card(db, token: str, avatar: bool = False) -> dict:
@@ -87,7 +91,23 @@ def owner_view(db, workspace, channel) -> dict:
             "cloudReady": copy is not None and copy.status == "ready",
             "sealed": bool(copy is not None and (copy.draft or {}).get("sealed")),
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
-            "forks": len(share.get("forks") or [])}
+            "forks": len(share.get("forks") or []),
+            # While published: {"publicUrl", "publicName", "ownerKey", "hasHandle"} (services/jam_public).
+            **_public_state(db, workspace, channel)}
+
+
+def _public_state(db, workspace, channel) -> dict:
+    if not _share(workspace).get("published_at"):
+        return {}
+    from app.services import jam_public
+    found = jam_public.state(db, workspace, channel)
+    if found:
+        from app.models import ProfileLink
+        from app.services.jam_cloud.models import JamPublished
+        row = db.get(JamPublished, str(workspace.id))
+        link = db.get(ProfileLink, row.owner_user_id) if row is not None else None
+        found["ownerProfileUrl"] = jam_public.profile_url(found["ownerKey"]) if link is None or not link.hidden else None
+    return found
 
 
 def set_allow_fork(db, workspace, allow: bool) -> None:
@@ -135,6 +155,8 @@ def set_published(db, workspace, channel, on: bool, ignore=()) -> dict:
                 link.access = "link"
     else:
         svc._set_share_flag(db, workspace, published_at=None)
+    from app.services import jam_public
+    jam_public.sync(db, workspace, channel, on)
     db.commit()
     return owner_view(db, workspace, channel)
 
@@ -214,6 +236,8 @@ def fork(db, token: str, user, authorization: Optional[str]) -> dict:
     forks = list(_share(workspace).get("forks") or [])
     forks.append({"workspace_id": str(new_workspace.id), "copy_id": copy.id, "owner": owner_name, "at": datetime.now(timezone.utc).isoformat()})
     svc._set_share_flag(db, workspace, forks=forks[-MAX_FORKS_LISTED:])
+    from app.services import jam_public
+    jam_public.forked(db, workspace)
     db.commit()
     try:
         copies.seal(db, copy)
@@ -318,6 +342,11 @@ def review_report(db, workspace_id: str, action: str, by: str) -> dict:
     if action == "unpublish":
         values["published_at"] = None
     svc._set_share_flag(db, workspace, **values)
+    if action == "unpublish":
+        from app.services import jam_public
+        channel = svc.share_thread(db, workspace)
+        if channel is not None:
+            jam_public.sync(db, workspace, channel, False)
     db.commit()
     logger.warning("jam report reviewed: workspace=%s action=%s by=%s", workspace.id, action, by)
     return _reported(db, workspace)

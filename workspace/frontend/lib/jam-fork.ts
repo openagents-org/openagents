@@ -13,6 +13,12 @@ export interface JamPublicState {
   sealed?: boolean;
   forkedFrom?: { title: string | null; owner: string | null } | null;
   forks?: number;
+  /** While published (and the owner has an account): the public address and its parts. */
+  publicUrl?: string;
+  publicName?: string;
+  ownerKey?: string;
+  /** The owner chose a profile name, so the address reads /<name>/… and not /~<random>/…. */
+  hasHandle?: boolean;
 }
 
 export interface JamForkEntry { id: string; owner: string | null; at: string | null; status: string; revoked: boolean }
@@ -39,6 +45,11 @@ export function setAllowFork(creds: JamCredentials, on: boolean, options: GuestA
 export function publishJam(creds: JamCredentials, on: boolean, options: GuestApiOptions & { ignore?: string[] } = {}): Promise<JamPublicState> {
   return request(`${base(options)}/v1/jam/publish?${q(creds)}`, { method: 'POST', headers: jamHeaders(creds, null, true),
     body: JSON.stringify({ on, ...(options.ignore?.length ? { ignore: options.ignore } : {}) }) }, options);
+}
+
+/** The owner picks the last part of the published jam's address. The old one keeps forwarding. */
+export function setPublicName(creds: JamCredentials, name: string, options: GuestApiOptions = {}): Promise<JamPublicState> {
+  return request(`${base(options)}/v1/jam/public/name?${q(creds)}`, { method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ name }) }, options);
 }
 
 export type JamResponseMode = 'proactive' | 'passive';

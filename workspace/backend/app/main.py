@@ -24,7 +24,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 # Registers the commit hooks that invalidate cached permission results; it must
 # load before any request can write permission rows.
 import app.services.permission_cache  # noqa: E402,F401
-from app.routers import jam_comments, jam_copies, jam_mcp, jam_setup, public_profiles
+from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, public_profiles
 from app.routers import guest_links, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
 
 logging.basicConfig(level=logging.INFO)
@@ -724,6 +724,9 @@ class JamHostMiddleware:
                            loads) is passed through, so the address stays on this host
       /setup/<secret>   -> 302 to /setup#<secret> (links handed out before the change)
       /jams             -> 302 to "My jams" in the web app
+      /<owner>/<name>   -> a published jam, shown here (the web app's /jam/p/<owner>/<name>);
+                           <owner> is a profile handle or ~<public id>
+      /<owner>          -> 302 to that person's profile on the website
       /<token>          -> 302 to the guest page in the web app
       /own/<slug>?token -> 302 to the owner page in the web app
       /mcp              -> the Jam MCP server (/jam/mcp), with its OAuth discovery:
@@ -735,6 +738,12 @@ class JamHostMiddleware:
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
     _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
     _ADD = re.compile(r"^/add/([A-Za-z0-9-]{6,40})/?$")
+    # A published jam: /<owner>/<name>, where <owner> is a profile handle or ~<public id>.
+    _PERSON = r"(~[a-z0-9]{10}|[a-z0-9]+(?:-[a-z0-9]+)*)"
+    _PUBLISHED = re.compile(rf"^/{_PERSON}/([a-z0-9]+(?:-[a-z0-9]+)*)/?$")
+    _PROFILE = re.compile(rf"^/{_PERSON}/?$")
+    # First parts of this host's own addresses, never a person.
+    _NOT_A_PERSON = frozenset({"own", "setup", "add", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
@@ -775,8 +784,28 @@ class JamHostMiddleware:
             return None
         return path if path in cls._WEB_FILES or path.startswith(cls._WEB_PREFIXES) else None
 
-    async def _from_web_app(self, scope, send, path: str, *, page: bool):
-        """Pass one GET through to the web app and stream its answer back."""
+    @staticmethod
+    async def _is_person(key: str) -> bool:
+        """Whether a one-part address is somebody's profile. A guest link's token is ten letters and
+        digits in both cases, so only the rare all-lowercase one is ever looked up twice."""
+        import asyncio
+
+        def look():
+            from app.database import SessionLocal
+            from app.services.jam_public import is_handle
+            db = SessionLocal()
+            try:
+                return is_handle(db, key)
+            finally:
+                db.close()
+        try:
+            return await asyncio.to_thread(look)
+        except Exception:
+            return False
+
+    async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False):
+        """Pass one GET through to the web app and stream its answer back. `framed`: a public
+        page, which other sites may embed; the setup page never is."""
         import httpx
         from app.services.guest_links import frontend_base
         base = frontend_base()
@@ -794,9 +823,13 @@ class JamHostMiddleware:
             async with cls._web_client.stream("GET", base + path + (f"?{query}" if query else ""), headers=headers) as r:
                 out = [(k.encode("latin-1"), r.headers[k].encode("latin-1"))
                        for k in self._WEB_RESPONSE_HEADERS if k in r.headers]
+                if framed and "location" in r.headers:
+                    # A published jam opened under an earlier name: the page forwards to its address now.
+                    out.append((b"location", r.headers["location"].encode("latin-1")))
                 if page:  # the page carries a secret in its address: never cached, never framed
                     out = [h for h in out if h[0] != b"cache-control"] + [
-                        (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"), (b"x-frame-options", b"DENY")]
+                        (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"),
+                        *([] if framed else [(b"x-frame-options", b"DENY")])]
                 await send({"type": "http.response.start", "status": r.status_code,
                             "headers": [(b"referrer-policy", b"no-referrer"), *out]})
                 started = True
@@ -855,6 +888,16 @@ class JamHostMiddleware:
                         # Older links carried the secret in the path. The page reads it from the
                         # fragment, which browsers never send to a server.
                         await self._respond(send, 302, [(b"location", f"/setup#{setup.group(1)}".encode("latin-1")),
+                                                        (b"cache-control", b"no-store")])
+                        return
+                    published = self._PUBLISHED.match(path) if scope.get("method") in ("GET", "HEAD") else None
+                    if published and published.group(1) not in self._NOT_A_PERSON:
+                        await self._from_web_app(scope, send, f"/jam/p/{published.group(1)}/{published.group(2)}", page=True, framed=True)
+                        return
+                    person = self._PROFILE.match(path)
+                    if person and person.group(1) not in self._NOT_A_PERSON and await self._is_person(person.group(1)):
+                        from app.services.jam_public import profile_url
+                        await self._respond(send, 302, [(b"location", profile_url(person.group(1)).encode("latin-1")),
                                                         (b"cache-control", b"no-store")])
                         return
                     owner, guest = self._OWNER.match(path), self._TOKEN.match(path)
@@ -937,6 +980,7 @@ app.include_router(jam_setup.router)
 app.include_router(jam_mcp.router)
 app.include_router(jam_copies.router)
 app.include_router(jam_comments.router)
+app.include_router(jam_public.router)
 app.include_router(personal_settings.router)
 app.include_router(imported_sessions.router)
 app.include_router(web_projects.router)

@@ -1555,6 +1555,17 @@ export const messages: Messages = {
   },
 
   jamFork: {
+    byOwner: '来自 {owner}',
+    publicTitle: '这个 Jam 已公开',
+    publicLead: '任何人都可以通过这个地址阅读并 Fork。取消公开后，它恢复为只有拿到链接的人才能进入的 Jam；已有的 Fork 会保留。',
+    address: '公开地址',
+    copy: '复制',
+    copied: '已复制',
+    nameLabel: '地址中的名称',
+    handleLead: '选择一个个人主页名称，替换地址中的随机部分。它也是你在 OpenAgents 的个人主页名称，30 天内可以修改一次。',
+    handleSignIn: '登录并选择个人主页名称，即可替换地址中的随机部分。',
+    handlePlaceholder: 'your-name',
+    handleSave: '使用这个名称',
     forkAgent: 'Fork 智能体',
     askPlaceholder: '向 {agent} 提问…',
     askTitle: 'Fork 这个 Jam，向 {agent} 提问',

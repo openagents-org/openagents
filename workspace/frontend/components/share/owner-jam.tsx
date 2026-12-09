@@ -209,7 +209,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
       <Button variant="outline" size="sm" className="lg:hidden" onClick={() => setOwnerSheetOpen(true)} data-owner-sheet-button="">
         <ShieldAlert data-icon="inline-start" />{t('shareJam.ownerButton')}
       </Button>
-      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} />}
+      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} />}
       <WithTooltip label={t('shareJam.guestLinkButton')}>
         <Button variant="ghost" size="icon-sm" className="max-lg:hidden" onClick={() => openSettings(null)} aria-label={t('shareJam.guestLinkButton')} data-owner-link-button="">
           <Share2 />

@@ -1,16 +1,19 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Flag, GitFork, Globe } from 'lucide-react';
+import { Check, Copy, Flag, GitFork, Globe } from 'lucide-react';
 import { JamSafetyCheck } from './jam-safety-check';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { saveAccountPublicProfile } from '@/lib/account-api';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { GuestThreadError } from '@/lib/guest-thread-api';
 import type { JamCredentials } from '@/lib/jam-api';
-import { fetchForks, forkJam, ownerPathOf, publishJam, reportJam, revokeFork, setAllowFork, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
+import { fetchForks, forkJam, ownerPathOf, publishJam, reportJam, revokeFork, setAllowFork, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
 import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
 import { cn } from '@/lib/utils';
 import { useFormatters, useT } from '@/lib/i18n';
@@ -75,14 +78,16 @@ export function ForkDialog({ token, idToken, onSignUp, open, onOpenChange, agent
 }
 
 /** Guest page: make a jam of your own from this one. Signed out, it asks to sign up first. */
-export function ForkButton({ token, idToken, onSignUp, variant = 'outline', label, agent }: {
+export function ForkButton({ token, idToken, onSignUp, variant = 'outline', label, agent, elsewhere }: {
   token: string; idToken: string | null; onSignUp: () => void; variant?: 'outline' | 'default'; label?: string; agent?: string;
+  /** The page is shown on a host without accounts: forking continues on the web app's page. */
+  elsewhere?: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant={variant} size="sm" onClick={() => setOpen(true)} data-jam-fork="">
+      <Button variant={variant} size="sm" onClick={() => { if (elsewhere) elsewhere(); else setOpen(true); }} data-jam-fork="">
         <GitFork data-icon="inline-start" />{label ?? t('jamFork.fork')}
       </Button>
       <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} />
@@ -95,8 +100,12 @@ export function ForkButton({ token, idToken, onSignUp, variant = 'outline', labe
  * in, and the first thing typed opens the Fork dialog: asking the agent takes a jam of one's own.
  * Back from sign-up, the dialog is open again.
  */
-export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = true }: {
+export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = true, startOpen = false, elsewhere }: {
   token: string; idToken: string | null; onSignUp: () => void; agent: string; authReady?: boolean;
+  /** Arrived to fork (`?fork=1`, from the jam's page on another host): the dialog is open. */
+  startOpen?: boolean;
+  /** The page is shown on a host without accounts: forking continues on the web app's page. */
+  elsewhere?: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -104,9 +113,9 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
   useEffect(() => {
     if (resumed || !authReady) return;
     setResumed(true);
-    if (hadForkIntent(token)) setOpen(true);
-  }, [token, authReady, resumed]);
-  const ask = () => setOpen(true);
+    if (startOpen || hadForkIntent(token)) setOpen(true);
+  }, [token, authReady, resumed, startOpen]);
+  const ask = () => { if (elsewhere) elsewhere(); else setOpen(true); };
   return (
     <div className="flex flex-col gap-1.5" data-jam-visitor-ask="">
       <div className="flex items-end gap-2 rounded-xl border bg-background p-2 shadow-xs focus-within:ring-2 focus-within:ring-ring/40">
@@ -164,7 +173,70 @@ export function ReportLink({ token, idToken }: { token: string; idToken: string 
 }
 
 /** Owner page: publish the jam (public, read-only, forkable) or take that back. Needs a cloud copy. */
-export function PublishButton({ creds, state, onChange }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void }) {
+/**
+ * A published jam's address, in the Publish dialog: copy it, change its last part, and (for an
+ * owner without a profile name) choose the name that replaces the random part.
+ */
+function PublicAddress({ creds, state, onChange, idToken }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null }) {
+  const t = useT();
+  const copy = useCopyToClipboard();
+  const [name, setName] = useState(state.publicName ?? '');
+  const [handle, setHandle] = useState('');
+  const [busy, setBusy] = useState<'name' | 'handle' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setName(state.publicName ?? ''); }, [state.publicName]);
+  const clean = (v: string) => v.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-');
+  const saveName = async () => {
+    setBusy('name'); setError(null);
+    try { onChange(await setPublicName(creds, name.replace(/^-+|-+$/g, ''))); } catch (e) { setError(said(e, t('jamFork.publishFailed'))); } finally { setBusy(null); }
+  };
+  const saveHandle = async () => {
+    if (!idToken) return;
+    setBusy('handle'); setError(null);
+    try {
+      await saveAccountPublicProfile(idToken, { handle: handle.replace(/^-+|-+$/g, '') });
+      onChange(await setPublicName(creds, state.publicName ?? name));   // the same name: reads the address again
+    } catch (e) { setError(e instanceof Error && e.message ? e.message : t('jamFork.publishFailed')); } finally { setBusy(null); }
+  };
+  return (
+    <div className="flex flex-col gap-3 text-sm" data-jam-public-address="">
+      <div className="flex flex-col gap-1.5">
+        <span className="font-medium">{t('jamFork.address')}</span>
+        <div className="flex items-center gap-2">
+          <Input readOnly value={state.publicUrl ?? ''} aria-label={t('jamFork.address')} onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1 font-mono text-xs" data-jam-public-url="" />
+          <Button variant="outline" size="sm" onClick={() => copy.copyToClipboard(state.publicUrl ?? '')} data-jam-public-copy="">
+            {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{t(copy.isCopied ? 'jamFork.copied' : 'jamFork.copy')}
+          </Button>
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label className="font-medium" htmlFor="jam-public-name">{t('jamFork.nameLabel')}</label>
+        <div className="flex items-center gap-2">
+          <Input id="jam-public-name" value={name} maxLength={60} onChange={(e) => setName(clean(e.target.value))} className="min-w-0 flex-1" data-jam-public-name="" />
+          <Button variant="outline" size="sm" disabled={busy !== null || !name || name === state.publicName} onClick={() => void saveName()} data-jam-public-name-save="">
+            {busy === 'name' && <Spinner data-icon="inline-start" />}{t('common.save')}
+          </Button>
+        </div>
+      </div>
+      {state.hasHandle === false && (
+        <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 p-3" data-jam-public-handle="">
+          <p className="text-muted-foreground">{t(idToken ? 'jamFork.handleLead' : 'jamFork.handleSignIn')}</p>
+          {idToken && (
+            <div className="flex items-center gap-2">
+              <Input value={handle} maxLength={28} placeholder={t('jamFork.handlePlaceholder')} aria-label={t('jamFork.handlePlaceholder')} onChange={(e) => setHandle(clean(e.target.value))} className="min-w-0 flex-1" />
+              <Button variant="outline" size="sm" disabled={busy !== null || handle.replace(/-/g, '').length < 3} onClick={() => void saveHandle()}>
+                {busy === 'handle' && <Spinner data-icon="inline-start" />}{t('jamFork.handleSave')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {error && <p className="text-destructive" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+export function PublishButton({ creds, state, onChange, idToken }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -177,8 +249,10 @@ export function PublishButton({ creds, state, onChange }: { creds: JamCredential
   const act = async () => {
     setBusy(true); setError(null);
     try {
-      onChange(await publishJam(creds, !published, { ignore: [...ignored] }));
-      setOpen(false); setRefusal(null); setIgnored(new Set());
+      const next = await publishJam(creds, !published, { ignore: [...ignored] });
+      onChange(next);
+      // Just published: the dialog stays to show the address to pass on.
+      setOpen(!!next.published && !!next.publicUrl); setRefusal(null); setIgnored(new Set());
     } catch (e) {
       const report = safetyOf(e);
       if (report) setRefusal(report); else setError(said(e, t('jamFork.publishFailed')));
@@ -192,8 +266,8 @@ export function PublishButton({ creds, state, onChange }: { creds: JamCredential
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
         <DialogContent className="sm:max-w-md" data-jam-publish-dialog={published ? 'on' : 'off'}>
           <DialogHeader>
-            <DialogTitle>{safety ? t('jamSafety.publishTitle') : t(published ? 'jamFork.unpublishTitle' : 'jamFork.publishTitle')}</DialogTitle>
-            <DialogDescription>{safety ? t('jamSafety.publishBody') : t(published ? 'jamFork.unpublishLead' : 'jamFork.publishLead')}</DialogDescription>
+            <DialogTitle>{safety ? t('jamSafety.publishTitle') : t(published ? (state.publicUrl ? 'jamFork.publicTitle' : 'jamFork.unpublishTitle') : 'jamFork.publishTitle')}</DialogTitle>
+            <DialogDescription>{safety ? t('jamSafety.publishBody') : t(published ? (state.publicUrl ? 'jamFork.publicLead' : 'jamFork.unpublishLead') : 'jamFork.publishLead')}</DialogDescription>
           </DialogHeader>
           <DialogBody>
             {safety && <JamSafetyCheck report={safety} state="ready" className="border-t-0 pt-0"
@@ -208,11 +282,12 @@ export function PublishButton({ creds, state, onChange }: { creds: JamCredential
                   <li>{t('jamFork.publish4')}</li>
                 </ul>
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
+            {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}
           </DialogBody>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
-            {(published || state.cloudReady) && <Button disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
+            <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t(published && state.publicUrl ? 'common.close' : 'common.cancel')}</Button>
+            {(published || state.cloudReady) && <Button variant={published ? 'destructive' : 'default'} disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
               {busy && <Spinner data-icon="inline-start" />}{t(safety ? 'jamSafety.publishAnyway' : published ? 'jamFork.unpublish' : 'jamFork.publish')}</Button>}
           </DialogFooter>
         </DialogContent>

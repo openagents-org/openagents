@@ -459,7 +459,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     : isOwner ? (onInvite ? { label: t('jamAgents.invitePeople'), onClick: onInvite } : null)
     : info.access === 'invited' ? null
     : { label: inviteCopy.isCopied ? t('jamAgents.inviteLinkCopied') : t('jamAgents.invitePeople'), hint: t('jamAgents.inviteCopiesLink'),
-        onClick: () => inviteCopy.copyToClipboard(`${window.location.origin}${window.location.pathname}`) };
+        onClick: () => inviteCopy.copyToClipboard(info.publicUrl || info.url || `${window.location.origin}${window.location.pathname}`) };
   const addAgentLabel = isOwner ? t('jamAgents.addAnAgent') : t('jamAgents.bringYourAgent');
   const [addOpen, setAddOpen] = useState(false);
   const addAction: InviteAction | null = addFromAgent && !preview ? { label: t('jamAdd.button'), onClick: () => setAddOpen(true) } : null;
@@ -537,6 +537,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   <Globe aria-hidden="true" />{t('jamFork.public')}
                 </Badge>
               )}
+              {info.published && !isOwner && (info.ownerProfileUrl
+                ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline md:inline" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
+                : <span className="hidden shrink-0 truncate text-sm text-muted-foreground md:inline">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
               {info.access === 'invited' && (
                 <Badge variant="secondary" className="hidden shrink-0 gap-1 sm:inline-flex" data-invite-only-badge="">
                   <Lock aria-hidden="true" />{t('guestThread.inviteOnlyBadge')}
