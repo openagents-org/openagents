@@ -286,7 +286,12 @@ def _card(db, rows: list) -> list:
     # Live jams (services/jam_live): which post by themselves, and when each last did.
     from app.services import jam_live
     jam_ids = [r.workspace_id for r in rows]
-    live, posted = jam_live.live_ids(db, jam_ids), jam_live.last_posts(db, jam_ids)
+    try:
+        with db.begin_nested():
+            live, posted = jam_live.live_ids(db, jam_ids), jam_live.last_posts(db, jam_ids)
+    except Exception:   # a card without its live mark is better than no card
+        logger.exception("jam public: could not read which jams are live")
+        live, posted = set(), {}
     out = []
     for r in rows:
         user, link = users.get(r.owner_user_id), links.get(r.owner_user_id)
