@@ -37,6 +37,11 @@
       "label": "DeepSeek V4 Pro"
     },
     {
+      "id": "minimax/minimax-m4",
+      "category": "chat",
+      "label": "MiniMax M4"
+    },
+    {
       "id": "minimax/minimax-m2.7",
       "category": "chat",
       "label": "MiniMax M2.7"
