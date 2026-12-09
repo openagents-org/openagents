@@ -342,6 +342,26 @@ describe('fast-path pinned hash check', () => {
 });
 
 describe('context-limit and stale-session visibility', () => {
+  it('delivers a normal reply that quotes the context error without resetting the session', async () => {
+    const adapter = mkAdapter();
+    adapter._channelSessions.general = 'sess-1';
+    adapter._fetchGlossary = async () => ({ available: true, entryId: null, content: '', error: false });
+    const pp = mkPP();
+    adapter._persistentProcs.general = pp;
+    const reply = 'The adapter checks /prompt is too long/i in its error handler. '
+      + 'That phrase can appear in a normal explanation of the recovery path. '.repeat(4);
+    adapter._sendToPersistentProc = async (p) => {
+      p.lastResponseText = [reply];
+      p.everPostedAnything = true;
+      return { resultEvent: {} };
+    };
+    await adapter._handleMessage({ content: 'Explain the error handler', sessionId: 'general' });
+    assert.deepEqual(adapter.responses, [reply.trim()]);
+    assert.equal(adapter._channelSessions.general, 'sess-1');
+    assert.equal(adapter._persistentProcs.general, pp);
+    assert.ok(!adapter.statuses.some((s) => /context reached its limit/i.test(s)));
+  });
+
   it('fast-path prompt-too-long resets the session, announces it, and retries fresh', async () => {
     const adapter = mkAdapter();
     adapter._channelSessions.general = 'sess-1';
