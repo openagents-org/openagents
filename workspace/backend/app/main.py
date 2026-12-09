@@ -303,6 +303,18 @@ async def _fire_due_in_thread():
                 continue
             agent_name = created_by.replace("openagents:", "")
 
+            # Hosted: a routine set for a jam's cloud copy. No computer is listening for the routine
+            # message, so the copy is started on it, paid by the jam's owner (services/jam_live).
+            try:
+                from app.services import jam_live
+                if jam_live.cloud_copy_of(db, workspace, agent_name) is not None:
+                    jam_live.fire(db, routine_id)
+                    continue
+            except Exception:
+                db.rollback()
+                logger.exception("jam routine %s could not be handed to the cloud copy", routine_id)
+                continue
+
             # Skip if the previous run of this routine is still in progress.
             #
             # A routine fires into the agent's dedicated routine channel and the

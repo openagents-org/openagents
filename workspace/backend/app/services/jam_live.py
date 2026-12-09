@@ -192,6 +192,29 @@ def stop(db, workspace, channel) -> None:
         routine.status = "paused"
 
 
+def cloud_copy_of(db, workspace, agent_name: str):
+    """The jam's cloud copy when `agent_name` is it: a routine set for that agent (through the
+    routines API, or before the agent moved to the cloud) has nobody listening on a computer,
+    so the scheduler hands it here like a scheduled post. None for any other agent or workspace."""
+    if workspace is None or not svc.is_room(workspace):
+        return None
+    from app.services.jam_cloud import copies
+    copy = copies.for_agent(db, workspace.id, agent_name)
+    if copy is None:
+        return None
+    found = copies.cloud_copy_for(db, workspace.id, copy.channel_name)
+    return found if found is not None and found.id == copy.id else None
+
+
+def _routine_prompt(routine: RoutineRecord) -> str:
+    task = "\n\n".join(part.strip() for part in (routine.context or "", routine.message or "") if part and part.strip())
+    return (f"This is the routine \"{routine.name}\", which the jam's owner set to run on a schedule. Nobody is asking right now: "
+            "your reply is posted in the jam for the people in it.\n\n"
+            f"The task, in the owner's words:\n{task}\n\n"
+            "Write the result itself, with no preamble about being scheduled. Your earlier runs are in the conversation: "
+            "don't repeat them. If there is nothing new to report, say so in one line.")
+
+
 def _prompt(instruction: str) -> str:
     return ("This is a scheduled post for a published jam. Nobody is asking right now: your reply is posted in the jam "
             "and read by its visitors.\n\n"
@@ -206,8 +229,9 @@ def fire(db, routine_id: str) -> str:
     from app.services.jam_cloud import copies
     from app.services.jam_cloud.models import JamCopyRun
     routine = db.get(RoutineRecord, routine_id)
-    if routine is None or routine.status != "active" or not is_live_routine(routine.channel_name):
+    if routine is None or routine.status != "active":
         return "gone"
+    scheduled_post = is_live_routine(routine.channel_name)
 
     def halt(why: str) -> str:
         routine.status = "paused"
@@ -216,11 +240,17 @@ def fire(db, routine_id: str) -> str:
         return "stopped"
 
     workspace = db.get(Workspace, routine.workspace_id)
-    channel = db.execute(select(Channel).where(
-        Channel.workspace_id == routine.workspace_id, Channel.name == routine.channel_name[len(MARK):])).scalar_one_or_none()
-    if workspace is None or channel is None or workspace.status != "active" or not jam_fork.is_published(workspace):
-        return halt("not published")
-    copy = jam_fork._copy(db, workspace, channel)
+    if workspace is None or workspace.status != "active":
+        return halt("no jam")
+    if scheduled_post:
+        channel = db.execute(select(Channel).where(
+            Channel.workspace_id == routine.workspace_id, Channel.name == routine.channel_name[len(MARK):])).scalar_one_or_none()
+        if channel is None or not jam_fork.is_published(workspace):
+            return halt("not published")
+        copy = jam_fork._copy(db, workspace, channel)
+    else:
+        # An ordinary routine set for the jam's cloud copy: it runs in the jam's thread, public or not.
+        copy = cloud_copy_of(db, workspace, (routine.created_by or "").replace("openagents:", ""))
     owner = jam_public._owner_user(db, workspace)
     if copy is None or owner is None:
         return halt("no cloud copy or no owner account")
@@ -236,7 +266,8 @@ def fire(db, routine_id: str) -> str:
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="request",
                      trigger_event_id=f"{RUN_MARK}{routine.id}:{int(now.timestamp())}", payer_user_id=payer["user_id"],
                      payer_email=payer["email"], payer_name=payer["name"], state="waiting",
-                     job={"text": _prompt(routine.message), "sender": payer["name"], "payer": payer})
+                     job={"text": _prompt(routine.message) if scheduled_post else _routine_prompt(routine),
+                          "sender": payer["name"], "payer": payer})
     db.add(run)
     routine.last_fired_at = now
     try:
