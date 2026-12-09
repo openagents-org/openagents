@@ -40,11 +40,7 @@ export const TABS: { id: FilterTab; labelKey: MessageKey }[] = [
 
 export type SortOrder = 'recent' | 'oldest' | 'title';
 
-export interface SearchHit {
-  channelName: string;
-  snippet: string;
-  messageId: string;
-}
+export type { MessageSearchHit as SearchHit } from '@/lib/types';
 
 export function highlightMatch(text: string, query: string): React.ReactNode {
   if (!query) return text;

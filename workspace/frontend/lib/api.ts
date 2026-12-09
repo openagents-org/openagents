@@ -85,6 +85,7 @@ import type {
   GroupMember,
   GroupPrincipalKind,
   GranteeKind,
+  MessageSearchPage,
   PrivateThreadMeta,
   ResourceGrant,
   ResourceKind,
@@ -1964,18 +1965,15 @@ class WorkspaceApi {
     });
   }
 
-  /** Search messages across all channels. Returns events grouped by channel. */
-  async searchMessages(query: string): Promise<{ channelName: string; snippet: string; messageId: string }[]> {
-    const result = await this.pollEvents({
-      type: 'workspace.message',
-      search: query,
-      limit: 50,
-    });
-    return result.events.map((e) => ({
-      channelName: e.target.replace(/^channel\//, ''),
-      snippet: (e.payload as Record<string, string>)?.content || '',
-      messageId: e.id,
-    }));
+  /**
+   * Thread-list message search: the newest matching message per thread,
+   * newest first. Each call searches a bounded slice of history; while
+   * `has_more`, pass `next_cursor` back to search further back.
+   */
+  async searchMessages(query: string, opts: { cursor?: string | null; signal?: AbortSignal } = {}): Promise<MessageSearchPage> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), q: query });
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    return this.request<MessageSearchPage>(`/v1/events/search?${params}`, { signal: opts.signal });
   }
 
   // ---------------------------------------------------------------------------

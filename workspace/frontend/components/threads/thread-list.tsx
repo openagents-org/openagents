@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { DmRow } from './dm-row';
 import { NewDmMenu } from './new-dm-menu';
-import { ThreadListEmpty } from './thread-list-empty';
+import { ThreadListEmpty, ThreadSearchFooter, type ThreadSearchState } from './thread-list-empty';
 import { ThreadConversationFilter, ThreadListHeader, ThreadSearch } from './thread-list-header';
 import { buildThreadPreview } from './thread-preview';
 import { ThreadRow } from './thread-row';
@@ -43,7 +43,11 @@ export function ThreadList() {
   const { timeAgo } = useFormatters();
 
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
-  const { searchQuery, setSearchQuery, searching, hitsByChannel, isSearching } = useThreadSearch();
+  const {
+    inputValue, searchQuery, setSearchQuery, onInputChange, onCompositionStart, onCompositionEnd,
+    searching, hitsByChannel, isSearching, hasMore, scannedUntil, error: searchError, searchMore,
+  } = useThreadSearch();
+  const searchState: ThreadSearchState = { searching, error: searchError, hasMore, scannedUntil, onMore: searchMore };
 
   // Sort by backend last_event_at so rows don't jump around client-side
   const sortedSessions = useMemo(() => {
@@ -227,6 +231,7 @@ export function ThreadList() {
     <ThreadListEmpty
       tab={tab}
       isSearching={isSearching}
+      search={searchState}
       onClearSearch={() => setSearchQuery('')}
       onNewThread={openNewThread}
       onNewChannel={openNewChannel}
@@ -243,7 +248,10 @@ export function ThreadList() {
       />
 
       <div className="flex shrink-0 items-center gap-1 px-3 pt-2 pb-1">
-        <ThreadSearch inline value={searchQuery} searching={searching} onChange={setSearchQuery} />
+        <ThreadSearch
+          inline value={inputValue} searching={searching} onChange={onInputChange}
+          onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} onClear={() => setSearchQuery('')}
+        />
         <ThreadConversationFilter value={isSearching ? 'all' : filter} counts={tabCount} disabled={isSearching} onChange={value => { setFilter(value); if (value === 'dms') projectModel.select('all'); }} />
       </div>
 
@@ -261,7 +269,10 @@ export function ThreadList() {
                 collided with the scrollbar. */}
             <ScrollArea className="h-full" viewportClassName="px-2 [&>div]:flex! [&>div]:min-h-full [&>div]:flex-col">
               {tab.id === 'all' ? (
-                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : renderConversations(allRows)
+                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : <>
+                  {renderConversations(allRows)}
+                  {isSearching && <ThreadSearchFooter search={searchState} />}
+                </>
               ) : tab.id === 'dms' ? (
                 <>
                   {!isSearching && <NewDmMenu agents={agents} people={me === LEGACY_HUMAN ? [] : dmPeople} onStart={startDM} />}

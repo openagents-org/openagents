@@ -1,49 +1,106 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { workspaceApi } from '@/lib/api';
+import type { MessageSearchPage } from '@/lib/types';
 import type { SearchHit } from './thread-list-utils';
 
-/** Debounced message-content search; one hit per channel, first wins. */
+export type ThreadSearchError = 'timeout' | 'failed';
+
+type PageState = Pick<MessageSearchPage, 'next_cursor' | 'has_more' | 'scanned_until'>;
+
+/**
+ * Thread-list search. Titles are filtered locally; message text is searched
+ * on the server one bounded slice of history at a time, newest first, and
+ * `searchMore` continues further back.
+ *
+ * While an input method is composing (pinyin and the like) the query is not
+ * committed, so half-typed syllables never search. A new query aborts the
+ * request still in flight.
+ */
 export function useThreadSearch() {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchHit[]>([]);
+  const [inputValue, setInputValue] = useState('');
+  const [searchQuery, setCommittedQuery] = useState('');
+  const composingRef = useRef(false);
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [page, setPage] = useState<PageState | null>(null);
   const [searching, setSearching] = useState(false);
+  const [error, setError] = useState<ThreadSearchError | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const query = searchQuery.trim();
+
+  const run = useCallback((q: string, cursor: string | null, append: boolean) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setSearching(true);
+    setError(null);
+    workspaceApi.searchMessages(q, { cursor, signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return;
+      setHits(prev => append ? [...prev, ...result.hits] : result.hits);
+      setPage({ next_cursor: result.next_cursor, has_more: result.has_more, scanned_until: result.scanned_until });
+      if (result.timed_out && !result.hits.length) setError('timeout');
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('failed');
+    }).finally(() => {
+      if (abortRef.current !== controller) return;
+      abortRef.current = null;
+      setSearching(false);
+    });
+  }, []);
 
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-
-    if (!searchQuery.trim()) {
-      setSearchResults([]);
+    clearTimeout(debounceRef.current);
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setHits([]);
+    setPage(null);
+    setError(null);
+    if (!query) {
       setSearching(false);
       return;
     }
-
     setSearching(true);
-    debounceRef.current = setTimeout(async () => {
-      try {
-        const hits = await workspaceApi.searchMessages(searchQuery.trim());
-        setSearchResults(hits);
-      } catch {
-        setSearchResults([]);
-      } finally {
-        setSearching(false);
-      }
-    }, 300);
+    debounceRef.current = setTimeout(() => run(query, null, false), 300);
+    return () => clearTimeout(debounceRef.current);
+  }, [query, run]);
 
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [searchQuery]);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
+  /** Continue further back, or retry the slice that failed or timed out. */
+  const searchMore = useCallback(() => {
+    if (!query || abortRef.current) return;
+    if (page?.has_more) run(query, page.next_cursor, true);
+    else if (!page) run(query, null, false);
+  }, [query, page, run]);
+
+  const setSearchQuery = useCallback((value: string) => {
+    composingRef.current = false;
+    setInputValue(value);
+    setCommittedQuery(value);
+  }, []);
+  const onInputChange = useCallback((value: string, composing = false) => {
+    setInputValue(value);
+    if (!composing && !composingRef.current) setCommittedQuery(value);
+  }, []);
+  const onCompositionStart = useCallback(() => { composingRef.current = true; }, []);
+  const onCompositionEnd = useCallback((value: string) => setSearchQuery(value), [setSearchQuery]);
+
+  // Newest hit per thread; a later page can repeat a thread with an older hit.
   const hitsByChannel = useMemo(() => {
     const map = new Map<string, SearchHit>();
-    for (const hit of searchResults) {
-      if (!map.has(hit.channelName)) map.set(hit.channelName, hit);
+    for (const hit of hits) {
+      if (!map.has(hit.thread)) map.set(hit.thread, hit);
     }
     return map;
-  }, [searchResults]);
+  }, [hits]);
 
-  return { searchQuery, setSearchQuery, searching, hitsByChannel, isSearching: searchQuery.trim().length > 0 };
+  return {
+    inputValue, searchQuery, setSearchQuery, onInputChange, onCompositionStart, onCompositionEnd,
+    searching, hitsByChannel, isSearching: query.length > 0,
+    hasMore: !!page?.has_more, scannedUntil: page?.scanned_until ?? null, error, searchMore,
+  };
 }
 
 interface ShortcutOptions {

@@ -139,6 +139,11 @@ class TestPrivateThreads:
             assert not any(e["target"] == "channel/secret-3" for e in r.json()["data"]["events"])
         r = client.get(f"/v1/events?network={workspace['id']}&type=workspace.message&search=launch", headers=_tok(workspace))
         assert any(e["target"] == "channel/secret-3" for e in r.json()["data"]["events"])
+        # thread-list search
+        search = f"/v1/events/search?network={workspace['id']}&q=launch"
+        assert not client.get(search, headers=_bearer("adam", workspace)).json()["data"]["hits"]
+        assert [h["thread"] for h in client.get(search, headers=_bearer("mia", workspace)).json()["data"]["hits"]] == ["secret-3"]
+        assert [h["thread"] for h in client.get(search, headers=_tok(workspace)).json()["data"]["hits"]] == ["secret-3"]
 
     def test_non_participant_cannot_post(self, client, workspace, people):
         _create_thread(client, workspace, name="secret-4", by="mia")

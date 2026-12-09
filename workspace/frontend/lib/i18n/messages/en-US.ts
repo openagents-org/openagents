@@ -1853,6 +1853,12 @@ export const messages = {
     searchPlaceholder: 'Search messages…',
     searchLabel: 'Search messages',
     clearSearch: 'Clear search',
+    searchingMessages: 'Searching messages…',
+    searchedBackTo: 'Searched messages back to {date}',
+    searchOlder: 'Search older messages',
+    searchTimeout: 'Message search timed out',
+    searchFailed: "Couldn't search messages",
+    searchRetry: 'Retry',
 
     renameTitle: 'Rename thread',
     renamePlaceholder: 'Thread name',
