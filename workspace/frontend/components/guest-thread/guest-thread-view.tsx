@@ -1342,19 +1342,26 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
         )}
         {/* What the owner's session covered opens the conversation: each topic's title and its content. */}
         {topics.length > 0 && (
-          <section aria-label={t('jamShelf.topicsFrom', { owner: info.owner.name })} data-jam-topic-blocks="">
-            <Marker variant="separator" className="py-2">
-              <MarkerContent className="text-xs">{t('jamShelf.topicsFrom', { owner: info.owner.name })}</MarkerContent>
-            </Marker>
-            {topics.map((topic) => (
-              <article key={topic.id} id={`jam-topic-${topic.id}`} className="mb-3 scroll-mt-4 rounded-xl border bg-card px-4 py-3" data-jam-topic-block={topic.id}>
-                <h3 className="break-words text-base font-semibold tracking-tight">{topic.title}</h3>
-                {topic.addedBy && <p className="mt-0.5 text-xs text-muted-foreground" data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</p>}
-                <Clamped lines={12} className="mt-1.5 break-words text-sm leading-relaxed">
-                  <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
-                </Clamped>
-              </article>
-            ))}
+          <section aria-label={t('jamShelf.topicsFrom', { owner: info.owner.name })} className="mb-4 mt-2 overflow-hidden rounded-2xl border bg-card" data-jam-topic-blocks="">
+            <header className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2.5 text-xs">
+              <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <h2 className="min-w-0 flex-1 truncate font-medium">{t('jamShelf.topicsFrom', { owner: info.owner.name })}</h2>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{t('jamSetup.summaryTopics', { count: topics.length })}</span>
+            </header>
+            <ol className="divide-y">
+              {topics.map((topic, index) => (
+                <li key={topic.id} id={`jam-topic-${topic.id}`} className="grid scroll-mt-4 grid-cols-[1.5rem_minmax(0,1fr)] gap-x-3 px-4 py-3.5" data-jam-topic-block={topic.id}>
+                  <span className="mt-px grid size-6 place-items-center rounded-full bg-muted text-xs font-medium tabular-nums text-muted-foreground" aria-hidden="true">{index + 1}</span>
+                  <article className="min-w-0 max-w-3xl">
+                    <h3 className="break-words text-[15px] font-semibold leading-6 tracking-tight">{topic.title}</h3>
+                    {topic.addedBy && <p className="text-xs text-muted-foreground" data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</p>}
+                    <Clamped lines={5} className="mt-1 break-words text-sm leading-relaxed text-foreground/80">
+                      <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
+                    </Clamped>
+                  </article>
+                </li>
+              ))}
+            </ol>
           </section>
         )}
         {history.length > 0 && (

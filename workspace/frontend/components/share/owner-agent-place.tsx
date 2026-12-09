@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Cloud, Laptop, Plug } from 'lucide-react';
+import { BookOpen, ChevronRight, Cloud, Laptop, Plug } from 'lucide-react';
+import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { GuestThreadError } from '@/lib/guest-thread-api';
@@ -25,6 +26,9 @@ export function agentPlaceClient(creds: JamCredentials): AgentPlaceClient {
     restoreKnowledge: () => restoreJamKnowledge(creds),
   };
 }
+
+// The same row as the Sharing card below it, so the two read as one sidebar.
+const actionRow = 'flex min-h-7 w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none max-lg:min-h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0';
 
 /**
  * Where the jam's one agent runs, for its owner: on their computer or as a cloud copy, with
@@ -76,33 +80,39 @@ export function OwnerAgentPlace({ client, agentName, onMoved, onConnect, sealedF
 
   return (
     <div className="flex flex-col gap-1.5 rounded-xl border bg-background/70 p-2 text-xs shadow-xs" data-owner-agent-place={place.mode}>
-      <div className="flex items-center gap-2 px-1">
-        {cloud ? <Cloud className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <Laptop className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-        <span className="min-w-0 flex-1 font-medium">{t(cloud ? 'jamPlace.runsInCloud' : 'jamPlace.runsOnComputer', { agent: agentName })}</span>
+      <div className="flex items-center gap-2.5 px-1">
+        <AgentAvatar name={agentName || 'agent'} size={28} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium" title={agentName}>{agentName}</span>
+          <span className="flex items-center gap-1 text-muted-foreground">
+            {cloud ? <Cloud className="size-3 shrink-0" aria-hidden="true" /> : <Laptop className="size-3 shrink-0" aria-hidden="true" />}
+            <span className="truncate">{t(cloud ? 'jamPlace.runsInCloud' : 'jamPlace.runsOnComputer', { agent: agentName })}</span>
+          </span>
+        </span>
       </div>
       {sealedFrom !== undefined ? (
         <p className="px-1 text-muted-foreground" data-owner-agent-sealed="">
           {sealedFrom && <span className="font-medium text-foreground">{t('jamFork.forkedFrom', { owner: sealedFrom })}. </span>}{t('jamFork.sealed')}
         </p>
       ) : !asking ? (
-        <div className="flex flex-wrap gap-1.5 px-1">
+        <ul className="flex flex-col border-t pt-1">
           {!cloud && onConnect && (
-            <Button size="xs" variant="outline" className="bg-background" onClick={onConnect} data-owner-agent-connect="">
-              <Plug data-icon="inline-start" />{t('jamConnect.connectAgent')}
-            </Button>
+            <li><button type="button" className={actionRow} onClick={onConnect} data-owner-agent-connect="">
+              <Plug className="text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{t('jamConnect.connectAgent')}</span><ChevronRight className="text-muted-foreground/60" />
+            </button></li>
           )}
           {(cloud || place.available) && (
-            <Button size="xs" variant="outline" className="bg-background" onClick={() => { setAsking(true); setError(null); }} data-owner-agent-move={to}>
-              {cloud ? <Laptop data-icon="inline-start" /> : <Cloud data-icon="inline-start" />}
-              {t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}
-            </Button>
+            <li><button type="button" className={actionRow} onClick={() => { setAsking(true); setError(null); }} data-owner-agent-move={to}>
+              {cloud ? <Laptop className="text-muted-foreground" /> : <Cloud className="text-muted-foreground" />}
+              <span className="min-w-0 flex-1 truncate">{t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')}</span><ChevronRight className="text-muted-foreground/60" />
+            </button></li>
           )}
           {canEditKnowledge && (
-            <Button size="xs" variant="outline" className="bg-background" onClick={() => setKnowledgeOpen(true)} data-owner-agent-knowledge-open="">
-              <BookOpen data-icon="inline-start" />{t('jamKnowledge.open')}
-            </Button>
+            <li><button type="button" className={actionRow} onClick={() => setKnowledgeOpen(true)} data-owner-agent-knowledge-open="">
+              <BookOpen className="text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{t('jamKnowledge.open')}</span><ChevronRight className="text-muted-foreground/60" />
+            </button></li>
           )}
-        </div>
+        </ul>
       ) : (
         <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-2 py-1.5" role="alertdialog" aria-label={t(cloud ? 'jamPlace.moveToComputer' : 'jamPlace.moveToCloud')} data-owner-agent-confirm={to}>
           <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
