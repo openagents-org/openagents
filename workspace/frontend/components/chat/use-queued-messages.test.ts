@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceMessage } from '@/lib/types';
-import { agentBusyInThread, arrangeQueuedMessages, deriveQueuedMessages, queueHolder, unresolvedPending } from './use-queued-messages';
+import { agentBusyInThread, agentRunningInThread, arrangeQueuedMessages, deriveQueuedMessages, queueHolder, unresolvedPending } from './use-queued-messages';
 
 const human = (id: string, content: string, messageType = 'chat'): WorkspaceMessage => ({
   messageId: id, senderId: 'me', senderAddress: 'human:me@example.com', sessionId: 't', senderType: 'human', senderName: 'me',
@@ -112,6 +112,34 @@ describe('agentBusyInThread', () => {
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:59:30Z')], now)).toBe(true);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [at(working, '2026-11-08T11:50:00Z')], now)).toBe(false);
     expect(agentBusyInThread({ agentName: 'a', busyChannels: [] }, 't', [agent('a1', 'Done.')], now)).toBe(false);
+  });
+});
+
+describe('agentRunningInThread', () => {
+  const now = Date.parse('2026-11-08T12:00:00Z');
+  const busy = { agentName: 'a', busyChannels: ['t'] };
+  const to = (id: string, ...targetAgents: string[]): WorkspaceMessage => ({ ...human(id, 'go on'), targetAgents });
+  const stopNotice = { ...agent('a2', 'Execution stopped by user.'), metadata: { stop_notice: true } };
+
+  it('shows the run of an agent that posts no steps, once it is asked again', () => {
+    const asked = [human('u1', 'go'), agent('a1', 'Done.'), to('u2', 'a')];
+    // The thread alone says it finished; presence says it is on the new request.
+    expect(agentBusyInThread(busy, 't', asked, now)).toBe(false);
+    expect(agentRunningInThread(busy, 't', asked, now)).toBe(true);
+    expect(agentRunningInThread(busy, 't', [human('u1', 'go'), stopNotice, to('u2', 'a')], now)).toBe(true);
+  });
+
+  it('still lets a finished reply overrule lagging presence', () => {
+    expect(agentRunningInThread(busy, 't', [to('u1', 'a'), agent('a1', 'Done.')], now)).toBe(false);
+    // What came after was for someone else.
+    expect(agentRunningInThread(busy, 't', [to('u1', 'a'), agent('a1', 'Done.'), to('u2', 'b'), to('u3', '__no_response__')], now)).toBe(false);
+    // Not busy here at all.
+    expect(agentRunningInThread({ agentName: 'a', busyChannels: [] }, 't', [agent('a1', 'Done.'), to('u2', 'a')], now)).toBe(false);
+  });
+
+  it('agrees with agentBusyInThread wherever that already says busy', () => {
+    expect(agentRunningInThread(busy, 't', [human('u1', 'go')], now)).toBe(true);
+    expect(agentRunningInThread(busy, 't', [human('u1', 'go'), status('s1', {})], now)).toBe(true);
   });
 });
 

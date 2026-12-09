@@ -15,7 +15,7 @@ import { STOP_CONFIRM_MS, recordStopOutcome, settleStop, stopAgentInThread, useS
 import { agentLabel } from '@/lib/helpers';
 import { useFormatters, useT } from '@/lib/i18n';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
-import { agentBusyInThread } from './use-queued-messages';
+import { agentRunningInThread } from './use-queued-messages';
 
 const STEP_TYPES = new Set(['status', 'thinking', 'todos']);
 /** A stop that took is still shown this long, so the click visibly landed. */
@@ -37,7 +37,7 @@ function RunRow({ agent, channel, messages, canStop }: { agent: WorkspaceAgent; 
   const t = useT();
   const { timeAgo } = useFormatters();
   const request = useStopRequest(channel, agent.agentName);
-  const working = agentBusyInThread(agent, channel, messages);
+  const working = agentRunningInThread(agent, channel, messages);
   const step = latestStep(agent.agentName, messages);
 
   useEffect(() => {
