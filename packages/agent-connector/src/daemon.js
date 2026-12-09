@@ -1100,6 +1100,31 @@ class Daemon {
     return { baseUrl, apiKey, protocol };
   }
 
+  /**
+   * The models a Cursor key (or, without one, the CLI's own sign-in) can use.
+   * `agentEnv` is the env an existing agent runs on. For a key typed in the
+   * form there is none, and a Cursor key or token in the daemon's own
+   * environment is left out: the test is of the key typed.
+   */
+  async _listCursorModels({ apiKey = '', agentEnv = {} } = {}) {
+    const { Installer } = require('./installer');
+    const { runCommand } = require('./probe');
+    const { shouldUseShellForBinary } = require('./adapters/health-status');
+    const { listCursorModels } = require('./cursor-models');
+    const binary = new Installer(this.registry, this.config.configDir).which('cursor');
+    const env = getEnhancedEnv();
+    delete env.CURSOR_API_KEY;
+    delete env.CURSOR_AUTH_TOKEN;
+    Object.assign(env, agentEnv);
+    return listCursorModels({
+      binary,
+      apiKey,
+      env,
+      run: runCommand,
+      shell: !!binary && shouldUseShellForBinary(binary),
+    });
+  }
+
   _agentEndpoint(a) {
     let typeEnv = {};
     try { typeEnv = this.envManager.load(a.type) || {}; } catch {}
@@ -1619,18 +1644,33 @@ async _runNodeCommand(n, cmd) {
         // exists (the add-agent form), the endpoint comes with the command and
         // the key sealed for this device.
         let endpoint;
-        if (name) {
-          const agent = this.config.getAgent(name);
-          if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
-            throw new Error(`Agent '${name}' is not managed by this workspace`);
-          }
-          endpoint = this._agentEndpoint(agent);
-          if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
-        } else {
-          if (!args.type) throw new Error('Missing agent name');
-          endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
+        let listed;
+        const agent = name ? this.config.getAgent(name) : null;
+        if (name && (!agent || !this._agentOnNodeWorkspace(agent, n))) {
+          throw new Error(`Agent '${name}' is not managed by this workspace`);
         }
-        const listed = await listEndpointModels(endpoint);
+        if (!name && !args.type) throw new Error('Missing agent name');
+        if ((agent ? agent.type : args.type) === 'cursor') {
+          // A Cursor key is for Cursor's service, not a model API: its CLI
+          // tests it and lists the account's models (src/cursor-models.js).
+          // An existing agent is tested on the env it runs on (_buildAgentEnv:
+          // its settings over the daemon's, a signed-in agent's keys dropped);
+          // before it exists, on the key the form typed. A typed endpoint is
+          // not used: the Cursor agent has nowhere to keep one.
+          const agentEnv = agent ? this._buildAgentEnv(agent) : {};
+          listed = await this._listCursorModels({
+            apiKey: String((agent ? agentEnv.CURSOR_API_KEY : args.apiKey) || '').trim(),
+            agentEnv,
+          });
+        } else {
+          if (agent) {
+            endpoint = this._agentEndpoint(agent);
+            if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
+          } else {
+            endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
+          }
+          listed = await listEndpointModels(endpoint);
+        }
         ok = listed.models.length > 0;
         message = ok ? `Listed ${listed.models.length} model(s)` : listed.error;
         data = { models: listed.models };

@@ -834,7 +834,8 @@ class ClaudeAdapter extends BaseAdapter {
     const mcpDir = path.join(os.homedir(), '.openagents', 'mcp-configs');
     fs.mkdirSync(mcpDir, { recursive: true });
     const mcpFile = path.join(mcpDir, `mcp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig));
+    // Owner-only, as the other adapters write theirs: it carries the workspace token.
+    fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig), { mode: 0o600 });
     cmd.push('--mcp-config', mcpFile);
 
     return { cmd, mcpConfigFile: mcpFile };
