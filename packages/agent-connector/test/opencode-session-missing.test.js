@@ -43,6 +43,14 @@ describe('OpenCode — a session it no longer has', () => {
     assert.equal(cls.category, 'session_missing');
   });
 
+  it('is not a refused resume once the turn had started', () => {
+    // A tool or sub-task printing the same line mid-turn: rerunning would repeat its tool calls.
+    const stdout = '{"type":"step_start","sessionID":"ses_1"}\n{"type":"tool_use","part":{"tool":"bash"}}';
+    assert.notEqual(OpenCodeAdapter._classifyFailure({ code: 1, stdout, stderr: 'Error: Session not found' }).category, 'session_missing');
+    const onlyError = '{"type":"error","error":{"name":"NotFoundError","message":"Session not found"}}';
+    assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: onlyError, stderr: '' }).category, 'session_missing');
+  });
+
   it('leaves a remote MCP server\'s expired session to its own category', () => {
     // Rerunning that turn in a new session would repeat the tool calls it made.
     const stderr = 'Streamable HTTP error: Error POSTing to endpoint (HTTP 404): Session not found';
@@ -116,6 +124,7 @@ describe('OpenCode — a session it no longer has', () => {
 
     assert.deepEqual(sessions, ['ses_gone', undefined]);
     assert.deepEqual(adapter.posted.response, ['hello again']);
+    assert.match(adapter.posted.status.join('\n'), /Earlier context in this thread is not carried over/);
     assert.deepEqual(adapter.posted.errors, []);
   });
 
@@ -147,12 +156,15 @@ describe('OpenCode — a session it no longer has', () => {
 
 describe('OpenCode — a full disk', () => {
   it('classifies the run\'s own out-of-space error as disk_full', () => {
-    for (const stderr of ['Error: ENOSPC: no space left on device, write', 'SQLiteError: disk I/O error: No space left on device',
+    for (const stderr of ['Error: ENOSPC: no space left on device, write',
       'Failed to execute statement (cause: SQLiteError: database or disk is full)']) {
       assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: '', stderr }).category, 'disk_full', stderr);
     }
     const watchers = 'Error: ENOSPC: System limit for number of file watchers reached';
     assert.notEqual(OpenCodeAdapter._classifyFailure({ code: 1, stdout: '', stderr: watchers }).category, 'disk_full');
+    // A tool's output about a container, under a provider's 401.
+    const docker = 'write /var/lib/docker/tmp: no space left on device\nError: 401 Unauthorized';
+    assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: '', stderr: docker }).category, 'auth_failed');
   });
 
   it('reports a write of its own that hit a full disk as disk_full', async () => {

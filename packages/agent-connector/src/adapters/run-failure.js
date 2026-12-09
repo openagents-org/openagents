@@ -34,14 +34,18 @@ const DETAIL_CAP = 300;
 const CONFIG_FILE = '(?:settings|providers|config)\\.(?:json|ya?ml|toml)';
 const UNREADABLE = '(?:invalid|malformed|corrupt|syntax error|unexpected token|(?:could not|cannot|failed to|unable to) parse)';
 
-// A full disk, as Node (ENOSPC), POSIX tools, Windows and SQLite word it.
-// Linux also raises ENOSPC for "System limit for number of file watchers
-// reached" (inotify), which freeing disk space does not fix: not this.
-const DISK_FULL_RE = /\bENOSPC\b(?![^\n]*file watchers)|no space left on device|not enough space on the disk|database or disk is full|\bSQLITE_FULL\b/i;
-// Node's own errno text ("ENOSPC: no space left on device, write"): a write
-// on this device failed. The bare phrase can come from elsewhere — a tool's
-// output about a container or another machine the agent was working on.
-const NODE_DISK_FULL_RE = /\bENOSPC: no space left on device\b/;
+// A full disk on this device, as Node ("ENOSPC: no space left on device,
+// write"), Windows and SQLite word it. Not the bare phrase "No space left on
+// device": a tool the agent ran prints it about a container or another
+// machine, and Linux's inotify limit reads the same through Python (Errno 28)
+// and tail — freeing disk space fixes neither. Node's inotify error is
+// "ENOSPC: System limit for number of file watchers reached", so it does not
+// match either.
+const DISK_FULL_RE = /\bENOSPC: no space left on device\b|There is not enough space on the disk|database or disk is full|\bSQLITE_FULL\b/i;
+// Node's errno text leading the message, at most after a short label
+// ("Agent error: ", "Error processing message: "). A message an adapter
+// already worded, quoting the errno further down, is left as it is.
+const BARE_DISK_FULL_RE = /^(?:[\w .'-]{1,40}:\s*)?ENOSPC: no space left on device\b/;
 
 /**
  * What the channel reads when the device running the agent is out of disk
@@ -239,16 +243,16 @@ function isDiskFullText(text) {
 }
 
 /**
- * The disk-full notice for an error text carrying Node's out-of-space errno
+ * The disk-full notice for an error text that is Node's out-of-space errno
  * ("ENOSPC: no space left on device, write"), or null for any other text —
- * including one that already leads with the notice. Adapters post exception
+ * including a message an adapter already worded. Adapters post exception
  * messages from dozens of catch blocks; sendError runs every one through this
  * so none of them reaches the channel as a raw errno.
  */
 function diskFullNotice(text) {
-  const s = String(text || '');
-  if (!NODE_DISK_FULL_RE.test(s) || s.includes(DISK_FULL_GUIDANCE)) return null;
-  return `${DISK_FULL_GUIDANCE}\n\nDetails: ${cap(oneLine(s))}`;
+  const s = String(text || '').trim();
+  if (!BARE_DISK_FULL_RE.test(s)) return null;
+  return `${DISK_FULL_GUIDANCE}\n\nDetails: ${s}`;
 }
 
 module.exports = {

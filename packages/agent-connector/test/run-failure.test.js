@@ -59,7 +59,6 @@ describe('classifyFailureText', () => {
     ['timeout', 'the request timed out after 600s'],
     ['session', 'Error resuming session: Invalid session identifier "abc"'],
     ['disk', 'ENOSPC: no space left on device, write'],
-    ['disk', 'cp: error writing out.mp4: No space left on device'],
     ['disk', 'There is not enough space on the disk.'],
     ['disk', 'SQLiteError: database or disk is full'],
     // Outranks the cause the same text also names.
@@ -280,6 +279,10 @@ describe('diskFullNotice', () => {
     // The bare phrase may describe a container or another machine the agent
     // was working on; only Node's errno text means a write here failed.
     assert.equal(diskFullNotice('docker build failed: write /var/lib/docker/tmp: no space left on device'), null);
+    assert.equal(classifyFailureText('cp: error writing out.mp4: No space left on device'), null);
+    assert.equal(classifyFailureText('OSError: [Errno 28] No space left on device (inotify watch limit)'), null);
+    // An adapter's own wording, quoting the errno under it, stays whole.
+    assert.equal(diskFullNotice('CodeBuddy could not save its session.\n\nDetails: ENOSPC: no space left on device, write'), null);
     assert.equal(diskFullNotice(''), null);
     assert.equal(diskFullNotice(undefined), null);
   });

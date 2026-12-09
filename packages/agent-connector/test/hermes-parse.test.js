@@ -63,6 +63,7 @@ test('hermes parse: status lines ahead of the reply are dropped', () => {
 test('hermes parse: a compaction line with its token count is dropped too', () => {
   assert.strictEqual(parse('⟳ compacting context… 120k → 30k tokens\nDone.', '').text, 'Done.');
   assert.strictEqual(parse('⟳ compacting context… (48k tokens)\nDone.', '').text, 'Done.');
+  assert.strictEqual(parse("⚠️  Normalized model 'x' to 'y' for custom:my-gateway.\nDone.", '').text, 'Done.');
 });
 
 test('hermes parse: a status line inside the reply, or sharing a line with it, is kept', () => {

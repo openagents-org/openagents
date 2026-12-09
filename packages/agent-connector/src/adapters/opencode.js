@@ -43,6 +43,9 @@ const { DISK_FULL_GUIDANCE, isDiskFullText } = require('./run-failure');
 // expired mid-turn answers "…(HTTP 404): Session not found", and rerunning
 // that turn in a new session would repeat the tool calls it already made.
 const SESSION_MISSING_RE = /^\s*(?:Error:\s*)?Session not found\.?\s*$/im;
+// Any event but an error on stdout: the turn had started, so a "Session not
+// found" after it is not the resume being refused.
+const TURN_STARTED_RE = /"type"\s*:\s*"(?!error")[^"]+"/;
 
 // The launcher's own CLI, whose `mcp-server` command serves the workspace tools.
 const WORKSPACE_MCP_BIN = path.resolve(__dirname, '..', '..', 'bin', 'agent-connector.js');
@@ -1123,6 +1126,8 @@ class OpenCodeAdapter extends BaseAdapter {
             this._log(`OpenCode has no session ${this._channelSessions[msgChannel]} for ${msgChannel} — starting a new one`, 'warn');
             delete this._channelSessions[msgChannel];
             this._saveSessions();
+            await this.sendStatus(msgChannel, "OpenCode no longer has this thread's session, so this reply starts a "
+              + 'new one. Earlier context in this thread is not carried over.');
             continue;
           }
           if (e && e.category === 'shared_db_migrated' && !movedDatabase && this._moveToOwnDatabase(ownBefore)) {
@@ -2381,7 +2386,7 @@ class OpenCodeAdapter extends BaseAdapter {
       // that is fixed, and "could not write its session database" (below)
       // left the user guessing which of three causes it was.
       category = 'disk_full';
-    } else if (SESSION_MISSING_RE.test(`${msg}\n${stderr || ''}`)) {
+    } else if (SESSION_MISSING_RE.test(`${msg}\n${stderr || ''}`) && !TURN_STARTED_RE.test(stdout || '')) {
       // `--session` naming a session OpenCode no longer has: its database was
       // reset or replaced (an agent moved onto a database of its own), or the
       // agent moved machines. _handleMessage drops the binding and runs the

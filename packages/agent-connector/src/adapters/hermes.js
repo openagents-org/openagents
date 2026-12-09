@@ -65,7 +65,7 @@ const TOOLSET_WARNING_RE = /^Warning: Unknown toolsets:/;
 // (daily errors dashboard, 2026-12-09).
 // Whole lines only (a token count after the compaction line is allowed), so
 // a reply that starts on the same line is never cut.
-const STATUS_LINE_RE = /^(?:\u26a0\ufe0f?\s*Normalized model '[^'\n]*' to '[^'\n]*'(?: for [\w.-]+)?\.?|\u27f3\s*compacting context(?:\u2026|\.{3})?(?:\s*(?:\([^)\n]*\)|[\d.,]+k?(?:\s*tokens)?(?:\s*(?:\u2192|->)\s*[\d.,]+k?(?:\s*tokens)?)?))?)$/i;
+const STATUS_LINE_RE = /^(?:\u26a0\ufe0f?\s*Normalized model '[^'\n]*' to '[^'\n]*'(?: for [^\n]+?)?\.?|\u27f3\s*compacting context(?:\u2026|\.{3})?(?:\s*(?:\([^)\n]*\)|[\d.,]+k?(?:\s*tokens)?(?:\s*(?:\u2192|->)\s*[\d.,]+k?(?:\s*tokens)?)?))?)$/i;
 // What Hermes prints, in place of a session_id, when `--resume` names a
 // session it no longer has. Upstream localises that line
 // (t("cli.resume.session_not_found")), so this only matches the English text;
