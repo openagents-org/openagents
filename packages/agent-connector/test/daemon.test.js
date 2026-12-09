@@ -1576,6 +1576,81 @@ describe('Daemon', () => {
     assert.equal(reported.ok, true);
   });
 
+  // A Cursor key went to api.openai.com/v1/models like any other key and came
+  // back "HTTP 401: Incorrect API key provided … platform.openai.com".
+  it('_runNodeCommand list_models asks the Cursor CLI, never a model API, for a Cursor key', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    daemon._listCursorModels = async ({ apiKey }) => { keys.push(apiKey); return { models: [{ id: 'auto', label: 'Auto' }] }; };
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => { requests.push(url); return jsonResponse(401, {}); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'cursor', baseUrl: '', apiKey: 'crsr_typed_123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests.length, 0);
+    assert.deepEqual(keys, ['crsr_typed_123456']);
+    assert.equal(reported.ok, true);
+    assert.deepEqual(reported.data.models, [{ id: 'auto', label: 'Auto' }]);
+    assert.ok(!JSON.stringify(reported).includes('crsr_typed_123456'));
+  });
+
+  it('_runNodeCommand list_models lists a Cursor agent with its own key, and says why when it cannot', async () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'cu', type: 'cursor', env: { CURSOR_API_KEY: 'crsr_agent_123456' } });
+    config.setAgentNetwork('cu', 'ws1');
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    let seenEnv = null;
+    daemon._listCursorModels = async ({ apiKey, agentEnv }) => { keys.push(apiKey); seenEnv = agentEnv; return { models: [], error: 'Cursor rejected this API key.' }; };
+    await daemon._runNodeCommand(
+      { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+      { commandId: 'cm', action: 'list_models', args: { name: 'cu' } },
+    );
+    assert.deepEqual(keys, ['crsr_agent_123456']);
+    // Its own settings travel with it (an endpoint, a proxy).
+    assert.equal(seenEnv.CURSOR_API_KEY, 'crsr_agent_123456');
+    assert.equal(reported.ok, false);
+    assert.equal(reported.message, 'Cursor rejected this API key.');
+  });
+
+  it('_listCursorModels runs the CLI without the daemon\'s own Cursor key, with the agent\'s settings', async () => {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    const probe = require('../src/probe');
+    const realRun = probe.runCommand;
+    const saved = { key: process.env.CURSOR_API_KEY, token: process.env.CURSOR_AUTH_TOKEN };
+    process.env.CURSOR_API_KEY = 'crsr_stale_daemon_key';
+    process.env.CURSOR_AUTH_TOKEN = 'stale-daemon-token';
+    const { Installer } = require('../src/installer');
+    const realWhich = Installer.prototype.which;
+    Installer.prototype.which = () => '/opt/cursor/cursor-agent';
+    let seen = null;
+    probe.runCommand = async (cmd, args, opts) => { seen = opts.env; return { code: 0, stdout: 'Available models\n\nauto - Auto', stderr: '' }; };
+    try {
+      const signedIn = await daemon._listCursorModels({ agentEnv: { HTTPS_PROXY: 'http://proxy:8080' } });
+      assert.deepEqual(signedIn.models, [{ id: 'auto', label: 'Auto' }]);
+      assert.equal(seen.CURSOR_API_KEY, undefined);
+      assert.equal(seen.CURSOR_AUTH_TOKEN, undefined);
+      assert.equal(seen.HTTPS_PROXY, 'http://proxy:8080');
+      await daemon._listCursorModels({ apiKey: 'crsr_typed', endpoint: 'https://cursor.example.com' });
+      assert.equal(seen.CURSOR_API_KEY, 'crsr_typed');
+      assert.equal(seen.CURSOR_API_ENDPOINT, 'https://cursor.example.com');
+    } finally {
+      probe.runCommand = realRun;
+      Installer.prototype.which = realWhich;
+      if (saved.key === undefined) delete process.env.CURSOR_API_KEY; else process.env.CURSOR_API_KEY = saved.key;
+      if (saved.token === undefined) delete process.env.CURSOR_AUTH_TOKEN; else process.env.CURSOR_AUTH_TOKEN = saved.token;
+    }
+  });
+
   it('_runNodeCommand reports error when a step fails', async () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'coder', type: 'claude' });
