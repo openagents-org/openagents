@@ -33,6 +33,20 @@ FRESH_DAYS = 7                     # how long a live post keeps a jam up in the 
 _FAILED = ("failed", "timeout", "out_of_credits", "refused")
 
 
+def min_interval_minutes(workspace, default: int = 1) -> int:
+    """How often a routine may run in this workspace, at the most: once an hour in a jam
+    (whoever sets it: the owner, a guest's agent, the jam's own agent), `default` elsewhere,
+    including a jam its owner made a full workspace."""
+    return MIN_INTERVAL_MINUTES if workspace is not None and svc.is_room(workspace) else default
+
+
+def ran_too_recently(workspace, routine) -> bool:
+    """"Run now" in a jam is held to the same pace: not within an hour of the last run."""
+    if min_interval_minutes(workspace, 0) == 0 or routine.last_fired_at is None:
+        return False
+    return datetime.now(timezone.utc) - svc._aware(routine.last_fired_at) < timedelta(minutes=MIN_INTERVAL_MINUTES)
+
+
 def is_live_routine(channel_name: Optional[str]) -> bool:
     return (channel_name or "").startswith(MARK)
 

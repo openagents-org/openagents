@@ -332,6 +332,14 @@ async def create_routine(
                 ResponseCode.BAD_REQUEST,
                 f"interval_minutes must be {MIN_INTERVAL_MINUTES}-{MAX_INTERVAL_MINUTES}",
             )
+        # Hosted: in a jam a routine runs once an hour at the most (services/jam_live).
+        from app.services import jam_live
+        floor = jam_live.min_interval_minutes(workspace, MIN_INTERVAL_MINUTES)
+        if body.interval_minutes < floor and floor > MIN_INTERVAL_MINUTES:
+            return json_response(
+                ResponseCode.BAD_REQUEST,
+                f"In a jam a routine can run once an hour at the most: interval_minutes must be {floor}-{MAX_INTERVAL_MINUTES}",
+            )
         if body.days is not None:
             return json_response(
                 ResponseCode.BAD_REQUEST,
@@ -514,6 +522,14 @@ async def update_routine(
             return json_response(
                 ResponseCode.BAD_REQUEST,
                 f"interval_minutes must be {MIN_INTERVAL_MINUTES}-{MAX_INTERVAL_MINUTES}",
+            )
+        # Hosted: in a jam a routine runs once an hour at the most (services/jam_live).
+        from app.services import jam_live
+        floor = jam_live.min_interval_minutes(workspace, MIN_INTERVAL_MINUTES)
+        if body.interval_minutes < floor and floor > MIN_INTERVAL_MINUTES:
+            return json_response(
+                ResponseCode.BAD_REQUEST,
+                f"In a jam a routine can run once an hour at the most: interval_minutes must be {floor}-{MAX_INTERVAL_MINUTES}",
             )
     elif wants_daily:
         # Unspecified halves fall back to what the routine already has, so a
@@ -748,6 +764,9 @@ def run_routine_now(
         return json_response(ResponseCode.NOT_FOUND, "Routine not found")
     if routine.status != "active":
         return json_response(ResponseCode.BAD_REQUEST, "Resume the routine before running it")
+    from app.services import jam_live
+    if jam_live.ran_too_recently(workspace, routine):   # hosted: a jam's routines run once an hour at the most
+        return json_response(ResponseCode.BAD_REQUEST, "In a jam a routine can run once an hour at the most. It ran less than an hour ago.")
     # Go through the scheduler's atomic claim and busy/backoff checks. Never
     # bypass them by directly posting a second task into the agent's queue.
     routine.next_fires_at = datetime.now(timezone.utc)
