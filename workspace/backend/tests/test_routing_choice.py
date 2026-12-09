@@ -289,3 +289,15 @@ def test_several_agents_needs_reclassify_and_a_list(client, workspace, thread, d
     assert bad.status_code == 400
     assert reclassify_many(client, workspace, event, []).status_code == 400
     assert reclassify_many(client, workspace, event, ['agent-beta'], user='ben').status_code == 403
+
+
+def test_more_than_twenty_agents_is_refused_before_any_dispatch(client, workspace, thread, db):
+    event = conversation_message(client, workspace, thread, db)
+    with patch('app.services.cloud_agent.invoke_cloud_agents') as invoke:
+        too_many = reclassify_many(client, workspace, event, [f'agent-{n}' for n in range(21)])
+        assert too_many.status_code == 422, too_many.text
+        invoke.assert_not_called()
+        # Twenty is still read: these names are unknown, so each is refused on its own.
+        at_limit = reclassify_many(client, workspace, event, [f'agent-{n}' for n in range(20)])
+        assert at_limit.status_code != 422, at_limit.text
+    assert 'routing_choice' not in db.get(EventRecord, event['id']).metadata_

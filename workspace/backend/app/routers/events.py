@@ -17,7 +17,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, cast, func, or_, select, Text, union_all
 from sqlalchemy.orm import Session, aliased
 from starlette.concurrency import run_in_threadpool
@@ -664,8 +664,9 @@ class RoutingChoiceRequest(BaseModel):
     reclassify: bool = False  # Explicit sender action on a human-directed message.
     # Several agents at once, for a message sent without an @ (reclassify
     # only). Agents it already went to are skipped, so a retry after a partial
-    # failure dispatches each agent once.
-    agents: Optional[list[str]] = None
+    # failure dispatches each agent once. Each entry is a row lock and a full
+    # dispatch, one after another, so the list is capped.
+    agents: Optional[list[str]] = Field(default=None, max_length=20)
 
 
 class _AssignmentRefused(Exception):
