@@ -23,8 +23,8 @@
         "zh": "智能体状态与进度更清晰"
       },
       "description": {
-        "en": "See whether each agent is available, where each message stands with each agent, and stop one agent without stopping the others.",
-        "zh": "可查看每个智能体是否可用、每条消息在各智能体处的进度，并可单独停止某个智能体。"
+        "en": "See which agents are available and how far each message has got, and stop one agent on its own.",
+        "zh": "可查看各智能体是否可用及每条消息的进度，并可单独停止某个智能体。"
       }
     },
     {
@@ -32,46 +32,17 @@
       "title": {
         "en": "Tidier update notices and notifications",
         "zh": "更新提示与通知更简洁"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Display and sign-in status fixes",
+        "zh": "显示与登录状态问题修复"
       },
       "description": {
-        "en": "Update offers now sit in the title bar, and notifications look the same on This Computer and in the Workspace.",
-        "zh": "更新提示移至标题栏，「此电脑」与工作区的通知样式保持一致。"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "Recommended agent names no longer overlap their buttons",
-        "zh": "推荐智能体的名称不再与按钮重叠"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "Hermes set up with an API key is recognized as ready",
-        "zh": "使用 API 密钥配置的 Hermes 可正确识别为已就绪"
-      },
-      "description": {
-        "en": "Previously only an account sign-in counted, so a Hermes that worked could still show as not signed in.",
-        "zh": "此前仅识别账号登录方式，可正常使用的 Hermes 也可能显示为未登录。"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "Direct messages no longer briefly show another agent's replies",
-        "zh": "私信中不再短暂出现其他智能体的回复"
-      }
-    },
-    {
-      "type": "fix",
-      "title": {
-        "en": "The startup log no longer grows without limit",
-        "zh": "启动日志不再无限增长"
-      },
-      "description": {
-        "en": "When the app was started from a terminal that was later closed, the log could grow to hundreds of megabytes.",
-        "zh": "从终端启动应用并关闭该终端后，日志可能增长至数百 MB。"
+        "en": "Direct messages no longer briefly show another agent's replies, and Hermes set up with an API key is recognized as ready.",
+        "zh": "私信中不再短暂出现其他智能体的回复，使用 API 密钥配置的 Hermes 可正确识别为已就绪。"
       }
     }
   ]
