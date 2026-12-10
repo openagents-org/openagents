@@ -1032,6 +1032,7 @@ class CodexAdapter extends BaseAdapter {
   async _sendRunFailure(msgChannel, result, { partial = false } = {}) {
     const detail = CodexAdapter._failureDetail(result, {
       customProvider: this._customProvider,
+      hasKey: Boolean(this._directApiKey),
       // What _effectiveModel() reads, plus a plan fallback already picked.
       modelChosen: Boolean(String(this.workspaceModel || this._directModel || this._planFallbackModel || '').trim()),
     });
@@ -1269,7 +1270,7 @@ class CodexAdapter extends BaseAdapter {
    * The cap applies to the quoted reason, before the advice is added, so a
    * long stderr cannot push the advice out of the message.
    */
-  static _failureDetail({ errorMessage, stderr, exitCode, signal } = {}, { customProvider = null, modelChosen = true } = {}) {
+  static _failureDetail({ errorMessage, stderr, exitCode, signal } = {}, { customProvider = null, modelChosen = true, hasKey = Boolean(customProvider) } = {}) {
     // A clean exit with no turn.failed and no error event is codex saying the
     // turn finished; it just wrote no reply. Whatever stderr holds then is not
     // why (a skill it skipped, its ChatGPT connector), and quoting it read as
@@ -1282,7 +1283,7 @@ class CodexAdapter extends BaseAdapter {
       || (exitCode ? `codex exited with code ${exitCode}` : '');
     const full = CodexAdapter._redact(CodexAdapter._unwrap(raw));
     const reason = full.slice(0, FAILURE_DETAIL_CAP).trim();
-    return reason ? CodexAdapter._explain(reason, stderr, { customProvider, modelChosen, full }) : '';
+    return reason ? CodexAdapter._explain(reason, stderr, { customProvider, modelChosen, full, hasKey }) : '';
   }
 
   /**
@@ -1373,7 +1374,7 @@ class CodexAdapter extends BaseAdapter {
    * match is on the backend's own wording, so an unrelated failure is passed
    * through untouched.
    */
-  static _explain(detail, stderr = '', { customProvider = null, modelChosen = true, full = '' } = {}) {
+  static _explain(detail, stderr = '', { customProvider = null, modelChosen = true, full = '', hasKey = Boolean(customProvider) } = {}) {
     // An endpoint that serves other models than the one Codex sent. Seen as
     // "The supported API model names are deepseek-flash, deepseek-v4-pro, but
     // you passed gpt-6.1-sol" on every message of an agent pointed at a
@@ -1424,6 +1425,31 @@ class CodexAdapter extends BaseAdapter {
       return `${detail}\n\nThis model is not available to Codex on your ChatGPT plan. ` +
         'Pick another model for this agent (the model menu in the thread, or the agent\'s settings), ' +
         'or leave the model empty to use the account default.';
+    }
+    // No credential went out at all: "unexpected status 401 Unauthorized:
+    // Missing bearer or basic authentication in header". Seen on every
+    // message as "Codex failed to complete this run" with nothing to do about
+    // it (daily errors dashboard, 2026-12-10). With no key set, Codex has no
+    // sign-in here; "workspace routing discovery unauthorized" is the ChatGPT
+    // sign-in's own step, so it says the same whatever else is set. With a
+    // key set, the key did not arrive: a relay that drops the Authorization
+    // header, or a key Codex did not pick up.
+    if (/workspace routing discovery unauthorized/i.test(detail) || (!hasKey && /missing bearer/i.test(detail))) {
+      return `${detail}\n\nCodex is not signed in on this device, so it sent no credential. ` +
+        'Sign it in from OpenAgents Launcher (Agents → Codex), or run `codex login` in a terminal there' +
+        (hasKey ? ', then try again.' : ', or give this agent an OpenAI API key, then try again.');
+    }
+    if (/missing bearer/i.test(detail)) {
+      if (customProvider) {
+        let host = '';
+        try { host = new URL(customProvider.baseUrl).host; } catch {}
+        return `${detail}\n\nThis agent has an API key set, but it did not reach ${host || 'the endpoint this agent is set to'}. ` +
+          'If that endpoint is a relay or proxy, check that it passes the Authorization header on; ' +
+          'otherwise check the base URL, then try again.';
+      }
+      return `${detail}\n\nThis agent has an OpenAI API key set, but Codex sent no credential with the request. ` +
+        'Sign Codex in on this device, from OpenAgents Launcher (Agents → Codex) or with `codex login` in a terminal there, ' +
+        'then try again.';
     }
     // Ahead of the network check: a model that needs a newer Codex can
     // arrive with connection warnings in stderr, and the upgrade is the fix.
