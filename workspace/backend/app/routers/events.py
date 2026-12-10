@@ -568,6 +568,9 @@ def send_event(
         # Wake agents watching this thread / this sender (bounded subscriptions).
         from app.services.watches import notify_watchers
         background_tasks.add_task(notify_watchers, str(workspace.id), event_snapshot)
+        # Wake agents that live in another app (webhook or MCP Events).
+        from app.services.external_agents import deliver_for_event
+        background_tasks.add_task(deliver_for_event, str(workspace.id), event_snapshot)
 
     return success_response({
         "id": result.id,

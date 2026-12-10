@@ -1317,6 +1317,80 @@ class HostedAgent(Base):
     )
 
 
+class ExternalAgent(Base):
+    """An agent that lives in another app (ChatGPT, Grok, Claude, Meta AI, …).
+
+    The app's assistant signs in to the MCP endpoint with its owner's account
+    and claims this identity with a one-time link code. From then on it reads
+    the messages addressed to it and replies through MCP tools, as the
+    workspace agent ``agent_name``. The server never runs a model for it.
+
+    A mention reaches it in one of three ways (services/external_agents):
+    a webhook the owner pasted (``webhook_url``), an MCP Events subscription
+    the app created (``HubEventSubscription``), or not at all, in which case
+    it answers when it next checks its inbox.
+    """
+    __tablename__ = "external_agents"
+
+    id = Column(Text, primary_key=True, default=_uuid)
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    app = Column(Text, nullable=False, default="other")     # chatgpt | grok | claude | meta | other
+    owner_email = Column(Text, nullable=False)
+    # SHA-256 of the pending link code; cleared once claimed.
+    link_code_hash = Column(Text, nullable=True)
+    link_code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # Who claimed it: the person, and the OAuth client (or API key) they used.
+    linked_user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    linked_client_id = Column(Text, nullable=True)
+    linked_client_name = Column(Text, nullable=True)
+    linked_at = Column(DateTime(timezone=True), nullable=True)
+    webhook_url = Column(Text, nullable=True)
+    webhook_key = Column(Text, nullable=True)
+    # {event target: {"seen": ms, "acked": ms}} — what the agent has been shown
+    # and what it has dealt with, per thread or direct conversation.
+    cursors = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "agent_name", name="uq_external_agent_workspace_name"),
+        Index("idx_external_agent_linked_user", "linked_user_id"),
+    )
+
+
+class HubEventSubscription(Base):
+    """An MCP Events subscription: where to post an external agent's mentions.
+
+    Created by the client app through ``events/subscribe`` on the MCP endpoint.
+    The id is derived from the subscriber, callback URL, event name and
+    arguments, so a repeated request refreshes the same row.
+    """
+    __tablename__ = "hub_event_subscriptions"
+
+    id = Column(Text, primary_key=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    event_name = Column(Text, nullable=False)
+    arguments = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
+    url = Column(Text, nullable=False)
+    secret = Column(Text, nullable=False)
+    # The secret a refresh replaced, still signed with until this time.
+    previous_secret = Column(Text, nullable=True)
+    previous_secret_until = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("idx_hub_event_subscriptions_agent", "workspace_id", "agent_name"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Chat-platform integrations (Slack / Telegram bridges)
 # ---------------------------------------------------------------------------
