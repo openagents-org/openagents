@@ -84,10 +84,20 @@ SELECT = dict(title="Site helper", hosting="cloud", excerpts=[0, 1], files=[0], 
               guest_agent_access="open", access="link", guests_can_post=True, guests_can_bring_agents=True)
 
 
-def _setup(client, draft=None, select=None, headers=None):
+FILES = {"index.html": (b"<h1>Old</h1>", "text/html")}
+SKILLS = {"house-style": "---\nname: house-style\ndescription: Short titles.\n---\nBe brief.\n"}
+
+
+def _setup(client, draft=None, select=None, headers=None, upload=True):
     r = client.post("/v1/jam/setup", json={**DRAFT, **(draft or {})})
     assert r.status_code == 200, r.text
     secret = r.json()["data"]["setupToken"]
+    if upload:
+        # What the agent does before it hands over the link: the files and skills go to the private draft.
+        for name, (body, kind) in FILES.items():
+            client.put(f"/v1/jam/setup/files/{name}", content=body, headers={"X-Jam-Setup": secret, "Content-Type": kind})
+        for name, text in SKILLS.items():
+            client.put(f"/v1/jam/setup/skills/{name}", json={"files": {"SKILL.md": text}}, headers={"X-Jam-Setup": secret})
     r = client.post("/v1/jam/setup/confirm", json={**SELECT, **(select or {})}, headers={"X-Jam-Setup": secret, **(headers or {})})
     return r, secret
 
@@ -104,16 +114,9 @@ def _token(jam):
 
 
 def _hand_over(client, data, owner, network, *, seal=True):
-    """What the owner's agent does after Create jam: upload the chosen file, the chosen skill, then seal."""
-    r = client.post("/v1/files", headers=owner, data={"network": network, "channel_name": data["jam"]["channel"]["name"], "source": "openagents:site-helper"},
-                    files={"file": ("index.html", b"<h1>Old</h1>", "text/html")})
+    """Nothing is handed over after Create jam any more: the copy was sealed from what the draft held."""
+    r = client.get(f"/v1/jam/copy?network={network}", headers=owner)
     assert r.status_code == 200, r.text
-    r = client.put(f"/v1/jam/copy/pack?network={network}", headers=owner, json={"skills": {"house-style": "---\nname: house-style\ndescription: Short titles.\n---\nBe brief.\n"}})
-    assert r.status_code == 200, r.text
-    assert r.json()["data"]["progress"] == {"missingFiles": [], "missingSkills": [], "knowledge": True, "wantsKnowledge": True}
-    if seal:
-        r = client.post(f"/v1/jam/copy/pack/seal?network={network}", headers=owner)
-        assert r.status_code == 200, r.text
     return r
 
 
@@ -159,34 +162,36 @@ def _texts(client, jam):
 
 # ── Setting up ─────────────────────────────────────────────────────────────
 
-def test_choosing_a_cloud_copy_creates_a_copy_that_waits_for_its_pack(client, db, cloud, no_push):
+def test_choosing_a_cloud_copy_seals_it_at_once_from_what_the_draft_holds(client, db, cloud, no_push):
     data, owner, network, secret = _created(client)
     assert data["status"] == "published" and data["draft"]["hosting"] == "cloud" and data["cloudCopies"] is True
     copy = data["copy"]
-    assert copy["status"] == "waiting_for_pack"
+    # The agent stopped when it handed over the link: nothing waits for it, the readiness check starts now.
+    assert copy["status"] == "checking"
     assert copy["selected"] == {"files": ["index.html"], "skills": ["house-style"], "knowledge": True}
-    assert copy["progress"] == {"missingFiles": ["index.html"], "missingSkills": ["house-style"], "knowledge": True, "wantsKnowledge": True}
+    assert not copy.get("progress"), "nothing is waited for"
     member = db.query(WorkspaceMember).filter_by(workspace_id=network, agent_name="site-helper").one()
     assert member.agent_type == "cloud:jam-copy" and member.status == "offline" and member.capabilities == ["guest_turns"]
     assert db.query(CloudAgentConfig).filter_by(workspace_id=network, agent_name="site-helper").one().provider == "jam-copy"
-    assert cloud.started == [], "nothing runs before the pack is complete"
+    assert len(cloud.started) == 1, "the readiness check, and nothing else"
     # Confirming again changes nothing.
     again = client.post("/v1/jam/setup/confirm", json=SELECT, headers={"X-Jam-Setup": secret})
     assert again.status_code == 200 and db.query(JamCopy).count() == 1
     # Until it is ready, asking it explains why nothing happens.
     guest = _guest(client, _token(data["jam"]))
     assert _post(client, _token(data["jam"]), guest["session"], "@site-helper hello").status_code == 200
-    assert any("isn't ready yet" in text for _, text in _texts(client, data["jam"]))
+    assert any("is being set up" in text for _, text in _texts(client, data["jam"]))
+    # A file and a skill that never reached the draft are left out instead of being waited for.
+    bare, _, _, _ = _created(client, draft={"title": "Bare", "agent_name": "bare-helper", "knowledge": ""}, select={"title": "Bare"}, upload=False)
+    assert bare["copy"]["status"] == "checking"
+    assert bare["copy"]["selected"] == {"files": [], "skills": [], "knowledge": False}
 
 
 def test_the_pack_holds_only_what_the_owner_selected(client, db, cloud, no_push):
     data, owner, network, _ = _created(client)
-    # A skill the owner didn't select is refused; so is anyone without the owner credential.
-    r = client.put(f"/v1/jam/copy/pack?network={network}", headers=owner, json={"skills": {"seo-check": "x"}})
-    assert r.status_code == 400 and "selected" in r.json()["message"]
+    # Only the owner credential reaches the pack.
     assert client.put(f"/v1/jam/copy/pack?network={network}", json={"knowledge": "x"}).status_code == 404
     assert client.put(f"/v1/jam/copy/pack?network={network}", headers={"X-Workspace-Token": _token(data["jam"])}, json={"knowledge": "x"}).status_code == 404
-    assert client.put(f"/v1/jam/copy/pack?network={network}", headers=owner, json={"skills": {"Bad Name": "x"}}).status_code == 400
     _hand_over(client, data, owner, network)
     pack = db.query(JamPack).one()
     assert pack.version == 1 and pack.manifest["skills"] == ["house-style"] and pack.manifest["excerpts"] == 2
@@ -680,10 +685,7 @@ def test_the_owner_can_switch_the_copy_off_and_on(client, db, cloud, no_push):
     assert len(cloud.started) == before + 1
     # Only the owner has the switch.
     assert client.post(f"/v1/jam/copy/power?network={network}", json={"on": False}, headers={"X-Workspace-Token": "nope"}).json()["code"] == 404
-    # A copy switched off before it ever had a pack goes back to waiting for it.
-    data2, owner2, network2, _ = _created(client, draft={"title": "Second", "agent_name": "second-helper"}, select={"title": "Second"})
-    client.post(f"/v1/jam/copy/power?network={network2}", json={"on": False}, headers=owner2)
-    assert client.post(f"/v1/jam/copy/power?network={network2}", json={"on": True}, headers=owner2).json()["data"]["copy"]["status"] == "waiting_for_pack"
+
 
 
 def test_a_live_agent_is_not_described_as_a_cloud_copy(client, db, cloud, no_push):
@@ -725,25 +727,20 @@ def test_a_run_this_server_never_sent_is_cleared_and_one_it_did_send_is_kept(cli
     assert len(cloud.started) == before + 1
 
 
-def test_the_pack_reply_says_when_nothing_is_missing(client, db, cloud, no_push):
-    data, owner, network, _ = _created(client)
-    r = client.put(f"/v1/jam/copy/pack?network={network}", headers=owner, json={"skills": {"house-style": "---\nname: house-style\n---\nBe brief.\n"}})
-    assert r.json()["data"]["complete"] is False and r.json()["data"]["progress"]["missingFiles"] == ["index.html"]
-    r = _hand_over(client, data, owner, network, seal=False)
-    assert r.json()["data"]["complete"] is True
-
-
 # ── What agents are told ───────────────────────────────────────────────────
 
 def test_the_start_instructions_offer_a_cloud_copy_only_where_one_can_run(client, cloud, monkeypatch):
     text = client.get("/jam").text
-    assert "Cloud copy" in text and '"hosting"' in text and "/v1/jam/copy/pack/seal?network=" in text
+    assert "Cloud copy" in text and '"hosting"' in text
+    # The agent's part ends at the link: no hand-over, no waiting, nothing started on the computer.
+    assert "## 3. Give the link and stop" in text and "Then end your turn." in text
+    for gone in ("/v1/jam/copy/pack", "seq 1 ", "sleep 5", "## 4.", "## 5.", " create <agentName>", "I'll connect"):
+        assert gone not in text, gone
     assert "{CLOUD" not in text and "{API}" not in text
-    assert text.count("## 4. ") == 2 and "## 5. Report back" in text
     monkeypatch.setattr(config, "JAM_COPIES_ENABLED", False)
     plain = client.get("/jam").text
     assert "loud copy" not in plain and "{CLOUD" not in plain and "hosting" not in plain
-    assert plain.count("## 4. ") == 1 and "## 4. Start the shared agent on this computer" in plain
+    assert "## 3. Give the link and stop" in plain and "## 4." not in plain
     assert "\n\n\n" not in plain                             # the unused placeholders leave no gaps
 
 
@@ -1234,8 +1231,8 @@ def test_files_uploaded_to_the_draft_are_previewed_and_become_the_jams_files(cli
     assert len(records) == 1 and records[0].id == data["filesAdded"][0]["id"] and records[0].uploaded_by == "openagents:site-helper"
     # Nothing is left in the draft's storage, kept or not.
     assert not [key for key in cloud.bucket.objects if key.startswith("drafts/")]
-    # The copy has its file already: only the skill is still to come.
-    assert data["copy"]["progress"]["missingFiles"] == [] and data["copy"]["progress"]["missingSkills"] == ["house-style"]
+    # The copy is sealed with the file; the skill never reached the draft, so it is left out.
+    assert data["copy"]["status"] == "checking" and data["copy"]["selected"]["files"] == ["index.html"] and data["copy"]["selected"]["skills"] == []
     assert client.put("/v1/jam/setup/files/index.html", content=b"late", headers=setup).status_code == 409
 
 
@@ -1293,13 +1290,13 @@ def test_without_a_bucket_files_stay_on_the_computer_until_the_jam_is_created(cl
 def test_the_instructions_tell_the_agent_to_hand_files_to_the_draft_only_where_the_server_takes_them(client, cloud, no_push):
     text = client.get("/v1/share/instructions").text
     assert "/v1/jam/setup/files/<filename>" in text and "/v1/jam/setup/skills/<skill-name>" in text
-    assert "deleted if they don't create it within an hour" in text and "stay on the computer until it is approved" not in text
-    assert "{DRAFT" not in text and "data.filesAdded" in text
+    assert "deleted if they don't create it within an hour" in text and "stay on the computer; the person" not in text
+    assert "{DRAFT" not in text and "one script, run as one command" in text and "Do not create the draft again" in text
 
 
 def test_without_a_bucket_the_instructions_keep_files_on_the_computer(client, no_push):
     text = client.get("/v1/share/instructions").text
-    assert "/v1/jam/setup/files/" not in text and "stay on the computer until it is approved" in text and "{DRAFT" not in text
+    assert "/v1/jam/setup/files/" not in text and "stay on the computer; the person adds files" in text and "{DRAFT" not in text
 
 
 def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push):
@@ -2152,3 +2149,21 @@ def test_a_routine_set_for_the_cloud_copy_runs_on_the_owners_credits_and_only_th
     posts = _messages(client, token)
     assert len(posts) == said + 1 and posts[-1]["payload"]["content"].startswith("It is $12") and posts[-1]["metadata"]["jam_run"]["live"] is True
     assert db.get(RoutineRecord, routine_id).last_fired_at is not None
+
+
+def test_a_live_agent_is_connected_in_a_second_step_and_keeps_how_it_works(client, db, cloud, no_push):
+    """Created with "Live on my computer": no agent is waiting to connect. The page asks for a pairing
+    code, and the steps behind it rebuild the role, with the knowledge the agent wrote at setup."""
+    data, owner, network, _ = _created(client, draft={"hosting": "local"}, select={"hosting": "local", "skills": [], "guest_agent_access": "approval"})
+    assert data["draft"]["hosting"] == "local" and data.get("copy") is None
+    assert [f["name"] for f in data["filesAdded"]] == ["index.html"], "the kept file is in the jam without the agent"
+    minted = client.post(f"/v1/guest-links/jam/agent-codes?network={network}", headers=owner)
+    assert minted.status_code == 200, minted.text
+    code = minted.json()["data"]["code"]
+    steps = client.get(f"/v1/jam/connect/{code}").text
+    assert "## How you work" in steps and "The owner likes short titles." in steps
+    assert "Build me a landing page." in steps and "A private aside." not in steps
+    assert "Then end your turn" in steps
+    r = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
+    assert r.status_code == 200 and r.json()["data"]["agent"] == {"name": "site-helper", "type": "codex"}
+    assert client.get(f"/v1/jam/connect/{code}/status").json()["data"]["redeemed"] is True

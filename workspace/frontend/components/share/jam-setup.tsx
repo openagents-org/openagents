@@ -20,7 +20,8 @@ import { JamTopicPicker, type JamTopic } from './jam-topic-picker';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
-import { fetchJam } from '@/lib/jam-api';
+import { ConnectAgentPanel } from '@/components/guest-thread/connect-agent-dialog';
+import { mintOwnerAgentCode, type AgentCode } from '@/lib/jam-pairing';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
@@ -94,54 +95,57 @@ const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 const TAB_LABELS = { Messages: 'jamSetup.tabMessages', Artifacts: 'jamSetup.tabArtifacts', Settings: 'jamSetup.tabSettings' } as const;
 
-function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy }: {
-  jam: Published; draft: Draft; fromApp?: boolean; copy?: CopyView | null; loadCopy?: () => Promise<CopyView | null>;
-}) {
+function CopyField({ id, label, value, hint }: { id: string; label: string; value: string; hint: string }) {
   const t = useT();
-  const [connection, setConnection] = useState<MessageKey>('jamSetup.checkingConnection');
   const [copied, setCopied] = useState(false);
   async function copyLink() {
-    try { await navigator.clipboard.writeText(jam.guestUrl); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
+    try { await navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
   }
-  // A cloud copy has no launcher to wait for: its own status block follows the pack hand-over instead.
+  return <div className="space-y-2 text-sm font-medium">
+    <label htmlFor={id}>{label}</label>
+    <div className="flex gap-2">
+      <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()} />
+      <Button type="button" variant="outline" onClick={copyLink} aria-live="polite">
+        {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t('jamSetup.copy')}</Button>
+    </div>
+    <p className="text-xs font-normal text-muted-foreground">{hint}</p>
+  </div>;
+}
+
+/**
+ * "Your jam is created": everything the person needs from here on, because the agent that
+ * prepared the draft stopped when it handed over the setup link. A cloud copy needs nothing
+ * more. A live agent is connected in a second step: one sentence, shown here, to paste into it.
+ */
+function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy, signedIn = false, mintCode }: {
+  jam: Published; draft: Draft; fromApp?: boolean; copy?: CopyView | null; loadCopy?: () => Promise<CopyView | null>;
+  /** Created while signed in: the jam is in their My jams already. */
+  signedIn?: boolean;
+  mintCode?: () => Promise<AgentCode>;
+}) {
+  const t = useT();
   const cloud = draft.hosting === 'cloud';
-  useEffect(() => {
-    if (cloud) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      try {
-        const state = await fetchJam({ slug: jam.slug, token: jam.token });
-        const agent = state.agents.find(a => a.name === jam.agentName);
-        if (active) setConnection(!agent?.online ? 'jamSetup.waitingLauncher' :
-          agent.acceptsGuests === false ? 'jamSetup.connectedNoGuests' : 'jamSetup.agentConnected');
-      } catch {
-        if (active) setConnection('jamSetup.connectionUnavailable');
-      }
-      if (active) timer = setTimeout(check, 5000);
-    }
-    void check();
-    return () => { active = false; clearTimeout(timer); };
-  }, [jam, cloud]);
-  return <section className={section}>
+  const mint = useCallback(() => (mintCode ?? (() => mintOwnerAgentCode({ slug: jam.slug, token: jam.token })))(), [mintCode, jam.slug, jam.token]);
+  return <section className={section} data-jam-created={cloud ? 'cloud' : 'local'}>
     <CheckCircle2 className="size-6 text-primary" />
     <h1 className="text-2xl font-semibold">{t('jamSetup.createdTitle')}</h1>
     <p className="text-muted-foreground">{draft.title}</p>
-    {cloud ? <CloudCopyStatus agentName={jam.agentName} initial={copy ?? null} load={loadCopy ?? (async () => copy ?? null)} jam={jam} />
-      : <div className="rounded-lg bg-muted px-4 py-3 text-sm" role="status">
-        <strong>@{jam.agentName}</strong> · {t(connection)}
-      </div>}
-    <p className="text-sm">{t(cloud ? (fromApp ? 'jamSetup.createdBodyCloudApp' : 'jamSetup.createdBodyCloud') : fromApp ? 'jamSetup.createdBodyApp' : 'jamSetup.createdBody')}</p>
-    <div className="space-y-2 text-sm font-medium">
-      <label htmlFor="jam-guest-link">{t('jamSetup.guestLink')}</label>
-      <div className="flex gap-2">
-        <Input id="jam-guest-link" readOnly value={jam.guestUrl} onFocus={e => e.currentTarget.select()} />
-        <Button type="button" variant="outline" onClick={copyLink} aria-live="polite">
-          {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t('jamSetup.copy')}</Button>
-      </div>
-      <p className="text-xs font-normal text-muted-foreground">{t('jamSetup.guestLinkHint')}</p>
-    </div>
-    <Button asChild><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>
+    {cloud ? <>
+      <CloudCopyStatus agentName={jam.agentName} initial={copy ?? null} load={loadCopy ?? (async () => copy ?? null)} jam={jam} />
+      <p className="text-sm">{t(fromApp ? 'jamSetup.createdBodyCloudApp' : 'jamSetup.createdBodyCloud')}</p>
+    </> : <div className="space-y-3 rounded-xl border p-4" data-jam-connect-step="">
+      <h2 className="text-base font-semibold">{t('jamSetup.connectStepTitle', { agent: jam.agentName })}</h2>
+      <p className="text-sm text-muted-foreground">{t('jamSetup.connectStepBody', { agent: jam.agentName })}</p>
+      <ConnectAgentPanel viewer="owner" agentName={jam.agentName} mint={mint} />
+    </div>}
+    <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} />
+    <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')} />
+    {!signedIn && <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm" role="note" data-jam-unsaved="">
+      <p className="font-medium">{t('jamSetup.unsavedTitle')}</p>
+      <p className="mt-1 text-muted-foreground">{t('jamSetup.unsavedBody')}</p>
+    </div>}
+    <Button asChild><a href={jam.ownerUrl}>{t(signedIn ? 'jamSetup.openOwnerView' : 'jamSetup.openOwnerViewSave')} <ArrowRight /></a></Button>
+    <p className="text-xs text-muted-foreground">{t('jamSetup.createdLater')}</p>
   </section>;
 }
 
@@ -661,7 +665,7 @@ export function JamSetup() {
           const result = await request<Review>(setupApi() + '/add', { method: 'POST', headers: { 'Content-Type': 'application/json', ...draftHeaders() }, body: JSON.stringify(selection) });
           if (window.location.hash.slice(1) === secret) setState(result);
         }} />
-        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy}
+        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy} signedIn={!!draftId}
           loadCopy={async () => {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
             return next.status === 'published' ? next.copy ?? null : null;

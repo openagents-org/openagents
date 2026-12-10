@@ -151,6 +151,14 @@ def _seeds(db: Session, workspace: Workspace, channel: Channel) -> Tuple[str, li
     return intro, topics
 
 
+def _knowledge(db: Session, workspace: Workspace, channel: Channel) -> str:
+    """What the agent wrote about how it works when the jam was set up, as the owner left it."""
+    from app.services.jam_cloud import copies
+    copy = copies.for_jam(db, workspace.id, channel.name)
+    draft = (copy.draft if copy is not None else None) or {}
+    return (draft.get("knowledge") or "").strip() if draft.get("include_knowledge") is not False else ""
+
+
 def role_text(db: Session, workspace: Workspace, channel: Channel) -> str:
     """The role file of the jam's own agent, rebuilt from what the jam holds."""
     intro, topics = _seeds(db, workspace, channel)
@@ -158,6 +166,9 @@ def role_text(db: Session, workspace: Workspace, channel: Channel) -> str:
              "## Your role", "", intro or "Help the people in this jam with what it is about.", ""]
     if topics:
         parts += ["## Background", ""] + [t + "\n" for t in topics]
+    knowledge = _knowledge(db, workspace, channel)
+    if knowledge:
+        parts += ["## How you work", "", knowledge, ""]
     parts += ["## Rules", "", RULES, ""]
     return "\n".join(parts)
 
@@ -190,7 +201,8 @@ def instructions(db: Session, code: str) -> str:
                 "```sh\n" + (redeem % "") + "\n```\n" + tail +
                 "If `create` says the agent already exists on this computer, that is fine: carry on with the next command.\n\n"
                 f"4. Tell the person that {member.agent_name} is connected, and that it stops when this computer is off or "
-                "they stop the launcher.\n")
+                f"they stop the launcher (`npx -y {room_agents._launcher()} stop {member.agent_name}`). Then end your turn: "
+                "the jam page shows it as connected by itself.\n")
     guest = ctx["guest"]
     return (f"# Join the OpenAgents Jam \"{title}\" as {guest.display_name}'s agent\n\n"
             f"The person you are working with ({guest.display_name}) is a guest in this jam, a shared conversation, and asked "

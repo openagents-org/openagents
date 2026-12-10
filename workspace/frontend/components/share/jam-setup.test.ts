@@ -380,6 +380,34 @@ describe('a created jam with a cloud copy', () => {
     expect(calls.some(c => c.url.includes('/guest-links/'))).toBe(false);   // no launcher connection check
   });
 
+  it('a cloud copy asks for no second step, and the page carries the links the agent used to report', async () => {
+    await open(copy({ status: 'checking' }));
+    expect(host.querySelector('[data-jam-created]')?.getAttribute('data-jam-created')).toBe('cloud');
+    expect(host.querySelector('[data-jam-connect-step]')).toBeNull();
+    expect((host.querySelector('#jam-guest-link') as HTMLInputElement).value).toBe(jam.guestUrl);
+    expect((host.querySelector('#jam-owner-link') as HTMLInputElement).value).toBe(jam.ownerUrl);
+    // Created without an account: the owner link is the only way back, and the page says so.
+    expect(host.querySelector('[data-jam-unsaved]')).not.toBeNull();
+    expect(host.textContent).toContain('jamSetup.openOwnerViewSave');
+  });
+
+  it('a live agent is a second step: the page shows the sentence with a pairing code and waits for it', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    await open(null, calls, (url) => url.includes('/jam/agent-codes')
+      ? ok({ code: 'K7M2Q-9XWPA', url: 'https://api.test/v1/jam/connect/K7M2Q-9XWPA', expiresInSeconds: 900 })
+      : url.includes('/v1/jam/setup') ? ok({ status: 'published', draft: draft({ hosting: 'local' }), jam, cloudCopies: true }) : undefined);
+    expect(host.querySelector('[data-jam-created]')?.getAttribute('data-jam-created')).toBe('local');
+    expect(host.querySelector('[data-copy-status]')).toBeNull();
+    const minted = calls.find(c => c.url.includes('/jam/agent-codes'))!;
+    expect(minted.url).toContain('network=s');
+    expect(minted.init?.method).toBe('POST');
+    const sentence = host.querySelector('[data-jam-connect-step] [data-connect-agent-sentence]')!.textContent!;
+    expect(sentence).toContain('Connect my agent reviewer to my OpenAgents Jam');
+    expect(sentence).toContain('K7M2Q-9XWPA');
+    expect(host.querySelector('[data-connect-agent-status]')?.getAttribute('data-connect-agent-status')).toBe('waiting');
+    expect(host.textContent).toContain('jamSetup.connectStepTitle');
+  });
+
   it('a copy that is not registered yet reads as waiting', async () => {
     await open(null);
     expect(host.querySelector('[data-copy-status]')?.getAttribute('data-copy-status')).toBe('waiting_for_pack');

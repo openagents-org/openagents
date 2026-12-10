@@ -355,12 +355,11 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     assert r.headers["content-type"].startswith("text/markdown")
     assert "https://api.example.test/v1/jam/setup" in r.text
     assert "/v1/share/publish" not in r.text
-    assert "up --endpoint https://api.example.test" in r.text, "the launcher talks to this server"
     assert "{API}" not in r.text and "{APP}" not in r.text
-    # The agent keeps checking the draft and connects on its own once Create jam is clicked:
-    # people often never come back to say so.
-    assert "seq 1 108" in r.text and '"status":"published"' in r.text
-    assert "you don't need to come back here" in r.text
+    # The agent hands over the link and ends its turn: no waiting, no checking, nothing started here.
+    assert "## 3. Give the link and stop" in r.text and "Then end your turn." in r.text
+    assert "seq 1 108" not in r.text and "sleep 5" not in r.text and " up --endpoint" not in r.text
+    assert "You don't need to come back here" in r.text
     assert "come back here so I can connect" not in r.text
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
 
@@ -560,10 +559,10 @@ def test_guests_do_not_see_agent_cli_errors(client, db, no_push):
 
 
 def test_instructions_can_install_a_test_build_of_the_launcher(client, monkeypatch):
-    assert "npx -y @openagents-org/agent-launcher@latest create" in client.get("/v1/share/instructions").text
+    assert "npx -y @openagents-org/agent-launcher@latest jam setup" in client.get("/v1/share/instructions").text
     monkeypatch.setenv("SHARE_LAUNCHER_PACKAGE", "https://preview.example.test/launcher.tgz")
     text = client.get("/v1/share/instructions").text
-    assert "npx -y https://preview.example.test/launcher.tgz create" in text and "{LAUNCHER}" not in text
+    assert "npx -y https://preview.example.test/launcher.tgz jam setup" in text and "{LAUNCHER}" not in text
 
 
 # --- the owner's light jam, keeping and moving the conversation -----------

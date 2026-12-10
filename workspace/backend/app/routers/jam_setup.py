@@ -121,14 +121,14 @@ THIN_TOPIC_CHARS = 400
 
 
 def draft_notes(body: "SetupDraft") -> list[str]:
-    """What the agent should improve before handing over the link. Advice, never a refusal: a
-    short topic goes through when there is nothing more to say."""
+    """What would have made the draft better for guests. Advice for the agent, never a refusal and
+    never a reason to send the draft again: the person edits the topics on the setup page."""
     notes = []
     thin = [topic.title for topic in body.topics if len(topic.summary.strip()) < THIN_TOPIC_CHARS]
     if thin:
         notes.append("These topics are only a sentence or two: " + "; ".join(f'"{title}"' for title in thin) + ". Guests weren't in the session: "
                      "say what was asked for, what was done, the decisions and why, the result and how to use it (150-600 words each), "
-                     "or merge a thin topic into a neighbour. Then create a new draft and use that one; this one can be left to expire.")
+                     "or merge a thin topic into a neighbour. Keep this draft: the person can extend a topic on the setup page.")
     texts = [topic.summary for topic in body.topics]
     if texts and not any(re.search(r"(?m)^\s*(\||[-*] |\d+\. )|```|https?://|#\d+", text) for text in texts):
         notes.append("None of the topics has a table, a list, an identifier or a link. A topic carries the result itself: copy over the "
@@ -414,7 +414,12 @@ def _add_draft_files(db, row) -> None:
 
 
 def _make_copy(db, row, owner) -> None:
-    """The jam was created with a cloud copy: register it, and seal its pack at once when nothing is missing."""
+    """The jam was created with a cloud copy: register it and seal its pack at once.
+
+    The agent that prepared the draft has stopped by now (it hands over the link and ends its turn), so
+    the copy is built from what the draft holds: files and skills that never reached it are left out.
+    A draft made through the Jam tools (MCP) is the exception: that client adds the chosen files when
+    the person returns to it, so its copy waits for them."""
     from app.models import Channel, Workspace
     from app.services.jam_cloud import copies
     workspace = db.get(Workspace, row.published_workspace)
@@ -426,9 +431,15 @@ def _make_copy(db, row, owner) -> None:
     # Skills handed to the draft before approval: the ones kept go into the copy whole (the folder's files).
     from app.services.jam_cloud import draft_files
     folders = {name: folder for name, folder in draft_files.skills(draft).items() if name in (draft.get("skills") or [])}
+    files, kept_skills = list(draft.get("files") or []), list(draft.get("skills") or [])
+    if MCP_FIELD not in draft:
+        in_jam = {item["name"] for item in draft.get("_added") or []}
+        files = [name for name in files if name in in_jam]
+        kept_skills = [name for name in kept_skills if name in folders]
+        include = include and bool((draft.get("knowledge") or "").strip())
     copy = copies.create(db, workspace, channel, draft["agent_name"], created_by=(owner.email if owner is not None else None), draft={
-        "intro": draft.get("intro") or "", "excerpts": list(draft.get("excerpts") or []), "files": list(draft.get("files") or []),
-        "selected_skills": list(draft.get("skills") or []), "include_knowledge": include,
+        "intro": draft.get("intro") or "", "excerpts": list(draft.get("excerpts") or []), "files": files,
+        "selected_skills": kept_skills, "include_knowledge": include,
         "knowledge": (draft.get("knowledge") or "") if include else "",
         "skills": {name: folder["SKILL.md"] for name, folder in folders.items()},
         "skill_files": {name: folder for name, folder in folders.items() if len(folder) > 1},
