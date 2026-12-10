@@ -79,8 +79,11 @@ export function mentionsAgent(content: string, name: string): boolean {
 }
 
 export function mentionQuery(value: string, cursor: number) {
-  // A fresh @ after whitespace/punctuation, never the @ inside an email.
-  const match = /(?:^|[\s(])@([^\s@]*)$/.exec(value.slice(0, cursor));
+  // Any fresh @ opens the picker, including one typed straight after CJK text
+  // or punctuation ("吗@", "，@"): CJK writing puts no space before it. Only an
+  // @ right after an ASCII word or address character stays plain, so typing an
+  // email address ("alice@example.com") never pops the picker.
+  const match = /(?<![A-Za-z0-9._%+@-])@([^\s@]*)$/.exec(value.slice(0, cursor));
   if (!match) return null;
   return { start: cursor - match[1].length - 1, end: cursor, query: match[1] };
 }
