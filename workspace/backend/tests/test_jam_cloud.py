@@ -1533,7 +1533,7 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
 
 def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_in_topics(client, cloud, no_push):
     text = client.get("/v1/share/instructions").text
-    assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "/health" in text and "Then stop." in text
+    assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "Do not use a web browser" in text and "Do not test the connection separately" in text and "Then stop." in text
     assert "A topic carries the result itself" in text and "the table goes here" in text and "language the session was held in" in text
     assert "{CLOUD" not in text and "/agents" in text
     # A draft that only describes the work gets told to bring the results over.

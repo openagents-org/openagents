@@ -4,19 +4,15 @@ This document is for an AI agent. The person you are working with asked you to s
 
 OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{JAM}/agents`
 
+**Do not use a web browser for any of this.** If you opened this page in a browser, stop using it now: every step is a plain HTTP request (`curl`), and driving a browser makes each step many times slower. The only page a person opens is the setup link you give them.
+
 ## 0. Pick the way that works for you
 
 Check these in order and take the first that applies. Do not mix them.
 
 1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 2 below, give the person the review link it returns, and follow what each tool's reply says next. You run no commands and nothing is installed. Skip the rest of this document except step 2's description of topics.
-2. **You can run shell commands that reach the internet.** Test it once with a harmless request:
-
-   ```sh
-   curl -sS -m 20 {API}/health
-   ```
-
-   If it prints a status, follow steps 1 to 5 below. They use `curl` and, to connect an agent on this computer, `npx`. If your environment asks the person to approve commands, tell them now that a few approvals are coming and what they are for. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
-3. **Neither.** The request above hangs, is blocked, or you cannot run commands at all. Do not retry and do not work around it. Tell the person: "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode." Then stop.
+2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 2 is the test. Follow steps 1 to 5 below. They use `curl` and, to connect an agent on this computer, `npx`. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl, and npx if you choose a live agent"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
+3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person: "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode." Then stop.
 
 {CLOUD_ROUTING}
 ## 1. Explain what will happen (once, in 3–4 short lines)
