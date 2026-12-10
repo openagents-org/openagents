@@ -414,6 +414,7 @@ describe('Codex — what of stderr is quoted', () => {
     // The ChatGPT sign-in's own step: a sign-in, whatever key is set.
     const routing = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery unauthorized (401)' }, { hasKey: true });
     assert.match(routing, /Codex is not signed in on this device/);
+    assert.doesNotMatch(routing, /give this agent an OpenAI API key/);
   });
 
   it('a stream that dropped mid-run gets the same advice', () => {

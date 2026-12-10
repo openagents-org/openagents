@@ -77,7 +77,7 @@ describe('connection test: the reason, not the notice before it', () => {
 
 // Daily errors dashboard, 2026-12-10.
 describe('connection test: local services, web pages, the Codex banner', () => {
-  const { buildGuidance, localRefusal, htmlPageSummary } = require('../src/probe');
+  const { buildGuidance, localRefusal, htmlPageSummary, pageGuidance } = require('../src/probe');
   const entry = { name: 'claude', label: 'Claude Code', env_config: [] };
 
   const BASE = { LLM_BASE_URL: 'http://127.0.0.1:8400/v1' };
@@ -98,6 +98,11 @@ describe('connection test: local services, web pages, the Codex banner', () => {
     assert.equal(localRefusal('connect ECONNREFUSED 128.121.146.109:443', [BASE]), null);
     // A relay quoting its own upstream: that machine's localhost.
     assert.equal(localRefusal('HTTP 502: {"error":{"message":"proxy: upstream unavailable: connect ECONNREFUSED 127.0.0.1:8400"}}', [BASE]), null);
+    // The agent's own setting wins over a stale one in the daemon's env.
+    assert.equal(localRefusal('connect ECONNREFUSED 127.0.0.1:3000',
+      [{ OPENAI_BASE_URL: 'https://api.openai.com/v1' }, { OPENAI_BASE_URL: 'http://localhost:3000/v1' }]), null);
+    // NO_PROXY lists hosts to bypass, not a proxy.
+    assert.equal(localRefusal('connect ECONNREFUSED 127.0.0.1:80', [{ NO_PROXY: 'localhost', no_proxy: 'localhost' }]), null);
     const g = buildGuidance(CODE.NETWORK, entry, {}, { detail: 'connect ECONNREFUSED 127.0.0.1:3000' }).join(' ');
     assert.match(g, /could not reach the model provider/);
     assert.match(buildGuidance(CODE.NETWORK, entry, {}).join(' '), /could not reach the model provider/);
@@ -113,9 +118,25 @@ describe('connection test: local services, web pages, the Codex banner', () => {
     assert.equal(htmlPageSummary('ERROR: You\'ve hit your usage limit.'), '');
     const m = msg({ stderr: `ERROR: unexpected status 403 Forbidden: <!DOCTYPE html><html><head><title>Just a moment...</title></head></html>` }, CODE.CLI_ERROR);
     assert.match(m, /HTTP 403, "Just a moment\.\.\."/);
+    // The reason ahead of the page stays, quotes and all.
+    assert.match(htmlPageSummary('ERROR: unexpected status 403 Forbidden: {"detail":"Your key is suspended"} <html><title>x</title></html>'),
+      /^ERROR: unexpected status 403 Forbidden: \{"detail":"Your key is suspended"\}: The endpoint answered/);
+    // Markup elsewhere in the output (an MCP side service's login page) does
+    // not replace the reason.
+    const side = msg({ stderr: 'Error: 401 {"error":"Invalid API key provided"}\nmcp: rmcp::transport returned <html><title>Login</title></html>' }, CODE.INVALID_API_KEY);
+    assert.match(side, /Invalid API key/);
+    assert.doesNotMatch(side, /web page/);
     // The status on one line and the page below it.
     const split = msg({ stderr: 'ERROR: unexpected status 403 Forbidden:\n<!DOCTYPE html>\n<html><head><title>Just a moment...</title></head></html>' }, CODE.INVALID_API_KEY);
     assert.match(split, /^ERROR: unexpected status 403 Forbidden: The endpoint answered with a web page \(HTTP 403, "Just a moment\.\.\."\)/);
+  });
+
+  it('a page gets page guidance, not "replace your key"', () => {
+    const g = buildGuidance(CODE.INVALID_API_KEY, entry, {}, { page: true }).join(' ');
+    assert.deepEqual(buildGuidance(CODE.INVALID_API_KEY, entry, {}, { page: true }), pageGuidance('Claude Code'));
+    assert.doesNotMatch(g, /rejected|Replace it/);
+    // The provider's own busy status still reads as busy.
+    assert.match(buildGuidance(CODE.SERVICE_UNAVAILABLE, entry, {}, { page: true }).join(' '), /temporarily unavailable/);
   });
 
   it('a timed-out Codex probe does not quote its sandbox or a spaced workdir as the reason', () => {

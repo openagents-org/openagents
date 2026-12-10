@@ -1436,8 +1436,8 @@ class CodexAdapter extends BaseAdapter {
     // header, or a key Codex did not pick up.
     if (/workspace routing discovery unauthorized/i.test(detail) || (!hasKey && /missing bearer/i.test(detail))) {
       return `${detail}\n\nCodex is not signed in on this device, so it sent no credential. ` +
-        'Sign it in from OpenAgents Launcher (Agents → Codex), or run `codex login` in a terminal there, ' +
-        'or give this agent an OpenAI API key, then try again.';
+        'Sign it in from OpenAgents Launcher (Agents → Codex), or run `codex login` in a terminal there' +
+        (hasKey ? ', then try again.' : ', or give this agent an OpenAI API key, then try again.');
     }
     if (/missing bearer/i.test(detail)) {
       if (customProvider) {

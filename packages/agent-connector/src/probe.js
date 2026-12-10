@@ -238,6 +238,7 @@ function classifyFailure(output, { timedOut = false, spawnError = null } = {}) {
   return classifyOutputText(text) || (reconnecting ? CODE.NETWORK : CODE.CLI_ERROR);
 }
 
+const ENDPOINT_SETTING = /^(?:\w*_)?(?:BASE_URL|API_BASE|API_BASE_URL|ENDPOINT|HOST)$|^(?:HTTPS?|ALL)_PROXY$/i;
 const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|\[?::1\]?|localhost|0\.0\.0\.0)$/i;
 
 /**
@@ -255,15 +256,19 @@ const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|\[?::1\]?|localhost|0\.0\.0\.0)$/i;
  */
 function localRefusal(text, envs = []) {
   const settings = [];
-  for (const env of envs) {
-    for (const [key, value] of Object.entries(env || {})) {
-      if (!/(?:BASE_URL|API_BASE|BASE|ENDPOINT|HOST|PROXY)$/i.test(key) || typeof value !== 'string') continue;
-      let url;
-      try { url = new URL(/^[a-z][\w+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`); } catch { continue; }
-      if (!LOOPBACK.test(url.hostname)) continue;
-      const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-      settings.push({ port, key, proxy: /PROXY$/i.test(key) });
-    }
+  // One value per name, the agent's own over the daemon's: a stale
+  // OPENAI_BASE_URL in the daemon's environment is not where an agent that
+  // sets its own points.
+  const merged = {};
+  for (const env of [...envs].reverse()) Object.assign(merged, env || {});
+  for (const [key, value] of Object.entries(merged)) {
+    // Endpoints and proxies only; NO_PROXY lists hosts to bypass.
+    if (!ENDPOINT_SETTING.test(key) || typeof value !== 'string') continue;
+    let url;
+    try { url = new URL(/^[a-z][\w+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`); } catch { continue; }
+    if (!LOOPBACK.test(url.hostname)) continue;
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    settings.push({ port, key, proxy: /PROXY$/i.test(key) });
   }
   if (!settings.length) return null;
   const refused = /\bECONNREFUSED\s+(127(?:\.\d{1,3}){3}|::1|localhost|0\.0\.0\.0):(\d{1,5})\b/gi;
@@ -276,6 +281,9 @@ function localRefusal(text, envs = []) {
   }
   return null;
 }
+
+/** How a summarised page reads; the guidance keys off it. */
+const PAGE_SENTENCE = 'The endpoint answered with a web page';
 
 /** Where markup starts: an HTML page, not an API's answer. */
 const HTML_MARKER = /<(?:!doctype\s+html|html|head|body|title)\b/i;
@@ -295,12 +303,49 @@ function htmlPageSummary(text) {
   const status = /\b(?:status|HTTP)\s+([1-5]\d{2})\b/i.exec(before);
   const title = /<title[^>]*>\s*([^<]{1,80}?)\s*<\/title>/i.exec(s);
   // What the CLI said ahead of the page ("ERROR: unexpected status 502 Bad
-  // Gateway"), unless that too is markup cut off mid-page.
-  const lead = before.replace(/[:\s]+$/, '').trim();
-  const said = lead && lead.length <= 200 && !/[<>"]/.test(lead) && !lead.startsWith('…') ? `${lead}: ` : '';
-  const what = [status ? `HTTP ${status[1]}` : '', title ? `"${title[1]}"` : ''].filter(Boolean).join(', ');
-  return `${said}The endpoint answered with a web page${what ? ` (${what})` : ''} instead of an API response. `
+  // Gateway", or a JSON reason), unless that too is markup cut off mid-page.
+  const lead = scrub(before.replace(/[:\s]+$/, '').trim());
+  const said = lead && !/[<>]/.test(lead) && !lead.startsWith('…')
+    ? `${lead.length > 240 ? `${lead.slice(0, 239)}…` : lead}: ` : '';
+  const what = [status ? `HTTP ${status[1]}` : '', title ? `"${scrub(title[1])}"` : ''].filter(Boolean).join(', ');
+  return `${said}${PAGE_SENTENCE}${what ? ` (${what})` : ''} instead of an API response. `
     + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.';
+}
+
+/**
+ * A page split over lines, the status on one ("ERROR: unexpected status 403
+ * Forbidden:") and the markup on the lines right below it, summarised with
+ * that line ahead of it; '' when the picked line is not followed by a page.
+ * Only there: markup elsewhere in the output (an MCP side service's login
+ * page) says nothing about the reason that was picked.
+ */
+function pageAfter(res, picked) {
+  if (!picked || picked.includes('\n')) return '';
+  for (const stream of [res.stderr, res.stdout]) {
+    const raw = String(stream || '').split(/\r?\n/);
+    const at = raw.findIndex((l) => { const t = scrub(probeLine(l)); return t && (t === picked || t.endsWith(picked)); });
+    if (at < 0) continue;
+    const rest = raw.slice(at + 1);
+    const next = rest.findIndex((l) => l.trim());
+    // The very next line opens with markup, and the page starts within it
+    // or the two lines after.
+    if (next < 0 || !rest[next].trim().startsWith('<')) continue;
+    if (!HTML_MARKER.test(rest.slice(next, next + 3).join('\n'))) continue;
+    return htmlPageSummary(`${picked} ${rest.slice(next).join('\n')}`);
+  }
+  return '';
+}
+
+/**
+ * What to do about a web page in place of an API answer. The status code
+ * alone read a Cloudflare 403 as a rejected key, sending people to replace
+ * a key that was fine.
+ */
+function pageGuidance(label) {
+  return [
+    `${label}'s endpoint answered with a web page, so the request did not get as far as the API: your key or sign-in may well be fine.`,
+    'Check the base URL (it should be the API address, usually ending in /v1), and whether a proxy, firewall or VPN on this network is intercepting the request, then test again.',
+  ];
 }
 
 /** Human next-steps for a code. Plain strings, no markup, no secrets. */
@@ -309,6 +354,10 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
   const type = (entry && entry.name) || 'agent';
   const login = entry && entry.check_ready && entry.check_ready.login_command;
   const flavor = authFlavor(entry, agentEnv);
+  // A page in place of the answer: what its status would mean (a rejected
+  // key for a 403) is not what happened, except where the status is the
+  // provider's own (busy, rate-limited, out of credit).
+  if (extra.page && ![CODE.SERVICE_UNAVAILABLE, CODE.RATE_LIMITED, CODE.OUT_OF_CREDIT].includes(code)) return pageGuidance(label);
   const lines = [];
   switch (code) {
     case CODE.NOT_INSTALLED:
@@ -426,7 +475,7 @@ async function directApiVerdict(agentEnv, entry, model, baseUrl, protocol) {
     method: 'llm_api',
     code,
     message: htmlPageSummary(res.error) || tail(res.error, OUTPUT_CAP),
-    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error), detail: res.error }),
+    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error), detail: res.error, page: Boolean(htmlPageSummary(res.error)) }),
   };
 }
 
@@ -715,13 +764,7 @@ function failureMessage(res, code, timeoutMs) {
   const fallback = errorish(res.stderr) || errorish(res.stdout)
     || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
   const picked = telling || fallback;
-  // A page often spans lines, the status on one and the markup below it, and
-  // only one line is picked: read the page from the raw output, with the
-  // picked line as what was said ahead of it.
-  const raw = `${res.stderr || ''}\n${res.stdout || ''}`;
-  const pageAt = raw.search(HTML_MARKER);
-  const page = htmlPageSummary(picked)
-    || (pageAt >= 0 ? htmlPageSummary(`${HTML_MARKER.test(picked) ? '' : `${picked} `}${raw.slice(pageAt)}`) : '');
+  const page = htmlPageSummary(picked) || pageAfter(res, picked);
   const detail = page || tail(picked, OUTPUT_CAP);
   if (res.timedOut) {
     const prefix = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
@@ -1065,10 +1108,12 @@ async function probeAgentType(connector, type, opts = {}) {
     }
     if (unexplained && staticVerdict) return done(staticVerdict);
 
+    const message = failureMessage(res, code, timeoutMs);
     return done({
-      ok: false, method: 'cli', code,
-      message: failureMessage(res, code, timeoutMs),
-      guidance: buildGuidance(code, entry, agentEnv, { timeoutMs, detail: `${res.stderr || ''}\n${res.stdout || ''}` }),
+      ok: false, method: 'cli', code, message,
+      guidance: buildGuidance(code, entry, agentEnv, {
+        timeoutMs, detail: `${res.stderr || ''}\n${res.stdout || ''}`, page: message.includes(PAGE_SENTENCE),
+      }),
     });
   }
 
@@ -1145,7 +1190,9 @@ async function probeAgentType(connector, type, opts = {}) {
     return done({
       ok: false, method: 'llm_api', code,
       message: htmlPageSummary(res && res.error) || tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
-      guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res && res.error), detail: res && res.error }),
+      guidance: buildGuidance(code, entry, agentEnv, {
+        param: refusedParam(res && res.error), detail: res && res.error, page: Boolean(htmlPageSummary(res && res.error)),
+      }),
     });
   }
 
@@ -1163,4 +1210,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, localRefusal, htmlPageSummary, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, localRefusal, htmlPageSummary, pageGuidance, CODE, DEFAULT_TIMEOUT_MS };
