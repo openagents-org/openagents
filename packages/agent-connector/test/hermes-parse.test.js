@@ -52,3 +52,23 @@ test('hermes parse: the same line inside the reply is kept', () => {
   const body = 'Your config prints:\nWarning: Unknown toolsets: messaging';
   assert.strictEqual(parse(body, '').text, body);
 });
+
+// Daily errors dashboard, 2026-12-09: the reply arrived as
+// "⚠️  Normalized model 'deepseek-flash' to 'deepseek-v4-flash' for deepseek.\nPELICAN-42".
+test('hermes parse: status lines ahead of the reply are dropped', () => {
+  const out = "⚠️  Normalized model 'deepseek-flash' to 'deepseek-v4-flash' for deepseek.\n⟳ compacting context…\nPELICAN-42";
+  assert.strictEqual(parse(out, '').text, 'PELICAN-42');
+});
+
+test('hermes parse: a compaction line with its token count is dropped too', () => {
+  assert.strictEqual(parse('⟳ compacting context… 120k → 30k tokens\nDone.', '').text, 'Done.');
+  assert.strictEqual(parse('⟳ compacting context… (48k tokens)\nDone.', '').text, 'Done.');
+  assert.strictEqual(parse("⚠️  Normalized model 'x' to 'y' for custom:my-gateway.\nDone.", '').text, 'Done.');
+});
+
+test('hermes parse: a status line inside the reply, or sharing a line with it, is kept', () => {
+  const inside = "Hermes said:\n⚠️  Normalized model 'a' to 'b' for deepseek.";
+  assert.strictEqual(parse(inside, '').text, inside);
+  const sameLine = '⟳ compacting context… here is the answer';
+  assert.strictEqual(parse(sameLine, '').text, sameLine);
+});

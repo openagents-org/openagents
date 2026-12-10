@@ -78,7 +78,7 @@ import {
 } from "./notifications"
 import { PORTABLE_NODE_DIR } from "./agents/paths"
 import { stopLeftoverDaemon } from "./agents/daemon-process"
-import { bundledCoreDir, readCoreVersion } from "./agents/runtime"
+import { bundledCoreDir, coreTiers, readCoreVersion } from "./agents/runtime"
 import {
   markUiReached,
   reportStartupError,
@@ -579,8 +579,12 @@ async function checkCoreUpdate(): Promise<void> {
     // `latest` when it trailed the core packaged with the app — a downgrade the
     // loader would not even run (see coreTiers).
     const had = _coreUpdateOffer
+    // A dev checkout runs the repo's own core, which loads ahead of any
+    // installed one whatever its version (see coreTiers): an update would
+    // install and then not load, and report that as a failure.
+    const devCore = coreTiers()[0]?.source === "local"
     _coreUpdateOffer =
-      current && latestVersion && isUpgradeAvailable(current, latestVersion)
+      !devCore && current && latestVersion && isUpgradeAvailable(current, latestVersion)
         ? { current, latest: latestVersion }
         : null
     // A withdrawn offer is sent too, so the banner does not outlive it.
@@ -2368,6 +2372,9 @@ function setupIPC(): void {
           success: false,
           version: coreVersion,
           error: `v${_coreUpdateOffer.latest} was installed, but v${coreVersion || "?"} is still the one that loads`,
+          // The renderer words it in the user's language from these.
+          errorCode: "still_loading_old",
+          installed: _coreUpdateOffer.latest,
           pending: _coreUpdateOffer,
         }
       }

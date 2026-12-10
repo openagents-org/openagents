@@ -1576,6 +1576,83 @@ describe('Daemon', () => {
     assert.equal(reported.ok, true);
   });
 
+  // A Cursor key went to api.openai.com/v1/models like any other key and came
+  // back "HTTP 401: Incorrect API key provided … platform.openai.com".
+  it('_runNodeCommand list_models asks the Cursor CLI, never a model API, for a Cursor key', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    let typedEndpoint = 'unset';
+    daemon._listCursorModels = async ({ apiKey, endpoint }) => { keys.push(apiKey); typedEndpoint = endpoint; return { models: [{ id: 'auto', label: 'Auto' }] }; };
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => { requests.push(url); return jsonResponse(401, {}); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'cursor', baseUrl: 'https://relay.example.com/v1', apiKey: 'crsr_typed_123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests.length, 0);
+    assert.deepEqual(keys, ['crsr_typed_123456']);
+    // A typed endpoint is not used: the agent would never run on it.
+    assert.equal(typedEndpoint, undefined);
+    assert.equal(reported.ok, true);
+    assert.deepEqual(reported.data.models, [{ id: 'auto', label: 'Auto' }]);
+    assert.ok(!JSON.stringify(reported).includes('crsr_typed_123456'));
+  });
+
+  it('_runNodeCommand list_models lists a Cursor agent with its own key, and says why when it cannot', async () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'cu', type: 'cursor', env: { CURSOR_API_KEY: 'crsr_agent_123456' } });
+    config.setAgentNetwork('cu', 'ws1');
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    let seenEnv = null;
+    daemon._listCursorModels = async ({ apiKey, agentEnv }) => { keys.push(apiKey); seenEnv = agentEnv; return { models: [], error: 'Cursor rejected this API key.' }; };
+    await daemon._runNodeCommand(
+      { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+      { commandId: 'cm', action: 'list_models', args: { name: 'cu' } },
+    );
+    assert.deepEqual(keys, ['crsr_agent_123456']);
+    // Its own settings travel with it (an endpoint, a proxy).
+    assert.equal(seenEnv.CURSOR_API_KEY, 'crsr_agent_123456');
+    assert.equal(reported.ok, false);
+    assert.equal(reported.message, 'Cursor rejected this API key.');
+  });
+
+  it('_listCursorModels runs the CLI without the daemon\'s own Cursor key, with the agent\'s settings', async () => {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    const probe = require('../src/probe');
+    const realRun = probe.runCommand;
+    const saved = { key: process.env.CURSOR_API_KEY, token: process.env.CURSOR_AUTH_TOKEN };
+    process.env.CURSOR_API_KEY = 'crsr_stale_daemon_key';
+    process.env.CURSOR_AUTH_TOKEN = 'stale-daemon-token';
+    const { Installer } = require('../src/installer');
+    const realWhich = Installer.prototype.which;
+    Installer.prototype.which = () => '/opt/cursor/cursor-agent';
+    let seen = null;
+    probe.runCommand = async (cmd, args, opts) => { seen = opts.env; return { code: 0, stdout: 'Available models\n\nauto - Auto', stderr: '' }; };
+    try {
+      const signedIn = await daemon._listCursorModels({ agentEnv: { HTTPS_PROXY: 'http://proxy:8080' } });
+      assert.deepEqual(signedIn.models, [{ id: 'auto', label: 'Auto' }]);
+      assert.equal(seen.CURSOR_API_KEY, undefined);
+      assert.equal(seen.CURSOR_AUTH_TOKEN, undefined);
+      assert.equal(seen.HTTPS_PROXY, 'http://proxy:8080');
+      await daemon._listCursorModels({ apiKey: 'crsr_typed' });
+      assert.equal(seen.CURSOR_API_KEY, 'crsr_typed');
+    } finally {
+      probe.runCommand = realRun;
+      Installer.prototype.which = realWhich;
+      if (saved.key === undefined) delete process.env.CURSOR_API_KEY; else process.env.CURSOR_API_KEY = saved.key;
+      if (saved.token === undefined) delete process.env.CURSOR_AUTH_TOKEN; else process.env.CURSOR_AUTH_TOKEN = saved.token;
+    }
+  });
+
   it('_runNodeCommand reports error when a step fails', async () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'coder', type: 'claude' });
@@ -2263,6 +2340,25 @@ describe('Daemon._adapterLoop — a start that is stopped or restarted while pre
     await loop;
     assert.equal(adapter.runs, 1);
   });
+
+  // Review: a start during a background update of its CLI asked the
+  // half-replaced CLI its version in preflight.
+  it('runs preflight only after an update of its CLI under way has ended', async () => {
+    const daemon = makeDaemon();
+    let preflights = 0;
+    const adapter = { runs: 0, preflight: () => { preflights += 1; return { ok: true }; }, run: async () => { adapter.runs += 1; }, stop() {} };
+    adapters.createAdapter = () => adapter;
+    let finish;
+    daemon._runtimeUpgrades.set('deepseek', { job: new Promise((r) => { finish = r; }), wanted: { from: '1', to: '2' } });
+    const { loop } = start(daemon, 'ds');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(preflights, 0);
+    daemon._runtimeUpgrades.delete('deepseek');
+    finish(true);
+    await loop;
+    assert.equal(preflights, 1);
+    assert.equal(adapter.runs, 1);
+  });
 });
 
 describe('Daemon._repairRuntime', () => {
@@ -2350,6 +2446,130 @@ describe('Daemon._repairRuntime', () => {
     assert.equal(result, null);
     assert.equal(adapter.forgotten, 0);
     assert.equal(daemon._runtimeRepairs.size, 0);
+  });
+});
+
+describe('Daemon._upgradeRuntimeInBackground', () => {
+  const { Installer } = require('../src/installer');
+  let realInstall;
+  beforeEach(() => { realInstall = Installer.prototype.installStreaming; });
+  afterEach(() => { Installer.prototype.installStreaming = realInstall; });
+
+  function makeDaemon() {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    daemon._writeStatus = () => {};
+    daemon._log = () => {};
+    return daemon;
+  }
+
+  /** An OpenCode-like adapter whose launcher install is older than the pin. */
+  function oldAdapter(wanted = { from: '1.17.11', to: '1.19.6' }) {
+    return {
+      held: [],
+      runtimeUpgrade() { return wanted; },
+      holdForRuntimeUpgrade(job, w) { this.held.push({ job, w }); },
+    };
+  }
+
+  it('updates once for agents starting together and hands each the same job', async () => {
+    let installs = 0;
+    Installer.prototype.installStreaming = async (type) => {
+      installs += 1;
+      assert.equal(type, 'opencode');
+      await new Promise((r) => setTimeout(r, 20));
+      return { success: true };
+    };
+    const daemon = makeDaemon();
+    const a = oldAdapter();
+    const b = oldAdapter();
+    const ja = daemon._upgradeRuntimeInBackground('a', 'opencode', a);
+    const jb = daemon._upgradeRuntimeInBackground('b', 'opencode', b);
+    assert.strictEqual(ja, jb);
+    assert.equal(a.held.length, 1);
+    assert.equal(b.held.length, 1);
+    assert.equal(await ja, true);
+    assert.equal(installs, 1);
+    assert.equal(daemon._runtimeUpgrades.size, 0);
+  });
+
+  it('holds an agent that starts during the update even when its own version check came back empty', async () => {
+    let finish;
+    Installer.prototype.installStreaming = () => new Promise((r) => { finish = r; });
+    const daemon = makeDaemon();
+    const job = daemon._upgradeRuntimeInBackground('a', 'opencode', oldAdapter());
+    const late = oldAdapter(null); // `opencode --version` failed mid-install
+    assert.strictEqual(daemon._upgradeRuntimeInBackground('b', 'opencode', late), job);
+    assert.equal(late.held.length, 1);
+    assert.deepEqual(late.held[0].w, { from: '1.17.11', to: '1.19.6' });
+    finish({ success: true });
+    assert.equal(await job, true);
+  });
+
+  it('does nothing for an adapter that needs no update, or has no such hook', () => {
+    Installer.prototype.installStreaming = async () => { throw new Error('must not install'); };
+    const daemon = makeDaemon();
+    assert.equal(daemon._upgradeRuntimeInBackground('a', 'opencode', oldAdapter(null)), null);
+    assert.equal(daemon._upgradeRuntimeInBackground('b', 'claude', {}), null);
+    assert.equal(daemon._runtimeUpgrades.size, 0);
+  });
+
+  it('keeps the old version when an update fails, and tries again an hour later', async () => {
+    let installs = 0;
+    Installer.prototype.installStreaming = async () => { installs += 1; throw new Error('EBUSY: resource busy or locked'); };
+    const daemon = makeDaemon();
+    assert.equal(await daemon._upgradeRuntimeInBackground('a', 'opencode', oldAdapter()), false);
+    const later = oldAdapter();
+    assert.equal(daemon._upgradeRuntimeInBackground('a', 'opencode', later), null);
+    assert.equal(later.held.length, 0, 'a restart does not wait on an update that is not running');
+    assert.equal(installs, 1);
+
+    daemon._runtimeUpgradeFailedAt.set('opencode', Date.now() - 61 * 60 * 1000);
+    Installer.prototype.installStreaming = async () => { installs += 1; return { success: true }; };
+    assert.equal(await daemon._upgradeRuntimeInBackground('a', 'opencode', oldAdapter()), true);
+    assert.equal(installs, 2);
+    assert.equal(daemon._runtimeUpgradeFailedAt.has('opencode'), false);
+  });
+
+  it('runs a connection test only after an update of its CLI under way has ended', async () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'oc-probe', type: 'opencode' });
+    const daemon = makeDaemon();
+    daemon.config = config;
+    let finish;
+    daemon._runtimeUpgrades.set('opencode', { job: new Promise((r) => { finish = r; }), wanted: {} });
+    const ran = [];
+    daemon._runAgn = async (args) => { ran.push(args[1]); return { code: 0, stdout: JSON.stringify({ ok: true, code: 'ok', type: 'opencode' }), stderr: '' }; };
+    daemon._nodeHeartbeat = () => {};
+    const probe = daemon._probeAgent('oc-probe');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(ran, []);
+    daemon._runtimeUpgrades.delete('opencode');
+    finish(true);
+    await probe;
+    assert.deepEqual(ran, ['oc-probe']);
+  });
+
+  it('tests again the agents of that type whose connection test failed', async () => {
+    Installer.prototype.installStreaming = async () => ({ success: true });
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'oc1', type: 'opencode' });
+    config.addAgent({ name: 'oc2', type: 'opencode' });
+    config.addAgent({ name: 'cx', type: 'codex' });
+    const daemon = makeDaemon();
+    daemon.config = config;
+    config.addAgent({ name: 'oc3', type: 'opencode' });
+    daemon._probes = {
+      oc1: { ok: false, code: 'service_unavailable' },
+      oc2: { ok: true, code: 'ok' },
+      oc3: { ok: false, code: 'missing_api_key' },
+      cx: { ok: false, code: 'service_unavailable' },
+    };
+    const probed = [];
+    daemon._probeAgent = async (name) => { probed.push(name); };
+    daemon._nodeHeartbeat = () => {};
+    await daemon._upgradeRuntimeInBackground('oc1', 'opencode', oldAdapter());
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probed, ['oc1']);
   });
 });
 

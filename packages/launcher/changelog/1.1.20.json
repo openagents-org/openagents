@@ -1,0 +1,49 @@
+{
+  "version": "1.1.20",
+  "date": "2026-12-07",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "Edit Markdown files in the artifact panel",
+        "zh": "在产物面板中直接编辑 Markdown 文件"
+      }
+    },
+    {
+      "type": "feature",
+      "title": {
+        "en": "Send a sent message to several agents at once",
+        "zh": "已发送的消息可一次补派给多个智能体"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Clearer agent status and progress",
+        "zh": "智能体状态与进度更清晰"
+      },
+      "description": {
+        "en": "See which agents are available and how far each message has got, and stop one agent on its own.",
+        "zh": "可查看各智能体是否可用及每条消息的进度，并可单独停止某个智能体。"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
+        "en": "Tidier update notices and notifications",
+        "zh": "更新提示与通知更简洁"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "Display and sign-in status fixes",
+        "zh": "显示与登录状态问题修复"
+      },
+      "description": {
+        "en": "Direct messages no longer briefly show another agent's replies, and Hermes set up with an API key is recognized as ready.",
+        "zh": "私信中不再短暂出现其他智能体的回复，使用 API 密钥配置的 Hermes 可正确识别为已就绪。"
+      }
+    }
+  ]
+}

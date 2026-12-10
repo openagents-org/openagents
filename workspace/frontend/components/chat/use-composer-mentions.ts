@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { WorkspaceAgent, KnowledgeEntry } from '@/lib/types';
 import { isRecentAgent } from '@/lib/helpers';
 import { agentAvailability, type AgentAvailability } from '@/lib/collab'; // v1.1 M3
+import { useAgentHealth } from '@/lib/agent-health-store';
 import { useWorkspace } from '@/lib/workspace-context';
 import { knowledgeTitle } from '@/lib/knowledge-title';
 import { useTeamRoster } from '@/hooks/use-team-roster';
@@ -16,7 +17,7 @@ export type MentionItem =
   | { type: 'person'; person: MentionPerson }
   | { type: 'knowledge'; entry: KnowledgeEntry };
 
-const AVAILABILITY_RANK: Record<AgentAvailability, number> = { online: 0, busy: 1, waiting: 2, device_offline: 3, offline: 4 };
+const AVAILABILITY_RANK: Record<AgentAvailability, number> = { online: 0, unverified: 1, checking: 1, busy: 2, waiting: 3, unavailable: 4, device_offline: 5, offline: 6 };
 
 /** Who and what the composer's @ picker can offer for the current filter. */
 export function useComposerMentions({ conversationId, agents, knowledge, mentionFilter, showMentions }: {
@@ -39,8 +40,11 @@ export function useComposerMentions({ conversationId, agents, knowledge, mention
   const { pendingApprovalsByAgent, currentUser, sessions } = useWorkspace();
   // Only joined people are selectable; keep the full roster for rendering saved drafts.
   const selfEmail = currentUser.id.includes('@') ? currentUser.id : null;
+  // The device health check, so a connected agent that fails it reads
+  // "unavailable" here exactly as it does in the sidebar.
+  const health = useAgentHealth();
   const availabilityOf = (a: WorkspaceAgent): AgentAvailability =>
-    agentAvailability(a, pendingApprovalsByAgent[a.agentName] ?? 0);
+    agentAvailability(a, pendingApprovalsByAgent[a.agentName] ?? 0, health.get(a.agentName));
 
   const filter = mentionFilter.toLowerCase();
 

@@ -308,3 +308,40 @@ async def safe_fetch(
                     truncated=truncated,
                 )
     raise UnsafeURLError("TOO_MANY_REDIRECTS", f"Exceeded {max_redirects} redirects")
+
+
+async def safe_post(
+    url: str,
+    *,
+    content: bytes,
+    headers: dict,
+    timeout: float = 10.0,
+    max_bytes: int = 64 * 1024,
+) -> SafeFetchResult:
+    """SSRF-safe POST to a URL a person or another service supplied (outgoing
+    webhooks). HTTPS only, the validated address is pinned, and a redirect is
+    returned as its 3xx response instead of being followed.
+    """
+    scheme, _host, _port = _split_url(url)
+    if scheme != "https":
+        raise UnsafeURLError("UNSUPPORTED_SCHEME", "Only https URLs are supported")
+    if urlparse(url).fragment:
+        raise UnsafeURLError("INVALID_URL", "URL must not contain a fragment")
+    pinned_ip = await validate_public_url(url)
+    async with httpx.AsyncClient(
+        transport=_PinnedTransport(pinned_ip, trust_env=False),
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout,
+    ) as client:
+        async with client.stream("POST", url, content=content, headers=headers) as resp:
+            chunks, total = [], 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                chunks.append(chunk[: max(0, len(chunk) - max(0, total - max_bytes))])
+                if total >= max_bytes:
+                    break
+            return SafeFetchResult(
+                content=b"".join(chunks), status_code=resp.status_code, headers=resp.headers,
+                final_url=url, truncated=total > max_bytes,
+            )

@@ -69,9 +69,9 @@ export function WorkspaceBar(): React.JSX.Element {
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-3 pr-3">
-        <div className="titlebar-no-drag flex shrink-0 justify-center">
-          <LauncherUpdateBanner inline />
-          <CoreUpdateBanner inline />
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2">
+          <LauncherUpdateBanner />
+          <CoreUpdateBanner />
         </div>
         {onHome && <AccountChip />}
       </div>

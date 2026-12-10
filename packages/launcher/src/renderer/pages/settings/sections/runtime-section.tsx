@@ -9,6 +9,7 @@ import { SettingsCard, Row, InfoRow } from "../components/settings-card"
 import type { RuntimeInfo, SystemInfo } from "@renderer/types"
 import type { SettingsPaths } from "../use-settings-state"
 import type { ToastType } from "@renderer/hooks/useToast"
+import { coreUpdateError } from "@renderer/lib/core-update"
 
 interface Props {
   runtimeInfo: RuntimeInfo | null
@@ -50,7 +51,7 @@ export function RuntimeSection({
         "success",
       )
     } else if (result.error !== "already updating") {
-      showToast(t("settings.updates.coreUpdateFailed", { error: result.error || "" }), "error")
+      showToast(t("settings.updates.coreUpdateFailed", { error: coreUpdateError(t, result) }), "error")
     }
   }
 

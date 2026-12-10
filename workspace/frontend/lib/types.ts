@@ -1003,6 +1003,40 @@ export interface AcentaOffer {
 }
 
 /** An agent whose runtime a provider hosts; it joins like any other agent. */
+export type ExternalAgentApp = 'chatgpt' | 'grok' | 'claude' | 'meta' | 'other';
+
+/** An agent that lives in another app and takes part here through the MCP endpoint. */
+export interface ExternalAgent {
+  agentName: string;
+  displayName: string;
+  app: ExternalAgentApp;
+  appLabel: string;
+  ownerEmail: string;
+  /** The signed-in person owns it; the fields below `createdAt` are theirs only. */
+  mine: boolean;
+  linked: boolean;
+  linkedAt: string | null;
+  /** How a mention reaches it: pushed (webhook, events) or read on its next check-in. */
+  delivery: 'webhook' | 'events' | 'check_in';
+  lastSeenAt: string | null;
+  createdAt: string | null;
+  linkedClientName?: string | null;
+  webhookUrl?: string | null;
+  hasWebhookKey?: boolean;
+  lastDeliveryAt?: string | null;
+  lastDeliveryError?: string | null;
+  pending?: number;
+  linkCodePending?: boolean;
+}
+
+/** What the owner needs to connect the other app: shown once, when a link code is issued. */
+export interface ExternalAgentSetup extends ExternalAgent {
+  linkCode: string;
+  linkCodeExpiresAt: string | null;
+  mcpUrl: string;
+  setupMessage: string;
+}
+
 export interface HostedAgent {
   agentName: string;
   displayName: string;

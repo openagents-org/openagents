@@ -9,6 +9,7 @@ import { YumiGuide } from './yumi-guide';
 import { ChatInput } from './chat-input';
 import { ReplyCitation, citationFor } from './reply-citation';
 import { ThreadStatusBar } from './thread-status-bar';
+import { ThreadRunStrip } from './thread-run-strip';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useMessagePolling } from '@/hooks/use-polling';
 import { useThreadBrowserMessages } from '@/hooks/use-thread-browser-messages';
@@ -18,7 +19,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { ShareDialog } from './share-dialog';
 import { isGuestAddress } from '@/lib/guest-sender';
 import { HumanProfile } from './human-profile';
-import { arrangeQueuedMessages } from './use-queued-messages';
+import { arrangeQueuedMessages, queueHolder } from './use-queued-messages';
 import { useLayout } from '@/components/layout/layout-context';
 import { RoutineDetails } from '@/components/routines/routine-details';
 import { useRoutines } from '@/components/routines/use-routines';
@@ -127,7 +128,10 @@ export function ChatView() {
   const { sessionPendingQueue, setPendingQueue } = usePendingQueue(currentSessionId);
   // Queued messages wait in the Queue tab, not in the chat log.
   // A guest request approved by the owner is re-posted for the agent; the original stays in the log.
-  const chatLogMessages = useMemo(() => arrangeQueuedMessages(displayMessages.filter((m) => !isReleasedCopy(m)), sessionPendingQueue), [displayMessages, sessionPendingQueue]);
+  const chatLogMessages = useMemo(
+    () => arrangeQueuedMessages(displayMessages.filter((m) => !isReleasedCopy(m)), sessionPendingQueue, queueHolder(agents, currentSessionId, displayMessages)),
+    [displayMessages, sessionPendingQueue, agents, currentSessionId],
+  );
   useThreadActivity(currentSessionId, chatLogMessages, displayMessages);
 
   const handleSend = useChatSend({
@@ -260,6 +264,8 @@ export function ChatView() {
             cramped on a 27" 4K, where the pane itself is 2000px+ wide. */}
         {canCompose && (
           <div className="mx-auto w-full max-w-3xl px-3 pt-1 pb-2 lg:px-5 lg:pb-3 xl:max-w-4xl 2xl:max-w-6xl">
+            <ThreadRunStrip channel={currentSessionId} isDM={isDM} agents={agents} messages={displayMessages}
+              participants={isDM ? (dmCounterpart?.startsWith('openagents:') ? [normalizeAgentAddress(dmCounterpart)] : []) : participants} />
             <ThreadStatusBar channelName={currentSessionId} />
             {hasTriedStarter && acentaWelcome && starterPrompts.length > 0 && (
               <details key={currentSessionId} className="mb-1 text-sm">

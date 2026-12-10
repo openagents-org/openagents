@@ -1150,6 +1150,14 @@ async def _post_response(
     except Exception:
         logger.warning("cloud_agent: failed to schedule watch notify", exc_info=True)
 
+    # A cloud agent (Yumi) can address an agent that lives in another app.
+    try:
+        from app.services.external_agents import deliver_for_event
+
+        _followup_executor.submit(deliver_for_event, workspace_id, snapshot)
+    except Exception:
+        logger.warning("cloud_agent: failed to schedule external agent delivery", exc_info=True)
+
     # Cloud replies do not pass through the HTTP endpoint's background
     # dispatch hook. Continue the server-authorized chain here as well.
     # completion_routing owns its persisted per-request handoff limit.
