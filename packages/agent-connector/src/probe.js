@@ -238,6 +238,71 @@ function classifyFailure(output, { timedOut = false, spawnError = null } = {}) {
   return classifyOutputText(text) || (reconnecting ? CODE.NETWORK : CODE.CLI_ERROR);
 }
 
+const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|\[?::1\]?|localhost|0\.0\.0\.0)$/i;
+
+/**
+ * The setting that sent this test to a local service that is not running:
+ * `{ where: '127.0.0.1:8400', key: 'LLM_BASE_URL', proxy: false }`, or null.
+ *
+ * "connect ECONNREFUSED 127.0.0.1:8400" read as "check your network and
+ * firewall", which sent people the wrong way: the agent's base URL (or its
+ * proxy) points at a relay, proxy or Ollama on this device that is not up
+ * (daily errors dashboard, 2026-12-10: ports 8400, 11434, 3000, 3425, 20128).
+ * Only a refusal at the very host and port one of the agent's own settings
+ * names counts: a local MCP server that is down says nothing about the
+ * model's endpoint, and a relay quoting its own upstream ("proxy: upstream
+ * unavailable: connect ECONNREFUSED …") is about that machine's localhost.
+ */
+function localRefusal(text, envs = []) {
+  const settings = [];
+  for (const env of envs) {
+    for (const [key, value] of Object.entries(env || {})) {
+      if (!/(?:BASE_URL|API_BASE|BASE|ENDPOINT|HOST|PROXY)$/i.test(key) || typeof value !== 'string') continue;
+      let url;
+      try { url = new URL(/^[a-z][\w+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`); } catch { continue; }
+      if (!LOOPBACK.test(url.hostname)) continue;
+      const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+      settings.push({ port, key, proxy: /PROXY$/i.test(key) });
+    }
+  }
+  if (!settings.length) return null;
+  const refused = /\bECONNREFUSED\s+(127(?:\.\d{1,3}){3}|::1|localhost|0\.0\.0\.0):(\d{1,5})\b/gi;
+  const str = String(text || '');
+  let m;
+  while ((m = refused.exec(str))) {
+    if (/upstream[^\n]{0,40}$/i.test(str.slice(0, m.index))) continue;
+    const hit = settings.find((x) => x.port === m[2]);
+    if (hit) return { where: m[1] === '::1' ? `[::1]:${m[2]}` : `${m[1]}:${m[2]}`, key: hit.key, proxy: hit.proxy };
+  }
+  return null;
+}
+
+/** Where markup starts: an HTML page, not an API's answer. */
+const HTML_MARKER = /<(?:!doctype\s+html|html|head|body|title)\b/i;
+
+/**
+ * A web page where an API answer was expected (an HTML error page, a
+ * Cloudflare check, a captive portal), in one sentence; '' for anything else.
+ * The raw markup was quoted as the reason — "…3h_ctkfaeun7f.js" async="">
+ * </script><meta name="robots" …><title>OpenAI</title>…" — which a person
+ * cannot read.
+ */
+function htmlPageSummary(text) {
+  const s = String(text || '');
+  const at = s.search(HTML_MARKER);
+  if (at < 0) return '';
+  const before = s.slice(0, at);
+  const status = /\b(?:status|HTTP)\s+([1-5]\d{2})\b/i.exec(before);
+  const title = /<title[^>]*>\s*([^<]{1,80}?)\s*<\/title>/i.exec(s);
+  // What the CLI said ahead of the page ("ERROR: unexpected status 502 Bad
+  // Gateway"), unless that too is markup cut off mid-page.
+  const lead = before.replace(/[:\s]+$/, '').trim();
+  const said = lead && lead.length <= 200 && !/[<>"]/.test(lead) && !lead.startsWith('…') ? `${lead}: ` : '';
+  const what = [status ? `HTTP ${status[1]}` : '', title ? `"${title[1]}"` : ''].filter(Boolean).join(', ');
+  return `${said}The endpoint answered with a web page${what ? ` (${what})` : ''} instead of an API response. `
+    + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.';
+}
+
 /** Human next-steps for a code. Plain strings, no markup, no secrets. */
 function buildGuidance(code, entry, agentEnv, extra = {}) {
   const label = (entry && (entry.label || entry.name)) || 'This agent';
@@ -280,9 +345,14 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
     case CODE.RATE_LIMITED:
       lines.push(`The provider is rate-limiting ${label}. Wait a few minutes and test again.`);
       break;
-    case CODE.NETWORK:
-      lines.push(`The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`);
+    case CODE.NETWORK: {
+      const local = localRefusal(extra.detail, [agentEnv, process.env]);
+      const setting = local && (local.proxy ? `proxy setting (${local.key})` : `base URL (${local.key})`);
+      lines.push(local
+        ? `Nothing is answering at ${local.where} on this device, where the agent's ${setting} points. The local service there (a relay or proxy such as CC Switch, Ollama, or similar) is not running. Start it, or change that setting, then test again.`
+        : `The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`);
       break;
+    }
     case CODE.TIMEOUT:
       lines.push(`${label} did not answer within ${Math.round((extra.timeoutMs || DEFAULT_TIMEOUT_MS) / 1000)}s. It may be waiting for interactive input (a first-run consent or login prompt).`);
       lines.push(`On the device, run the agent's CLI once in a terminal to clear any prompt, then test again.`);
@@ -355,8 +425,8 @@ async function directApiVerdict(agentEnv, entry, model, baseUrl, protocol) {
     ok: false,
     method: 'llm_api',
     code,
-    message: tail(res.error, OUTPUT_CAP),
-    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error) }),
+    message: htmlPageSummary(res.error) || tail(res.error, OUTPUT_CAP),
+    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error), detail: res.error }),
   };
 }
 
@@ -544,6 +614,11 @@ const PROBE_NOISE = new RegExp([
   /^OpenAI Codex v\d/,
   /^-{4,}$/,
   /^(workdir|model|provider|approval|sandbox|reasoning effort|reasoning summaries|session id): \S+$/,
+  // A workdir with spaces in it, and the sandbox line with its writable
+  // roots: "sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network
+  // access enabled)" was quoted as why a probe timed out.
+  /^workdir: (?:[a-z]:[\\/]|\/|~).*$/,
+  /^sandbox: [\w-]+(?: \[[^\]]*\])?(?: \([^)]*\))?$/,
   /^(user|hi)$/,
   /^hook: /,
   /^mcp startup:/,
@@ -639,7 +714,15 @@ function failureMessage(res, code, timeoutMs) {
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
     || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
-  const detail = tail(telling || fallback, OUTPUT_CAP);
+  const picked = telling || fallback;
+  // A page often spans lines, the status on one and the markup below it, and
+  // only one line is picked: read the page from the raw output, with the
+  // picked line as what was said ahead of it.
+  const raw = `${res.stderr || ''}\n${res.stdout || ''}`;
+  const pageAt = raw.search(HTML_MARKER);
+  const page = htmlPageSummary(picked)
+    || (pageAt >= 0 ? htmlPageSummary(`${HTML_MARKER.test(picked) ? '' : `${picked} `}${raw.slice(pageAt)}`) : '');
+  const detail = page || tail(picked, OUTPUT_CAP);
   if (res.timedOut) {
     const prefix = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
     return detail ? `${prefix}: ${detail}` : prefix;
@@ -985,7 +1068,7 @@ async function probeAgentType(connector, type, opts = {}) {
     return done({
       ok: false, method: 'cli', code,
       message: failureMessage(res, code, timeoutMs),
-      guidance: buildGuidance(code, entry, agentEnv, { timeoutMs }),
+      guidance: buildGuidance(code, entry, agentEnv, { timeoutMs, detail: `${res.stderr || ''}\n${res.stdout || ''}` }),
     });
   }
 
@@ -1061,8 +1144,8 @@ async function probeAgentType(connector, type, opts = {}) {
     const code = directFailureCode(res && res.error, protocol);
     return done({
       ok: false, method: 'llm_api', code,
-      message: tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
-      guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res && res.error) }),
+      message: htmlPageSummary(res && res.error) || tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
+      guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res && res.error), detail: res && res.error }),
     });
   }
 
@@ -1080,4 +1163,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, localRefusal, htmlPageSummary, CODE, DEFAULT_TIMEOUT_MS };
