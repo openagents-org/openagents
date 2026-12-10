@@ -1638,6 +1638,25 @@ def test_setup_confirm_takes_the_owners_name_for_the_agent(client, db, no_push):
         assert r.json().get("code") in (400, 422) or r.status_code in (400, 422), (bad, r.text)
 
 
+def test_setup_confirm_takes_the_name_the_owner_typed(client, db, no_push):
+    """The agent doesn't ask for the person's name: a draft may come without one, and the setup page sends it."""
+    named = _confirm_with(client, {"owner_name": "  Maya  "})
+    assert named.status_code == 200, named.text
+    info = client.get(f"/v1/guest-links/public/{_token(named.json()['data']['jam'])}").json()["data"]
+    assert info["owner"]["name"] == "Maya"
+    # An older page that doesn't send it keeps what the draft had (here nothing, so the neutral name).
+    info = client.get(f"/v1/guest-links/public/{_token(_confirm_with(client, {}).json()['data']['jam'])}").json()["data"]
+    assert info["owner"]["name"] == "Owner"
+
+
+def test_the_agent_instructions_never_ask_for_the_name():
+    from pathlib import Path
+    import app.services as services
+    text = (Path(services.__file__).parent / "share_instructions.md").read_text()
+    assert "Do not ask the person anything before you give them the setup link" in text
+    assert "ask them if you don't know it" not in text
+
+
 def test_a_jam_shows_the_real_pictures_of_its_owner_and_guests(client, db, no_push):
     """People already see each other's names; where an account has a picture, they see that too."""
     from app.models import User
