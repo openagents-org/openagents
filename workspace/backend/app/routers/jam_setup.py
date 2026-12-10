@@ -91,6 +91,7 @@ class SetupDraft(PublishRequest):
 class Selection(BaseModel):
     hosting: Literal["local", "cloud"] | None = None   # None (older pages): what the draft proposed
     agent_name: str | None = Field(default=None, max_length=48)   # the owner's name for the agent; None keeps the proposed one
+    owner_name: str | None = Field(default=None, max_length=60)   # how guests see the owner, as typed on the page; None keeps the draft's
     skills: list[int] = Field(default_factory=list, max_length=20)
     include_knowledge: bool = True
     intro: str | None = Field(default=None, max_length=svc.MAX_EXCERPT_CHARS)
@@ -480,6 +481,10 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
                 if not svc.AGENT_NAME_RE.match(name):
                     raise svc.LinkError(400, "Use 1-48 letters, digits, '-' or '_' for the agent's name, starting with a letter or digit.")
                 selected["agent_name"] = name
+            # The agent doesn't ask for the person's name: they see it, or enter it, on the page.
+            shown_as = svc.clean_name(selected.pop("owner_name"), 60)
+            if shown_as:
+                selected["owner_name"] = shown_as
             if "intro" not in selection.model_fields_set:
                 selected.pop("intro")  # Older clients keep the proposed opening message.
             expiry = selected.pop("expiry")

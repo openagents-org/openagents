@@ -62,6 +62,40 @@ describe('Jam setup form', () => {
   });
 });
 
+describe("the owner's name", () => {
+  const input = () => host.querySelector('[data-jam-owner-name]') as HTMLInputElement;
+  const type = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), value);
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('starts from the account when the agent sent no name, and sends what the owner leaves', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save, accountName: 'Maya' })); });
+    expect(input().value).toBe('Maya');
+    await type('Maya Chen');
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ owner_name: 'Maya Chen' });
+  });
+
+  it('asks for a name on the page when neither the agent nor the account has one', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save })); });
+    expect(input().value).toBe('');
+    expect(createButton().disabled).toBe(true);
+    expect(host.textContent).toContain('jamSetup.blockerOwnerName');
+    await type('Alex');
+    expect(createButton().disabled).toBe(false);
+  });
+
+  it("keeps the agent's name for the person when it sent one", async () => {
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save: async () => {}, accountName: 'Someone Else' })); });
+    expect(input().value).toBe('Alex');
+  });
+});
+
 describe('naming the agent', () => {
   const nameInput = () => host.querySelector('[data-jam-agent-name]') as HTMLInputElement;
   const type = async (value: string) => {

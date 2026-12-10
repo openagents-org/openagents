@@ -150,6 +150,8 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
   hosting: Hosting; skills: number[]; include_knowledge: boolean;
   /** The name the owner settled on for the agent (the draft proposes one). */
   agent_name: string;
+  /** How guests see the owner, as typed on the page. */
+  owner_name?: string;
   /** Findings of our own safety check the owner marked "not a secret". */
   safety_ignore?: string[];
   /** The topics kept, each with the owner's rewrite when there is one (drafts with topics). */
@@ -161,8 +163,10 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
 /** The safety checks on the draft as the agent proposed it, run by the page once it is on screen. */
 export interface DraftSafety { report: SafetyReport | null; state: 'checking' | 'ready' | 'failed'; recheck: () => void }
 
-export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile, safety }: {
+export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile, safety, accountName }: {
   draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void>;
+  /** The signed-in person's name: what "Your name" starts with when the agent didn't send one. */
+  accountName?: string;
   safety?: DraftSafety;
   /** Files and skills already in the private draft, and how to read a file for its preview. */
   uploads?: DraftUploads['uploads']; draftUploads?: boolean; loadFile?: (file: string) => Promise<Blob>;
@@ -196,6 +200,13 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   // The agent proposes its name; the owner may change it. Guests address it as @name, so the
   // opening message follows a rename where it mentions the old one.
   const [agentName, setAgentName] = useState(draft.agent_name);
+  // The agent never asks for the person's name: it sends one it already knows, else the page starts
+  // from the signed-in account's name, and the person can always change it here.
+  const [ownerName, setOwnerName] = useState(draft.owner_name || '');
+  const ownerTouched = useRef(false);
+  useEffect(() => {
+    if (!ownerTouched.current && !draft.owner_name && accountName) setOwnerName(accountName);
+  }, [accountName, draft.owner_name]);
   const nameProblem = agentNameProblem(agentName);
   const nameSuggestion = nameProblem && nameProblem !== 'empty' ? suggestAgentName(agentName) : null;
   // The name the opening message currently mentions. It follows the field only through valid
@@ -282,7 +293,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
       access, expiry, invited_emails: access === 'invited' ? invitees : [], guest_agent_access: post ? policy : 'off',
       guests_can_post: post, guests_can_bring_agents: post && bring,
       hosting, skills: cloud ? indices(skills) : [], include_knowledge: cloud && !!knowledge.trim(),
-      agent_name: agentName.trim(), ...(ignoredFindings.size ? { safety_ignore: [...ignoredFindings] } : {}),
+      agent_name: agentName.trim(), ...(ownerName.trim() ? { owner_name: ownerName.trim() } : {}), ...(ignoredFindings.size ? { safety_ignore: [...ignoredFindings] } : {}),
       ...(hasTopics ? { topics: messageIds.map(index => ({ index, ...(topicText[index].trim() !== topics[index].summary.trim() ? { summary: topicText[index].trim() } : {}) })) } : {}),
       ...(draft.knowledge != null || knowledge.trim() ? { knowledge: knowledge.trim() } : {}) };
   }
@@ -325,12 +336,12 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
   const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
   const blocker = !title.trim() ? t('jamSetup.blockerTitle')
-    : nameProblem ? t('jamSetup.blockerAgentName') : inviteProblem ? inviteProblem
+    : nameProblem ? t('jamSetup.blockerAgentName') : !ownerName.trim() ? t('jamSetup.blockerOwnerName') : inviteProblem ? inviteProblem
     : hasTopics && messageIds.some(i => !topicText[i].trim()) ? t('jamSetup.blockerTopicEmpty')
     : nothingShared ? t('jamSetup.blockerEmpty')
     : overBudget ? t('jamSetup.blockerTooLong', charParams)
     : safetyReport?.blocked ? t('jamSafety.blocker') : '';
-  const owner = draft.owner_name || t('jamSetup.you');
+  const owner = ownerName.trim() || t('jamSetup.you');
   const typeName = agentTypeLabel(draft.agent_type) || agentName;
   const totalSelected = messageCount + fileCount;
   const firstDay = items[0]?.time?.split(' · ')[0];
@@ -427,6 +438,13 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
               onClick={() => rename(nameSuggestion)}>{t('jamAgents.useSuggestion', { name: nameSuggestion })}</Button>}
           </p>
         : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
+    </div>
+    <div className="max-w-xl space-y-1.5" data-jam-owner-name-field="">
+      <Label htmlFor={formId + '-owner-name'}>{t('jamSetup.ownerName')}</Label>
+      <Input id={formId + '-owner-name'} value={ownerName} maxLength={60} autoComplete="name" disabled={!save} data-jam-owner-name=""
+        aria-invalid={!ownerName.trim()} placeholder={t('jamSetup.ownerNamePlaceholder')}
+        onChange={e => { ownerTouched.current = true; setOwnerName(e.target.value); }} />
+      <p className="text-xs text-muted-foreground">{t('jamSetup.ownerNameHelp')}</p>
     </div>
     {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} /></div>}
       {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
@@ -548,7 +566,9 @@ type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final
 export function JamSetup() {
   const t = useT();
   // Signed in: the jam is created in this account (in My jams, nothing to save).
-  const { idToken, loading: authLoading, signIn } = useOpenAgentsAuth();
+  const { idToken, loading: authLoading, signIn, user } = useOpenAgentsAuth();
+  // An account without a name shows its email address: guests get the part before the @.
+  const accountName = (user?.displayName || '').split('@')[0].trim().slice(0, 60);
   const [secret, setSecret] = useState<string | null>(null);
   // "#draft:<id>": a draft an app made through the Jam MCP server. It opens with the
   // signed-in account that asked for it, not a secret in the link.
@@ -646,7 +666,7 @@ export function JamSetup() {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
             return next.status === 'published' ? next.copy ?? null : null;
           }} />
-        : <DraftForm draft={state.draft} cloudCopies={!!state.cloudCopies} uploads={state.uploads} draftUploads={!!state.draftUploads} loadFile={loadFile}
+        : <DraftForm draft={state.draft} accountName={accountName} cloudCopies={!!state.cloudCopies} uploads={state.uploads} draftUploads={!!state.draftUploads} loadFile={loadFile}
           safety={{ ...safety, recheck: () => setSafetyRun(n => n + 1) }} save={async selection => {
           const result = await request<Review>(setupApi() + '/confirm', { method: 'POST',
             headers: { 'Content-Type': 'application/json', ...draftHeaders(), ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },

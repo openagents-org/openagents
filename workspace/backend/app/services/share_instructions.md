@@ -33,7 +33,9 @@ Check these in order and take the first that applies. Do not mix them.
 
 Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions.
 
-Prepare a title, the person's name as guests should see it (ask them if you don't know it; never send a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
+**Do not ask the person anything before you give them the setup link.** Everything you are unsure about (their name, the title, what to include, who can join) is theirs to change on the setup page. Go straight from their request to the link.
+
+Prepare a title, the person's name as guests should see it (`owner_name`: send it only when the session or this computer already tells you their name; otherwise leave the field out and they will enter it on the setup page; never ask for it and never invent a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
 
 **A topic carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these topics, so anything left out is gone. For each question in the session that got an answer, write one topic:
 
