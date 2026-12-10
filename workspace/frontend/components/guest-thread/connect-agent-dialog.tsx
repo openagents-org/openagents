@@ -17,9 +17,36 @@ import { POLL_MS, fetchAgentCodeStatus, pairingSentence, pairingStage, type Agen
  * waits and says "Connected as @name". A guest brings their own agent with
  * it; the owner connects the jam's agent from any of their computers.
  */
-export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected, onRename, note }: {
+export function ConnectAgentDialog({ open, onOpenChange, ...panel }: ConnectAgentProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  const [stage, setStage] = useState<ConnectStage>('loading');
+  const owner = panel.viewer === 'owner';
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg" data-connect-agent-dialog={panel.viewer}>
+        <DialogHeader>
+          <DialogTitle>{owner ? t('jamConnect.ownerTitle', { agent: panel.agentName ?? '' }) : t('jamConnect.guestTitle')}</DialogTitle>
+          <DialogDescription>{t(owner ? 'jamConnect.ownerLead' : 'jamConnect.guestLead')}</DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <ConnectAgentPanel {...panel} active={open} onStage={setStage} />
+        </DialogBody>
+        <DialogFooter>
+          <Button variant={stage === 'connected' ? 'default' : 'outline'} onClick={() => onOpenChange(false)} data-connect-agent-close="">
+            {stage === 'connected' ? t('common.done') : t('common.close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export type ConnectStage = 'error' | 'loading' | ReturnType<typeof pairingStage>;
+
+export interface ConnectAgentProps {
   viewer: 'owner' | 'guest';
   /** Owner: the jam's agent being connected. */
   agentName?: string | null;
@@ -35,6 +62,16 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
   note?: string;
   /** Guest: change the name their connected agent is shown under; resolves to the name now shown. */
   onRename?: (agent: string, displayName: string) => Promise<string>;
+}
+
+/**
+ * The same steps without the dialog around them, for a page that shows them in
+ * place (the "Your jam is created" page, for a jam whose agent runs on the
+ * owner's computer). `active`: get a code and watch for the agent.
+ */
+export function ConnectAgentPanel({ active: open = true, onStage, viewer, agentName, mint, loadStatus = fetchAgentCodeStatus, onNeedName, onManual, onConnected, onRename, note }: ConnectAgentProps & {
+  active?: boolean;
+  onStage?: (stage: ConnectStage) => void;
 }) {
   const t = useT();
   const [code, setCode] = useState<AgentCode | null>(null);
@@ -121,15 +158,13 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
     ? [[Laptop, 'jamConnect.owner1'], [MessagesSquare, 'jamConnect.owner2'], [Power, 'jamConnect.owner3']] as const
     : [[Laptop, 'jamConnect.guest1'], [MessagesSquare, 'jamConnect.guest2'], [Power, 'jamConnect.guest3']] as const;
   const name = status?.agent ?? agentName ?? '';
+  const shownStage: ConnectStage = error ? 'error' : !code ? 'loading' : stage;
+  const tellStage = useRef(onStage);
+  tellStage.current = onStage;
+  useEffect(() => { tellStage.current?.(shownStage); }, [shownStage]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-connect-agent-dialog={viewer}>
-        <DialogHeader>
-          <DialogTitle>{owner ? t('jamConnect.ownerTitle', { agent: agentName ?? '' }) : t('jamConnect.guestTitle')}</DialogTitle>
-          <DialogDescription>{t(owner ? 'jamConnect.ownerLead' : 'jamConnect.guestLead')}</DialogDescription>
-        </DialogHeader>
-        <DialogBody className="flex flex-col gap-4" data-connect-agent-stage={error ? 'error' : !code ? 'loading' : stage}>
+        <div className="flex flex-col gap-4" data-connect-agent-stage={shownStage}>
           <ul className="flex flex-col gap-2 text-sm">
             {points.map(([Icon, key]) => (
               <li key={key} className="flex items-start gap-2.5">
@@ -217,13 +252,6 @@ export function ConnectAgentDialog({ open, onOpenChange, viewer, agentName, mint
               {onManual && <>{' '}<Button variant="link" size="xs" className="h-auto px-0 text-xs" onClick={onManual} data-connect-agent-manual="">{t('jamConnect.manual')}</Button></>}
             </p>
           )}
-        </DialogBody>
-        <DialogFooter>
-          <Button variant={stage === 'connected' ? 'default' : 'outline'} onClick={() => onOpenChange(false)} data-connect-agent-close="">
-            {stage === 'connected' ? t('common.done') : t('common.close')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </div>
   );
 }
