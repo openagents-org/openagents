@@ -7,7 +7,7 @@ description: Share this agent with teammates through an OpenAgents jam, a link w
 
 When the person asks to start a jam or to share you with their team:
 
-1. Fetch the current instructions with a plain HTTP request: `curl -sS {JAM}` (or your web fetch tool). Do not open a web browser for this or for any later step: it makes every step many times slower.
+1. Fetch the current instructions with a plain HTTP request: `curl -sS {START}` (or your web fetch tool). Do not open a web browser for this or for any later step: it makes every step many times slower.
 2. Follow them step by step. They take you straight to a private setup link for the person, where they choose which topics and files to share, how the agent runs (a cloud copy or live on their computer) and who can join.
 3. Give the person that link and end your turn. Your part is done: the page gives them everything else.
 

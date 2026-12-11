@@ -10,6 +10,6 @@ This is an overview. An agent asked to start a jam should read the start instruc
 
 ## Links
 
-- [Start instructions]({JAM}): what an agent follows to start a jam
-- [Skill]({JAM}/skill.md): the OpenAgents Jam skill (install once with `npx -y {LAUNCHER} jam setup`)
+- [Start instructions]({START}): what an agent follows to start a jam
+- [Skill]({SKILL}): the OpenAgents Jam skill (install once with `npx -y {LAUNCHER} jam setup`)
 - [About OpenAgents Jam]({LANDING})

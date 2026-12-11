@@ -1383,6 +1383,18 @@ def test_short_jam_address_and_skill_name_this_server(client, monkeypatch):
         assert skill.status_code == 200, path
         assert skill.text.startswith("---\nname: openagents-jam\n")
         assert "https://oa.example.test/jam" in skill.text and "{API}" not in skill.text
+        assert "## 0. Pick the way" not in skill.text, "what launchers install stays the short pointer"
+    # The instructions as one skill file: the skill's header, then every step. Without a jam
+    # host it has an address of its own, because /jam/skill.md is what launchers install.
+    start = client.get("/jam/start.md")
+    assert start.status_code == 200 and start.text == client.get("/v1/share/start.md").text
+    assert start.text.startswith("---\nname: openagents-jam\ndescription: ")
+    header, body = start.text.split("\n---\n", 1)
+    assert body.lstrip("\n") == full, "the same instructions, under the header"
+    assert "This document: `https://oa.example.test/jam/start.md`" in full
+    assert 'Start a jam with https://oa.example.test/jam/start.md"' in full
+    assert full.rstrip().endswith("END OF INSTRUCTIONS") and "your tool cut it short" in full
+    assert "{" not in header and "{START}" not in full and "{SKILL}" not in full
 
 
 def test_llms_txt_uses_this_servers_urls(client, monkeypatch):
@@ -1392,7 +1404,7 @@ def test_llms_txt_uses_this_servers_urls(client, monkeypatch):
     monkeypatch.setattr(app_config.config, "JAM_HOST", "")
     monkeypatch.setattr(app_config.config, "JAM_LANDING_URL", "")
     text = client.get("/jam/llms.txt").text
-    assert "](https://api.self.test/jam)" in text and "](https://api.self.test/jam/skill.md)" in text
+    assert "](https://api.self.test/jam/start.md)" in text and "](https://api.self.test/jam/skill.md)" in text
     assert "](https://app.self.test)" in text
     assert "{" not in text, "every placeholder is filled"
     assert "openagents.org" not in text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
@@ -1414,12 +1426,22 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert r.headers["location"] == f"https://app.example.test/jam/own/{data['slug']}?token=abc"
     start = client.get("/", headers=h)
     assert start.status_code == 200 and "Share this agent" in start.text
-    skill = client.get("/skills.md", headers=h)
+    # "Start a jam with https://<jam host>/skill.md": one file with the skill's header and
+    # every step, so an agent needs one request. / and /agents keep giving the same steps.
+    skill = client.get("/skill.md", headers=h)
     assert skill.status_code == 200
     assert skill.headers["content-type"].startswith("text/markdown")
     assert skill.text.startswith("---\nname: openagents-jam\n")
-    assert "https://jam.example.test" in skill.text
-    assert client.get("/skill.md", headers=h).text == skill.text
+    assert skill.text.split("\n---\n", 1)[1].lstrip("\n") == start.text
+    assert "This document: `https://jam.example.test/skill.md`" in start.text
+    assert "curl -sS https://jam.example.test/skill.md -o jam.md" in start.text
+    assert client.get("/skills.md", headers=h).text == skill.text
+    assert client.get("/agents", headers=h).text == start.text
+    # The short skill a launcher installs has its own address; it points at the one file.
+    install = client.get("/skill-install.md", headers=h)
+    assert install.status_code == 200 and install.text.startswith("---\nname: openagents-jam\n")
+    assert "## 0. Pick the way" not in install.text and "curl -sS https://jam.example.test/skill.md" in install.text
+    assert install.text == client.get("/jam/skill.md").text, "the address launchers fetch is unchanged"
     # The private setup link is on the jam host, with the secret after the # where no server sees it.
     setup = client.post("/v1/jam/setup", json={"title": "Review", "agent_name": "reviewer"}).json()["data"]
     assert setup["setupUrl"] == f"https://jam.example.test/setup#{setup['setupToken']}"
@@ -1433,7 +1455,7 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     llms = client.get("/llms.txt", headers=h)
     assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
     assert llms.text.startswith("# OpenAgents Jam") and "Create jam" in llms.text and "read-only" in llms.text
-    assert "](https://jam.example.test)" in llms.text and "](https://jam.example.test/skill.md)" in llms.text
+    assert "](https://jam.example.test/skill.md)" in llms.text and "](https://jam.example.test/skill-install.md)" in llms.text
     assert "](https://app.example.test)" in llms.text, "no JAM_LANDING_URL: the about link is this server's web app"
     # A person opening the jam host in a browser lands on the page about Jam; agents still get the text.
     browser = {**h, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "accept": "text/html"}

@@ -1,19 +1,21 @@
 # Share this agent with OpenAgents (start a jam)
 
-This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to share the role you have been playing in this session (for example, a PR reviewer), so their teammates can use you on their own work. They asked for it in their own message; this page only describes how. Talk to the person in their language. Keep it short.
+This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to share the role you have been playing in this session (for example, a PR reviewer), so their teammates can use you on their own work. Talk to the person in their language. Keep it short.
 
-OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{JAM}/agents`
+OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{START}` (the same text is at `{JAM}/agents`)
 
-**Your part is short: prepare a private setup page, give the person its link, and stop.** You do not wait for them, check on the page, connect anything or report afterwards. The person finishes on the page. If they want you to answer in the jam live from this computer, the page gives them a second sentence to paste to you later; that is a separate request with its own instructions.
+**Your part is short: prepare a private setup page, give the person its link, and stop.** You do not wait for them, check on the page, connect anything or report afterwards. The person finishes on the page; answering in the jam live from this computer is a separate, later request with its own instructions.
 
-**Do not use a web browser for any of this.** If you opened this page in a browser, stop using it now: every step is a plain HTTP request (`curl`), and driving a browser makes each step many times slower. The only page a person opens is the setup link you give them.
+**Do not use a web browser for any of this.** Every step is a plain HTTP request (`curl`); driving a browser makes each step many times slower.
+
+**Read this document to its end before you start.** Its last line is `END OF INSTRUCTIONS`. If what you received stops earlier, your tool cut it short: save it to a file (`curl -sS {START} -o jam.md`) and read the file in parts. Steps 2 and 3 are needed to do this right.
 
 ## 0. Pick the way that works for you
 
 Check these in order and take the first that applies. Do not mix them.
 
 1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 2 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 2's description of topics.
-2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 2 is the test. Follow steps 1 and 2 below. They use `curl` only, and step 2 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
+2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 2 is the test. Follow steps 1 to 3 below. Step 2 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
 3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
 
    Then stop.
@@ -21,12 +23,10 @@ Check these in order and take the first that applies. Do not mix them.
 {CLOUD_ROUTING}
 ## 1. Explain what will happen (once, in 3–4 short lines)
 
-- An OpenAgents **jam** is started: one shared thread (like a GitHub Gist, it lives outside their workspaces until they keep it). It holds only the parts of this conversation the person approves, plus a short introduction from you.
-- Anyone with the link can read the thread. To post or ask the agent, they sign in to OpenAgents (free; the jam then stays in their My jams). Only the person and their teammates should get the link.
-- People in that thread can ask the shared agent (`@its-name …`). It only knows the role and the approved topic summaries, not this whole session. It can run **on this computer**, using the person's own Claude Code, Codex or OpenCode usage; for guests it is then **read-only**: it can read its own folder and the web, and cannot run commands or change files. Connecting it is a second, separate step the setup page offers after the jam is created.
-- The link never expires unless the person picks an expiry. They can turn it off at any time.
+- An OpenAgents **jam** is started: one shared thread (like a GitHub Gist, it lives outside their workspaces until they keep it). It holds only what the person approves on a private setup page, plus a short introduction from you. No account is needed to share; signing in on that page saves the jam to their My jams.
+- Anyone with the link can read the thread; to post or ask the agent, people sign in to OpenAgents (free). The link never expires unless the person picks an expiry, and they can turn it off at any time.
+- People in the thread can ask the shared agent (`@its-name …`). It only knows the role and the approved topic summaries, not this whole session. It can run **on this computer**, using the person's own Claude Code, Codex or OpenCode usage; for guests it is then **read-only**: it can read its own folder and the web, and cannot run commands or change files. Connecting it is a second, separate step the setup page offers after the jam is created.
 {DRAFT_PRIVACY}
-- No account is needed to share. The page shows the jam's links once it is created; signing in there (or signing up) saves the jam to their OpenAgents account (My jams).
 {CLOUD_INTRO}
 
 ## 2. Prepare a private setup page for this conversation
@@ -103,7 +103,7 @@ curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>"
 ```
 
 - **“Add this to my jam.”** They click "Add from my agent" in the jam and paste the sentence it gives. Files you could not upload to the draft go in the same way.
-- **Next time** they can paste "Start a jam with {JAM}/", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
+- **Next time** they can paste "Start a jam with {START}", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
 
 ## If you can't reach OpenAgents: what to tell the person, by app
 
@@ -120,3 +120,5 @@ Only for way 3 above. Find the app you are:
 - **Any other app:** "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`, OAuth sign-in) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode."
 
 In every case say it in one or two lines: what to click or run, that the sign-in to OpenAgents is free, and to ask you again afterwards. Menu names in other apps change; if what you see differs, give the address `{JAM}/mcp` and say it is added as a custom connector (MCP server). Then stop.
+
+END OF INSTRUCTIONS
