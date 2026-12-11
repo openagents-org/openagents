@@ -48,7 +48,10 @@ export function useArtifactComments(client: CommentsClient | undefined, artifact
  * for your own, resolve, and "Send to agent" as a separate step. A comment stays here whether
  * or not anyone sends it: another person can pick it up and decide what to ask.
  */
-export function ArtifactComments({ artifact, setup, state, seed = null, onShow }: { artifact: string; setup: ArtifactCommentsSetup; state: ReturnType<typeof useArtifactComments>;
+export function ArtifactComments({ artifact, setup, state, seed = null, onShow, pickArea = null }: {
+  /** Desktop jam page: pointing the comment at an area of the file starts here, by the comment box. */
+  pickArea?: { on: boolean; toggle: () => void } | null;
+  artifact: string; setup: ArtifactCommentsSetup; state: ReturnType<typeof useArtifactComments>;
   /** A passage or area the person just selected in the artifact: the next comment is about it. */
   seed?: { text: string; nonce: number } | null;
   /** Show a comment's spot again in the artifact. */
@@ -179,7 +182,13 @@ export function ArtifactComments({ artifact, setup, state, seed = null, onShow }
             </p>
           )}
           <div className="flex items-center gap-2">
-            {aboutNow.area ? <span className="flex-1" /> : (
+            {aboutNow.area ? <span className="flex-1" /> : pickArea ? (
+              <span className="flex min-w-0 flex-1">
+                <button type="button" aria-pressed={pickArea.on} title={t('jamComments.selectAreaHint')} onClick={pickArea.toggle}
+                  className={`truncate rounded-sm text-xs underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/40 ${pickArea.on ? 'text-violet-700 dark:text-violet-300' : 'text-muted-foreground'}`}
+                  data-artifact-select-area={pickArea.on ? 'on' : 'off'}>{t(pickArea.on ? 'jamComments.selectAreaHint' : 'jamComments.selectArea')}</button>
+              </span>
+            ) : (
               <input value={about} maxLength={600} onChange={(e) => setAbout(e.target.value)} placeholder={t('jamComments.aboutPlaceholder')} aria-label={t('jamComments.aboutPlaceholder')}
                 className="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-xs" data-artifact-comment-about="" />
             )}

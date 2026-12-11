@@ -199,7 +199,7 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
               </span>
             </button>
           )}
-          {canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
+          {!commentsDock && canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
             <button type="button" className={cn(TOOL, areaMode && 'text-violet-700 dark:text-violet-300')} aria-pressed={areaMode} title={t('jamComments.selectAreaHint')} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>{t('jamComments.selectArea')}</button>
           )}
           {commentsOn && (
@@ -304,7 +304,8 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
       </div>
       {commentsOn && comments && commentsDock?.host && createPortal(
         <div className="flex min-h-0 flex-1 flex-col" data-artifact-comments-panel="docked">
-          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} seed={seed} onShow={showSpot} />
+          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} seed={seed} onShow={showSpot}
+            pickArea={canAnnotate && (fileKind === 'html' || fileKind === 'image') ? { on: areaMode, toggle: toggleArea } : null} />
         </div>,
         commentsDock.host,
       )}
