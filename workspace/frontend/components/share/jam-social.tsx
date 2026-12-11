@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Eye, GitFork, Heart } from 'lucide-react';
+import { Heart } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
@@ -52,21 +52,21 @@ export function JamSocialBar({ token, bearer, authReady, count = true, onSignIn,
     setJamLike(token, now, on).then(setState).catch(() => setState(before)).finally(() => setBusy(false));
   };
   const likeLabel = state.liked ? t('jamFork.socialUnlike') : bearer ? t('jamFork.socialLike') : t('jamFork.socialLikeSignIn');
-  const stat = 'inline-flex h-8 items-center gap-1 px-1.5 text-sm tabular-nums text-muted-foreground';
+  const stat = 'inline-flex h-8 items-center text-[13px] whitespace-nowrap tabular-nums text-muted-foreground';
   return (
     <div className={cn('flex shrink-0 items-center', className)} data-jam-social="">
       <WithTooltip label={t('jamFork.socialViews', { count: state.views })}>
         <span className={stat} aria-label={t('jamFork.socialViews', { count: state.views })} data-jam-views={state.views}>
-          <Eye aria-hidden="true" className="size-4" />{compactCount(state.views)}
+          {t('jamFork.socialViews', { count: state.views }).replace(String(state.views), compactCount(state.views))}
         </span>
       </WithTooltip>
       <WithTooltip label={t('jamFork.socialForks', { count: state.forks })}>
         <span className={cn(stat, 'max-sm:hidden')} aria-label={t('jamFork.socialForks', { count: state.forks })} data-jam-forks={state.forks}>
-          <GitFork aria-hidden="true" className="size-4" />{compactCount(state.forks)}
+          <span aria-hidden="true" className="px-1">·</span>{t('jamFork.socialForks', { count: state.forks }).replace(String(state.forks), compactCount(state.forks))}
         </span>
       </WithTooltip>
       <WithTooltip label={likeLabel}>
-        <Button variant="ghost" size="sm" className={cn('gap-1 px-1.5 tabular-nums', state.liked ? 'text-rose-600 hover:text-rose-600 dark:text-rose-400' : 'text-muted-foreground')}
+        <Button variant="outline" size="sm" className={cn('ml-3 gap-1 tabular-nums', state.liked ? 'text-rose-600 hover:text-rose-600 dark:text-rose-400' : 'text-muted-foreground')}
           aria-pressed={state.liked} aria-label={`${likeLabel} (${t('jamFork.socialLikes', { count: state.likes })})`} onClick={toggle} data-jam-like={state.liked ? 'on' : 'off'}>
           <Heart aria-hidden="true" className={cn('size-4', state.liked && 'fill-current')} />{compactCount(state.likes)}
         </Button>

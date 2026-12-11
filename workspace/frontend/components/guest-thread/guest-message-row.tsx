@@ -1,5 +1,6 @@
 'use client';
 
+import { JamTag } from '@/components/jam/jam-work';
 import { createContext, memo, useContext, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
@@ -10,10 +11,9 @@ import { humanColor } from '@/lib/human-color';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { MessageAttachments, attachmentsFromMetadata, type AttachmentSource } from '@/components/chat/message-attachments';
 import { ConversationBadge, RoutedAgentBadge } from '@/components/chat/routing-badge';
-import { Badge } from '@/components/ui/badge';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
-import { Message, MessageAvatar, MessageContent, MessageHeader } from '@/components/ui/message';
+import { Message, MessageContent, MessageHeader } from '@/components/ui/message';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { formatMicros, isOptimistic, jamRunOf, mentionsAgent, senderIdentity, type ThreadViewer } from '@/lib/guest-thread';
@@ -104,20 +104,20 @@ export const GuestMessageRow = memo(function GuestMessageRow({ message, agents, 
   const place = isAgent && !seeded ? (run ? t(run.live ? 'jamFork.livePost' : 'jamCopy.label') : agentPlaces?.[message.senderName] ?? null) : null;
 
   return (
-    <Message className={cn('gap-3', isAgent ? 'py-2' : 'py-1.5', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
-      <MessageAvatar className="self-start">
-        {isAgent
-          ? <AgentAvatar name={message.senderName} size={32} />
-          : <PersonAvatar seed={who.avatarSeed} name={who.name} className="size-8" />}
-      </MessageAvatar>
+    <Message className={cn('py-[9px]', sendStatus === 'sending' && 'opacity-70')} data-guest-message={message.messageId}>
+      {/* The name line carries the small avatar; the text runs the full width under it. */}
       <MessageContent className="gap-0.5">
-        <MessageHeader className="flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className="truncate text-sm font-semibold text-foreground">{who.isSelf ? t('guestThread.you') : who.name}</span>
-          {isAgent && <Badge variant="secondary">{viewer?.isOwner ? t('messageAgentAccess.yours') : t('guestThread.agentBadge')}</Badge>}
+        <MessageHeader className="flex-wrap items-center gap-x-2 gap-y-1">
+          {isAgent
+            ? <AgentAvatar name={message.senderName} size={24} className="shrink-0 [&_svg]:size-full!" />
+            : <PersonAvatar seed={who.avatarSeed} name={who.name} className="size-6 text-[10.5px]" />}
+          <span className="truncate text-sm font-semibold text-foreground">{who.isSelf ? t('guestThread.you') : isAgent && who.name === message.senderName ? `@${who.name}` : who.name}</span>
           {/* How this answer was produced: a cloud copy's run says so itself; otherwise where the agent runs now. */}
-          {isAgent && place && <span className="text-xs font-normal text-muted-foreground" data-reply-place={run ? 'cloud' : 'agent'}>{place}</span>}
-          {who.kind === 'guest' && <Badge variant="secondary" data-guest-badge="">{t('guestThread.guestBadge')}</Badge>}
-          {timestamp && <span className="font-normal">{timestamp}</span>}
+          {isAgent && (place
+            ? <JamTag data-reply-place={run ? 'cloud' : 'agent'}>{place}</JamTag>
+            : <JamTag>{viewer?.isOwner ? t('messageAgentAccess.yours') : t('guestThread.agentBadge')}</JamTag>)}
+          {who.kind === 'guest' && <JamTag data-guest-badge="">{t('guestThread.guestBadge')}</JamTag>}
+          {timestamp && <span className="text-xs font-normal text-muted-foreground">{timestamp}</span>}
         </MessageHeader>
         <Bubble variant="ghost" className="w-full">
           <BubbleContent className="w-full overflow-visible [&_.markdown-content>*:last-child]:mb-0">

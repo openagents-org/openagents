@@ -10,6 +10,7 @@ import { FileTypeTile } from '@/components/files/file-tiles';
 import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { JAM_SHEET } from '@/components/jam/jam-work';
 
 interface FileSource {
   sampleBase?: string; local: Map<string, File>; remember: (file: File) => void;
@@ -182,7 +183,7 @@ export function JamFileInline({ file, note, className }: {
   note?: ReactNode;
   className?: string;
 }) {
-  return <section aria-label={file} className={cn('mx-auto flex h-full min-h-[24rem] w-full max-w-5xl flex-col overflow-hidden rounded-lg border bg-card shadow-sm', className)} data-jam-file-inline={file}>
+  return <section aria-label={file} className={cn('mx-auto flex h-full min-h-[24rem] w-full max-w-[960px] flex-col overflow-hidden', JAM_SHEET, className)} data-jam-file-inline={file}>
     {note && <header className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
       <span className="min-w-0 truncate font-mono text-foreground">{file}</span>{note}</header>}
     <div className="min-h-0 flex-1 overflow-auto"><Contents key={file} file={file} fill /></div>

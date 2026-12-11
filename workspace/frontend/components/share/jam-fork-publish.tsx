@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, Copy, Flag, GitFork, Globe, SendHorizontal } from 'lucide-react';
+import { Check, Copy, Flag, GitFork, Globe } from 'lucide-react';
 import { LiveSettingRow } from './jam-live';
 import { JamSafetyCheck } from './jam-safety-check';
 import { Button } from '@/components/ui/button';
@@ -114,8 +114,8 @@ export function ForkButton({ token, idToken, onSignUp, variant = 'outline', labe
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant={variant} size="sm" onClick={() => { if (elsewhere) elsewhere(); else setOpen(true); }} data-jam-fork="">
-        <GitFork data-icon="inline-start" />{label ?? t('jamFork.fork')}
+      <Button variant={variant} size="sm" className={variant === 'default' ? 'bg-violet-700 font-semibold text-white hover:bg-violet-800 dark:bg-violet-400 dark:text-violet-950 dark:hover:bg-violet-300' : undefined} onClick={() => { if (elsewhere) elsewhere(); else setOpen(true); }} data-jam-fork="">
+        {variant !== 'default' && <GitFork data-icon="inline-start" />}{label ?? t('jamFork.fork')}
       </Button>
       <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} />
     </>
@@ -168,18 +168,18 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
   };
   return (
     <div className="flex flex-col gap-1.5" data-jam-visitor-ask="">
-      <div className="flex items-end gap-2 rounded-xl border bg-background p-2 shadow-xs focus-within:ring-2 focus-within:ring-ring/40">
+      <div className="flex items-stretch gap-1.5 rounded-md border bg-card p-1 focus-within:border-foreground">
         <Textarea value={text} rows={1} maxLength={4000} disabled={busy} placeholder={t('jamFork.askPlaceholder', { agent })} aria-label={t('jamFork.askPlaceholder', { agent })}
-          className="max-h-40 min-h-9 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 shadow-none focus-visible:ring-0"
+          className="max-h-40 min-h-9 flex-1 resize-none rounded-none border-0 bg-transparent px-2 py-1.5 text-[14.5px] shadow-none focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} data-jam-visitor-input="" />
-        <Button size="sm" disabled={busy} onClick={send} data-jam-visitor-send="">
-          {busy ? <Spinner data-icon="inline-start" /> : <SendHorizontal data-icon="inline-start" />}{t(busy ? 'jamFork.askForking' : 'jamFork.askPrivately')}
+        <Button size="sm" disabled={busy} onClick={send} className="h-auto min-h-9 self-stretch rounded-[4px] px-3.5 text-sm font-semibold" data-jam-visitor-send="">
+          {busy && <Spinner data-icon="inline-start" />}{t(busy ? 'jamFork.askForking' : 'jamFork.askPrivately')}
         </Button>
       </div>
       {error
-        ? <p className="px-1 text-xs text-destructive" role="alert" data-jam-visitor-error="">{error}</p>
-        : <p className="px-1 text-xs text-muted-foreground">{t('jamFork.readOnly', { agent })}</p>}
+        ? <p className="text-[12.5px] text-destructive" role="alert" data-jam-visitor-error="">{error}</p>
+        : <p className="text-[12.5px] text-muted-foreground">{t('jamFork.readOnly', { agent })}</p>}
       <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} asking ask={dialogAsk} />
     </div>
   );
@@ -314,7 +314,7 @@ export function PublishButton({ creds, state, onChange, idToken }: { creds: JamC
   return (
     <>
       <Button variant={published ? 'secondary' : 'outline'} size="sm" onClick={() => { setError(null); setRefusal(null); setIgnored(new Set()); setOpen(true); }} data-jam-publish={published ? 'on' : 'off'}>
-        <Globe data-icon="inline-start" /><span className="hidden sm:inline">{t(published ? 'jamFork.public' : 'jamFork.publish')}</span>
+        <Globe data-icon="inline-start" className="sm:hidden" /><span className="hidden sm:inline">{t(published ? 'jamFork.public' : 'jamFork.publish')}</span>
       </Button>
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
         <DialogContent className="sm:max-w-md" data-jam-publish-dialog={published ? 'on' : 'off'}>

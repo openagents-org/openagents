@@ -6,7 +6,6 @@ import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, ExternalLink, ShieldAlert } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import type { PinnedArtifact } from '@/lib/guest-thread-api';
 import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPreviewUrl, useDismissed } from './owner-panel';
 import { OwnerCopyCard, ownerCopyClient } from './owner-copy';
@@ -237,7 +236,6 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
     </Button>
   ) : (
     <Button size="sm" onClick={() => setKeepOpen(true)} data-owner-keep="">
-      <BookmarkPlus data-icon="inline-start" />
       <span className="hidden sm:inline">{t('shareJam.keep')}</span>
       <span className="sm:hidden">{t('shareJam.keepShort')}</span>
     </Button>

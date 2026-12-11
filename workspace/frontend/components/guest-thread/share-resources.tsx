@@ -3,6 +3,7 @@
 import { ArtifactComments, useArtifactComments, type ArtifactCommentsSetup } from './artifact-comments';
 import { aboutArea, findTextRange, parseAbout, tellAnnotator, withAnnotator, type AnnotatorMessage, type Area } from '@/lib/jam-annotate';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Download, ExternalLink, Eye, EyeOff, Globe, X, MessageSquare, SquareDashedMousePointer } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ArtifactBody, readArtifactResponse, type LoadedArtifact } from '@/components/artifacts/artifact-body';
@@ -66,13 +67,19 @@ export function shareAttachmentSource(source: ShareResourceSource, open: (select
 
 // ── Viewer ──
 
+/** A file action at the end of the Artifacts row: quiet text. */
+const TOOL = 'inline-flex items-center rounded px-2 py-1 text-[13px] whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:bg-muted';
+
 /**
  * The artifact viewer: the workspace panel's header and body for one file or
  * browser session of the shared thread. Files render client-side from
  * link-scoped bytes (HTML in a sandboxed frame without same-origin); a
  * browser session is a screenshot that refreshes while open, view only.
  */
-export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange, comments }: {
+export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange, comments, toolbar }: {
+  /** Desktop jam page: the file's actions sit at the end of the Artifacts row (this element) and the
+   * viewer has no header of its own. Null while that row isn't there yet; absent: the usual header. */
+  toolbar?: HTMLElement | null;
   source: ShareResourceSource;
   selection: ShareSelection;
   /** Comments on the open file: shown under it, for everyone in the jam. */
@@ -172,56 +179,84 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   };
   const flashBox = fileKind === 'image' ? imageBox(flash) : null;
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background" data-share-viewer={selection.kind}>
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        {selection.kind === 'file' ? getFileIcon(selection.contentType, selection.name) : <Globe className="size-4 shrink-0 text-muted-foreground" />}
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={title}>{title}</span>
-        {onGuestsSeeChange && (guestsSee ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="secondary" size="sm" className="shrink-0 gap-1 rounded-full" data-guests-see="on">
-                <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.guestsSeeThis')}</span><ChevronDown className="size-3" />
+    <div className={cn('flex h-full min-h-0 flex-col', toolbar === undefined ? 'bg-background' : 'bg-[var(--jam-paper,var(--card))]')} data-share-viewer={selection.kind}>
+      {toolbar && createPortal(
+        <>
+          {onGuestsSeeChange && (
+            <button type="button" role="switch" aria-checked={!!guestsSee} className={cn(TOOL, 'gap-2')} onClick={() => onGuestsSeeChange(!guestsSee)} data-guests-see={guestsSee ? 'on' : 'off'}>
+              {t('shareJam.showGuests')}
+              <span className={cn('relative h-[18px] w-8 shrink-0 rounded-full transition-colors', guestsSee ? 'bg-violet-700 dark:bg-violet-400' : 'bg-border')} aria-hidden="true">
+                <span className={cn('absolute top-0.5 size-3.5 rounded-full bg-background transition-[left]', guestsSee ? 'left-4' : 'left-0.5')} />
+              </span>
+            </button>
+          )}
+          {canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
+            <button type="button" className={cn(TOOL, areaMode && 'text-violet-700 dark:text-violet-300')} aria-pressed={areaMode} title={t('jamComments.selectAreaHint')} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>{t('jamComments.selectArea')}</button>
+          )}
+          {commentsOn && (
+            <button type="button" className={cn(TOOL, commentsOpen && 'text-violet-700 dark:text-violet-300')} aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
+              {openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}
+            </button>
+          )}
+          {download && <button type="button" className={TOOL} onClick={download} data-share-download="">{t('artifactPanel.download')}</button>}
+          {selection.kind === 'browser' && selection.url && /^https?:\/\//i.test(selection.url) && (
+            <a href={selection.url} target="_blank" rel="noopener noreferrer" className={TOOL} title={selection.url}>{t('jamPage.openPage')}</a>
+          )}
+          <button type="button" className={cn(TOOL, 'px-1.5')} onClick={onClose} aria-label={t('artifactPanel.close')} title={t('artifactPanel.close')} data-share-viewer-close=""><X className="size-3.5" aria-hidden="true" /></button>
+        </>,
+        toolbar,
+      )}
+      {toolbar === undefined && (
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+          {selection.kind === 'file' ? getFileIcon(selection.contentType, selection.name) : <Globe className="size-4 shrink-0 text-muted-foreground" />}
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={title}>{title}</span>
+          {onGuestsSeeChange && (guestsSee ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary" size="sm" className="shrink-0 gap-1 rounded-full" data-guests-see="on">
+                  <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.guestsSeeThis')}</span><ChevronDown className="size-3" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => onGuestsSeeChange(false)} data-guests-see-hide=""><EyeOff />{t('shareJam.dontShowGuests')}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => onGuestsSeeChange(true)} data-guests-see="off">
+              <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.showGuests')}</span>
+            </Button>
+          ))}
+          {canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
+            <WithTooltip label={t('jamComments.selectAreaHint')}>
+              <Button variant={areaMode ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-pressed={areaMode} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>
+                <SquareDashedMousePointer data-icon="inline-start" /><span className="hidden sm:inline">{t('jamComments.selectArea')}</span>
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => onGuestsSeeChange(false)} data-guests-see-hide=""><EyeOff />{t('shareJam.dontShowGuests')}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
-          <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => onGuestsSeeChange(true)} data-guests-see="off">
-            <Eye data-icon="inline-start" /><span className="hidden sm:inline">{t('shareJam.showGuests')}</span>
-          </Button>
-        ))}
-        {canAnnotate && (fileKind === 'html' || fileKind === 'image') && (
-          <WithTooltip label={t('jamComments.selectAreaHint')}>
-            <Button variant={areaMode ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-pressed={areaMode} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>
-              <SquareDashedMousePointer data-icon="inline-start" /><span className="hidden sm:inline">{t('jamComments.selectArea')}</span>
+            </WithTooltip>
+          )}
+          {commentsOn && (
+            <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
+              <MessageSquare data-icon="inline-start" />
+              <span className="hidden sm:inline">{openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}</span>
+              {openCount > 0 && <span className="tabular-nums sm:hidden">{openCount}</span>}
             </Button>
+          )}
+          {download && (
+            <WithTooltip label={t('artifactPanel.download')}>
+              <Button variant="ghost" size="icon-sm" onClick={download} aria-label={t('artifactPanel.download')} data-share-download=""><Download /></Button>
+            </WithTooltip>
+          )}
+          {selection.kind === 'browser' && selection.url && /^https?:\/\//i.test(selection.url) && (
+            <WithTooltip label={selection.url}>
+              <Button variant="ghost" size="icon-sm" asChild aria-label={selection.url}>
+                <a href={selection.url} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
+              </Button>
+            </WithTooltip>
+          )}
+          <WithTooltip label={t('artifactPanel.close')}>
+            <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t('artifactPanel.close')} data-share-viewer-close=""><X /></Button>
           </WithTooltip>
-        )}
-        {commentsOn && (
-          <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
-            <MessageSquare data-icon="inline-start" />
-            <span className="hidden sm:inline">{openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}</span>
-            {openCount > 0 && <span className="tabular-nums sm:hidden">{openCount}</span>}
-          </Button>
-        )}
-        {download && (
-          <WithTooltip label={t('artifactPanel.download')}>
-            <Button variant="ghost" size="icon-sm" onClick={download} aria-label={t('artifactPanel.download')} data-share-download=""><Download /></Button>
-          </WithTooltip>
-        )}
-        {selection.kind === 'browser' && selection.url && /^https?:\/\//i.test(selection.url) && (
-          <WithTooltip label={selection.url}>
-            <Button variant="ghost" size="icon-sm" asChild aria-label={selection.url}>
-              <a href={selection.url} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
-            </Button>
-          </WithTooltip>
-        )}
-        <WithTooltip label={t('artifactPanel.close')}>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t('artifactPanel.close')} data-share-viewer-close=""><X /></Button>
-        </WithTooltip>
-      </header>
+        </header>
+      )}
       {canAnnotate && (selected || areaMode) && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs" data-artifact-annotate-bar={areaMode ? 'area' : 'selection'}>
           {areaMode ? <span className="min-w-0 flex-1 text-muted-foreground">{t('jamComments.areaHint')}</span> : <>

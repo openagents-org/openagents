@@ -1,31 +1,26 @@
 'use client';
 
 import { JamLogo } from '@/components/jam/jam-logo';
-import { JamDesk, JamKicker, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
+import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, ArrowRight, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, Lock, MessageSquare, PanelRight, Plus, UserPlus, X, Globe } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
-import { Badge } from '@/components/ui/badge';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
 import { IntermediateSteps } from '@/components/chat/intermediate-steps';
-import { ROSTER_TRIGGER, RosterList } from '@/components/chat/thread-roster-list';
 import { WorkingBubble } from '@/components/chat/working-bubble';
 import { filterThreadSteps, groupMessages, groupKey } from '@/components/chat/chat-message-groups';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Separator } from '@/components/ui/separator';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import {
-  Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
-  SidebarHeader,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuButton,
@@ -234,6 +229,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const topics = useMemo(() => jamTopics(messages), [messages]);
   const [topicOpen, setTopicOpen] = useState<string | null>(null);
   const [tab, setTab] = useState<PanelTab>('chat');
+  const [toolsEl, setToolsEl] = useState<HTMLElement | null>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   // What the guest typed survives the sign-in round trip (a signed-in jam asks at the first post).
   const draftKey = `oa-jam-draft:${info.thread.name}`;
@@ -508,12 +504,19 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const workLabels = {
     topics: t('jamWork.topics'), topicsHint: t('jamWork.topicsHint', { count: topics.length }),
     artifacts: t('jamWork.artifacts'), artifactsHint: t('jamWork.artifactsHint', { count: artifacts.length }),
-    noArtifacts: t(topics.length ? 'jamWork.noArtifacts' : 'jamWork.noArtifactsNoTopics'),
+    // (Nothing to say when the only thing open is a message's attachment.)
+    noArtifacts: hasWork ? t(topics.length ? 'jamWork.noArtifacts' : 'jamWork.noArtifactsNoTopics') : '',
   };
-  const rows = hasWork && (
+  const rows = (hasWork || twoSides) && (
     <div data-share-resources="">
       <JamWorkRows topics={workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip}
-        activeTopic={shownTopic?.id ?? null} activeArtifact={shownTopic ? null : openSelection?.id ?? null} />
+        activeTopic={shownTopic?.id ?? null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
+        // The open file's actions (comments, download, …) are put here by its viewer.
+        trailing={twoSides && !shownTopic && openSelection ? <>
+          {/* A file that is only a message's attachment has no chip: its name goes here. */}
+          {!artifacts.some((a) => a.id === openSelection.id) && <span className="mr-1 max-w-56 truncate font-mono text-xs text-foreground" data-jam-open-name="">{openSelection.kind === 'file' ? openSelection.name : openSelection.title}</span>}
+          <span ref={setToolsEl} className="contents" data-jam-file-tools="" />
+        </> : undefined} />
     </div>
   );
   const topicPage = (topic: JamTopicSummary) => {
@@ -536,8 +539,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       </JamTopicPage>
     );
   };
-  const artifactView = (selection: ShareSelection) => (
-    <ShareArtifactViewer source={resourceSource!} selection={selection} onClose={closeArtifact} comments={commentsSetup}
+  const artifactView = (selection: ShareSelection, docked = false) => (
+    <ShareArtifactViewer source={resourceSource!} selection={selection} onClose={closeArtifact} comments={commentsSetup} {...(docked ? { toolbar: toolsEl } : {})}
       {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: selection.kind, id: selection.id } : 'none') } : {})} />
   );
   const tabs: { value: PanelTab; label: string; count?: number }[] = [
@@ -556,31 +559,23 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     <InlineImagesContext.Provider value={inlineImages}>
     <JamAvatarsContext.Provider value={avatars}>
     {/* The provider is only here for the lists' menu rows (they are the workspace sidebar's). */}
-    <SidebarProvider className="h-dvh min-h-0 flex-col bg-background" style={{ '--sidebar-width': '0px' } as React.CSSProperties}>
-      <header className="flex h-14 min-w-0 shrink-0 items-center gap-2 border-b px-3 pt-[env(safe-area-inset-top)] sm:gap-3 sm:px-4" data-jam-header="">
+    <SidebarProvider className="h-dvh min-h-0 flex-col bg-background" style={{ '--sidebar-width': '0px' } as React.CSSProperties} data-jam-type="">
+      <header className="flex h-[54px] min-w-0 shrink-0 items-center gap-2.5 border-b px-3 pt-[env(safe-area-inset-top)] sm:gap-3.5 sm:px-4" data-jam-header="">
         <JamLogo size={28} />
-        <span className="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
-        <div className="flex w-0 flex-1 items-center gap-2">
-          <h1 className="font-heading min-w-0 truncate text-base font-semibold tracking-tight text-foreground" title={title}>{title}</h1>
-          {info.published && (
-            <Badge variant="secondary" className="hidden shrink-0 gap-1 bg-violet-100 text-violet-800 sm:inline-flex dark:bg-violet-400/15 dark:text-violet-200" data-jam-public-badge="">
-              <Globe aria-hidden="true" />{t('jamFork.public')}
-            </Badge>
-          )}
+        <span className="h-[18px] w-px shrink-0 bg-border" aria-hidden="true" />
+        <div className="flex w-0 flex-1 items-center gap-3">
+          <h1 className="font-heading min-w-0 truncate text-[14.5px] font-semibold text-foreground" title={title}>{title}</h1>
+          {info.published && <JamTag className="hidden border-violet-700/45 text-violet-700 sm:inline-flex dark:border-violet-400/45 dark:text-violet-300" data-jam-public-badge="">{t('jamFork.public')}</JamTag>}
           {info.published && info.live && <LiveBadge live={info.live} />}
-          {info.access === 'invited' && (
-            <Badge variant="secondary" className="hidden shrink-0 gap-1 sm:inline-flex" data-invite-only-badge="">
-              <Lock aria-hidden="true" />{t('guestThread.inviteOnlyBadge')}
-            </Badge>
-          )}
+          {info.access === 'invited' && <JamTag className="hidden sm:inline-flex" data-invite-only-badge="">{t('guestThread.inviteOnlyBadge')}</JamTag>}
           {isOwner
-            ? <Badge variant="outline" className="hidden shrink-0 font-normal text-muted-foreground md:inline-flex" title={t('shareJam.ownerNotice')} data-jam-owner-badge="">{t('jamPage.ownerBadge')}</Badge>
+            ? <JamTag className="hidden md:inline-flex" title={t('shareJam.ownerNotice')} data-jam-owner-badge="">{t('jamPage.ownerBadge')}</JamTag>
             : (info.ownerProfileUrl
-              ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline md:inline" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
-              : <span className="hidden shrink-0 truncate text-sm text-muted-foreground md:inline">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
+              ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-[13px] text-violet-700 underline-offset-4 hover:underline md:inline dark:text-violet-300" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
+              : <span className="hidden shrink-0 truncate text-[13px] text-muted-foreground md:inline">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
         </div>
         {headerActions && (
-          <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1">
+          <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">
             {headerActions}
           </div>
         )}
@@ -593,9 +588,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             {rows}
             {shownTopic ? <JamDesk>{topicPage(shownTopic)}</JamDesk>
               : openSelection ? (
-                <div className="flex min-h-0 flex-1 flex-col bg-muted/50 p-3 sm:p-4 dark:bg-muted/20">
-                  <div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-card shadow-sm" aria-label={t('artifactPanel.title')} data-share-artifact-panel="">
-                    {artifactView(openSelection)}
+                <div className="flex min-h-0 flex-1 flex-col bg-[var(--jam-desk,var(--muted))] px-3 pt-3 sm:px-[22px] sm:pt-[22px]">
+                  {/* The file as a sheet that runs off the bottom of the desk. */}
+                  <div className={cn('mx-auto min-h-0 w-full max-w-[960px] flex-1 overflow-hidden rounded-b-none border-b-0', JAM_SHEET)} aria-label={t('artifactPanel.title')} data-share-artifact-panel="">
+                    {artifactView(openSelection, true)}
                   </div>
                 </div>
               ) : <JamDesk className="grid place-items-center"><p className="text-sm text-muted-foreground" data-jam-work-empty="">{t('jamPage.pickAbove')}</p></JamDesk>}
@@ -621,12 +617,12 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 if (now) { resizePanel(now.left + (e.key === 'ArrowLeft' ? -24 : 24)); storePanelWidth(); }
               }} />
           )}
-          <div role="tablist" aria-label={title} className="flex h-10 shrink-0 items-stretch gap-4 overflow-x-auto border-b px-4 [scrollbar-width:none]" data-jam-tabs="">
+          <div role="tablist" aria-label={title} className="flex h-[38px] shrink-0 items-stretch gap-0.5 overflow-x-auto border-b px-3 [scrollbar-width:none]" data-jam-tabs="">
             {tabs.map((item) => (
               <button key={item.value} type="button" role="tab" id={`jam-tab-${item.value}`} aria-selected={tab === item.value} aria-controls={`jam-panel-${item.value}`} onClick={() => setTab(item.value)} data-jam-tab={item.value}
-                className={cn('-mb-px flex shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:text-foreground', tab === item.value ? 'border-violet-700 font-semibold text-foreground dark:border-violet-400' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+                className={cn('-mb-px flex shrink-0 items-center gap-[5px] border-b-2 px-[7px] text-[13px] outline-none focus-visible:text-foreground', tab === item.value ? 'border-foreground font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
                 {item.label}
-                {!!item.count && <span className="rounded bg-muted px-1 text-[11px] font-normal tabular-nums text-muted-foreground">{item.count}</span>}
+                {!!item.count && <span className="rounded-lg bg-muted px-[5px] font-mono text-[11px] font-normal text-muted-foreground">{item.count}</span>}
               </button>
             ))}
           </div>
@@ -676,9 +672,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             onDecide={onDecide}
           />
 
-          {/* Where the agent runs and what a message does, right over the message box. */}
-          {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('border-t border-b-0', statusFolds && 'max-sm:hidden')} />}
-          <div className="mx-auto w-full max-w-6xl shrink-0 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-3">
+          <div className="w-full shrink-0 border-t px-3.5 pt-[9px] pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-jam-composer="">
+            {/* Where the agent runs and what a message does, right over the message box. */}
+            {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('mb-[7px]', statusFolds && 'max-sm:hidden')} />}
             {queuedMessages.length > 0 && (
               <section className="mb-2 rounded-xl border bg-muted/30 px-3 py-2" aria-label={t('guestThread.queueTitle', { count: queuedMessages.length })} data-jam-queue="">
                 <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -726,7 +722,6 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
-              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 people={pingable}
                 agents={info.agents}
@@ -738,6 +733,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 approvalOwner={needsApproval && !isOwner ? info.owner.name : null}
                 askBlocked={guestAsksOff && statusAgent ? t('guestThread.askDisabled', { owner: info.owner.name, agent: agentDisplayName(statusAgent) }) : null}
               />
+              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               </>
             ) : (
               <Alert role="note" className="bg-muted/40">
@@ -1074,25 +1070,25 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly 
   // On a phone the rule for guests' requests (it changes what a message does) wins the one line.
   const approvalFirst = (needsApproval || asksOff || (isOwner && !guestsCanPost)) && !warning && !!notice;
   return (
-    <Alert
+    <div
       role="status"
       data-agent-status={warning ? 'warning' : connecting ? 'connecting' : 'ok'}
       data-copy-state={copy ?? undefined}
-      className={cn(BANNER_STRIP, warning ? 'border-warning/30 bg-warning/10 text-warning' : 'bg-muted/30 text-muted-foreground', className)}
+      className={cn('flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]', warning ? 'text-warning' : 'text-muted-foreground', className)}
     >
-      {warning ? <AlertTriangle /> : connecting ? <Spinner /> : copy ? <Cloud /> : <Laptop />}
-      <AlertDescription className={cn('flex flex-wrap items-center gap-x-1.5 text-xs', warning ? 'text-warning' : 'text-muted-foreground')}>
-        {/* On a phone the strip stays one line: the approval rule when all is
-            well (it changes what a request does), else the agent's state; the
-            sidebar sheet repeats the notice. */}
-        <span className={cn('font-medium', !warning && 'text-foreground/80', approvalFirst && 'max-sm:hidden')}>{status}</span>
-        {notice && <><span aria-hidden="true" className="hidden sm:inline">·</span><span className={approvalFirst ? undefined : 'hidden sm:inline'}>{notice}</span></>}
-        {onConnectAgent && !agent.online && !connecting && !isCloudAgent(agent) && (
-          <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" onClick={onConnectAgent} data-connect-agent-open="">{t('jamConnect.connectAgent')}</Button>
-        )}
-        {launcherCommand && !agent.online && !connecting && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
-      </AlertDescription>
-    </Alert>
+      {/* On a phone the line stays short: the approval rule when all is well (it changes what a
+          request does), else the agent's state; the People tab repeats the notice. */}
+      <span className={cn('flex items-center gap-2', approvalFirst && 'max-sm:hidden')}>
+        {warning ? <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /> : connecting ? <Spinner className="size-3.5" />
+          : <span className="size-[7px] shrink-0 rounded-full bg-emerald-600" aria-hidden="true" />}
+        {status}
+      </span>
+      {notice && <span className={approvalFirst ? undefined : 'hidden basis-full sm:inline'}>{notice}</span>}
+      {onConnectAgent && !agent.online && !connecting && !isCloudAgent(agent) && (
+        <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" onClick={onConnectAgent} data-connect-agent-open="">{t('jamConnect.connectAgent')}</Button>
+      )}
+      {launcherCommand && !agent.online && !connecting && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
+    </div>
   );
 }
 
@@ -1349,7 +1345,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
             <div className="flex items-center gap-3">
               <AgentAvatar name={seedAgent.name} size={40} className="shrink-0 [&_svg]:size-full!" />
               <div className="min-w-0 leading-tight">
-                <p className="truncate text-base font-semibold tracking-tight">{agentDisplayName(seedAgent)}</p>
+                <p className="truncate text-[17px] font-semibold tracking-[-0.01em]">{agentDisplayName(seedAgent) === seedAgent.name ? `@${seedAgent.name}` : agentDisplayName(seedAgent)}</p>
                 <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
                   <span className={cn('size-1.5 shrink-0 rounded-full', seedAgent.online ? 'bg-emerald-600' : 'bg-muted-foreground/50')} aria-hidden="true" />
                   <span className="truncate">{t('jamPage.agentOf', { owner: info.owner.name })} · {placeOf(seedAgent, info.owner.name, !!viewer.isOwner).label}</span>
@@ -1357,7 +1353,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
               </div>
             </div>
             {coverOpening.length > 0 && (
-              <blockquote className="mt-4 font-serif text-[22px] leading-[1.3] tracking-tight break-words text-foreground [&_.markdown-content]:text-[inherit] [&_.markdown-content]:leading-[inherit] [&_.markdown-content>*:last-child]:mb-0 [&_p]:leading-[inherit]" data-jam-cover-opening="" data-guest-message={coverOpening[0].messageId}>
+              <blockquote className="mt-3.5 font-serif text-[23px] leading-[1.27] break-words text-foreground [&_.markdown-content]:text-[inherit] [&_.markdown-content]:leading-[inherit] [&_.markdown-content>*:last-child]:mb-0 [&_p]:leading-[inherit]" data-jam-cover-opening="" data-guest-message={coverOpening[0].messageId}>
                 {/* A plain sentence reads as the agent's words; anything with formatting or a file's name keeps its links. */}
                 {PLAIN_OPENING.test(openingText)
                   ? <p className="whitespace-pre-wrap">“{openingText}”</p>
@@ -1371,8 +1367,8 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                   {topics.map((topic, index) => (
                     <li key={topic.id} id={`jam-topic-${topic.id}`} data-jam-topic-block={topic.id}>
                       {onOpenTopic ? (
-                        <button type="button" onClick={() => onOpenTopic(topic.id)} className="group flex w-full items-center gap-3 py-2.5 text-left outline-none" data-jam-cover-topic={topic.id}>
-                          <span className="min-w-0 flex-1 truncate text-[15px] font-medium group-hover:text-violet-800 group-focus-visible:text-violet-800 dark:group-hover:text-violet-200">{topic.title}</span>
+                        <button type="button" onClick={() => onOpenTopic(topic.id)} className="group flex w-full items-center gap-3 py-2 text-left outline-none" data-jam-cover-topic={topic.id}>
+                          <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-violet-800 group-focus-visible:text-violet-800 dark:group-hover:text-violet-200">{topic.title}</span>
                           <span className="shrink-0 font-mono text-xs text-muted-foreground">{t('jamPage.topicN', { n: index + 1 })}</span>
                           <ArrowRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden="true" />
                         </button>
@@ -1396,7 +1392,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                 <ul className="divide-y">
                   {files.slice(0, COVER_FILES).map((file) => (
                     <li key={file.id}>
-                      <button type="button" onClick={() => onOpenFile(file)} className="group flex w-full items-center gap-3 py-2.5 text-left outline-none" data-jam-cover-file={file.id}>
+                      <button type="button" onClick={() => onOpenFile(file)} className="group flex w-full items-center gap-3 py-2 text-left outline-none" data-jam-cover-file={file.id}>
                         <span className="min-w-0 flex-1 truncate font-mono text-[13px] group-hover:text-violet-800 group-focus-visible:text-violet-800 dark:group-hover:text-violet-200">{file.name}</span>
                         <span className="shrink-0 font-mono text-xs text-muted-foreground">{t('jamPage.file')}</span>
                         <ArrowRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden="true" />

@@ -1,13 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowUp } from 'lucide-react';
-import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { ComposerMentionMenu } from '@/components/chat/composer-mention-menu';
 import { PersonAvatar } from './guest-message-row';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Toggle } from '@/components/ui/toggle';
-import { getAgentColor } from '@/lib/helpers';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent } from '@/lib/types';
@@ -91,6 +87,8 @@ export function GuestComposer({ agents, people, askAgent, onAskAgentChange, draf
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = 'auto';
+    // Empty: one line, whatever the placeholder would need (it is cut with an ellipsis instead).
+    if (!draft) { ta.style.overflowY = 'hidden'; return; }
     ta.style.height = `${Math.min(ta.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
     ta.style.overflowY = ta.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
   }, [draft]);
@@ -144,97 +142,83 @@ export function GuestComposer({ agents, people, askAgent, onAskAgentChange, draf
           personAvatar={(person) => <PersonAvatar seed={personOptions.find((p) => p.name === person.name)?.avatarSeed ?? person.name} name={person.name} className="size-6" />}
         />
       )}
-      <InputGroup className="bg-background">
-        {canSend && hintAgent && (
-          <InputGroupAddon align="block-start" className="text-xs font-normal" data-composer-hint>
-            {runsAgent && approvalOwner
-              ? t('guestThread.askAgentHintApproval', { agent: agentDisplayName(hintAgent), owner: approvalOwner })
-              : runsAgent
-              ? t('guestThread.askAgentHint', { agent: agentDisplayName(hintAgent) })
-              : t('guestThread.commentHint', { agent: agentDisplayName(hintAgent) })}
-          </InputGroupAddon>
-        )}
-        <InputGroupTextarea
-          ref={textareaRef}
-          value={draft}
-          onChange={(e) => {
-            onDraftChange(e.target.value);
-            const next = mentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
-            setMention(next);
-            setMentionIndex(0);
-          }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.key === 'Process') return;
-            if (pickerOpen) {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex((i) => (i + 1) % optionCount); return; }
-              if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex((i) => (i - 1 + optionCount) % optionCount); return; }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault();
-                const index = Math.min(mentionIndex, optionCount - 1);
-                pick(index < personOptions.length ? personOptions[index] : options[index - personOptions.length]);
-                return;
+      {canSend && hintAgent && (
+        <p className="mb-1.5 text-[12.5px] text-muted-foreground" data-composer-hint>
+          {runsAgent && approvalOwner
+            ? t('guestThread.askAgentHintApproval', { agent: agentDisplayName(hintAgent), owner: approvalOwner })
+            : runsAgent
+            ? t('guestThread.askAgentHint', { agent: agentDisplayName(hintAgent) })
+            : t('guestThread.commentHint', { agent: agentDisplayName(hintAgent) })}
+        </p>
+      )}
+      {/* One line: who the message asks, the message, Send. */}
+      <div className="flex items-stretch gap-1.5 rounded-md border bg-card p-1 focus-within:border-foreground" data-jam-ask-box="">
+        <div className="flex max-w-[45%] shrink-0 items-center gap-1 overflow-x-auto no-scrollbar">
+          {agents.map((agent) => {
+            const pressed = !askBlocked && askAgent === agent.name;
+            return (
+              <Toggle
+                key={agent.name}
+                pressed={pressed}
+                onPressedChange={(on) => { if (!askBlocked) onAskAgentChange(on ? agent.name : null); }}
+                // aria-disabled, not disabled: the box stays usable for a comment.
+                aria-disabled={askBlocked ? true : undefined}
+                data-ask-blocked={askBlocked ? '' : undefined}
+                title={askBlocked || (pressed ? t('guestThread.askAgentHint', { agent: agentDisplayName(agent) }) : t('guestThread.commentHint', { agent: agentDisplayName(agent) }))}
+                className={cn(
+                  'h-auto min-w-0 shrink-0 rounded-[4px] px-2 py-[3px] font-mono text-xs font-normal whitespace-nowrap',
+                  pressed ? 'bg-violet-700/[0.16] text-violet-700 hover:bg-violet-700/[0.2] hover:text-violet-700 data-[state=on]:bg-violet-700/[0.16] data-[state=on]:text-violet-700 dark:text-violet-300 dark:data-[state=on]:text-violet-300'
+                    : 'bg-muted text-muted-foreground line-through hover:bg-muted',
+                  askBlocked && 'cursor-not-allowed opacity-60',
+                )}
+              >
+                {t('guestThread.askAgent', { agent: agentDisplayName(agent) === agent.name ? `@${agent.name}` : agentDisplayName(agent) })}
+              </Toggle>
+            );
+          })}
+        </div>
+          <textarea
+            ref={textareaRef}
+            value={draft}
+            onChange={(e) => {
+              onDraftChange(e.target.value);
+              const next = mentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              setMention(next);
+              setMentionIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.key === 'Process') return;
+              if (pickerOpen) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex((i) => (i + 1) % optionCount); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex((i) => (i - 1 + optionCount) % optionCount); return; }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  const index = Math.min(mentionIndex, optionCount - 1);
+                  pick(index < personOptions.length ? personOptions[index] : options[index - personOptions.length]);
+                  return;
+                }
+                if (e.key === 'Escape') { e.preventDefault(); setMention(null); return; }
               }
-              if (e.key === 'Escape') { e.preventDefault(); setMention(null); return; }
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-          onBlur={() => setMention(null)}
-          placeholder={placeholder}
-          aria-label={placeholder}
-          aria-autocomplete="list"
-          rows={1}
-          className="min-h-0 p-3"
-          data-chat-input
-        />
-        <InputGroupAddon align="block-end">
-          <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto no-scrollbar">
-            {agents.map((agent) => {
-              const pressed = !askBlocked && askAgent === agent.name;
-              const color = getAgentColor(agent.name, agentNames);
-              return (
-                <Toggle
-                  key={agent.name}
-                  variant="outline"
-                  size="sm"
-                  pressed={pressed}
-                  onPressedChange={(on) => { if (!askBlocked) onAskAgentChange(on ? agent.name : null); }}
-                  // aria-disabled, not disabled: a disabled control dims the whole InputGroup.
-                  aria-disabled={askBlocked ? true : undefined}
-                  data-ask-blocked={askBlocked ? '' : undefined}
-                  title={askBlocked || (pressed ? t('guestThread.askAgentHint', { agent: agentDisplayName(agent) }) : t('guestThread.commentHint', { agent: agentDisplayName(agent) }))}
-                  className={cn(
-                    'h-8 shrink-0 gap-1.5 rounded-full ps-1 pe-3 font-normal text-muted-foreground',
-                    'data-[state=on]:font-medium',
-                    askBlocked && 'cursor-not-allowed opacity-60 hover:bg-transparent',
-                    pressed && cn(color.bg, color.text, color.border),
-                  )}
-                >
-                  <AgentAvatar name={agent.name} size={22} className={cn('[&_svg]:size-full!', !pressed && 'opacity-60 grayscale')} />
-                  {t('guestThread.askAgent', { agent: agentDisplayName(agent) })}
-                </Toggle>
-              );
-            })}
-            {askBlocked && <span className="hidden min-w-0 self-center truncate text-xs text-muted-foreground sm:inline" data-ask-blocked-note="">{askBlocked}</span>}
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            {/* aria-disabled rather than disabled: a disabled control inside the
-                InputGroup dims the whole composer (has-disabled). */}
-            <InputGroupButton
-              variant="default"
-              size="icon-sm"
-              className="rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-50"
-              onClick={submit}
-              aria-disabled={!canSend}
-              aria-label={t('guestThread.send')}
-            >
-              <ArrowUp />
-            </InputGroupButton>
-          </div>
-        </InputGroupAddon>
-      </InputGroup>
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            onBlur={() => setMention(null)}
+            placeholder={placeholder}
+            aria-label={placeholder}
+            aria-autocomplete="list"
+            rows={1}
+            className="min-h-0 min-w-0 flex-1 resize-none self-center border-0 bg-transparent px-1 py-1.5 text-[14.5px] leading-snug outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-muted-foreground"
+            data-chat-input
+          />
+        {/* aria-disabled rather than disabled, so the button keeps its place in the tab order. */}
+        <button type="button" onClick={submit} aria-disabled={!canSend} aria-label={t('guestThread.send')}
+          className="shrink-0 self-stretch rounded-[4px] bg-foreground px-3.5 text-sm font-semibold whitespace-nowrap text-background outline-none focus-visible:ring-2 focus-visible:ring-violet-600/50 aria-disabled:pointer-events-none">
+          {t('guestThread.sendShort')}
+        </button>
+      </div>
+      {askBlocked && <p className="mt-1.5 hidden truncate text-[12.5px] text-muted-foreground sm:block" data-ask-blocked-note="">{askBlocked}</p>}
     </div>
   );
 }

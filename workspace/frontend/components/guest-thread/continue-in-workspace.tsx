@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Check, CopyPlus, LogIn, Plus } from 'lucide-react';
+import { Check, LogIn, Plus } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
@@ -156,8 +156,7 @@ export function ContinueInWorkspace({ token, navigate = defaultNavigate }: { tok
   return (
     <>
       <WithTooltip label={t('guestThread.continueInWorkspace')}>
-        <Button variant="outline" size="sm" onClick={() => setOpen(true)} aria-label={t('guestThread.continueInWorkspace')} data-fork-open="">
-          <CopyPlus data-icon="inline-start" />
+        <Button size="sm" className="font-semibold" onClick={() => setOpen(true)} aria-label={t('guestThread.continueInWorkspace')} data-fork-open="">
           <span className="hidden sm:inline">{t('guestThread.continueInWorkspace')}</span>
           <span className="sm:hidden">{t('guestThread.continueShort')}</span>
         </Button>

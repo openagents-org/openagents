@@ -384,7 +384,7 @@ it('renders a message’s attachments with link-scoped bytes and opens them in t
   await act(async () => { chip.click(); });
   await settle();
   const panel = host.querySelector('[data-share-artifact-panel]')!;
-  expect(panel.textContent).toContain('data.csv');
+  expect(host.querySelector('[data-jam-open-name]')?.textContent).toBe('data.csv');
   expect(panel.querySelector('table')?.textContent).toContain('1');
   // No workspace calls, and no "Request revision" for a guest.
   expect(urls().some((u) => /\/v1\/(events|workspaces|files)\b/.test(u))).toBe(false);
@@ -465,7 +465,7 @@ it('opens the artifact the owner is showing, and remembers when the guest closes
   sessionStorage.clear();
   serve(pinServer());
   await open();
-  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
+  expect(host.querySelector('[data-jam-work]')?.textContent).toContain('notes.md');
   // Guests can't change what guests see.
   expect(host.querySelector('[data-guests-see]')).toBeNull();
   await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
@@ -496,7 +496,7 @@ it('turns a file named in a message into a link that opens the jam’s copy', as
   await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
   await act(async () => { (host.querySelector('[data-file-ref="notes.md"]') as HTMLElement).click(); });
-  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
+  expect(host.querySelector('[data-jam-work]')?.textContent).toContain('notes.md');
 });
 
 it('shows the workspace’s notice about a message as a small system line, not a message from “System”', async () => {
@@ -644,7 +644,7 @@ it('opens the jam’s main artifact by itself when the owner is showing none: th
   sessionStorage.clear();
   serve(leadServer());
   await open();
-  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('game.html');
+  expect(host.querySelector('[data-jam-work]')?.textContent).toContain('game.html');
   // Closed by this visitor: it stays closed when they come back.
   await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
   await act(async () => root.unmount());
