@@ -1532,6 +1532,10 @@ def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_i
     text = client.get("/v1/share/instructions").text
     assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "Do not use a web browser" in text and "Do not test the connection separately" in text and "Then stop." in text
     assert "A topic carries the result itself" in text and "the table goes here" in text and "language the session was held in" in text
+    # An app that can't reach us (Claude on the web: its sandbox) hands the person a link that opens
+    # Claude's "Add custom connector" dialog with this server's Jam MCP address filled in.
+    assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=OpenAgents%20Jam&connectorUrl=https%3A%2F%2F" in text
+    assert "%2Fmcp" in text and "{ADD_TO_CLAUDE}" not in text
     assert "{CLOUD" not in text and "/agents" in text
     # A draft that only describes the work gets told to bring the results over.
     prose = {**DRAFT, "excerpts": [], "knowledge_summary": "x", "topics": [{"title": "Status of the fixes", "summary": "The three fixes had all merged and the report was updated. " * 12}]}
