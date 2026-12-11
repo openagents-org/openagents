@@ -10,7 +10,7 @@ export const JAM_ICONS = {
 };
 
 /**
- * The Jam mark: the OpenAgents ring with one segment in Jam's violet. Plain <img>, not
+ * The Jam mark: the OpenAgents ring in white on a violet tile (a lighter tile in dark mode). Plain <img>, not
  * next/image, so it also loads where the page is shown on the Jam host.
  */
 export function JamMark({ size = 24, className }: { size?: number; className?: string }) {
