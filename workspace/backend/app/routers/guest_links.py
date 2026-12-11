@@ -91,6 +91,15 @@ _SKILL = Path(__file__).resolve().parent.parent / "services" / "share_skill.md"
 _LLMS = Path(__file__).resolve().parent.parent / "services" / "share_llms.md"
 
 
+def add_to_claude_url(jam: str) -> str:
+    """Claude's install link for a connector that isn't in its directory: it opens the
+    "Add custom connector" dialog with the name and this server's Jam MCP address filled in
+    (claude.com/docs/connectors/building/directory-vs-custom)."""
+    from urllib.parse import quote
+    return ("https://claude.ai/customize/connectors?modal=add-custom-connector"
+            f"&connectorName=OpenAgents%20Jam&connectorUrl={quote(jam + '/mcp', safe='')}")
+
+
 def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
     """A markdown file with this server's own URLs filled in.
 
@@ -111,7 +120,8 @@ def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8
         text = agent_instructions.fill(text, copies.enabled(), draft_files.available())
     text = (text.replace("{JAM}", jam).replace("{API}", api)
             .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
-            .replace("{LANDING}", svc.jam_landing()))
+            .replace("{LANDING}", svc.jam_landing())
+            .replace("{ADD_TO_CLAUDE}", add_to_claude_url(jam)))
     return PlainTextResponse(text, media_type=media_type,
                              headers={"Cache-Control": "public, max-age=300"})
 
