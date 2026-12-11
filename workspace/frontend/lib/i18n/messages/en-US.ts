@@ -1695,6 +1695,8 @@ export const messages = {
     addCredits: 'Add credits',
     verifyForCredits: 'Verify email for $20',
     verifyHint: 'Verify your email to get $20 in trial credits.',
+    verifyCardTitle: 'Get $20 in free credits',
+    verifyCardBody: 'Verify your email to get them: open the link we sent to {email}.',
     ownerSignOutNote: 'This page stays open with your owner link. Signed out, you can’t ask a cloud copy.',
   },
 
