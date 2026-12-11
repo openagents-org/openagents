@@ -2182,6 +2182,17 @@ def test_a_live_agent_is_connected_in_a_second_step_and_keeps_how_it_works(clien
     r = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
     assert r.status_code == 200 and r.json()["data"]["agent"] == {"name": "site-helper", "type": "codex"}
     assert client.get(f"/v1/jam/connect/{code}/status").json()["data"]["redeemed"] is True
+    # An app that runs the command twice (a sandboxed try whose answer it drops, then the approved run)
+    # gets the same answer again, for a few minutes only.
+    again = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
+    assert again.status_code == 200 and again.json()["data"] == r.json()["data"]
+    from datetime import timedelta
+    from app.models import NodePairingCode
+    from app.services import jam_pairing
+    row = db.get(NodePairingCode, jam_pairing._PREFIX + jam_pairing.normalize(code))
+    row.redeemed_at = row.redeemed_at - jam_pairing.REDEEM_AGAIN - timedelta(seconds=5)
+    db.commit()
+    assert client.post(f"/v1/jam/connect/{code}", json={"type": "codex"}).status_code == 410
 
 
 def test_a_published_jam_counts_views_and_likes(client, db, cloud, no_push, monkeypatch):

@@ -34,6 +34,10 @@ from app.services import room_agents
 from app.services.guest_links import LinkError, _aware, _now, live_link, owner_room
 
 CODE_TTL = timedelta(minutes=15)
+# Some agent apps run a command twice (once in a sandbox whose answer they discard, then again with
+# approval), so the first redemption's answer never reaches the agent. An owner's code can be redeemed
+# again for this long after its first use: the answer is the same commands for the same agent.
+REDEEM_AGAIN = timedelta(minutes=10)
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _LEN = 10
 _PREFIX = "jam:"
@@ -127,8 +131,11 @@ def _context(db: Session, row: NodePairingCode) -> dict:
     return {"kind": "guest", "workspace": workspace, "channel": channel, "guest": guest, "link": link}
 
 
-def _open(db: Session, code: str) -> Tuple[NodePairingCode, dict]:
+def _open(db: Session, code: str, again: bool = False) -> Tuple[NodePairingCode, dict]:
     row = _row(db, code)
+    if (again and row.redeemed_at is not None and (row.created_by or "").startswith("owner:")
+            and _now() - _aware(row.redeemed_at) <= REDEEM_AGAIN):
+        return row, _context(db, row)
     if row.redeemed_at is not None:
         raise LinkError(410, "This pairing code was already used. Ask for a new one on the jam page.")
     if _aware(row.expires_at) <= _now():
@@ -219,7 +226,7 @@ def instructions(db: Session, code: str) -> str:
 
 
 def redeem(db: Session, code: str, name: Optional[str], agent_type: Optional[str]) -> dict:
-    row, ctx = _open(db, code)
+    row, ctx = _open(db, code, again=True)
     workspace, channel = ctx["workspace"], ctx["channel"]
     agent_type = (agent_type or "claude").strip().lower()
     if ctx["kind"] == "owner":
@@ -247,7 +254,7 @@ def redeem(db: Session, code: str, name: Optional[str], agent_type: Optional[str
             member.agent_type = agent_type
         if member.last_heartbeat is None:
             member.joined_at = _now()   # "connecting", not "offline", while the commands run
-        row.redeemed_at = _now()
+        row.redeemed_at = row.redeemed_at or _now()   # a repeat keeps the first time: the window doesn't slide
         db.commit()
         return {"agent": {"name": member.agent_name, "type": agent_type}, "commands": commands}
     if not (name or "").strip():

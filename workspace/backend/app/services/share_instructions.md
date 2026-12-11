@@ -14,18 +14,7 @@ Check these in order and take the first that applies. Do not mix them.
 
 1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 2 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 2's description of topics.
 2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 2 is the test. Follow steps 1 and 2 below. They use `curl` only, and step 2 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
-3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person the exact way to do it for the app you are:
-   - **You are Claude on the web or in the Claude apps:** "I can't reach OpenAgents from my sandbox. Add the OpenAgents Jam connector with this link, then ask me again: {ADD_TO_CLAUDE}". Say what the link does: it opens Claude's **Add custom connector** dialog with the name and address already filled in; they confirm and add it, click **Connect**, and sign in to OpenAgents (free). By hand it is Customize → Connectors → Add custom connector, with the address `{JAM}/mcp`.
-   - **Cursor:** this link adds the connector (Cursor asks before it installs it, then opens the OpenAgents sign-in): {ADD_TO_CURSOR}
-   - **VS Code (Copilot):** this link adds it: {ADD_TO_VSCODE}
-   - **Codex:** the person runs `codex mcp add openagents-jam --url {JAM}/mcp` in a terminal (it adds the connector and opens the OpenAgents sign-in), then starts a new Codex session.
-   - **Claude Code:** the person runs `claude mcp add --transport http openagents-jam {JAM}/mcp`, then `/mcp` in the session to sign in.
-   - **ChatGPT:** there is no link. On chatgpt.com the person opens the page where apps and connectors are managed (Settings → Apps or Connectors; the name changes between versions), chooses to add a custom connector or MCP server, and pastes `{JAM}/mcp` with OAuth sign-in. Some plans need developer mode switched on first.
-   - **Grok:** there is no link. On grok.com/connectors the person chooses New Connector → Custom and pastes `{JAM}/mcp`.
-   - **Meta AI (Muse):** there is no link or form: the connector is added in the conversation. Ask the person to confirm, then add a custom connector named "OpenAgents Jam" at `{JAM}/mcp` with OAuth sign-in, the way your app does it.
-   - **Any other app:** "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`, OAuth sign-in) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode."
-
-   In every case say it in one or two lines: what to click or run, that the sign-in to OpenAgents is free, and to ask you again afterwards. Menu names in other apps change; if what you see differs, give the address `{JAM}/mcp` and say it is added as a custom connector (MCP server).
+3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
 
    Then stop.
 
@@ -110,3 +99,19 @@ curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>"
 
 - **“Add this to my jam.”** They click "Add from my agent" in the jam and paste the sentence it gives. Files you could not upload to the draft go in the same way.
 - **Next time** they can paste "Start a jam with {JAM}/", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
+
+## If you can't reach OpenAgents: what to tell the person, by app
+
+Only for way 3 above. Find the app you are:
+
+- **You are Claude on the web or in the Claude apps:** "I can't reach OpenAgents from my sandbox. Add the OpenAgents Jam connector with this link, then ask me again: {ADD_TO_CLAUDE}". Say what the link does: it opens Claude's **Add custom connector** dialog with the name and address already filled in; they confirm and add it, click **Connect**, and sign in to OpenAgents (free). By hand it is Customize → Connectors → Add custom connector, with the address `{JAM}/mcp`.
+- **Cursor:** this link adds the connector (Cursor asks before it installs it, then opens the OpenAgents sign-in): {ADD_TO_CURSOR}
+- **VS Code (Copilot):** this link adds it: {ADD_TO_VSCODE}
+- **Codex:** the person runs `codex mcp add openagents-jam --url {JAM}/mcp` in a terminal (it adds the connector and opens the OpenAgents sign-in), then starts a new Codex session.
+- **Claude Code:** the person runs `claude mcp add --transport http openagents-jam {JAM}/mcp`, then `/mcp` in the session to sign in.
+- **ChatGPT:** there is no link. On chatgpt.com the person opens the page where apps and connectors are managed (Settings → Apps or Connectors; the name changes between versions), chooses to add a custom connector or MCP server, and pastes `{JAM}/mcp` with OAuth sign-in. Some plans need developer mode switched on first.
+- **Grok:** there is no link. On grok.com/connectors the person chooses New Connector → Custom and pastes `{JAM}/mcp`.
+- **Meta AI (Muse):** there is no link or form: the connector is added in the conversation. Ask the person to confirm, then add a custom connector named "OpenAgents Jam" at `{JAM}/mcp` with OAuth sign-in, the way your app does it.
+- **Any other app:** "I can't reach OpenAgents from this environment. Add the OpenAgents Jam connector (MCP server: `{JAM}/mcp`, OAuth sign-in) in my settings and ask me again, or start the jam from Claude Code, Codex or OpenCode."
+
+In every case say it in one or two lines: what to click or run, that the sign-in to OpenAgents is free, and to ask you again afterwards. Menu names in other apps change; if what you see differs, give the address `{JAM}/mcp` and say it is added as a custom connector (MCP server). Then stop.
