@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_atlara_provider_in_catalog():
+    """Atlara is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    atlara = PROVIDERS["atlara"]
+    assert atlara.base_url == "https://api.atlara.ai/v1"
+    assert atlara.key_url and atlara.key_url.startswith("https://cloud.atlara.ai")
+    assert atlara.models and all(m.category == "chat" for m in atlara.models)
+    assert any(m.id == "DeepSeek-V4.1-Flash" for m in atlara.models)
