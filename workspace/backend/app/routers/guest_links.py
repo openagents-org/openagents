@@ -119,13 +119,12 @@ def add_to_vscode_url(jam: str) -> str:
     return f"https://vscode.dev/redirect/mcp/install?name=openagents-jam&config={quote(config, safe='')}"
 
 
-def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
-    """A markdown file with this server's own URLs filled in.
+def _fill_markdown(text: str) -> str:
+    """Markdown with this server's own URLs filled in.
 
     URLs come from this server's settings, so a self-hosted workspace hands out
     its own endpoints.
     """
-    text = path.read_text(encoding="utf-8")
     import app.config as app_config  # read at request time: settings can be reloaded
     import os
     # SHARE_LAUNCHER_PACKAGE: what `npx` installs (a test build's tarball URL on
@@ -133,18 +132,31 @@ def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8
     launcher = os.environ.get("SHARE_LAUNCHER_PACKAGE") or "@openagents-org/agent-launcher@latest"
     api = (app_config.config.PUBLIC_API_BASE or "").rstrip("/")
     jam = f"https://{svc.jam_host()}" if svc.jam_host() else f"{api}/jam"
+    # {START}: the address a person pastes ("Start a jam with <START>"). On the jam host it
+    # is /skill.md; without one, {API}/jam/skill.md stays the installable skill (launchers
+    # fetch it), so the instructions keep their own address.
+    start = f"{jam}/skill.md" if svc.jam_host() else f"{jam}/start.md"
+    skill = f"{jam}/skill-install.md" if svc.jam_host() else f"{jam}/skill.md"
     if "{CLOUD_" in text:
         # Hosted: the instructions offer a cloud copy only where this server can run one.
         from app.services.jam_cloud import agent_instructions, copies, draft_files
         text = agent_instructions.fill(text, copies.enabled(), draft_files.available())
-    text = (text.replace("{JAM}", jam).replace("{API}", api)
+    return (text.replace("{START}", start).replace("{SKILL}", skill)
+            .replace("{JAM}", jam).replace("{API}", api)
             .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
             .replace("{LANDING}", svc.jam_landing())
             .replace("{ADD_TO_CLAUDE}", add_to_claude_url(jam))
             .replace("{ADD_TO_CURSOR}", add_to_cursor_url(jam))
             .replace("{ADD_TO_VSCODE}", add_to_vscode_url(jam)))
+
+
+def _markdown_response(text: str, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
     return PlainTextResponse(text, media_type=media_type,
                              headers={"Cache-Control": "public, max-age=300"})
+
+
+def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
+    return _markdown_response(_fill_markdown(path.read_text(encoding="utf-8")), media_type)
 
 
 @router.get("/share/instructions")
@@ -160,12 +172,27 @@ def share_instructions():
 
 @router.get("/share/skill.md")
 def share_skill():
-    """The OpenAgents Jam Agent Skill (SKILL.md) for this server.
+    """The OpenAgents Jam Agent Skill (SKILL.md) for this server, as ``agn jam setup``
+    installs it into the person's agents.
 
-    ``agn jam setup`` installs it into the person's agents; it only points the
-    agent at the current instructions, so it never goes stale.
+    It only points the agent at the current instructions, so an installed copy never
+    goes stale. Launchers fetch it from {API}/jam/skill.md; on the jam host it is
+    /skill-install.md.
     """
     return _render_markdown(_SKILL)
+
+
+@router.get("/share/start.md")
+def share_start():
+    """The whole start instructions as one skill file: the skill's header, then the steps.
+
+    This is what "Start a jam with https://<jam host>/skill.md" fetches. An agent told to
+    read a skill gets everything in one request, instead of a pointer it has to follow
+    with a second one (each request is another approval in some apps).
+    """
+    skill = _SKILL.read_text(encoding="utf-8")
+    header = skill[:skill.index("\n---\n", 4) + 5] if skill.startswith("---\n") else ""
+    return _markdown_response(_fill_markdown(header + "\n" + _INSTRUCTIONS.read_text(encoding="utf-8")))
 
 
 @router.get("/share/llms.txt")
@@ -175,10 +202,11 @@ def share_llms():
     return _render_markdown(_LLMS, media_type="text/plain; charset=utf-8")
 
 
-# Short, unversioned addresses people can type: {API}/jam and {API}/jam/skill.md.
+# Short, unversioned addresses people can type: {API}/jam, {API}/jam/start.md and {API}/jam/skill.md.
 root_router = APIRouter(tags=["share"])
 root_router.add_api_route("/jam", share_instructions, methods=["GET"])
 root_router.add_api_route("/jam/skill.md", share_skill, methods=["GET"])
+root_router.add_api_route("/jam/start.md", share_start, methods=["GET"])
 root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
 
 

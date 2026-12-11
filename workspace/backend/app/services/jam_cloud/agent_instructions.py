@@ -5,7 +5,7 @@ filled with these texts, elsewhere with nothing, so a self-hosted server's
 instructions never mention a choice it can't offer.
 """
 
-INTRO = """- On the setup page the person chooses how the shared agent runs. **Live on this computer** is described above. **Cloud copy** leaves a copy of your role that runs on OpenAgents Cloud from a pack they approve (your role, a knowledge summary you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets $20 in trial credits once its email is verified), so it costs the person nothing when others use it.
+INTRO = """- The other choice on the setup page is a **Cloud copy**: a copy of your role that runs on OpenAgents Cloud, built from a pack the person approves (your role, the knowledge you write, the files and skills they pick). A cloud copy answers at any time, can't reach this computer, and each person who asks pays from their own OpenAgents credits (every new account gets $20 in trial credits once its email is verified), so it costs the person nothing when others use it.
 """
 
 ROUTING = """Which kind of agent you are matters in one place only. Claude Code, Codex and OpenCode can also be connected later as the jam's live agent on this computer. Any other agent prepares the jam the same way and proposes a **cloud copy** (`"hosting": "cloud"`, described in step 2), because only those three have been tested to run other people's requests read-only.
@@ -27,7 +27,7 @@ A cloud copy is told never to hand out what it was given, and replies or files t
 
 """
 
-PRIVACY = """- The files you list for sharing are uploaded to the private draft, so the person can look at each one on the setup page before deciding. Only they can open the draft. Files they leave out are deleted when they create the jam, and the whole draft is deleted if they don't create it within an hour.
+PRIVACY = """- The files you list are uploaded to the private draft, so the person can look at each one on the setup page before deciding. Only they can open the draft. Files they leave out are deleted when they create the jam, and the whole draft is deleted if they don't create it within an hour.
 """
 
 FILES_NOTE = ("Their contents go to the private draft with it, where only the person can see them, "

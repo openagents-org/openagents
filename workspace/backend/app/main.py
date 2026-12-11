@@ -739,7 +739,10 @@ class JamHostMiddleware:
                            about Jam (JAM_LANDING_URL, else the web app)
       /agents           -> the same instructions, always (also for a browser): the fixed
                            address for agents
-      /skills.md        -> the OpenAgents Jam skill (/skill.md is an alias)
+      /skill.md         -> the same instructions under the skill's header, in one file: the
+                           address in "Start a jam with https://<this host>/skill.md"
+                           (/skills.md is an alias)
+      /skill-install.md -> the short skill `agn jam setup` installs, which points here
       /llms.txt         -> a short overview for LLMs, linking to the above
       /setup            -> the private setup page, shown here: the link is
                            /setup#<secret> and the web app's page (with the files it
@@ -768,7 +771,8 @@ class JamHostMiddleware:
     _NOT_A_PERSON = frozenset({"own", "setup", "add", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
-    _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/skill.md", "/skill.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
+    _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
+                "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
                 "/mcp": "/jam/mcp",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",
