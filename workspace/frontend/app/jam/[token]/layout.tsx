@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { JAM_ICONS } from '@/components/jam/jam-logo';
+import { JamLightDefault } from '@/components/jam/jam-theme';
 import { jamPagePreview } from '@/components/jam/jam-metadata';
 
 // The guest link's token is the page URL: never send it on as a Referer, and
@@ -18,5 +19,5 @@ export async function generateMetadata({ params }: { params: Promise<{ token: st
 }
 
 export default function GuestThreadLayout({ children }: { children: ReactNode }) {
-  return children;
+  return <><JamLightDefault />{children}</>;
 }

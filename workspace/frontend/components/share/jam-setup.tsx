@@ -1,22 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Link2, LockKeyhole, Paperclip, MessagesSquare, SlidersHorizontal, X, Pencil } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { AgentIcon } from '@/components/icons/agent-icons';
 import { AGENT_NAME_MAX, GUEST_CAPABLE_TYPES, agentNameProblem, suggestAgentName } from '@/lib/jam-agents';
-import { agentTypeLabel } from '@/lib/guest-thread';
 import dynamic from 'next/dynamic';
 import { Switch } from '@/components/ui/switch';
-import { JamFilePreview, JamFileSource } from './jam-file-preview';
+import { JamFileInline, JamFilePreview, JamFileSource } from './jam-file-preview';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
-import { JamArtifactPicker } from './jam-artifact-picker';
+import { JamShareList, type ShareRow } from './jam-share-list';
 import { JamConversationPicker } from './jam-conversation-picker';
 import { plainPreview } from '@/lib/jam-exchanges';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { JamLogo } from '@/components/jam/jam-logo';
-import { JamTopicPicker, type JamTopic } from './jam-topic-picker';
+import { JamTopicEditor, JamTopicSummary, type JamTopic } from './jam-topic-picker';
+import { JamDesk, JamKicker, JamTopicPage, JamWorkRows } from '@/components/jam/jam-work';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
 import { Textarea } from '@/components/ui/textarea';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { GuestThreadError, request } from '@/lib/guest-thread-api';
@@ -93,7 +94,6 @@ const MAX_SHARED_CHARS = 60000;
 const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
-const TAB_LABELS = { Messages: 'jamSetup.tabMessages', Artifacts: 'jamSetup.tabArtifacts', Settings: 'jamSetup.tabSettings' } as const;
 
 function CopyField({ id, label, value, hint }: { id: string; label: string; value: string; hint: string }) {
   const t = useT();
@@ -167,6 +167,47 @@ export type JamSelection = Pick<Draft, 'title' | 'intro' | 'access' | 'invited_e
 /** The safety checks on the draft as the agent proposed it, run by the page once it is on screen. */
 export interface DraftSafety { report: SafetyReport | null; state: 'checking' | 'ready' | 'failed'; recheck: () => void }
 
+type OpenItem = { kind: 'topic' | 'file'; index: number };
+type SectionId = 'agent' | 'share' | 'access' | 'safety';
+
+/** Wide enough for the work area beside the panel (Tailwind's `lg`). */
+function useWideLayout(): boolean {
+  const query = '(min-width: 1024px)';
+  const [wide, setWide] = useState(() => typeof window === 'undefined' || typeof window.matchMedia !== 'function' || window.matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia(query);
+    const update = () => setWide(media.matches);
+    update();
+    media.addEventListener?.('change', update);
+    return () => media.removeEventListener?.('change', update);
+  }, []);
+  return wide;
+}
+
+/** The page header's title follows the form's title field. */
+const ShellTitle = createContext<((title: string) => void) | null>(null);
+
+/** One numbered row of the setup panel that opens to its fields. Opening one leaves the others as they are. */
+function SetupSection({ id, step, title, summary, tone, open, toggle, children, holder }: {
+  id: SectionId; step: number; title: string; summary: React.ReactNode; tone?: 'good' | 'bad';
+  open: boolean; toggle: () => void; children: React.ReactNode; holder: (node: HTMLElement | null) => void;
+}) {
+  const body = useId();
+  return <section ref={holder} className="scroll-mt-2 border-b" data-jam-section={id} data-open={open ? 'yes' : 'no'}>
+    <h3>
+      <button type="button" aria-expanded={open} aria-controls={body} onClick={toggle} data-jam-section-toggle={id}
+        className="grid w-full grid-cols-[1.25rem_auto_minmax(0,1fr)_0.75rem] items-baseline gap-2 rounded-sm py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-violet-600/40">
+        <span className="font-mono text-[11px] tabular-nums text-muted-foreground" aria-hidden="true">{step}</span>
+        <span className="text-sm font-semibold">{title}</span>
+        <span className={cn('truncate text-right text-xs text-muted-foreground', tone === 'good' && 'text-emerald-700', tone === 'bad' && 'text-destructive')} data-jam-section-summary="">{summary}</span>
+        <span className="text-center text-muted-foreground" aria-hidden="true">{open ? '−' : '+'}</span>
+      </button>
+    </h3>
+    <div id={body} hidden={!open} className="pb-5 pl-7">{children}</div>
+  </section>;
+}
+
 export function DraftForm({ draft, save, sampleBase, cloudCopies = false, uploads, draftUploads = false, loadFile, safety, accountName }: {
   draft: Draft; sampleBase?: string; save?: (selection: JamSelection) => Promise<void>;
   /** The signed-in person's name: what "Your name" starts with when the agent didn't send one. */
@@ -178,28 +219,28 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   cloudCopies?: boolean;
 }) {
   const t = useT();
-  const { formatDate, formatDateTime, formatNumber } = useFormatters();
+  const { formatDate, formatDateTime, formatNumber, formatFileSize } = useFormatters();
   const formId = useId();
   const uploadedKey = Object.keys(uploads?.files ?? {}).sort().join('\n');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const uploadedFiles = useMemo(() => new Set(Object.keys(uploads?.files ?? {})), [uploadedKey]);
-  const editor = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<JamSelection | null>(null);
   const returnTo = useRef<HTMLElement | null>(null);
-  // The review card sits beside the steps on a wide screen and after them on a phone, where
-  // a bar at the bottom leads to it until it is on screen.
-  const review = useRef<HTMLElement>(null);
-  const [reviewInView, setReviewInView] = useState(false);
-  useEffect(() => {
-    const node = review.current;
-    if (!node || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(([entry]) => setReviewInView(entry.isIntersecting));
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const [pane, setPane] = useState<'Messages' | 'Artifacts' | 'Settings'>('Messages');
+  // Beside the panel on a wide screen: what is ticked, and the open topic or file. A phone has
+  // the panel only, and "View" opens a dialog.
+  const wide = useWideLayout();
+  // What the owner opened with "View" or from the rows; nothing chosen shows the lead (see `lead`).
+  const [openItem, setOpenItem] = useState<OpenItem | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [openSections, setOpenSections] = useState<Record<SectionId, boolean>>({ agent: false, share: true, access: false, safety: false });
+  const sectionNodes = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
   const [context, setContext] = useState<number | null>(null);
   const [title, setTitle] = useState(draft.title);
+  const setShellTitle = useContext(ShellTitle);
+  useEffect(() => {
+    setShellTitle?.(title.trim());
+    return () => setShellTitle?.('');
+  }, [setShellTitle, title]);
   const [intro, setIntro] = useState(draft.intro || '');
   // The agent proposes its name; the owner may change it. Guests address it as @name, so the
   // opening message follows a rename where it mentions the old one.
@@ -231,6 +272,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const topics = draft.topics ?? [];
   const hasTopics = topics.length > 0;
   const [topicText, setTopicText] = useState(() => topics.map(topic => topic.summary));
+  const changeTopic = (i: number, summary: string) => setTopicText(all => all.map((value, index) => index === i ? summary : value));
   const items: Draft['excerpts'] = hasTopics
     ? topics.map((topic, i) => ({ author: 'agent' as const, text: `## ${topic.title}\n\n${topicText[i] ?? topic.summary}` }))
     : draft.excerpts;
@@ -280,15 +322,33 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const baseReport = refused ?? safety?.report ?? null;
   const safetyReport = baseReport ? applySelection(baseReport, partSelected, ignoredFindings) : null;
   const safetyChecking = !!safety && safety.state === 'checking' && !refused;
+  // What the check found and the owner has not waved through, by the part it is in ("topic:2").
+  const openFindings = safetyChecking ? [] : (safetyReport?.checkers ?? []).flatMap(checker => checker.findings).filter(finding => !finding.ignored);
+  const flagOf = (where: string) => {
+    const found = openFindings.filter(finding => finding.where === where);
+    if (!found.length) return undefined;
+    return t(found.every(finding => finding.kind === 'secret') ? 'jamSetup.secretCount' : 'jamSetup.safetyToReview', { count: found.length });
+  };
+  function openSection(id: SectionId) {
+    setOpenSections(now => now[id] ? now : { ...now, [id]: true });
+    requestAnimationFrame(() => sectionNodes.current[id]?.scrollIntoView?.({ block: 'nearest' }));
+  }
   function showFinding(where: string) {
-    const index = where.startsWith('topic:') || where.startsWith('excerpt:') ? Number(where.slice(where.indexOf(':') + 1)) : null;
-    showEditor(index !== null ? 'Messages' : where.startsWith('file:') ? 'Artifacts' : 'Settings', index);
+    const rest = where.slice(where.indexOf(':') + 1);
+    if (where.startsWith('knowledge') || where.startsWith('skill:')) { openSection('agent'); return; }
+    openSection('share');
+    if (where.startsWith('topic:') && topics[Number(rest)]) setOpenItem({ kind: 'topic', index: Number(rest) });
+    else if (where.startsWith('excerpt:')) setContext(Number(rest));
+    else if (where.startsWith('file:') && wide && draft.files.includes(rest)) setOpenItem({ kind: 'file', index: draft.files.indexOf(rest) });
   }
   function toggle(field: 'excerpts' | 'files', index: number) {
+    // Leaving out what is open puts the lead back on the desk.
+    if (selected[field][index] && openItem?.index === index && (openItem.kind === 'file') === (field === 'files')) setOpenItem(null);
     setSelected(s => ({ ...s, [field]: s[field].map((v, i) => i === index ? !v : v) }));
   }
   function choose(field: 'excerpts' | 'files', indices: number[], include: boolean) {
     const changed = new Set(indices);
+    if (!include && openItem && changed.has(openItem.index) && (openItem.kind === 'file') === (field === 'files')) setOpenItem(null);
     setSelected(s => ({ ...s, [field]: s[field].map((v, index) => changed.has(index) ? include : v) }));
   }
   const invitees = [...new Set(emails.trim().toLowerCase().split(/[,;\s]+/).filter(Boolean))];
@@ -322,15 +382,6 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const messageCount = messageIds.length;
   const fileCount = fileIds.length;
 
-  function showEditor(pane: 'Messages' | 'Artifacts' | 'Settings', messageIndex: number | null = null) {
-    setPane(pane);
-    setContext(messageIndex);
-    requestAnimationFrame(() => {
-      editor.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
-      editor.current?.scrollIntoView({ block: 'start' });
-    });
-  }
-  // Each problem is already phrased as "… in Settings", the place to fix it.
   const inviteProblem = access !== 'invited' ? '' : !invitees.length ? t('jamSetup.blockerInviteEmpty')
     : invitees.length > 100 ? t('jamSetup.blockerInviteMax')
     : invitees.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) ? t('jamSetup.blockerInviteInvalid') : '';
@@ -339,17 +390,25 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const overBudget = usedChars > MAX_SHARED_CHARS;
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
   const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
+  const namesMissing = !!nameProblem || !ownerName.trim();
+  const emptyTopic = hasTopics ? messageIds.find(i => !topicText[i].trim()) : undefined;
   const blocker = !title.trim() ? t('jamSetup.blockerTitle')
     : nameProblem ? t('jamSetup.blockerAgentName') : !ownerName.trim() ? t('jamSetup.blockerOwnerName') : inviteProblem ? inviteProblem
-    : hasTopics && messageIds.some(i => !topicText[i].trim()) ? t('jamSetup.blockerTopicEmpty')
+    : emptyTopic !== undefined ? t('jamSetup.blockerTopicEmpty')
     : nothingShared ? t('jamSetup.blockerEmpty')
     : overBudget ? t('jamSetup.blockerTooLong', charParams)
     : safetyReport?.blocked ? t('jamSafety.blocker') : '';
+  // The section where the blocker is fixed.
+  function showBlocker() {
+    if (!title.trim()) openSection('share');
+    else if (namesMissing) openSection('agent');
+    else if (inviteProblem) openSection('access');
+    else if (emptyTopic !== undefined) { openSection('share'); setOpenItem({ kind: 'topic', index: emptyTopic }); }
+    else if (nothingShared || overBudget) openSection('share');
+    else openSection('safety');
+  }
   const owner = ownerName.trim() || t('jamSetup.you');
-  const typeName = agentTypeLabel(draft.agent_type) || agentName;
   const totalSelected = messageCount + fileCount;
-  const firstDay = items[0]?.time?.split(' · ')[0];
-  const lastDay = items.at(-1)?.time?.split(' · ')[0];
 
   const selectedSummary = [
     messageCount ? t(hasTopics ? 'jamSetup.summaryTopics' : 'jamSetup.summaryMessages', { count: messageCount }) : '',
@@ -358,184 +417,231 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const expires = expiry === 'keep' && draft.link_expires_at
     ? t('jamSetup.expiresOn', { date: formatDate(draft.link_expires_at, { year: 'numeric', month: 'short', day: 'numeric' }) })
     : expiry === 'never' ? '' : t('jamSetup.expiresIn', { count: Number(expiry) });
+  const accessSummary = [access === 'link' ? t('jamSetup.accessLink') : access === 'signed_in' ? t('jamSetup.accessSignedIn') : t('jamSetup.accessInvited'),
+    post ? t('jamSetup.canPost') : t('jamSetup.viewOnly'), expires].filter(Boolean).join(' · ');
+  const safetyShown = !!safety || !!refused;
+  const safetySummary = safetyChecking ? { text: t('jamSafety.checking') }
+    : openFindings.length ? { text: t('jamSetup.safetyToReview', { count: openFindings.length }), tone: 'bad' as const }
+    : refused || safety?.state === 'ready' ? { text: t('jamSafety.passed'), tone: 'good' as const }
+    : { text: t('jamSafety.error') };
 
-  const proof = <>
-    <header className="relative isolate min-h-32 bg-slate-800 [@media(max-height:820px)]:min-h-20 bg-cover bg-[center_60%] p-5 text-white"
-      style={{backgroundImage: 'linear-gradient(100deg,rgba(16,29,37,.55),rgba(22,37,53,.10)),url(/images/onboarding/water-lilies.webp)'}}>
-      <p className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-black/20 px-2.5 py-1 text-xs font-medium backdrop-blur"><Eye size={13} /> {t('jamSetup.guestView')}</p>
-    </header>
-    <div className="relative space-y-4 px-5 pb-5 sm:px-6">
-      <div className="-mt-5 flex items-end justify-between">
-        <span className="grid size-11 place-items-center rounded-xl border bg-card shadow-sm"><AgentIcon name={draft.agent_type || 'default'} size={26} /></span>
-        <button type="button" className="inline-flex items-center gap-1.5 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')}><Pencil size={12} />{t('jamSetup.editDetails')}</button>
-      </div>
-      <div>
-        <h2 className="break-words text-2xl font-semibold leading-tight tracking-[-.04em]">{title.trim() || t('jamSetup.untitled')}</h2>
-        <p className="mt-1.5 break-all text-xs text-muted-foreground" data-jam-preview-agent="">@{agentName || draft.agent_name}</p>
-        {intro.trim() && <p className="mt-3 max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">{intro.trim()}</p>}
-      </div>
-      <section className="space-y-2 border-t pt-4">
-        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{t('jamSetup.included')}</h3><span className="text-xs tabular-nums text-muted-foreground">{selectedSummary}</span></div>
-        {!totalSelected ? <p className="flex items-center gap-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed text-muted-foreground"><MessagesSquare size={16} className="shrink-0" /> {t('jamSetup.emptySelection')}</p> :
-          <ul className="max-h-44 divide-y overflow-y-auto">
-            {messageIds.map(i => <li key={i} className="flex items-start gap-2 py-1.5 text-xs">
-              <MessagesSquare size={13} className="mt-1 shrink-0 text-muted-foreground" />
-              <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => showEditor('Messages', i)}>
-                <span className="block font-medium">{hasTopics ? topics[i].title : items[i].author === 'owner' ? owner : agentName}</span>
-                <span className="line-clamp-2 break-words leading-relaxed text-muted-foreground">{plainPreview(hasTopics ? topicText[i] : items[i].text)}</span></button>
-              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeMessage', { index: i + 1 })} onClick={() => toggle('excerpts', i)}><X size={12} /></button></li>)}
-            {fileIds.map(i => <li key={draft.files[i]} className="flex items-center gap-2 py-1.5 text-xs"><Paperclip size={13} className="shrink-0" /><div className="min-w-0 flex-1 break-all"><JamFilePreview file={draft.files[i]}>{draft.files[i]}</JamFilePreview></div>
-              <button type="button" className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={t('jamSetup.removeFile', { name: draft.files[i] })} onClick={() => toggle('files', i)}><X size={12} /></button></li>)}
-          </ul>}
-      </section>
-      <button type="button" className="flex w-full items-center gap-2 border-t pt-3 text-left text-xs text-muted-foreground hover:text-foreground" onClick={() => showEditor('Settings')} title={t('jamSetup.editAccess')}>
-        {access === 'invited' ? <LockKeyhole size={14} /> : <Link2 size={14} />}<span className="flex-1"><span className="sr-only">{t('jamSetup.editAccess')}: </span>{access === 'link' ? t('jamSetup.accessLink') : access === 'signed_in' ? t('jamSetup.accessSignedIn') : t('jamSetup.accessInvited')}<span className="mt-0.5 block">{post ? t('jamSetup.canPost') : t('jamSetup.viewOnly')}{expires ? ` · ${expires}` : ''}</span></span><SlidersHorizontal size={14} /></button>
-      {(safety || refused) && <JamSafetyCheck report={safetyReport} state={refused ? 'ready' : safety?.state ?? 'ready'} onRecheck={refused ? undefined : safety?.recheck}
-        onShow={showFinding} onIgnore={(finding, ignored) => setIgnoredFindings(now => {
-          const next = new Set(now);
-          if (ignored) next.add(finding.id); else next.delete(finding.id);
-          return next;
-        })} />}
-      {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
-      {/* Pinned to the bottom of the card (and of the phone sheet), so Create jam is
-          on screen however long the selection list gets. */}
-      <div className="sticky -bottom-px z-10 -mx-5 -mb-5 space-y-2 border-t bg-card px-5 pt-3 pb-[calc(1.25rem+1px)] sm:-mx-6 sm:px-6" data-jam-proof-actions="">
-        {blocker && <button className="text-left text-xs text-destructive underline" type="button"
-          onClick={() => showEditor(!title.trim() || inviteProblem ? 'Settings' : 'Messages')}>{blocker}</button>}
-        {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-        <div className="grid gap-2">
-          {save && <Button className="h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
-            {busy || safetyChecking ? <LoaderCircle className="animate-spin" /> : null}{safetyChecking ? t('jamSafety.checking') : t('jamSetup.createJam')}<ArrowRight /></Button>}
-          <Button type="button" variant={save ? 'outline' : 'default'} className={save ? 'w-full' : 'h-11 w-full rounded-xl bg-violet-700 text-white hover:bg-violet-800'}
-            disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>
+  // On the desk when the owner has opened nothing: the first kept file (a web page before the
+  // others), else the first kept topic.
+  const keptTopics = hasTopics ? messageIds : [];
+  const leadFile = fileIds.find(i => /\.html?$/i.test(draft.files[i])) ?? fileIds[0];
+  const lead: OpenItem | null = leadFile !== undefined ? { kind: 'file', index: leadFile } : keptTopics.length ? { kind: 'topic', index: keptTopics[0] } : null;
+  const viewing = openItem ?? (wide ? lead : null);
+  const notShared = <span data-jam-not-shared="">{t('jamSetup.notShared')}</span>;
+  const previewLink = <button type="button" disabled={busy} onClick={previewGuest} data-jam-preview-guest=""
+    className="rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/40">{t('jamSetup.previewAsGuest')}</button>;
+
+  function topicPage(i: number, bare = false) {
+    const topic = topics[i];
+    const at = keptTopics.indexOf(i);
+    const kept = at >= 0;
+    const edited = topicText[i].trim() !== topic.summary.trim();
+    const isEditing = !!save && editing === i;
+    const neighbour = (j: number | undefined) => j === undefined ? null : { title: topics[j].title, onOpen: () => setOpenItem({ kind: 'topic', index: j }) };
+    return <JamTopicPage className={bare ? 'max-w-none rounded-none border-0 px-0 py-0 shadow-none sm:px-0 sm:py-0' : undefined}
+      position={kept ? t('jamWork.topicPosition', { index: at + 1, total: keptTopics.length }) : t('jamSetup.rowTopic')}
+      title={topic.title}
+      byline={<>
+        {!kept && notShared}
+        {edited && <span data-jam-topic-edited="">{t('jamSetup.topicEdited')}</span>}
+        {save && <span className="ml-auto">{isEditing
+          ? <Button type="button" size="xs" variant="outline" onClick={() => setEditing(null)} data-jam-topic-done={i}><Check data-icon="inline-start" />{t('common.done')}</Button>
+          : <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setEditing(i)} data-jam-topic-edit={i}><Pencil data-icon="inline-start" />{t('jamSetup.topicEdit')}</Button>}</span>}
+      </>}
+      previous={kept ? neighbour(keptTopics[at - 1]) : null} next={kept ? neighbour(keptTopics[at + 1]) : null}
+      labels={{ previous: t('jamWork.previousTopic'), next: t('jamWork.nextTopic') }}
+      actions={topic.files?.length ? <div className="space-y-2" data-jam-topic-files={i}>
+        <JamKicker>{t('jamSetup.topicFiles')}</JamKicker>
+        <p className="flex flex-wrap gap-1.5">{topic.files.map(name => {
+          const at = draft.files.indexOf(name);
+          const chip = 'inline-flex h-7 max-w-full items-center rounded-md border bg-background px-2 font-mono text-xs break-all';
+          return wide && at >= 0 && selected.files[at]
+            ? <button key={name} type="button" className={`${chip} hover:bg-muted/60`} onClick={() => setOpenItem({ kind: 'file', index: at })} data-jam-topic-file={name}>{name}</button>
+            : <span key={name} className={`${chip} text-muted-foreground`}>{name}</span>;
+        })}</p>
+      </div> : undefined}>
+      {isEditing
+        ? <JamTopicEditor index={i} topic={topic} text={topicText[i]} change={changeTopic} />
+        : <div data-jam-topic-summary={i}><JamTopicSummary text={topicText[i]} /></div>}
+    </JamTopicPage>;
+  }
+
+  const rows: ShareRow[] = [
+    ...topics.map((topic, i): ShareRow => ({ kind: 'topic', index: i, title: topic.title, detail: plainPreview(topicText[i]), kept: selected.excerpts[i] ?? false,
+      keepLabel: t('jamSetup.topicKeep', { title: topic.title }), edited: topicText[i].trim() !== topic.summary.trim(), flag: flagOf(`topic:${i}`), locked: !save })),
+    ...draft.files.map((name, i): ShareRow => {
+      const arrived = uploads?.files?.[name];
+      return { kind: 'file', index: i, title: name, kept: selected.files[i] ?? false, keepLabel: t('jamSetup.includeFile', { name }), flag: flagOf(`file:${name}`),
+        detail: [arrived ? formatFileSize(arrived.bytes) : '', t(!draftUploads ? 'jamSetup.fileLater' : arrived ? 'jamSetup.fileInDraft' : 'jamSetup.fileArriving')].filter(Boolean).join(' · ') };
+    }),
+  ];
+  const allFiles = fileCount > 0 && fileCount === draft.files.length;
+  const sectionProps = (id: SectionId, forced = false) => ({
+    id, open: openSections[id] || forced, toggle: () => setOpenSections(now => ({ ...now, [id]: !(now[id] || forced) })),
+    holder: (node: HTMLElement | null) => { sectionNodes.current[id] = node; },
+  });
+  const field = 'grid gap-1.5 text-sm font-medium';
+
+  return <JamFileSource sampleBase={sampleBase} uploaded={uploadedFiles} load={loadFile}>
+    {preview && <div className="min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-8"><JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
+      setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
+    }} /></div>}
+    <div className={preview ? 'hidden' : 'flex min-h-0 flex-1'} data-jam-setup-draft={wide ? 'wide' : 'narrow'}>
+      {wide && <div className="flex min-w-0 flex-1 flex-col" data-jam-setup-work="">
+        {hasTopics || draft.files.length > 0
+          ? <JamWorkRows
+              topics={keptTopics.map(i => ({ id: String(i), title: topics[i].title, flagged: !!flagOf(`topic:${i}`) }))}
+              artifacts={fileIds.map(i => ({ id: draft.files[i], name: draft.files[i], kind: 'file' as const }))}
+              activeTopic={viewing?.kind === 'topic' ? String(viewing.index) : null}
+              activeArtifact={viewing?.kind === 'file' ? draft.files[viewing.index] : null}
+              onTopic={id => setOpenItem({ kind: 'topic', index: Number(id) })}
+              onArtifact={artifact => setOpenItem({ kind: 'file', index: draft.files.indexOf(artifact.id) })}
+              labels={{ topics: t('jamWork.topics'), topicsHint: t('jamWork.topicsHint', { count: keptTopics.length }), artifacts: t('jamWork.artifacts'),
+                artifactsHint: t('jamWork.artifactsHint', { count: fileCount }), noArtifacts: t(hasTopics ? 'jamWork.noArtifacts' : 'jamSetup.noFilesTicked'), flagged: t('jamWork.flagged') }}
+              trailing={previewLink} />
+          : <div className="flex shrink-0 justify-end border-b bg-background px-3 py-2 sm:px-4">{previewLink}</div>}
+        <JamDesk>
+          {!viewing
+            ? <p className="grid h-full place-items-center px-6 text-center text-sm text-muted-foreground" data-jam-desk-empty="">{t(hasTopics || draft.files.length > 0 ? 'jamSetup.deskEmpty' : 'jamSetup.deskLegacy')}</p>
+            : viewing.kind === 'topic' ? topicPage(viewing.index)
+            : <JamFileInline file={draft.files[viewing.index]} note={selected.files[viewing.index] ? undefined : notShared} />}
+        </JamDesk>
+      </div>}
+      <form id={formId} onSubmit={confirm} onKeyDown={event => {
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
+      }} className="flex min-h-0 w-full min-w-0 flex-col bg-background lg:w-[440px] lg:shrink-0 lg:border-l" data-jam-setup-panel="">
+        <div className="shrink-0 border-b px-4">
+          <h2 className="-mb-px inline-block border-b-2 border-violet-700 py-3 text-sm font-semibold">{t('jamSetup.heading')}</h2>
         </div>
-      </div>
-    </div>
-  </>;
+        <div className="min-h-0 flex-1 overflow-y-auto px-4">
+          <SetupSection {...sectionProps('agent', namesMissing)} step={1} title={t('jamSetup.stepAgent')}
+            summary={<><span data-jam-preview-agent="">@{agentName || draft.agent_name}</span>{' · '}{t(cloud ? 'jamSetup.hostingCloud' : 'jamSetup.hostingLocal')}</>}>
+            <div className="space-y-5">
+              <div className="space-y-1.5" data-jam-agent-name-field="">
+                <Label htmlFor={formId + '-agent-name'}>{t('jamSetup.agentName')}</Label>
+                <div className="flex items-center gap-2">
+                  {/* The mascot guests will see for this name; it changes as the name is typed. */}
+                  <span className="shrink-0" data-jam-agent-avatar=""><AgentAvatar name={agentName.trim() || draft.agent_name} size={36} /></span>
+                  <Input id={formId + '-agent-name'} value={agentName} onChange={e => rename(e.target.value)} maxLength={AGENT_NAME_MAX + 8}
+                    autoComplete="off" autoCapitalize="none" spellCheck={false} className="font-mono" aria-invalid={!!nameProblem}
+                    disabled={!save} data-jam-agent-name="" />
+                </div>
+                {nameProblem
+                  ? <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive" role="alert" data-jam-agent-name-error="">
+                      {nameProblem === 'empty' ? t('jamSetup.agentNameEmpty') : t(`jamAgents.name_${nameProblem}`, { max: AGENT_NAME_MAX })}
+                      {nameSuggestion && <Button type="button" variant="outline" size="xs" className="font-mono text-foreground" data-jam-agent-name-suggestion={nameSuggestion}
+                        onClick={() => rename(nameSuggestion)}>{t('jamAgents.useSuggestion', { name: nameSuggestion })}</Button>}
+                    </p>
+                  : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
+              </div>
+              <div className="space-y-1.5" data-jam-owner-name-field="">
+                <Label htmlFor={formId + '-owner-name'}>{t('jamSetup.ownerName')}</Label>
+                <Input id={formId + '-owner-name'} value={ownerName} maxLength={60} autoComplete="name" disabled={!save} data-jam-owner-name=""
+                  aria-invalid={!ownerName.trim()} placeholder={t('jamSetup.ownerNamePlaceholder')}
+                  onChange={e => { ownerTouched.current = true; setOwnerName(e.target.value); }} />
+                <p className="text-xs text-muted-foreground">{t('jamSetup.ownerNameHelp')}</p>
+              </div>
+              {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} stacked /></div>}
+              {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
+              {cloudCopies && cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
+                skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
+                toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} />}
+            </div>
+          </SetupSection>
 
-  return <JamFileSource sampleBase={sampleBase} uploaded={uploadedFiles} load={loadFile}>{preview && <JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
-    setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
-  }} />}<div hidden={!!preview}><form id={formId} onSubmit={confirm} onKeyDown={event => {
-    if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
-  }} className="grid items-start gap-x-8 gap-y-6 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(320px,35%)] lg:pb-0">
-    <header className="space-y-2 lg:col-span-2">
-      <h1 className="max-w-4xl text-[clamp(1.75rem,3.2vw,2.5rem)] font-semibold leading-tight tracking-[-0.045em]">{t('jamSetup.heading')}</h1>
-      <p className="max-w-2xl text-sm text-muted-foreground sm:text-base">{t(hasTopics ? 'jamSetup.subheadingTopics' : 'jamSetup.subheading')}</p>
-    </header>
-    <div className="min-w-0 space-y-8">
-    <section className="space-y-3" aria-labelledby={formId + '-step-agent'}>
-      <StepHeading id={formId + '-step-agent'} step={1} title={t('jamSetup.stepAgent')} />
-      <div className="space-y-5 rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
-    <div className="max-w-xl space-y-1.5" data-jam-agent-name-field="">
-      <Label htmlFor={formId + '-agent-name'}>{t('jamSetup.agentName')}</Label>
-      <div className="flex items-center gap-2">
-        {/* The mascot guests will see for this name; it changes as the name is typed. */}
-        <span className="shrink-0" data-jam-agent-avatar=""><AgentAvatar name={agentName.trim() || draft.agent_name} size={36} /></span>
-        <Input id={formId + '-agent-name'} value={agentName} onChange={e => rename(e.target.value)} maxLength={AGENT_NAME_MAX + 8}
-          autoComplete="off" autoCapitalize="none" spellCheck={false} className="font-mono" aria-invalid={!!nameProblem}
-          disabled={!save} data-jam-agent-name="" />
-      </div>
-      {nameProblem
-        ? <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive" role="alert" data-jam-agent-name-error="">
-            {nameProblem === 'empty' ? t('jamSetup.agentNameEmpty') : t(`jamAgents.name_${nameProblem}`, { max: AGENT_NAME_MAX })}
-            {nameSuggestion && <Button type="button" variant="outline" size="xs" className="font-mono text-foreground" data-jam-agent-name-suggestion={nameSuggestion}
-              onClick={() => rename(nameSuggestion)}>{t('jamAgents.useSuggestion', { name: nameSuggestion })}</Button>}
-          </p>
-        : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
-    </div>
-    <div className="max-w-xl space-y-1.5" data-jam-owner-name-field="">
-      <Label htmlFor={formId + '-owner-name'}>{t('jamSetup.ownerName')}</Label>
-      <Input id={formId + '-owner-name'} value={ownerName} maxLength={60} autoComplete="name" disabled={!save} data-jam-owner-name=""
-        aria-invalid={!ownerName.trim()} placeholder={t('jamSetup.ownerNamePlaceholder')}
-        onChange={e => { ownerTouched.current = true; setOwnerName(e.target.value); }} />
-      <p className="text-xs text-muted-foreground">{t('jamSetup.ownerNameHelp')}</p>
-    </div>
-    {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} /></div>}
-      {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
-      {cloudCopies && cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
-        skills={offeredSkills} skillNotes={draft.skill_notes ?? {}} skillsOffered={draft.skills != null} selectedSkills={skills}
-        toggleSkill={i => setSkills(s => s.map((v, index) => index === i ? !v : v))} />}
-      </div>
-    </section>
-    <section className="space-y-3" aria-labelledby={formId + '-step-share'}>
-      <StepHeading id={formId + '-step-share'} step={2} title={t('jamSetup.stepShare')} />
-    <div id="jam-editor" ref={editor} className="min-w-0 scroll-mt-3 overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <div className="flex items-start gap-3 px-4 pb-3 pt-4 sm:px-5">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-background shadow-xs">
-          <AgentIcon name={draft.agent_type || 'default'} size={24} /></span>
-        <div className="min-w-0"><h3 className="text-base font-semibold tracking-tight">{t('jamSetup.sessionTitle', { agent: typeName })}</h3>
-          <p className="mt-0.5 text-sm leading-snug text-muted-foreground" data-jam-session-hint="">{t(hasTopics ? 'jamSetup.sessionHintTopics' : 'jamSetup.sessionHint')}</p>
-          <p className="mt-1 truncate text-xs text-muted-foreground">{owner}{firstDay ? ` · ${firstDay}${lastDay && lastDay !== firstDay ? ' – ' + lastDay : ''}` : ''}</p></div>
-      </div>
-      <nav aria-label={t('jamSetup.sectionsLabel')} className="grid grid-cols-3 border-b px-1 sm:flex sm:items-center sm:gap-3 sm:px-5">
-        {(['Messages', 'Artifacts', 'Settings'] as const).map((name, i) => {
-          const Icon = [MessagesSquare, Paperclip, SlidersHorizontal][i];
-          return <button key={name} type="button" aria-pressed={pane === name} onClick={() => setPane(name)}
-            className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 border-b-2 px-1 text-xs sm:min-h-12 sm:gap-1.5 sm:px-2 sm:text-sm font-medium transition-colors ${pane === name ? 'border-violet-600 text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
-            <Icon size={15} className="hidden sm:block" />{t(name === 'Messages' && hasTopics ? 'jamSetup.tabTopics' : TAB_LABELS[name])}{name !== 'Settings' && <span className="rounded bg-muted px-1 text-[10px] tabular-nums text-muted-foreground">{formatNumber(name === 'Messages' ? items.length : draft.files.length)}</span>}</button>;
-        })}
-      </nav>
-      <div hidden={pane !== 'Messages'}>
-        {hasTopics
-          ? <JamTopicPicker topics={topics} text={topicText} kept={selected.excerpts} toggle={i => toggle('excerpts', i)} readOnly={!save}
-              change={(i, summary) => setTopicText(all => all.map((value, index) => index === i ? summary : value))} />
-          : <JamConversationPicker messages={items} files={draft.files} owner={owner} agent={agentName}
-              selected={selected.excerpts} selectedFiles={selected.files} change={(ids, value) => choose('excerpts', ids, value)} toggleFile={i => toggle('files', i)}
-              focusIndex={context} clearFocus={() => setContext(null)} />}
-      </div>
-      <div hidden={pane !== 'Artifacts'}>
-        <JamArtifactPicker active={pane === 'Artifacts'} files={draft.files} messages={items} selected={selected.files}
-          hint={draftUploads ? t(draft.files.every(name => uploadedFiles.has(name)) ? 'jamSetup.draftFilesHint' : 'jamSetup.draftFilesArriving') : undefined}
-          change={(ids, value) => choose('files', ids, value)} showSource={i => showEditor('Messages', i)} />
-      </div>
-    {pane === 'Settings' && <div className="divide-y"><section className="space-y-4 p-5">
-      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.titleLabel')}<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} className="h-11 text-base" /></label>
-      <label className="grid gap-2 text-sm font-medium">{t('jamSetup.introLabel')}
-        <Textarea maxLength={8000} value={intro} onChange={e => setIntro(e.target.value)} placeholder={t('jamSetup.introPlaceholder')} />
-      </label>
-    </section>
-    <section className="space-y-4 p-5"><h2 className="font-semibold">{t('jamSetup.guestAccess')}</h2>
-      <p className="text-sm text-muted-foreground">{cloud ? t('jamSetup.guestAccessCloud') : GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
-        ? t('jamSetup.guestAccessCapable')
-        : t('jamSetup.guestAccessReadOnly')}</p>
-      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whoCanOpen')}
-        <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select>
-        {access === 'link' && <span className="text-xs font-normal text-muted-foreground">{t('jamSetup.accessLinkHint')}</span>}</label>
-      {access === 'invited' && <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
-      <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
-      {post && <><label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.whenGuestAsks')}
-        <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open" disabled={!openAllowed}>{t(openAllowed ? 'jamSetup.policyOpen' : 'jamSetup.policyOpenInviteOnly')}</option><option value="approval">{t('jamSetup.policyApproval')}</option><option value="off">{t('jamSetup.policyOff')}</option></select>
-        {!openAllowed && <span className="text-xs font-normal text-muted-foreground" data-jam-policy-note="">{t(cloudCopies ? 'jamSetup.policyNoteCloud' : 'jamSetup.policyNote')}</span>}</label>
-        <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowBring')}<Switch checked={bring} onCheckedChange={setBring} /></label></>}
-      <label className="grid gap-1.5 text-sm font-medium">{t('jamSetup.linkExpires')}
-        <select className={inputStyle} value={expiry} onChange={e => setExpiry(e.target.value)}>
-          {draft.link_expires_at && <option value="keep">{formatDateTime(draft.link_expires_at)}</option>}
-          <option value="never">{t('jamSetup.expiryNever')}</option><option value="1">{t('jamSetup.expiry1')}</option><option value="7">{t('jamSetup.expiry7')}</option><option value="30">{t('jamSetup.expiry30')}</option>
-        </select></label>
-    </section></div>}
-    </div>
-    </section>
-    </div>
-    <section id="jam-proof" ref={review} className="min-w-0 scroll-mt-3 space-y-3 lg:sticky lg:top-4" aria-labelledby={formId + '-step-review'}>
-      <StepHeading id={formId + '-step-review'} step={3} title={t('jamSetup.stepReview')} />
-      <div className="overflow-clip rounded-2xl border bg-card shadow-sm lg:max-h-[calc(100dvh-7.5rem)] lg:overflow-y-auto">{proof}</div>
-    </section>
-    {!reviewInView && <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 px-4 pt-2 pb-[max(.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
-      <Button id={formId + '-review'} type="button" className="h-11 w-full justify-between bg-violet-700 px-4 text-white hover:bg-violet-800"
-        onClick={() => review.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
-        <span>{t('jamSetup.stepReview')}</span><span>{t('jamSetup.itemCount', { count: totalSelected })} <span aria-hidden>↓</span></span>
-      </Button>
-    </div>}
-  </form></div></JamFileSource>;
-}
+          <SetupSection {...sectionProps('share')} step={2} title={t('jamSetup.stepShare')} summary={selectedSummary}>
+            <div className="flex items-center justify-between gap-2">
+              <div data-jam-share-count=""><JamKicker>{t(hasTopics ? 'jamSetup.shareKicker' : 'jamSetup.shareKickerLegacy', { shared: totalSelected, total: items.length + draft.files.length })}</JamKicker></div>
+              {/* Many files: tick or untick them in one go (topics are few, and each is worth a look). */}
+              {draft.files.length > 5 && (
+                <button type="button" className="shrink-0 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground" data-jam-files-all=""
+                  onClick={() => choose('files', draft.files.map((_, i) => i), !allFiles)}>{t(allFiles ? 'jamSetup.clearAllFiles' : 'jamSetup.selectAllFiles')}</button>
+              )}
+            </div>
+            {!hasTopics && <div className="mt-2 overflow-hidden rounded-lg border">
+              <JamConversationPicker messages={items} files={draft.files} owner={owner} agent={agentName}
+                selected={selected.excerpts} selectedFiles={selected.files} change={(ids, value) => choose('excerpts', ids, value)} toggleFile={i => toggle('files', i)}
+                focusIndex={context} clearFocus={() => setContext(null)} />
+            </div>}
+            <div className="mt-1">
+              <JamShareList rows={rows} hasTopics={hasTopics} active={viewing}
+                labels={{ topic: t('jamSetup.rowTopic'), file: t('jamSetup.rowFile'), view: t('jamSetup.view'), edited: t('jamSetup.topicEdited') }}
+                toggle={row => toggle(row.kind === 'topic' ? 'excerpts' : 'files', row.index)}
+                view={row => setOpenItem({ kind: row.kind, index: row.index })}
+                viewFile={wide ? undefined : (row, className) => <JamFilePreview file={row.title} className={className}>{t('jamSetup.view')}</JamFilePreview>} />
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-session-hint="">{t(!hasTopics ? 'jamSetup.sessionHint' : wide ? 'jamSetup.shareHint' : 'jamSetup.sessionHintTopics')}</p>
+            {draft.files.length > 0 && draftUploads && <p className="mt-2 text-xs leading-relaxed text-muted-foreground" data-jam-files-hint="">
+              {t(draft.files.every(name => uploadedFiles.has(name)) ? 'jamSetup.draftFilesHint' : 'jamSetup.draftFilesArriving')}</p>}
+            <JamKicker className="mt-6">{t('jamSetup.titleKicker')}</JamKicker>
+            <div className="mt-2 space-y-4">
+              <label className={field}>{t('jamSetup.titleLabel')}<Input required maxLength={120} value={title} onChange={e => setTitle(e.target.value)} data-jam-title="" /></label>
+              <label className={field}>{t('jamSetup.introLabel')}
+                <Textarea maxLength={8000} value={intro} onChange={e => setIntro(e.target.value)} placeholder={t('jamSetup.introPlaceholder')} data-jam-intro="" />
+              </label>
+              {usedChars > MAX_SHARED_CHARS * 0.8 && !overBudget && <p className="text-xs tabular-nums text-muted-foreground">{t('jamSetup.charCount', charParams)}</p>}
+            </div>
+          </SetupSection>
 
-function StepHeading({ id, step, title }: { id: string; step: number; title: string }) {
-  return <h2 id={id} className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
-    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-violet-700 text-xs font-semibold tabular-nums text-white" aria-hidden>{step}</span>{title}</h2>;
+          <SetupSection {...sectionProps('access')} step={3} title={t('jamSetup.guestAccess')} summary={accessSummary}>
+            <div className="space-y-4">
+              <p className="text-xs leading-relaxed text-muted-foreground">{cloud ? t('jamSetup.guestAccessCloud') : GUEST_CAPABLE_TYPES.includes(draft.agent_type || '')
+                ? t('jamSetup.guestAccessCapable')
+                : t('jamSetup.guestAccessReadOnly')}</p>
+              <label className={field}>{t('jamSetup.whoCanOpen')}
+                <select value={access} className={inputStyle} onChange={e => setAccess(e.target.value as Draft['access'])}><option value="link">{t('jamSetup.accessLink')}</option><option value="invited">{t('jamSetup.accessInvited')}</option></select>
+                {access === 'link' && <span className="text-xs font-normal text-muted-foreground">{t('jamSetup.accessLinkHint')}</span>}</label>
+              {access === 'invited' && <label className={field}>{t('jamSetup.invitedEmails')}<Input aria-invalid={!!emails.trim() && !!inviteProblem} required value={emails} onChange={e => setEmails(e.target.value)} placeholder="alex@example.com, sam@example.com" /></label>}
+              <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowPost')}<Switch checked={post} onCheckedChange={setPost} /></label>
+              {post && <><label className={field}>{t('jamSetup.whenGuestAsks')}
+                <select value={policy} className={inputStyle} onChange={e => setPolicy(e.target.value as Draft['guest_agent_access'])}><option value="open" disabled={!openAllowed}>{t(openAllowed ? 'jamSetup.policyOpen' : 'jamSetup.policyOpenInviteOnly')}</option><option value="approval">{t('jamSetup.policyApproval')}</option><option value="off">{t('jamSetup.policyOff')}</option></select>
+                {!openAllowed && <span className="text-xs font-normal text-muted-foreground" data-jam-policy-note="">{t(cloudCopies ? 'jamSetup.policyNoteCloud' : 'jamSetup.policyNote')}</span>}</label>
+                <label className="flex items-center justify-between gap-3 text-sm">{t('jamSetup.allowBring')}<Switch checked={bring} onCheckedChange={setBring} /></label></>}
+              <label className={field}>{t('jamSetup.linkExpires')}
+                <select className={inputStyle} value={expiry} onChange={e => setExpiry(e.target.value)}>
+                  {draft.link_expires_at && <option value="keep">{formatDateTime(draft.link_expires_at)}</option>}
+                  <option value="never">{t('jamSetup.expiryNever')}</option><option value="1">{t('jamSetup.expiry1')}</option><option value="7">{t('jamSetup.expiry7')}</option><option value="30">{t('jamSetup.expiry30')}</option>
+                </select></label>
+            </div>
+          </SetupSection>
+
+          {safetyShown && <SetupSection {...sectionProps('safety', !!safetyReport?.blocked)} step={4} title={t('jamSafety.title')} summary={safetySummary.text} tone={safetySummary.tone}>
+            <JamSafetyCheck bare className="border-t-0 pt-0" report={safetyReport} state={refused ? 'ready' : safety?.state ?? 'ready'} onRecheck={refused ? undefined : safety?.recheck}
+              onShow={showFinding} onIgnore={(finding, ignored) => setIgnoredFindings(now => {
+                const next = new Set(now);
+                if (ignored) next.add(finding.id); else next.delete(finding.id);
+                return next;
+              })} />
+          </SetupSection>}
+        </div>
+        {/* Always on screen, under the sections: what still stops the jam, then Create jam. */}
+        <div className="shrink-0 space-y-2 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))]" data-jam-proof-actions="">
+          {blocker && <button className="block text-left text-xs text-destructive underline underline-offset-2" type="button" onClick={showBlocker} data-jam-blocker="">{blocker}</button>}
+          {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          {save && <Button className="h-11 w-full rounded-lg bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
+            {busy || safetyChecking ? <LoaderCircle className="animate-spin" /> : null}{safetyChecking ? t('jamSafety.checking') : t('jamSetup.createJam')}<ArrowRight /></Button>}
+          {!wide && <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>}
+        </div>
+      </form>
+    </div>
+    {/* A phone has no desk: a topic opens over the list. */}
+    {!wide && hasTopics && <Dialog open={openItem?.kind === 'topic'} onOpenChange={open => { if (!open) setOpenItem(null); }}>
+      <DialogContent className="sm:max-w-2xl" aria-describedby={undefined}>
+        <DialogHeader><DialogTitle className="sr-only">{openItem?.kind === 'topic' ? topics[openItem.index].title : ''}</DialogTitle></DialogHeader>
+        <DialogBody>{openItem?.kind === 'topic' && topicPage(openItem.index, true)}</DialogBody>
+      </DialogContent>
+    </Dialog>}
+  </JamFileSource>;
 }
 
 export function JamSetupShell({ children, status, wide = true }: {
-  children: React.ReactNode; status?: string; wide?: boolean;
+  children: React.ReactNode; status?: string;
+  /** The page fills the screen under the header (the draft); otherwise one narrow, centred column. */
+  wide?: boolean;
 }) {
   // Always light: undo the app theme's dark class while this page is open, and put it back after.
   useEffect(() => {
@@ -554,14 +660,21 @@ export function JamSetupShell({ children, status, wide = true }: {
       if (wasDark) { root.classList.remove('light'); root.classList.add('dark'); root.style.colorScheme = 'dark'; }
     };
   }, []);
-  return <main className="h-dvh overflow-y-auto bg-muted/35 text-foreground accent-violet-700" data-jam-setup-light="">
-    <header className="border-b bg-background">
-      <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:px-8">
-        <JamLogo size={24} />
-        {status && <span className="ml-auto text-xs text-muted-foreground">{status}</span>}
-      </div>
+  const [title, setTitle] = useState('');
+  return <main className="flex h-dvh flex-col bg-muted/35 text-foreground accent-violet-700" data-jam-setup-light="">
+    <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-background px-4">
+      <JamLogo size={28} className="shrink-0" />
+      {title && <>
+        <span className="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
+        <h1 className="min-w-0 truncate text-[15px] font-medium" data-jam-setup-title="">{title}</h1>
+      </>}
+      {status && <span className="shrink-0 rounded-sm border border-amber-600/45 px-1.5 font-mono text-[11px] leading-5 tracking-wide whitespace-nowrap text-amber-700 uppercase" data-jam-setup-status="">{status}</span>}
     </header>
-    <div className={`mx-auto px-3 py-6 min-[375px]:px-5 sm:px-8 sm:py-8 ${wide ? 'max-w-6xl' : 'max-w-2xl'}`}>{children}</div>
+    <ShellTitle.Provider value={setTitle}>
+      {wide
+        ? <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+        : <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-2xl px-3 py-6 min-[375px]:px-5 sm:px-8 sm:py-8">{children}</div></div>}
+    </ShellTitle.Provider>
   </main>;
 }
 
@@ -653,7 +766,7 @@ export function JamSetup() {
     return response.blob();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secret, draftId ? idToken : null]);
-  return <JamSetupShell wide={state?.status === 'draft'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
+  return <JamSetupShell wide={state?.status === 'draft' && state.mode !== 'add'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
       {needsSignIn ? <div className={section} data-setup-sign-in=""><p>{t('jamSetup.signInToReview')}</p>
           <Button onClick={() => goToCentralLogin(() => { void signIn(); })}>{t('jamSetup.signInButton')}</Button></div>
         : error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>

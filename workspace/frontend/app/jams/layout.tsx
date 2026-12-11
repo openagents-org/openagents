@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { JAM_ICONS } from '@/components/jam/jam-logo';
+import { JamLightDefault } from '@/components/jam/jam-theme';
 
 export const metadata: Metadata = {
   title: 'My jams · OpenAgents',
@@ -9,5 +10,5 @@ export const metadata: Metadata = {
 };
 
 export default function JamsLayout({ children }: { children: ReactNode }) {
-  return children;
+  return <><JamLightDefault />{children}</>;
 }

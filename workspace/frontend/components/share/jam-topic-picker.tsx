@@ -14,6 +14,28 @@ export interface JamTopic { title: string; summary: string; files?: string[] }
 export const TOPIC_SUMMARY_MAX = 7800;
 const NO_AGENTS: string[] = [];
 
+/** A topic's text as guests will read it, or the reason it can't be shared (it is empty). */
+export function JamTopicSummary({ text }: { text: string }) {
+  const t = useT();
+  return text.trim() ? <MarkdownContent content={text} agentNames={NO_AGENTS} textOnlyImages /> : <p className="text-xs text-destructive">{t('jamSetup.topicEmpty')}</p>;
+}
+
+/** Rewriting a topic: the Markdown source, and the way back to what the agent wrote. */
+export function JamTopicEditor({ index, topic, text, change }: { index: number; topic: JamTopic; text: string; change: (index: number, summary: string) => void }) {
+  const t = useT();
+  const edited = text.trim() !== topic.summary.trim();
+  return (
+    <div className="space-y-1.5">
+      <Textarea value={text} maxLength={TOPIC_SUMMARY_MAX} rows={8} className="font-mono text-xs" onChange={(e) => change(index, e.target.value)}
+        aria-label={t('jamSetup.topicSummaryLabel', { title: topic.title })} data-jam-topic-text={index} />
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>{t('jamSetup.topicMarkdownHint')}</span>
+        {edited && <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => change(index, topic.summary)} data-jam-topic-reset={index}>{t('jamSetup.topicReset')}</button>}
+      </div>
+    </div>
+  );
+}
+
 /**
  * What the session covered, as the agent summarised it: one card per topic. The owner
  * keeps or leaves out each topic and can rewrite a summary before guests see it. There
@@ -48,16 +70,9 @@ export function JamTopicPicker({ topics, text, kept, toggle, change, readOnly = 
                   : <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setEditing(i)} data-jam-topic-edit={i}><Pencil data-icon="inline-start" />{t('jamSetup.topicEdit')}</Button>)}
               </div>
               {editing === i
-                ? <div className="space-y-1.5">
-                    <Textarea value={text[i]} maxLength={TOPIC_SUMMARY_MAX} rows={8} className="font-mono text-xs" onChange={(e) => change(i, e.target.value)}
-                      aria-label={t('jamSetup.topicSummaryLabel', { title: topic.title })} data-jam-topic-text={i} />
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span>{t('jamSetup.topicMarkdownHint')}</span>
-                      {edited && <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => change(i, topic.summary)} data-jam-topic-reset={i}>{t('jamSetup.topicReset')}</button>}
-                    </div>
-                  </div>
+                ? <JamTopicEditor index={i} topic={topic} text={text[i]} change={change} />
                 : <div className="break-words text-sm leading-relaxed [&_.markdown-content>*:last-child]:mb-0" data-jam-topic-summary={i}>
-                    {text[i].trim() ? <Clamped><MarkdownContent content={text[i]} agentNames={NO_AGENTS} textOnlyImages /></Clamped> : <p className="text-xs text-destructive">{t('jamSetup.topicEmpty')}</p>}
+                    {text[i].trim() ? <Clamped><JamTopicSummary text={text[i]} /></Clamped> : <JamTopicSummary text={text[i]} />}
                   </div>}
               {!!topic.files?.length && (
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-jam-topic-files={i}>

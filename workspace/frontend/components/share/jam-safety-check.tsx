@@ -24,7 +24,7 @@ function StatusIcon({ status }: { status: SafetyStatus | 'checking' }) {
  * then what they found, each finding with where it is and its value masked. A secret blocks;
  * the owner leaves that part out, edits it, or (our own checker only) says it isn't a secret.
  */
-export function JamSafetyCheck({ report, state, onRecheck, onShow, onIgnore, className }: {
+export function JamSafetyCheck({ report, state, onRecheck, onShow, onIgnore, className, bare = false }: {
   /** Already narrowed to the current selection (see applySelection). */
   report: SafetyReport | null;
   state: 'checking' | 'ready' | 'failed';
@@ -33,6 +33,8 @@ export function JamSafetyCheck({ report, state, onRecheck, onShow, onIgnore, cla
   onShow?: (where: string) => void;
   onIgnore?: (finding: SafetyFinding, ignored: boolean) => void;
   className?: string;
+  /** Under a heading that already names it (the setup page's section): no title of its own. */
+  bare?: boolean;
 }) {
   const t = useT();
   const checking = state === 'checking';
@@ -45,8 +47,10 @@ export function JamSafetyCheck({ report, state, onRecheck, onShow, onIgnore, cla
   return (
     <section className={cn('space-y-2 border-t pt-3', className)} aria-label={t('jamSafety.title')} data-jam-safety={checking ? 'checking' : report?.blocked ? 'blocked' : state}>
       <div className="flex items-center gap-1.5">
-        <ShieldCheck size={14} className="shrink-0 text-muted-foreground" />
-        <h3 className="flex-1 text-sm font-semibold">{t('jamSafety.title')}</h3>
+        {bare ? <span className="flex-1" /> : <>
+          <ShieldCheck size={14} className="shrink-0 text-muted-foreground" />
+          <h3 className="flex-1 text-sm font-semibold">{t('jamSafety.title')}</h3>
+        </>}
         {onRecheck && !checking && (
           <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={onRecheck} data-jam-safety-recheck="">
             <RefreshCw size={11} />{t('jamSafety.recheck')}

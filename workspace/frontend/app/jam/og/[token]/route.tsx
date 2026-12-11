@@ -18,7 +18,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 30, color: '#57534e' }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={logo} width={44} height={44} alt="" />
-          <span>OpenAgents Jam</span>
+          <span style={{ fontWeight: 700, color: '#1c1917', letterSpacing: -1 }}>Jam</span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div style={{ display: 'flex', fontSize: title.length > 48 ? 60 : 76, fontWeight: 700, lineHeight: 1.1, letterSpacing: -1.5 }}>{title}</div>

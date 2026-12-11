@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
-const formatters = { formatDate: () => 'D', formatDateTime: () => 'DT', formatNumber: (n: number) => String(n) };
+const formatters = { formatDate: () => 'D', formatDateTime: () => 'DT', formatNumber: (n: number) => String(n), formatFileSize: (n: number) => `${n} B` };
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 const auth = vi.hoisted(() => ({ value: { idToken: null as string | null } }));
@@ -26,14 +26,20 @@ const draft = (over: Partial<Draft> = {}): Draft => ({
 
 let host: HTMLDivElement;
 let root: Root;
+// A wide screen has the work area beside the panel; a phone has the panel only.
+let wideScreen = true;
 beforeEach(() => {
+  wideScreen = true;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
-  window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as never;
+  window.matchMedia = ((q: string) => ({ matches: wideScreen, media: q, addEventListener() {}, removeEventListener() {} })) as never;
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+const click = async (selector: string) => { await act(async () => { (host.querySelector(selector) as HTMLElement).click(); }); };
+const section = (id: string) => host.querySelector(`[data-jam-section="${id}"]`) as HTMLElement;
 
 const createButton = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSetup.createJam')) as HTMLButtonElement;
 
@@ -153,8 +159,10 @@ describe('a session shared as topics', () => {
     const save = vi.fn(async (_: JamSelection) => {});
     await act(async () => { root.render(React.createElement(DraftForm, { draft: topicDraft(), save })); });
     expect(host.querySelectorAll('[data-jam-topic]').length).toBe(3);
-    expect(host.textContent).toContain('jamSetup.tabTopics');
-    expect(host.textContent).toContain('jamSetup.subheadingTopics');
+    expect(host.querySelector('[data-jam-share-count]')?.textContent).toBe('jamSetup.shareKicker:{"shared":4,"total":4}');
+    expect(section('share').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSetup.summaryTopics:{"count":3} · jamSetup.summaryFiles:{"count":1}');
+    // A topic opens as a page beside the list, with the files it is applied in.
+    await click('[data-jam-view="topic:0"]');
     expect(host.querySelector('[data-jam-topic-files="0"]')?.textContent).toContain('report.md');
     await act(async () => { (host.querySelector('[data-jam-topic-keep="2"]') as HTMLInputElement).click(); });
     expect(host.querySelector('[data-jam-topic="2"]')?.getAttribute('data-jam-topic-kept')).toBe('no');
@@ -167,6 +175,8 @@ describe('a session shared as topics', () => {
   it('lets the owner rewrite a summary, shows it as edited, and can go back to the agent\'s version', async () => {
     const save = vi.fn(async (_: JamSelection) => {});
     await act(async () => { root.render(React.createElement(DraftForm, { draft: topicDraft(), save })); });
+    // Rewriting happens on the topic's page.
+    await click('[data-jam-view="topic:1"]');
     await act(async () => { (host.querySelector('[data-jam-topic-edit="1"]') as HTMLElement).click(); });
     const box = host.querySelector('[data-jam-topic-text="1"]') as HTMLTextAreaElement;
     const type = async (value: string) => {
@@ -191,7 +201,13 @@ describe('a session shared as topics', () => {
   it('still shows a session\'s messages when an older agent sent those', async () => {
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save: vi.fn() })); });
     expect(host.querySelector('[data-jam-topics]')).toBeNull();
-    expect(host.textContent).toContain('jamSetup.tabMessages');
+    expect(host.querySelector('[data-jam-topic]')).toBeNull();
+    expect(host.querySelector('section[aria-label="jamSetup.conversationLabel"]')).not.toBeNull();
+    expect(host.querySelector('[data-jam-share-count]')?.textContent).toBe('jamSetup.shareKickerLegacy:{"shared":3,"total":3}');
+    // Its files are still rows of the list, and the work area shows the files only.
+    expect(host.querySelector('[data-jam-file="report.md"]')?.getAttribute('data-jam-file-kept')).toBe('yes');
+    expect(host.querySelector('[data-jam-row="topics"]')).toBeNull();
+    expect(host.querySelector('[data-jam-row="artifacts"]')).not.toBeNull();
   });
 });
 
@@ -207,8 +223,8 @@ describe('live agent or cloud copy', () => {
   };
   const radio = (value: string) => host.querySelector(`[role="radio"][data-hosting="${value}"]`) as HTMLButtonElement;
   const openSettings = async () => {
-    const tab = [...host.querySelectorAll('nav button')].find(b => b.textContent?.includes('jamSetup.tabSettings')) as HTMLButtonElement;
-    await act(async () => { tab.click(); });
+    await click('[data-jam-section-toggle="access"]');
+    expect(section('access').getAttribute('data-open')).toBe('yes');
   };
   const selects = () => [...host.querySelectorAll('select')] as HTMLSelectElement[];
   const policySelect = () => selects().find(s => [...s.options].some(o => o.value === 'approval'))!;
@@ -580,7 +596,10 @@ describe('the safety check on the setup page', () => {
   it('waits for the checkers, then shows each one with its result', async () => {
     await show({ report: null, state: 'checking', recheck: vi.fn() });
     expect(card().getAttribute('data-jam-safety')).toBe('checking');
-    expect([...host.querySelectorAll('button')].find(b => b.textContent?.includes('jamSafety.checking'))?.disabled).toBe(true);
+    const submit = host.querySelector('[data-jam-proof-actions] button[type="submit"]') as HTMLButtonElement;
+    expect(submit.textContent).toContain('jamSafety.checking');
+    expect(submit.disabled).toBe(true);
+    expect(section('safety').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSafety.checking');
     const recheck = vi.fn();
     await show({ report: { ...report([]), blocked: false }, state: 'ready', recheck });
     expect(host.querySelector('[data-jam-safety-checker="guardrail"]')!.getAttribute('data-status')).toBe('passed');
@@ -608,8 +627,7 @@ describe('the safety check on the setup page', () => {
     await show({ report: report([], [finding({ id: 'g1', overridable: false, type: 'OpenAI API key' })], 'found'), state: 'ready', recheck: vi.fn() });
     expect(host.querySelector('[data-jam-safety-ignore]')).toBeNull();
     expect(createButton().disabled).toBe(true);
-    const remove = [...host.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'jamSetup.removeMessage:{"index":1}') as HTMLButtonElement;
-    await act(async () => { remove.click(); });
+    await click('[data-jam-topic-keep="0"]');
     expect(host.querySelector('[data-jam-safety-finding]')).toBeNull();
     expect(createButton().disabled).toBe(false);
   });
@@ -621,5 +639,162 @@ describe('the safety check on the setup page', () => {
     await act(async () => { createButton().click(); });
     expect(host.querySelector('[data-jam-safety-finding="late"]')).not.toBeNull();
     expect(createButton().disabled).toBe(true);
+  });
+});
+
+describe('the setup layout: sections, one list, and the work area', () => {
+  const topics = [
+    { title: 'Winter hours', summary: 'The page shows **8am to 2pm** in winter.', files: ['report.md'] },
+    { title: 'Prices', summary: 'Prices moved into prices.json.' },
+  ];
+  const render = async (over: Partial<Draft> = {}, props: Record<string, unknown> = {}) => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ excerpts: [], topics, files: ['report.md', 'page.html'], ...over }), save, ...props })); });
+    return save;
+  };
+  const open = (id: string) => section(id).getAttribute('data-open');
+  const pills = () => [...host.querySelectorAll('[data-jam-row="topics"] [data-share-topic]')].map(b => b.textContent);
+  const chips = () => [...host.querySelectorAll('[data-jam-artifact-chip]')].map(b => b.getAttribute('data-jam-artifact-chip'));
+
+  it('opens only "What to share" at first, and opening a section leaves the others as they are', async () => {
+    await render({}, { safety: { report: { checkers: [], blocked: false, unread: [] }, state: 'ready', recheck: vi.fn() } });
+    expect(['agent', 'share', 'access', 'safety'].map(open)).toEqual(['no', 'yes', 'no', 'no']);
+    await click('[data-jam-section-toggle="access"]');
+    expect(['agent', 'share', 'access', 'safety'].map(open)).toEqual(['no', 'yes', 'yes', 'no']);
+    await click('[data-jam-section-toggle="share"]');
+    expect(['agent', 'share', 'access', 'safety'].map(open)).toEqual(['no', 'no', 'yes', 'no']);
+    expect(section('agent').querySelector('[data-jam-section-summary]')?.textContent).toBe('@reviewer · jamSetup.hostingLocal');
+    expect(section('access').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSetup.accessLink · jamSetup.canPost');
+    expect(section('safety').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSafety.passed');
+  });
+
+  it('keeps "Your agent" open while a name is missing, and the blocker leads to its section', async () => {
+    await render({ owner_name: null });
+    expect(open('agent')).toBe('yes');
+    await click('[data-jam-section-toggle="agent"]');
+    expect(open('agent')).toBe('yes');   // can't be closed on a name that stops the jam
+    act(() => root.unmount()); root = createRoot(host);
+    await render({ access: 'invited', invited_emails: [] });
+    expect(open('access')).toBe('no');
+    expect(host.querySelector('[data-jam-blocker]')?.textContent).toBe('jamSetup.blockerInviteEmpty');
+    await click('[data-jam-blocker]');
+    expect(open('access')).toBe('yes');
+  });
+
+  it('lists topics first, then files; a tick changes what is sent and what the work area shows', async () => {
+    const save = await render();
+    const rows = [...host.querySelectorAll('[data-jam-share-list] > li')];
+    expect(rows.map(r => r.getAttribute('data-jam-topic') ?? r.getAttribute('data-jam-file'))).toEqual(['0', '1', 'report.md', 'page.html']);
+    expect(pills()).toEqual(['1Winter hours', '2Prices']);
+    expect(chips()).toEqual(['report.md', 'page.html']);
+    await click('[data-jam-topic-keep="0"]');
+    await click('[data-jam-file-keep="0"]');
+    expect(host.querySelector('[data-jam-file="report.md"]')?.getAttribute('data-jam-file-kept')).toBe('no');
+    expect(pills()).toEqual(['1Prices']);   // numbered in the order kept
+    expect(chips()).toEqual(['page.html']);
+    expect(host.querySelector('[data-jam-share-count]')?.textContent).toBe('jamSetup.shareKicker:{"shared":2,"total":4}');
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ topics: [{ index: 1 }], files: [1], excerpts: [] });
+  });
+
+  it('shows the lead file first (a web page before the others), and falls back when it is left out', async () => {
+    await render({}, { sampleBase: '/samples' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('x')));
+    expect(host.querySelector('[data-jam-file-inline]')?.getAttribute('data-jam-file-inline')).toBe('page.html');
+    await click('[data-jam-file-keep="1"]');
+    expect(host.querySelector('[data-jam-file-inline]')?.getAttribute('data-jam-file-inline')).toBe('report.md');
+    await click('[data-jam-file-keep="0"]');
+    // No file left: the first kept topic.
+    expect(host.querySelector('[data-jam-topic-page] h2')?.textContent).toBe('Winter hours');
+    await click('[data-jam-topic-keep="0"]');
+    await click('[data-jam-topic-keep="1"]');
+    expect(host.querySelector('[data-jam-desk-empty]')?.textContent).toBe('jamSetup.deskEmpty');
+    vi.unstubAllGlobals();
+  });
+
+  it('"View" opens a topic as a page with its place among the kept topics, and the way to the next', async () => {
+    await render();
+    await click('[data-jam-view="topic:0"]');
+    const page = () => host.querySelector('[data-jam-topic-page]') as HTMLElement;
+    expect(page().textContent).toContain('jamWork.topicPosition:{"index":1,"total":2}');
+    expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
+    expect(page().querySelector('[data-jam-topic-summary="0"] strong')?.textContent).toBe('8am to 2pm');
+    expect(host.querySelector('[data-share-topic="0"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(page().querySelector('[data-jam-topic-previous]')).toBeNull();
+    await click('[data-jam-topic-next]');
+    expect(page().querySelector('h2')?.textContent).toBe('Prices');
+    // The file a topic names opens from its page while that file is shared.
+    await click('[data-jam-view="topic:0"]');
+    await click('[data-jam-topic-file="report.md"]');
+    expect(host.querySelector('[data-jam-file-inline]')?.getAttribute('data-jam-file-inline')).toBe('report.md');
+  });
+
+  it('"View" also opens what is not shared, and says so; leaving out what is open puts the lead back', async () => {
+    await render();
+    await click('[data-jam-topic-keep="1"]');
+    await click('[data-jam-view="topic:1"]');
+    const page = () => host.querySelector('[data-jam-topic-page]') as HTMLElement;
+    expect(page().querySelector('h2')?.textContent).toBe('Prices');
+    expect(page().querySelector('[data-jam-not-shared]')?.textContent).toBe('jamSetup.notShared');
+    expect(page().querySelector('[data-jam-topic-next], [data-jam-topic-previous]')).toBeNull();
+    await click('[data-jam-view="topic:0"]');
+    await click('[data-jam-topic-keep="0"]');
+    expect(page()).toBeNull();
+    expect(host.querySelector('[data-jam-file-inline]')?.getAttribute('data-jam-file-inline')).toBe('page.html');
+  });
+
+  it('marks a topic the safety check found something in, on its row and its pill, and opens the check', async () => {
+    const finding = { id: 'f1', where: 'topic:1', label: 'Topic “Prices”', kind: 'secret', type: 'Password', masked: 'hun…ord', blocking: true, overridable: true, ignored: false };
+    const report = { checkers: [{ id: 'guardrail', status: 'found', findings: [finding] }, { id: 'google', status: 'not_configured', findings: [] }], blocked: true, unread: [] };
+    await render({}, { safety: { report, state: 'ready', recheck: vi.fn() } });
+    expect(host.querySelector('[data-jam-topic="1"] [data-jam-row-flag]')?.textContent).toBe('jamSetup.secretCount:{"count":1}');
+    expect(host.querySelector('[data-jam-topic="0"] [data-jam-row-flag]')).toBeNull();
+    expect(host.querySelector('[data-share-topic="1"] [data-jam-topic-flagged]')).not.toBeNull();
+    expect(host.querySelector('[data-share-topic="0"] [data-jam-topic-flagged]')).toBeNull();
+    expect(open('safety')).toBe('yes');
+    expect(section('safety').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSetup.safetyToReview:{"count":1}');
+    // "Show" on the finding opens that topic's page.
+    const show = [...section('safety').querySelectorAll('button')].find(b => b.textContent === 'jamSafety.show') as HTMLButtonElement;
+    await act(async () => { show.click(); });
+    expect(host.querySelector('[data-jam-topic-page] h2')?.textContent).toBe('Prices');
+    // Marked "not a secret": no mark, and the section may close again.
+    await click('[data-jam-safety-ignore]');
+    expect(host.querySelector('[data-jam-row-flag]')).toBeNull();
+    expect(host.querySelector('[data-jam-topic-flagged]')).toBeNull();
+    expect(section('safety').querySelector('[data-jam-section-summary]')?.textContent).toBe('jamSafety.passed');
+  });
+
+  it('a draft of messages with no files has a quiet note in the work area, never an error', async () => {
+    await render({ topics: undefined, files: [], excerpts: [{ author: 'owner', text: 'Please review' }] });
+    expect(host.querySelector('[data-jam-work-rows]')).toBeNull();
+    expect(host.querySelector('[data-jam-desk-empty]')?.textContent).toBe('jamSetup.deskLegacy');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('on a phone there is no work area: a topic opens over the list, and Create jam still sends the selection', async () => {
+    wideScreen = false;
+    const save = await render();
+    expect(host.querySelector('[data-jam-setup-work]')).toBeNull();
+    expect(host.querySelector('[data-jam-topic-page]')).toBeNull();
+    await click('[data-jam-view="topic:1"]');
+    const page = document.body.querySelector('[role="dialog"] [data-jam-topic-page]');
+    expect(page?.querySelector('h2')?.textContent).toBe('Prices');
+    // A file's "View" is the preview dialog's own trigger.
+    expect(host.querySelector('[data-jam-file="page.html"] button')?.getAttribute('aria-label')).toBe('jamSetup.previewFile:{"name":"page.html"}');
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).toMatchObject({ topics: [{ index: 0 }, { index: 1 }], files: [0, 1] });
+  });
+
+  it('the page header carries the title as it is typed', async () => {
+    const { JamSetupShell } = await import('./jam-setup');
+    await act(async () => { root.render(React.createElement(JamSetupShell, { status: 'jamSetup.privateDraft', children: React.createElement(DraftForm, { draft: draft(), save: vi.fn() }) })); });
+    expect(host.querySelector('[data-jam-setup-title]')?.textContent).toBe('Review');
+    expect(host.querySelector('[data-jam-setup-status]')?.textContent).toBe('jamSetup.privateDraft');
+    const input = host.querySelector('[data-jam-title]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Bakery review');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-jam-setup-title]')?.textContent).toBe('Bakery review');
   });
 });

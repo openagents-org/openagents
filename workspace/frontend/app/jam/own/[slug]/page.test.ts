@@ -349,7 +349,7 @@ function ownerServer(jam: Record<string, unknown> = JAM, extra?: (url: string, i
 }
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
-it('keeps the sharing block at the bottom of the sidebar: owner note, policy at a glance, copy link, preview', async () => {
+it('keeps the sharing block in its own tab beside the conversation: owner note, policy at a glance, copy link, preview', async () => {
   localStorage.clear();
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -357,8 +357,9 @@ it('keeps the sharing block at the bottom of the sidebar: owner note, policy at 
   await open();
   const panel = host.querySelector('[data-owner-panel-slot] [data-owner-panel]')!;
   expect(panel.querySelector('[data-owner-note]')?.textContent).toBe('shareJam.ownerNote');
-  // Below Threads, Agents and People: in the sidebar footer, above the identity row.
-  expect(panel.closest('[data-sidebar="footer"]')).not.toBeNull();
+  // Under the Sharing tab, which stays mounted while the conversation is in front.
+  expect(panel.closest('[role="tabpanel"]')?.id).toBe('jam-panel-owner');
+  expect(host.querySelector('[data-jam-tab="owner"]')?.textContent).toBe('jamPage.tabSharing');
   const values = Object.fromEntries([...panel.querySelectorAll('[data-owner-policy-row]')].map((row) => [row.getAttribute('data-owner-policy-row'), row.querySelector('[data-owner-policy-value]')!.textContent]));
   expect(values).toEqual({ access: 'shareJam.policyAccessLink', requests: 'shareJam.policyRequestsOwner', post: 'shareJam.policyPostYes', agents: 'jamAgents.policyGuestAgentsOff', expiry: 'shareJam.policyLinkNever', guests: '1' });
   await act(async () => { (panel.querySelector('[data-owner-copy-link]') as HTMLElement).click(); });

@@ -10,28 +10,24 @@ export const JAM_ICONS = {
 };
 
 /**
- * The Jam mark: the OpenAgents ring in white on a violet tile (a lighter tile in dark mode). Plain <img>, not
- * next/image, so it also loads where the page is shown on the Jam host.
+ * The Jam mark: three round-ended segments of the OpenAgents ring in white on a violet tile, the same in
+ * light and dark. Plain <img>, not next/image, so it also loads where the page is shown on the Jam host.
  */
 export function JamMark({ size = 24, className }: { size?: number; className?: string }) {
   return (
     <span className={cn('inline-flex shrink-0', className)} style={{ width: size, height: size }} data-jam-mark="">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/jam-logo-icon.png" alt="" width={size} height={size} className="size-full object-contain dark:hidden" />
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/jam-logo-icon-dark.png" alt="" width={size} height={size} className="hidden size-full object-contain dark:block" />
+      <img src="/jam-logo-icon.png" alt="" width={size} height={size} className="size-full object-contain" />
     </span>
   );
 }
 
-/** "OpenAgents Jam" as one name: the mark, then both words in the same weight, "Jam" in violet. */
-export function JamLogo({ size = 24, className }: { size?: number; className?: string }) {
+/** The product's name as people say it: the mark, then "Jam". (Read out as "OpenAgents Jam".) */
+export function JamLogo({ size = 28, className }: { size?: number; className?: string }) {
   return (
-    <span className={cn('inline-flex items-center gap-2', className)} role="img" aria-label="OpenAgents Jam" data-jam-logo="">
-      <JamMark size={size} />
-      <span aria-hidden="true" className="font-semibold tracking-tight">
-        OpenAgents <span className="text-violet-700 dark:text-violet-400">Jam</span>
-      </span>
+    <span className={cn('inline-flex shrink-0 items-center gap-2', className)} role="img" aria-label="OpenAgents Jam" data-jam-logo="">
+      <JamMark size={size} className="drop-shadow-[0_2px_6px_rgba(109,40,217,0.28)]" />
+      <span aria-hidden="true" className="text-[19px] leading-none font-bold tracking-[-0.03em] text-foreground">Jam</span>
     </span>
   );
 }
