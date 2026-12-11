@@ -76,7 +76,10 @@ const TOOL = 'inline-flex items-center rounded px-2 py-1 text-[13px] whitespace-
  * link-scoped bytes (HTML in a sandboxed frame without same-origin); a
  * browser session is a screenshot that refreshes while open, view only.
  */
-export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange, comments, toolbar }: {
+export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onGuestsSeeChange, comments, toolbar, commentsDock }: {
+  /** Desktop jam page: the file's comments show in the Comments tab beside the conversation (`host`)
+   * instead of under the file; `show` brings that tab forward, `onCount` tells it how many are open. */
+  commentsDock?: { host: HTMLElement | null; show: () => void; onCount: (open: number) => void };
   /** Desktop jam page: the file's actions sit at the end of the Artifacts row (this element) and the
    * viewer has no header of its own. Null while that row isn't there yet; absent: the usual header. */
   toolbar?: HTMLElement | null;
@@ -100,6 +103,12 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   const commentState = useArtifactComments(comments?.client, commentsOn);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const openCount = commentState.comments.filter((c) => !c.resolved).length;
+  const dockCount = commentsDock?.onCount;
+  useEffect(() => {
+    if (!dockCount) return;
+    dockCount(commentsOn ? openCount : 0);
+    return () => dockCount(0);
+  }, [dockCount, commentsOn, openCount]);
   // Pointing a comment at part of the artifact: a selected passage, or a box dragged over a web page or image.
   const bodyRef = useRef<HTMLDivElement>(null);
   const canAnnotate = !!commentsOn && !!comments?.canComment;
@@ -113,7 +122,7 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   const [flash, setFlash] = useState<Area | null>(null);
   const frame = () => bodyRef.current?.querySelector<HTMLIFrameElement>('iframe[data-artifact-html]') ?? null;
   const image = () => bodyRef.current?.querySelector<HTMLImageElement>('img') ?? null;
-  const commentOn = (about: string) => { setSeed({ text: about, nonce: Date.now() }); setSelected(null); setCommentsOpen(true); };
+  const commentOn = (about: string) => { setSeed({ text: about, nonce: Date.now() }); setSelected(null); setCommentsOpen(true); commentsDock?.show(); };
   const fileKey = selection.kind === 'file' ? selection.id : '';
   useEffect(() => { setSelected(null); setAreaMode(false); setDrag(null); setFlash(null); }, [fileKey]);
   // What the helper inside a web page's frame reports (the jam page can't look into that frame).
@@ -194,7 +203,7 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
             <button type="button" className={cn(TOOL, areaMode && 'text-violet-700 dark:text-violet-300')} aria-pressed={areaMode} title={t('jamComments.selectAreaHint')} onClick={toggleArea} data-artifact-select-area={areaMode ? 'on' : 'off'}>{t('jamComments.selectArea')}</button>
           )}
           {commentsOn && (
-            <button type="button" className={cn(TOOL, commentsOpen && 'text-violet-700 dark:text-violet-300')} aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
+            <button type="button" className={cn(TOOL, !commentsDock && commentsOpen && 'text-violet-700 dark:text-violet-300')} aria-expanded={commentsDock ? undefined : commentsOpen} onClick={() => { if (commentsDock) commentsDock.show(); else setCommentsOpen((v) => !v); }} data-artifact-comments-toggle="">
               {openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}
             </button>
           )}
@@ -293,7 +302,13 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
         )}
         {flashBox && <div className="pointer-events-none absolute z-10 rounded border-2 border-violet-600 bg-violet-600/20" style={flashBox} data-artifact-area-flash="" />}
       </div>
-      {commentsOn && commentsOpen && comments && (
+      {commentsOn && comments && commentsDock?.host && createPortal(
+        <div className="flex min-h-0 flex-1 flex-col" data-artifact-comments-panel="docked">
+          <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} seed={seed} onShow={showSpot} />
+        </div>,
+        commentsDock.host,
+      )}
+      {commentsOn && commentsOpen && comments && !commentsDock && (
         <div className="flex h-[44%] min-h-48 shrink-0 flex-col border-t bg-muted/20" data-artifact-comments-panel="">
           <ArtifactComments artifact={commentsOn} setup={comments} state={commentState} seed={seed} onShow={showSpot} />
         </div>

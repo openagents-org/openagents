@@ -230,6 +230,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const [topicOpen, setTopicOpen] = useState<string | null>(null);
   const [tab, setTab] = useState<PanelTab>('chat');
   const [toolsEl, setToolsEl] = useState<HTMLElement | null>(null);
+  // The open file's comments are listed in the Comments tab; the viewer fills this element.
+  const [commentsEl, setCommentsEl] = useState<HTMLElement | null>(null);
+  const [commentCount, setCommentCount] = useState(0);
+  const showComments = useCallback(() => setTab('comments'), []);
   const chatRef = useRef<HTMLDivElement>(null);
   // What the guest typed survives the sign-in round trip (a signed-in jam asks at the first post).
   const draftKey = `oa-jam-draft:${info.thread.name}`;
@@ -540,11 +544,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     );
   };
   const artifactView = (selection: ShareSelection, docked = false) => (
-    <ShareArtifactViewer source={resourceSource!} selection={selection} onClose={closeArtifact} comments={commentsSetup} {...(docked ? { toolbar: toolsEl } : {})}
+    <ShareArtifactViewer source={resourceSource!} selection={selection} onClose={closeArtifact} comments={commentsSetup} {...(docked ? { toolbar: toolsEl, commentsDock: { host: commentsEl, show: showComments, onCount: setCommentCount } } : {})}
       {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: selection.kind, id: selection.id } : 'none') } : {})} />
   );
+  // Comments are on files: the tab is there when the jam has any, beside the work (not on a phone, where the file is a sheet).
+  const commentsTab = twoSides && !!commentsSetup && resources.files.length > 0;
+  useEffect(() => { if (!commentsTab) setTab((now) => (now === 'comments' ? 'chat' : now)); }, [commentsTab]);
+  const commentsFile = !pickedTopic && openSelection?.kind === 'file' ? openSelection.name : null;
   const tabs: { value: PanelTab; label: string; count?: number }[] = [
     { value: 'chat', label: t('jamPage.tabConversation') },
+    ...(commentsTab ? [{ value: 'comments' as const, label: t('jamComments.title'), count: commentCount }] : []),
     { value: 'agents', label: t('jamPage.tabAgents', { count: info.agents.length }) },
     { value: 'people', label: t('jamPage.tabPeople'), count: people.length },
     ...(isOwner && ownerPanel ? [{ value: 'owner' as const, label: t('jamPage.tabSharing') }] : []),
@@ -743,6 +752,14 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           </div>
           </div>
 
+          {commentsTab && (
+            <div role="tabpanel" id="jam-panel-comments" aria-labelledby="jam-tab-comments" hidden={tab !== 'comments'} className={cn('min-h-0 flex-1 flex-col', tab === 'comments' ? 'flex' : 'hidden')} data-jam-comments="">
+              {commentsFile
+                ? <p className="shrink-0 border-b px-4 py-2.5 font-mono text-[11px] tracking-[0.05em] text-muted-foreground uppercase" data-jam-comments-file="">{t('jamComments.onFile', { file: commentsFile })}</p>
+                : <p className="px-4 py-6 text-sm text-muted-foreground" data-jam-comments-hint="">{t('jamComments.tabHint')}</p>}
+              <div ref={setCommentsEl} className={cn('min-h-0 flex-1 flex-col', commentsFile ? 'flex' : 'hidden')} />
+            </div>
+          )}
           {/* The other tabs stay mounted (their state, and an owner's settings, survive a look at the conversation). */}
           <div role="tabpanel" id="jam-panel-agents" aria-labelledby="jam-tab-agents" hidden={tab !== 'agents'} className={cn('min-h-0 flex-1 overflow-y-auto', tab !== 'agents' && 'hidden')}>
             <SharePanelList part="agents" {...sidebarProps} />
@@ -781,7 +798,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   );
 }
 
-type PanelTab = 'chat' | 'agents' | 'people' | 'owner';
+type PanelTab = 'chat' | 'comments' | 'agents' | 'people' | 'owner';
 
 // ── Sidebar ──
 
