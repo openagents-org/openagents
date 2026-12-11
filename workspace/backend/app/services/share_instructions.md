@@ -35,19 +35,24 @@ Use the conversation where the person pasted the prompt. If they mean another co
 
 **Do not ask the person anything before you give them the setup link.** Everything you are unsure about (their name, the title, what to include, who can join) is theirs to change on the setup page. Go straight from their request to the link.
 
-Prepare a title, the person's name as guests should see it (`owner_name`: send it only when the session or this computer already tells you their name; otherwise leave the field out and they will enter it on the setup page; never ask for it and never invent a placeholder such as "Owner"), a short guest-facing introduction, a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
+Prepare a title, the person's name as guests should see it (`owner_name`: send it only when the session or this computer already tells you their name; otherwise leave the field out and they will enter it on the setup page; never ask for it and never invent a placeholder such as "Owner"), the agent's opening line (`intro`), a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
+
+**How the jam's page uses these.** The conversation opens with the shared agent's name and, under it, the `intro` in large type and in quotes, as the agent speaking. Then come "What it knows" (the topic titles) and "What it made" (the file names). Beside the conversation, each topic opens as a page of its own and each file opens as a sheet. So:
+
+- `intro`: **one sentence, in the first person, said by the agent**: what it does and what to give it ("Give me a public pull request and I'll review it for keyboard accessibility."). Plain text, under 160 characters, no Markdown and no quotation marks. Not a description of the jam ("This jam shares…") and not an instruction to the reader ("Ask @… to…").
+- `agent_name`: it is shown as `@name` at the top of the page, so name the role (`pr-reviewer`), not the app you are.
 
 **A topic carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these topics, so anything left out is gone. For each question in the session that got an answer, write one topic:
 
-- `title`: names the thing itself in a few words ("PRs waiting for merge: all three merged", "Mobile app mock for OpenAgents Jam"), not a generic label ("Design work", "Status").
-- `summary`: Markdown. Start with one or two sentences on what was asked and what came out. Then give the answer **as you gave it in the session**: if you produced a table, the table goes here, with its rows; the same for lists, numbers, issue and PR identifiers, names, links, commands and code. Copy your own answer over and tidy it; do not paraphrase a table into a sentence. Add what a newcomer needs to use it: the decisions made and why, how to check or continue the work, what is still open.
+- `title`: names the thing itself in two to six words ("How fixes are ranked", "Mobile app mock for Jam"), not a generic label ("Design work", "Status"). It is shown on a small button in a row with the other topics and as a line under "What it knows", so keep it under about 40 characters; the detail belongs in the summary.
+- `summary`: Markdown. The page already shows the title as the heading, so do not repeat it and do not start with a heading. Start with one or two sentences on what was asked and what came out. Then give the answer **as you gave it in the session**: if you produced a table, the table goes here, with its rows; the same for lists, numbers, issue and PR identifiers, names, links, commands and code. Copy your own answer over and tidy it; do not paraphrase a table into a sentence. Add what a newcomer needs to use it: the decisions made and why, how to check or continue the work, what is still open.
 - `files`: the files this topic produced (names from the files list).
 
-Write in the language the session was held in. One topic per result: three questions answered means three topics, not one topic that mentions all three. A topic is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per topic; the page shows the start and opens the rest on request, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
+Write in the language the session was held in. One topic per result: three questions answered means three topics, not one topic that mentions all three. A topic is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per topic; each topic has a page of its own, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
 
 What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. The person reads every topic on the setup page, can edit or untick it, and nothing is shared until they click Create jam: that review is the safeguard, so do not thin the topics out on their behalf. If you are unsure whether something specific may be shared, leave it out: the person can add to the jam later.
 
-List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. List them in the draft by their unique filenames. Keep the mapping to local files private. {DRAFT_FILES_NOTE}
+List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. List them in the draft by their unique filenames. Guests see these names on the page, so give a file a name that says what it is (`audit-oak-and-iron.html`, not `output-2.html`). The page opens the main result by itself when a guest arrives: an HTML page before an image, an image before a document. Keep the mapping to local files private. {DRAFT_FILES_NOTE}
 
 Example draft (use the actual agent type and the person's chosen name):
 
@@ -57,9 +62,9 @@ Example draft (use the actual agent type and the person's chosen name):
   "owner_name": "Alex",
   "agent_name": "pr-reviewer",
   "agent_type": "claude",
-  "intro": "Ask @pr-reviewer to review a public pull request.",
+  "intro": "Give me a public pull request and I'll review it for keyboard accessibility.",
   "topics": [
-    {"title": "Keyboard accessibility of PR #18",
+    {"title": "Keyboard review of PR #18",
      "summary": "Reviewed PR #18 for keyboard use. **One issue:** the settings dialog loses focus after saving, so a keyboard user lands at the top of the page. The fix is in `review.md`.",
      "files": ["review.md"]}
   ],
