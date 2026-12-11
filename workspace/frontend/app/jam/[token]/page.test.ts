@@ -191,7 +191,7 @@ it('loads earlier messages on request, keeps the reading position, and keeps the
   // Everything is loaded: no button, no "more" note.
   expect(host.querySelector('[data-guest-load-earlier]')).toBeNull();
   // The excerpts sit together under their divider, above the live thread.
-  const seedSection = host.querySelector('section')!;
+  const seedSection = [...host.querySelectorAll('section')].find((el) => el.textContent?.includes('guestThread.seedDivider') && !el.querySelector('section'))!;
   expect(seedSection.textContent).toContain('guestThread.seedDivider');
   expect([...seedSection.querySelectorAll('[data-guest-message]')].map((el) => el.getAttribute('data-guest-message'))).toEqual(['s1', 's2']);
   const order = [...host.querySelectorAll('[data-guest-message]')].map((el) => el.getAttribute('data-guest-message'));
@@ -487,9 +487,10 @@ it('turns a file named in a message into a link that opens the jam’s copy', as
     return url.includes('/messages') ? ok({ messages: [...MESSAGES, intro], hasMore: false }) : ok(INFO);
   });
   await open();
-  // The opening message sits below the "jam starts here" divider, after the shared history.
+  // The opening message is in the cover that opens the conversation, above the shared history.
   const marker = host.querySelector('[data-jam-start]')!;
-  expect(marker.compareDocumentPosition(host.querySelector('[data-file-ref="notes.md"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(host.querySelector('[data-jam-cover] [data-file-ref="notes.md"]')).not.toBeNull();
+  expect(marker.compareDocumentPosition(host.querySelector('[data-file-ref="notes.md"]')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   // Only files the jam has become links.
   expect(host.querySelector('[data-file-ref="missing.md"]')).toBeNull();
   await act(async () => { (host.querySelector('[data-share-viewer-close]') as HTMLElement).click(); });
@@ -660,13 +661,15 @@ it('opens nothing by itself once the owner chose not to show guests anything', a
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
 });
 
-it('on a phone offers the jam’s main artifact in a strip', async () => {
+it('on a phone lists the jam’s main artifact in the Artifacts row instead of opening it', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   serve(leadServer());
   await open();
   expect(host.querySelector('[data-share-artifact-panel]')).toBeNull();
-  expect(host.querySelector('[data-pin-banner]')?.textContent).toContain('guestThread.mainArtifact:{"owner":"Alex","name":"game.html"}');
+  // No strip for it: the strip is for what the owner chose to show.
+  expect(host.querySelector('[data-pin-banner]')).toBeNull();
+  expect([...host.querySelectorAll('[data-jam-artifact-chip]')].some((el) => el.textContent?.includes('game.html'))).toBe(true);
 });
 
 it('on a phone offers the owner’s artifact in a banner instead of opening it', async () => {
@@ -678,16 +681,19 @@ it('on a phone offers the owner’s artifact in a banner instead of opening it',
   expect(host.querySelector('[data-pin-banner]')?.textContent).toContain('guestThread.ownerShowing:{"owner":"Alex","name":"notes.md"}');
 });
 
-it('on a phone starts the artifact shelf collapsed, so the conversation keeps the screen', async () => {
+it('on a phone lists the artifacts in a row over the conversation and opens one in a sheet', async () => {
   sessionStorage.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   serve(pinServer(null));
   await open();
-  const toggle = host.querySelector('[data-share-resources] [aria-expanded]') as HTMLElement;
-  expect(toggle.getAttribute('aria-expanded')).toBe('false');
-  expect(host.querySelector('[data-share-resources] li')).toBeNull();
-  await act(async () => { toggle.click(); });
-  expect(host.querySelector('[data-share-resources] li')?.textContent).toContain('notes.md');
+  // The rows are part of the conversation panel; nothing is open beside it.
+  expect(host.querySelector('[data-jam-work]')).toBeNull();
+  const chip = host.querySelector('[data-jam-panel] [data-share-resources] [data-jam-artifact-chip]') as HTMLElement;
+  expect(chip.textContent).toContain('notes.md');
+  expect(document.querySelector('[data-share-viewer]')).toBeNull();
+  await act(async () => { chip.click(); });
+  await settle();
+  expect(document.querySelector('[data-share-viewer="file"]')?.textContent).toContain('notes.md');
 });
 
 it('shows the owner’s preview read-only: no session, no name prompt, nothing posts', async () => {
@@ -1171,14 +1177,25 @@ it('opens the conversation with what the session covered: each topic with its ti
   });
   await open();
   await settle();
-  // Not raw messages: a block per topic, title and content, before the agent's opening message.
+  // Not raw messages: the cover lists the topics under the agent's opening message.
   expect(host.querySelector('[data-guest-message="t1"]')).toBeNull();
-  const blocks = [...host.querySelectorAll('[data-jam-topic-block]')];
-  expect(blocks.map((el) => el.querySelector('h3')?.textContent)).toEqual(['Winter hours', 'Prices']);
-  expect(blocks[0].textContent).toContain('8am to 2pm');
-  expect(host.querySelector('[data-jam-topic-blocks]')?.textContent).toContain('jamShelf.topicsFrom:{"owner":"Alex"}');
-  const opener = [...host.querySelectorAll('[data-guest-message]')].find((el) => el.textContent?.includes('Ask me about the page.'))!;
-  expect(blocks[1].compareDocumentPosition(opener) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // The Knowledge tab still lists them.
-  expect([...host.querySelectorAll('[role="tab"]')].some((el) => el.textContent === 'jamShelf.knowledge2')).toBe(true);
+  const cover = host.querySelector('[data-jam-cover]')!;
+  expect(cover.querySelector('[data-jam-cover-opening]')?.textContent).toContain('Ask me about the page.');
+  const blocks = [...cover.querySelectorAll('[data-jam-topic-block]')];
+  expect(blocks.map((el) => el.querySelector('[data-jam-cover-topic]')?.textContent)).toEqual(['Winter hoursjamPage.topicN:{"n":1}', 'PricesjamPage.topicN:{"n":2}']);
+  // Each topic is a page on the left, in the Topics row; the first one is open.
+  const pills = [...host.querySelectorAll('[data-jam-work] [data-share-topic]')];
+  expect(pills.map((el) => el.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+  const page = () => host.querySelector('[data-jam-work] [data-jam-topic-page]')!;
+  expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
+  expect(page().textContent).toContain('8am to 2pm');
+  expect(page().textContent).toContain('jamWork.topicPosition:{"index":1,"total":2}');
+  // From the cover, or with "next", the other topic opens.
+  await act(async () => { (cover.querySelector('[data-jam-cover-topic="t2"]') as HTMLElement).click(); });
+  expect(page().querySelector('h2')?.textContent).toBe('Prices');
+  await act(async () => { (page().querySelector('[data-jam-topic-previous]') as HTMLElement).click(); });
+  expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
+  // "Ask about this" starts a message about the topic.
+  await act(async () => { (page().querySelector('[data-jam-topic-ask]') as HTMLElement).click(); });
+  expect((host.querySelector('[data-jam-panel] textarea') as HTMLTextAreaElement).value).toBe('jamPage.askAboutDraft:{"topic":"Winter hours"}');
 });

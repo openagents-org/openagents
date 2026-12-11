@@ -30,7 +30,11 @@ const OPTIONS: { value: Hosting; Icon: typeof Laptop; title: MessageKey; pitch: 
 const FACT_ICONS = [Clock, FolderLock, CreditCard];
 
 /** The first decision on the page: the person's own agent, live, or a copy that runs in the cloud. */
-export function HostingChoice({ value, change }: { value: Hosting; change: (value: Hosting) => void }) {
+export function HostingChoice({ value, change, stacked = false }: {
+  value: Hosting; change: (value: Hosting) => void;
+  /** One under the other, for a narrow column. */
+  stacked?: boolean;
+}) {
   const t = useT();
   function onKey(event: React.KeyboardEvent) {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -41,7 +45,7 @@ export function HostingChoice({ value, change }: { value: Hosting; change: (valu
   }
   return <div role="radiogroup" aria-labelledby="jam-hosting-heading" className="space-y-3" onKeyDown={onKey}>
     <h3 id="jam-hosting-heading" className="text-sm font-medium">{t('jamSetup.hostingHeading')}</h3>
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className={stacked ? 'grid gap-3' : 'grid gap-3 sm:grid-cols-2'}>
       {OPTIONS.map(({ value: option, Icon, title, pitch, facts }) => {
         const chosen = value === option;
         return <button key={option} type="button" role="radio" aria-checked={chosen} tabIndex={chosen ? 0 : -1} data-hosting={option}

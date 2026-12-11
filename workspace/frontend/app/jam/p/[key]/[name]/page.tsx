@@ -1,3 +1,4 @@
+import { JamLightDefault } from '@/components/jam/jam-theme';
 import { cache } from 'react';
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
@@ -62,5 +63,5 @@ export default async function PublishedJamPage(props: Params) {
   if (!jam) notFound();
   // Opened under an earlier profile name or jam name: on to the address it has now.
   if (jam.moved) redirect(jam.url);
-  return <SharedThread token={jam.token} appUrl={jam.appUrl} />;
+  return <><JamLightDefault /><SharedThread token={jam.token} appUrl={jam.appUrl} /></>;
 }

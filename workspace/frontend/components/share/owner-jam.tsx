@@ -5,8 +5,7 @@ import { askKeptFor, dropAskFor, type JamPublicState, type JamResponseMode } fro
 import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookmarkPlus, ExternalLink, LayoutList, Share2, ShieldAlert } from 'lucide-react';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { BookmarkPlus, ExternalLink, ShieldAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { PinnedArtifact } from '@/lib/guest-thread-api';
 import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPreviewUrl, useDismissed } from './owner-panel';
@@ -17,7 +16,6 @@ import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
 import { useOwnerJam } from '@/components/guest-thread/use-owner-jam';
 import { Button } from '@/components/ui/button';
-import { WithTooltip } from '@/components/ui/with-tooltip';
 import { agentDisplayName, newPendingSend } from '@/lib/guest-thread';
 import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
@@ -56,7 +54,6 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkFocus, setLinkFocus] = useState<GuestLinkSection | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [ownerSheetOpen, setOwnerSheetOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const openConnect = useCallback(() => setConnectOpen(true), []);
@@ -183,11 +180,11 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   const publicState: JamPublicState = { ...data.share, ...(publicOverride ?? {}) };
   const changePublic = (next: JamPublicState) => { setPublicOverride(next); void jam.refresh(); };
   const signedIn = !!user && !!idToken;
-  const openSettings = (section: GuestLinkSection | null) => { setOwnerSheetOpen(false); setLinkFocus(section); setLinkOpen(true); };
-  const openPreview = () => { setOwnerSheetOpen(false); setLinkOpen(false); setPreviewOpen(true); };
+  const openSettings = (section: GuestLinkSection | null) => { setLinkFocus(section); setLinkOpen(true); };
+  const openPreview = () => { setLinkOpen(false); setPreviewOpen(true); };
   // Signed in: one click saves it to their jams. Signed out: the keep dialog asks to sign in first.
   const save = async () => {
-    if (!signedIn || !idToken) { setOwnerSheetOpen(false); setKeepOpen(true); return; }
+    if (!signedIn || !idToken) { setKeepOpen(true); return; }
     try {
       await claimShare({ ...jam.creds }, idToken);
       setSavedHere(true);
@@ -248,22 +245,12 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   // The workspace thread header's share button, opening the guest link controls.
   const headerActions = (
     <>
-      {/* Phone: the owner panel behind a visible "Owner" control. */}
-      <Button variant="outline" size="sm" className="lg:hidden" onClick={() => setOwnerSheetOpen(true)} data-owner-sheet-button="">
-        <ShieldAlert data-icon="inline-start" />{t('shareJam.ownerButton')}
-      </Button>
       {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} />}
-      <WithTooltip label={t('shareJam.guestLinkButton')}>
-        <Button variant="ghost" size="icon-sm" className="max-lg:hidden" onClick={() => openSettings(null)} aria-label={t('shareJam.guestLinkButton')} data-owner-link-button="">
-          <Share2 />
-        </Button>
-      </WithTooltip>
+      <Button variant="outline" size="sm" className="max-lg:hidden" onClick={() => openSettings(null)} data-owner-link-button="">{t('shareJam.guestLinkButton')}</Button>
       {user && (
-        <WithTooltip label={t('jams.myJams')}>
-          <Button variant="ghost" size="icon-sm" asChild className="max-lg:hidden" aria-label={t('jams.myJams')} data-owner-my-jams="">
-            <a href="/jams"><LayoutList /></a>
-          </Button>
-        </WithTooltip>
+        <Button variant="outline" size="sm" asChild className="max-lg:hidden" data-owner-my-jams="">
+          <a href="/jams">{t('jams.myJams')}</a>
+        </Button>
       )}
       {primary}
     </>
@@ -312,16 +299,6 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
         note={hasCopy ? t('jamConnect.handBackNote', { agent: firstAgent?.name ?? '' }) : undefined}
         onConnected={() => { void jam.refresh(); }} />
       <AddAgentDialog open={addAgentOpen} onOpenChange={setAddAgentOpen} viewer="owner" firstAgent={firstAgent?.name ?? null} onAdd={jam.addAgent} />
-      <Sheet open={ownerSheetOpen} onOpenChange={setOwnerSheetOpen}>
-        <SheetContent side="bottom" className="max-h-[88dvh] gap-0 overflow-y-auto rounded-t-xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]" data-owner-sheet="">
-          <SheetHeader className="p-0 pb-3">
-            <SheetTitle>{t('shareJam.ownerSheetTitle')}</SheetTitle>
-            <SheetDescription className="sr-only">{t('shareJam.ownerPageHelp')}</SheetDescription>
-          </SheetHeader>
-          {ownerPanel}
-          {user && <Button variant="ghost" size="sm" asChild className="mt-2 self-start"><a href="/jams"><LayoutList data-icon="inline-start" />{t('jams.myJams')}</a></Button>}
-        </SheetContent>
-      </Sheet>
       <GuestPreviewDialog open={previewOpen} onOpenChange={setPreviewOpen} url={currentLink ? guestPreviewUrl(currentLink.url) : null} inviteOnly={currentLink?.access === 'invited'} />
       <GuestLinkDialog
         open={linkOpen}

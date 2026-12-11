@@ -1,6 +1,6 @@
 'use client';
 
-import { DraftForm, JamSetupShell, type Draft } from '@/components/share/jam-setup';
+import { DraftForm, JamSetupShell, type Draft, type DraftSafety } from '@/components/share/jam-setup';
 import history from './history.json';
 
 const messages: Draft['excerpts'] = [];
@@ -47,8 +47,33 @@ const draft: Draft = {
     'session-expiry.md', 'retry-sequence.png', 'owner-checklist.md', 'launch-readiness.pdf', 'regression-results.csv',
     'mobile-guest.png', 'workspace-upgrade.md', 'before-reconnect.png', 'after-reconnect.png'],
   guests_can_post: true, guests_can_bring_agents: false, access: 'link', guest_agent_access: 'approval', invited_emails: [], link_expires_at: null,
+  // What the session covered, as the agent wrote it up. With topics the page lists these, not the messages above.
+  topics: [
+    { title: 'What a guest sees when the launcher goes offline',
+      summary: 'The guest link **still opens**. The guest reads the approved messages, and the owner page shows “Waiting for the launcher”.\n\n- Tested in a second browser profile, signed out\n- No owner controls appear in the guest view',
+      files: ['support-handoff.md', 'guest-offline.png'] },
+    { title: 'Reconnecting without duplicate replies',
+      summary: 'One pending request, two launcher restarts, **one reply**.\n\n| Checkpoint | Guest view |\n| --- | --- |\n| Before reconnect | One pending request |\n| First reconnect | One answer in the thread |\n| Second reconnect | The same answer, still once |\n\nSupport note: refresh the guest view before asking someone to submit again.' },
+    { title: 'An expired setup link',
+      summary: 'The expired review page asks for a new draft and creates no guest link.\n\n1. Open the expired setup link in a fresh profile.\n2. Check that the page asks the owner to request a new draft.\n3. Check that the earlier guest session still opens with the test key `sk_demo_4f2a`.' },
+  ],
+  hosting: 'cloud', knowledge: '## Role\nWalk support through what a guest sees when the launcher disconnects.\n\n## Pitfalls\nAsk for a refresh before a resubmit.',
+  knowledge_summary: 'How to verify launcher recovery from the guest side.', skills: ['support-handoff', 'trace-reader'],
+};
+
+// A made-up result of the safety check, so the page shows a marked topic.
+const safety: DraftSafety = {
+  state: 'ready', recheck: () => {},
+  report: {
+    checkers: [
+      { id: 'guardrail', status: 'found', findings: [{ id: 'demo-key', where: 'topic:2', label: 'Topic “An expired setup link”', kind: 'secret', type: 'API key', masked: 'sk_d…4f2a', blocking: true, overridable: true, ignored: false }] },
+      { id: 'google', status: 'not_configured', findings: [] },
+    ],
+    blocked: true, unread: [],
+  },
 };
 
 export function SessionMock() {
-  return <JamSetupShell status="Local demo"><DraftForm draft={draft} sampleBase="/design-preview/jam-files" /></JamSetupShell>;
+  // `save` does nothing here: it makes the page start as a real draft does, with everything the agent picked ticked.
+  return <JamSetupShell status="Local demo"><DraftForm draft={draft} sampleBase="/design-preview/jam-files" cloudCopies safety={safety} save={async () => {}} /></JamSetupShell>;
 }

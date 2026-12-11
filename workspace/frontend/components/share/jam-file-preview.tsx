@@ -9,6 +9,7 @@ import { InlineImagesContext, svgDataUrl } from '@/components/chat/inline-images
 import { FileTypeTile } from '@/components/files/file-tiles';
 import { parseDelimited, SheetStage } from '@/components/files/sheet-stage';
 import { useT } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
 
 interface FileSource {
   sampleBase?: string; local: Map<string, File>; remember: (file: File) => void;
@@ -85,7 +86,8 @@ function PageThumbnail({ html }: { html: string }) {
 const images = /^(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 const texts = /^(md|markdown|txt|json|jsonl|csv|tsv|log|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|sh|sql|rs|go|java|ini|conf|diff|patch)$/i;
 
-function Contents({ file }: { file: string }) {
+/** `fill`: laid out to fill its container (the setup page's desk) instead of a dialog. */
+function Contents({ file, fill = false }: { file: string; fill?: boolean }) {
   const t = useT();
   const source = useContext(Source)!;
   const local = source.local.get(file);
@@ -136,7 +138,7 @@ function Contents({ file }: { file: string }) {
   if (!local && !remote && !source.sampleBase) {
     // The file name is bold inside the sentence, wherever the language puts it.
     const [before, after = ''] = t('jamSetup.chooseLocalCopy').split('{file}');
-    return <div className="space-y-3 rounded-xl border border-dashed p-5">
+    return <div className={cn('space-y-3 rounded-xl border border-dashed p-5', fill && 'm-4 sm:m-6')} data-jam-file-missing="">
     <FolderOpen className="size-5 text-muted-foreground" /><p className="text-sm">{before}<strong className="break-all">{file}</strong>{after}</p>
     <input type="file" aria-label={t('jamSetup.chooseLocalLabel')} className="max-w-full text-xs file:mr-3 file:cursor-pointer file:rounded-md file:border file:px-3 file:py-2" onChange={e => {
       const picked = e.target.files?.[0];
@@ -146,10 +148,17 @@ function Contents({ file }: { file: string }) {
     }} />{problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
   </div>;
   }
-  if (!preview) return <p role="status">{t('jamSetup.loadingPreview')}</p>;
-  if (preview.kind === 'error') return <p role="alert">{preview.message}</p>;
-  if (preview.kind === 'image') return <img src={preview.url} alt={file} className="mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain" onError={() => setPreview({ kind: 'error', message: t('jamSetup.imageFailed') })} />;
-  if (preview.kind === 'pdf') return <iframe src={preview.url} title={file} className="h-[58dvh] w-full rounded-lg border" />;
+  const padded = fill ? 'p-4 sm:p-6' : undefined;
+  if (!preview) return <p role="status" className={cn(padded, fill && 'text-sm text-muted-foreground')}>{t('jamSetup.loadingPreview')}</p>;
+  if (preview.kind === 'error') return <p role="alert" className={cn(padded, fill && 'text-sm text-muted-foreground')}>{preview.message}</p>;
+  if (preview.kind === 'image') return <img src={preview.url} alt={file} className={fill ? 'mx-auto max-h-full max-w-full object-contain p-4' : 'mx-auto max-h-[58dvh] max-w-full rounded-lg object-contain'} onError={() => setPreview({ kind: 'error', message: t('jamSetup.imageFailed') })} />;
+  if (preview.kind === 'pdf') return <iframe src={preview.url} title={file} className={fill ? 'h-full min-h-[24rem] w-full' : 'h-[58dvh] w-full rounded-lg border'} />;
+  if (preview.kind === 'page' && fill) return <div className="flex h-full min-h-[24rem] flex-col" data-jam-page-preview={source_ ? 'source' : 'page'}>
+    {source_ ? <pre className="min-h-0 flex-1 overflow-auto whitespace-pre bg-muted p-4 text-xs leading-relaxed">{preview.html.slice(0, textLimit)}</pre>
+      : <PageFrame html={preview.html} title={file} className="min-h-0 w-full flex-1 bg-white" />}
+    <div className="flex shrink-0 justify-end border-t px-2 py-1"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setSource(v => !v)} data-jam-page-source-toggle="">
+      {source_ ? <Eye data-icon="inline-start" /> : <Code2 data-icon="inline-start" />}{t(source_ ? 'jamSetup.viewPage' : 'jamSetup.viewSource')}</Button></div>
+  </div>;
   if (preview.kind === 'page') return <div className="space-y-2" data-jam-page-preview={source_ ? 'source' : 'page'}>
     <div className="flex justify-end"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setSource(v => !v)} data-jam-page-source-toggle="">
       {source_ ? <Eye data-icon="inline-start" /> : <Code2 data-icon="inline-start" />}{t(source_ ? 'jamSetup.viewPage' : 'jamSetup.viewSource')}</Button></div>
@@ -157,10 +166,27 @@ function Contents({ file }: { file: string }) {
       : <PageFrame html={preview.html} title={file} className="h-[62dvh] w-full rounded-lg border bg-white" />}
   </div>;
   if (preview.kind !== 'text') return null;
-  return <>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">{t('jamSetup.clipped')}</p>}
+  return <div className={padded}>{preview.clipped && <p className="mb-3 text-xs text-muted-foreground">{t('jamSetup.clipped')}</p>}
     {ext === 'csv' || ext === 'tsv' ? <div className="overflow-x-auto"><SheetStage content={preview.text} delimiter={ext === 'csv' ? ',' : '\t'} /></div>
       : ext === 'md' || ext === 'markdown' ? <div className="break-words"><MarkdownContent content={preview.text} agentNames={[]} textOnlyImages /></div>
-      : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</>;
+      : <pre className="overflow-x-auto whitespace-pre rounded-lg bg-muted p-4 text-xs leading-relaxed">{preview.text}</pre>}</div>;
+}
+
+/**
+ * The same preview the dialog shows, laid on the setup page's desk: a card that fills the
+ * space it is given (a web page runs in the same sealed frame, at full height).
+ */
+export function JamFileInline({ file, note, className }: {
+  file: string;
+  /** Beside the file name ("not shared"); with no note the card has no header. */
+  note?: ReactNode;
+  className?: string;
+}) {
+  return <section aria-label={file} className={cn('mx-auto flex h-full min-h-[24rem] w-full max-w-5xl flex-col overflow-hidden rounded-lg border bg-card shadow-sm', className)} data-jam-file-inline={file}>
+    {note && <header className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
+      <span className="min-w-0 truncate font-mono text-foreground">{file}</span>{note}</header>}
+    <div className="min-h-0 flex-1 overflow-auto"><Contents key={file} file={file} fill /></div>
+  </section>;
 }
 
 export { svgDataUrl };
@@ -239,7 +265,11 @@ export function JamFileThumbnail({ file }: { file: string }) {
   return <FileTypeTile contentType={undefined} filename={file} className="h-full max-h-24 w-full max-w-36 rounded-md shadow-none" />;
 }
 
-export function JamFilePreview({ file, children, gallery }: { file: string; children?: ReactNode; gallery?: string[] }) {
+export function JamFilePreview({ file, children, gallery, className }: {
+  file: string; children?: ReactNode; gallery?: string[];
+  /** Replaces the trigger's own look (the setup list's "View"). */
+  className?: string;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState(file);
@@ -249,7 +279,7 @@ export function JamFilePreview({ file, children, gallery }: { file: string; chil
     if (next) setCurrent(next);
   }
   return <Dialog open={open} onOpenChange={value => { if (value) setCurrent(file); setOpen(value); }}><DialogTrigger asChild>
-    {children ? <button type="button" aria-label={t('jamSetup.previewFile', { name: file })} className={gallery ? 'group block w-full text-left focus-visible:ring-2 focus-visible:ring-inset' : 'inline-flex min-w-0 items-center gap-2 text-left hover:underline'}>{children}</button>
+    {children ? <button type="button" aria-label={t('jamSetup.previewFile', { name: file })} className={className ?? (gallery ? 'group block w-full text-left focus-visible:ring-2 focus-visible:ring-inset' : 'inline-flex min-w-0 items-center gap-2 text-left hover:underline')}>{children}</button>
       : <Button type="button" size="sm" variant="outline" aria-label={t('jamSetup.previewFile', { name: file })}><Eye /><span>{t('jamSetup.preview')}</span></Button>}
   </DialogTrigger><DialogContent className="sm:max-w-3xl" onKeyDown={event => {
     if (!gallery || event.target instanceof HTMLInputElement) return;
