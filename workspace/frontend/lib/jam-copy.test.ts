@@ -97,7 +97,10 @@ describe('cloud copy API', () => {
     const credits = await fetchJamCredits('id-tok', opts(fetchMock as unknown as typeof fetch));
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.test/v1/jam/credits');
     expect((fetchMock.mock.calls[0][1] as RequestInit).headers).toEqual({ Authorization: 'Bearer id-tok' });
-    expect(credits).toEqual({ available: true, trialMicros: 5, balanceMicros: 0, trialGranted: false, free: false, topUpUrl: null, pricesPerMillion: null });
+    expect(credits).toEqual({ available: true, trialMicros: 5, balanceMicros: 0, trialGranted: false, free: false, needsVerification: false, topUpUrl: null, pricesPerMillion: null });
+    // An unverified email: the flag reaches the page, which then asks for verification instead of saying "out of credits".
+    const unverified = vi.fn(async (_url: string, _init?: RequestInit) => ok({ available: true, trialMicros: 0, balanceMicros: 0, free: false, needsVerification: true }));
+    expect((await fetchJamCredits('id-tok', opts(unverified as unknown as typeof fetch))).needsVerification).toBe(true);
     const signedOut = vi.fn(async (_url: string, _init?: RequestInit) => fail(401, 'Sign in to see your credits.'));
     await expect(fetchJamCredits('bad', opts(signedOut as unknown as typeof fetch))).rejects.toMatchObject({ status: 401 });
   });
