@@ -2681,6 +2681,7 @@ export const messages: Messages = {
     movedBody: '它现在在你的某个工作区里。访客链接仍然有效。',
   },
   jamPage: {
+    openPage: '打开页面',
     tabConversation: '对话',
     tabAgents: { one: '智能体', other: '智能体' },
     tabPeople: '成员',
@@ -2943,6 +2944,7 @@ export const messages: Messages = {
     error: '保存失败，请重试。',
   },
   guestThread: {
+    sendShort: '发送',
     connecting: '连接中…',
     loading: '正在打开分享的话题…',
     notFoundTitle: '此链接不可用',

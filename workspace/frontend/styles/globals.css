@@ -369,3 +369,72 @@ html {
 @keyframes routing-source { 0%,100% { opacity: .35; transform: scale(1); } 15%,28% { opacity: .8; transform: scale(1.13); } 45% { opacity: .35; transform: scale(1); } }
 @keyframes routing-destination { 0%,48%,100% { opacity: .35; transform: scale(1); } 65%,75% { opacity: .8; transform: scale(1.15); } 90% { opacity: .35; transform: scale(1); } }
 @keyframes routing-arrival { 0%,58% { opacity: 0; transform: scale(.5); } 66% { opacity: .35; transform: scale(.7); } 92%,100% { opacity: 0; transform: scale(1.4); } }
+
+/**
+ * OpenAgents Jam pages (any page with a [data-jam-type] root): their own three faces and a warm
+ * paper palette. Set on <html>, so dialogs and sheets (rendered at the end of <body>) get them too.
+ **/
+@font-face { font-family: 'Jam UI'; font-weight: 400 700; font-display: swap; src: url('/fonts/jam/instrument-sans.woff2') format('woff2'); }
+@font-face { font-family: 'Jam Doc'; font-weight: 400 700; font-display: swap; src: url('/fonts/jam/newsreader.woff2') format('woff2'); }
+@font-face { font-family: 'Jam Mono'; font-weight: 400; font-display: swap; src: url('/fonts/jam/ibm-plex-mono.woff2') format('woff2'); }
+
+html:has([data-jam-type]) {
+  --font-sans: 'Jam UI', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Jam Doc', ui-serif, Georgia, serif;
+  --font-mono: 'Jam Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --jam-desk: #e9e9e5;
+  --jam-paper: #fbfaf6;
+}
+html:has([data-jam-type]) body {
+  font-family: var(--font-sans);
+  background: var(--background);
+  -webkit-font-smoothing: antialiased;
+}
+html:not(.dark):has([data-jam-type]) {
+  --background: #f3f3f0;
+  --foreground: #16171a;
+  --card: #fffffd;
+  --card-foreground: #16171a;
+  --popover: #fffffd;
+  --popover-foreground: #16171a;
+  --primary: #16171a;
+  --primary-foreground: #f3f3f0;
+  --secondary: #ecece8;
+  --secondary-foreground: #16171a;
+  --muted: #ecece8;
+  --muted-foreground: #63656a;
+  --accent: #ecece8;
+  --accent-foreground: #16171a;
+  --border: #d6d6d1;
+  --input: #d6d6d1;
+  --sidebar: #f3f3f0;
+  --sidebar-accent: #ecece8;
+  --sidebar-border: #d6d6d1;
+}
+html.dark:has([data-jam-type]) {
+  --background: #0f1011;
+  --foreground: #ededea;
+  --card: #1d1e20;
+  --card-foreground: #ededea;
+  --popover: #1d1e20;
+  --popover-foreground: #ededea;
+  --primary: #ededea;
+  --primary-foreground: #0f1011;
+  --secondary: #1a1b1d;
+  --secondary-foreground: #ededea;
+  --muted: #1a1b1d;
+  --muted-foreground: #93959a;
+  --accent: #232527;
+  --accent-foreground: #ededea;
+  --border: #2c2e31;
+  --input: #2c2e31;
+  --sidebar: #0f1011;
+  --sidebar-accent: #1a1b1d;
+  --sidebar-border: #2c2e31;
+  --jam-desk: #161718;
+  --jam-paper: #1d1e20;
+}
+
+/* Mentions in a jam are the accent colour, not one colour per agent. */
+html:has([data-jam-type]) [data-mention]:not([data-self-mention]) { color: #6d28d9; background: none; padding-inline: 0; }
+html.dark:has([data-jam-type]) [data-mention]:not([data-self-mention]) { color: #a78bfa; }

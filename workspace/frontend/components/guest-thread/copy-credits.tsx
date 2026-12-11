@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Coins, MailCheck } from 'lucide-react';
+import { MailCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useFormatters, useT } from '@/lib/i18n';
 import { formatMicros } from '@/lib/guest-thread';
@@ -62,20 +62,19 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   const t = useT();
   const { formatNumber } = useFormatters();
   const [resend, setResend] = useState<'idle' | 'busy' | 'sent' | 'verified' | 'failed'>('idle');
-  const className = 'mb-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-1 text-xs text-muted-foreground';
+  const className = 'mt-[7px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-muted-foreground';
   if (state.kind === 'signed_out') {
     return (
       <p className={className} data-copy-credits="signed-out">
-        <Coins className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{t('jamCopy.creditsSignedOut', { agent })}</span>
-        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs" onClick={() => onSignIn('signup')} data-copy-credits-sign-up="">{t('jamCopy.creditsSignUp')}</Button>}
-        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-xs text-muted-foreground" onClick={() => onSignIn('signin')} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>}
+        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] text-violet-700 dark:text-violet-400" onClick={() => onSignIn('signup')} data-copy-credits-sign-up="">{t('jamCopy.creditsSignUp')}</Button>}
+        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] text-muted-foreground" onClick={() => onSignIn('signin')} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>}
       </p>
     );
   }
   const credits = state.kind === 'ready' && state.credits.available ? state.credits : null;
   if (credits?.free) {
-    return <p className={className} data-copy-credits="free"><Coins className="size-3.5 shrink-0" aria-hidden="true" /><span>{t('jamCopy.creditsFree', { agent })}</span></p>;
+    return <p className={className} data-copy-credits="free"><span>{t('jamCopy.creditsFree', { agent })}</span></p>;
   }
   const left = credits ? creditsLeft(credits) : null;
   if (credits && left === 0 && credits.needsVerification) {
@@ -98,7 +97,6 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   if (credits && left === 0) {
     return (
       <p className={`${className} text-warning`} role="status" data-copy-credits="out">
-        <Coins className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{t('jamCopy.creditsOut', { agent })}</span>
         {credits.topUpUrl && <a href={credits.topUpUrl} target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2" data-copy-credits-add="">{t('jamCopy.creditsAdd')}</a>}
       </p>
@@ -106,7 +104,6 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   }
   return (
     <p className={inAccountRow ? `${className} lg:hidden` : className} data-copy-credits={left === null ? 'unknown' : 'amount'}>
-      <Coins className="size-3.5 shrink-0" aria-hidden="true" />
       <span>{t('jamCopy.creditsLine', { agent })}</span>
       {left !== null && <><span aria-hidden="true">·</span><span className="tabular-nums" data-copy-credits-left="">{t('jamCopy.creditsLeft', { amount: formatMicros(left, formatNumber) })}</span></>}
     </p>

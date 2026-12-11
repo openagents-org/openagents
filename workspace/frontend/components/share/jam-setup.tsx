@@ -515,7 +515,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
         if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text', 'email', 'search'].includes(event.target.type)) event.preventDefault();
       }} className="flex min-h-0 w-full min-w-0 flex-col bg-background lg:w-[440px] lg:shrink-0 lg:border-l" data-jam-setup-panel="">
         <div className="shrink-0 border-b px-4">
-          <h2 className="-mb-px inline-block border-b-2 border-violet-700 py-3 text-sm font-semibold">{t('jamSetup.heading')}</h2>
+          <h2 className="-mb-px inline-block border-b-2 border-foreground py-3 text-[13px] font-semibold">{t('jamSetup.heading')}</h2>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4">
           <SetupSection {...sectionProps('agent', namesMissing)} step={1} title={t('jamSetup.stepAgent')}
@@ -622,7 +622,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
         <div className="shrink-0 space-y-2 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))]" data-jam-proof-actions="">
           {blocker && <button className="block text-left text-xs text-destructive underline underline-offset-2" type="button" onClick={showBlocker} data-jam-blocker="">{blocker}</button>}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-          {save && <Button className="h-11 w-full rounded-lg bg-violet-700 text-white hover:bg-violet-800" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
+          {save && <Button className="h-10 w-full justify-between rounded-md bg-violet-700 px-3.5 font-semibold text-white hover:bg-violet-800 disabled:bg-border disabled:text-muted-foreground disabled:opacity-100 dark:bg-violet-400 dark:text-violet-950 dark:hover:bg-violet-300" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
             {busy || safetyChecking ? <LoaderCircle className="animate-spin" /> : null}{safetyChecking ? t('jamSafety.checking') : t('jamSetup.createJam')}<ArrowRight /></Button>}
           {!wide && <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>}
         </div>
@@ -661,7 +661,7 @@ export function JamSetupShell({ children, status, wide = true }: {
     };
   }, []);
   const [title, setTitle] = useState('');
-  return <main className="flex h-dvh flex-col bg-muted/35 text-foreground accent-violet-700" data-jam-setup-light="">
+  return <main className="flex h-dvh flex-col bg-background text-foreground accent-violet-700" data-jam-setup-light="" data-jam-type="">
     <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-background px-4">
       <JamLogo size={28} className="shrink-0" />
       {title && <>

@@ -2710,6 +2710,7 @@ export const messages = {
     movedBody: 'It now lives in one of your workspaces. The guest link still works.',
   },
   jamPage: {
+    openPage: 'Open page',
     tabConversation: 'Conversation',
     tabAgents: { one: 'Agent', other: 'Agents' },
     tabPeople: 'People',
@@ -2972,6 +2973,7 @@ export const messages = {
     error: 'Couldn’t keep this workspace. Try again.',
   },
   guestThread: {
+    sendShort: 'Send',
     connecting: 'Connecting…',
     loading: 'Opening the shared thread…',
     notFoundTitle: 'This link isn’t available',

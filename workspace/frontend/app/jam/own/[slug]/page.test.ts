@@ -504,7 +504,7 @@ it('reopens the artifact guests see when the owner comes back, without pinning a
   serve(ownerServer({ ...JAM, pinnedArtifact: { kind: 'file', id: 'f-md' } }));
   await open();
   await wait(50);
-  expect(host.querySelector('[data-share-artifact-panel]')?.textContent).toContain('notes.md');
+  expect(host.querySelector('[data-jam-work]')?.textContent).toContain('notes.md');
   await wait(600);
   expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/jam/pin'))).toBe(false);
   // "Show to guests" toggles back on from the viewer header once hidden.
@@ -523,10 +523,10 @@ it('"Don’t show to guests" unpins but keeps the artifact open for the owner', 
   serve(ownerServer({ ...JAM, pinnedArtifact: { kind: 'file', id: 'f-md' } }));
   await open();
   await wait(50);
-  const chip = host.querySelector('[data-guests-see="on"]') as HTMLElement;
-  await act(async () => { chip.focus(); chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-  await wait(0);
-  await act(async () => { (document.querySelector('[data-guests-see-hide]') as HTMLElement).click(); });
+  // The switch at the end of the Artifacts row.
+  const chip = host.querySelector('[data-jam-row="artifacts"] [data-guests-see="on"]') as HTMLElement;
+  expect(chip.getAttribute('aria-checked')).toBe('true');
+  await act(async () => { chip.click(); });
   await wait(600);
   const pin = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/jam/pin')).map((c) => JSON.parse(String((c[1] as RequestInit).body)));
   expect(pin).toEqual([{ kind: 'none' }]);   // nothing pinned, and the main artifact doesn't open by itself either
