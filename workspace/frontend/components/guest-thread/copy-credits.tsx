@@ -112,3 +112,28 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
     </p>
   );
 }
+
+/**
+ * At the foot of the sidebar, above the account row, for a signed-in person whose email isn't
+ * verified and who has nothing to spend: the $20 of trial credits wait for the link in their
+ * inbox. Says where the link went and sends it again.
+ */
+export function VerifyCreditsCard({ email, onResend }: { email: string; onResend?: () => Promise<{ alreadyVerified: boolean }> }) {
+  const t = useT();
+  const [resend, setResend] = useState<'idle' | 'busy' | 'sent' | 'verified' | 'failed'>('idle');
+  return (
+    <div className="mx-1.5 mb-1 grid gap-1 rounded-lg border border-warning/30 bg-warning/5 px-2.5 py-2 text-xs" role="status" data-verify-credits={resend}>
+      <span className="flex items-center gap-1.5 font-medium text-foreground"><MailCheck className="size-3.5 shrink-0 text-warning" aria-hidden="true" />{t('jamAccount.verifyCardTitle')}</span>
+      <span className="text-muted-foreground">
+        {resend === 'sent' ? t('jamCopy.creditsVerifySent') : resend === 'verified' ? t('jamCopy.creditsVerifyDone') : t('jamAccount.verifyCardBody', { email })}
+      </span>
+      {onResend && resend !== 'sent' && resend !== 'verified' && (
+        <Button type="button" variant="link" size="xs" className="h-auto justify-self-start p-0 text-xs font-medium text-foreground underline underline-offset-2" disabled={resend === 'busy'}
+          onClick={() => {
+            setResend('busy');
+            onResend().then((r) => setResend(r.alreadyVerified ? 'verified' : 'sent')).catch(() => setResend('failed'));
+          }} data-verify-credits-resend="">{t(resend === 'failed' ? 'jamCopy.creditsVerifyRetry' : 'jamCopy.creditsVerifyResend')}</Button>
+      )}
+    </div>
+  );
+}

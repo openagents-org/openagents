@@ -45,7 +45,7 @@ import { LiveBadge } from '@/components/share/jam-live';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import type { ArtifactCommentsSetup } from './artifact-comments';
 import type { CommentsClient } from '@/lib/jam-comments';
-import { CopyCreditsLine, useJamCredits, type LoadCredits } from './copy-credits';
+import { CopyCreditsLine, VerifyCreditsCard, useJamCredits, type LoadCredits } from './copy-credits';
 import {
   jamTopics,
   type JamTopicSummary,
@@ -289,7 +289,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const statusFolds = !!waiting && (!!statusAgent && (offline || statusAgent.acceptsGuests !== false));
   const identity = isOwner
     ? { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') }
-    : guest ? { name: guest.name, seed: guestAvatarSeed(guest.id), role: t('guestThread.guestBadge') } : null;
+    : guest ? { name: guest.name, seed: guestAvatarSeed(guest.id), role: t('guestThread.guestBadge') }
+    // Signed in but not in the jam yet (they haven't posted or saved it): still their account row, with its menu and credits.
+    : account ? { name: account.name, seed: `account:${account.email}`, role: t('guestThread.guestBadge') } : null;
   // Real profile pictures, by avatar seed: the owner's and each guest's from the server, and the
   // viewer's own from their sign-in (which the server may not have yet).
   const avatars = useMemo(() => {
@@ -498,6 +500,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       identity={identity}
       account={account}
       accountCredits={accountCredits}
+      onResendVerification={onResendVerification}
       onSignOut={onSignOut}
       expiresAt={isOwner ? undefined : info.expiresAt}
       ownerPanel={ownerPanel}
@@ -863,7 +866,7 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
   );
 }
 
-function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, account, accountCredits, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel, addFromAgent = null }: {
+function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title, agents, people, identity, account, accountCredits, onResendVerification, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel, addFromAgent = null }: {
   workspaceName: string;
   ownerName: string;
   viewerIsOwner: boolean;
@@ -874,6 +877,7 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
   identity: { name: string; seed: string; role: string } | null;
   account?: JamAccount | null;
   accountCredits?: JamAccountCredits | null;
+  onResendVerification?: () => Promise<{ alreadyVerified: boolean }>;
   onSignOut?: () => void;
   /** Guests: when the link stops working (null = never). */
   expiresAt?: string | null;
@@ -994,6 +998,8 @@ function ShareSidebar({ workspaceName, ownerName, viewerIsOwner, subtitle, title
             {expiresAt ? t('guestThread.expiresOn', { date: formatDateTime(expiresAt) }) : t('guestThread.noExpiry')}
           </p>
         )}
+        {/* A new account with an unverified email has no credits yet: say how to get the trial credits, right above who they are. */}
+        {account && accountCredits?.level === 'verify' && <VerifyCreditsCard email={account.email} onResend={onResendVerification} />}
         {identity && (
           <SidebarMenu>
             <SidebarMenuItem>

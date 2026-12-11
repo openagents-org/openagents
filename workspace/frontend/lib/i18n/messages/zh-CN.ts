@@ -1680,6 +1680,8 @@ export const messages: Messages = {
     addCredits: '充值',
     verifyForCredits: '验证邮箱领取 $20',
     verifyHint: '验证邮箱即可获得 $20 试用额度。',
+    verifyCardTitle: '免费领取 $20 额度',
+    verifyCardBody: '验证邮箱即可领取：请打开我们发到 {email} 的链接。',
     ownerSignOutNote: '凭所有者链接，此页面仍可打开。退出登录后无法向云端副本提问。',
   },
 
