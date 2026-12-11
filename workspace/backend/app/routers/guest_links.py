@@ -100,6 +100,25 @@ def add_to_claude_url(jam: str) -> str:
             f"&connectorName=OpenAgents%20Jam&connectorUrl={quote(jam + '/mcp', safe='')}")
 
 
+def add_to_cursor_url(jam: str) -> str:
+    """Cursor's install link for an MCP server (cursor.com/docs/mcp/install-links): the config
+    is base64 of the server's JSON. Cursor asks before it installs, then runs the sign-in."""
+    import base64
+    import json
+    from urllib.parse import quote
+    config = base64.b64encode(json.dumps({"url": jam + "/mcp"}, separators=(",", ":")).encode()).decode()
+    return f"https://cursor.com/install-mcp?name=openagents-jam&config={quote(config, safe='')}"
+
+
+def add_to_vscode_url(jam: str) -> str:
+    """VS Code's install link for an MCP server (code.visualstudio.com, MCP developer guide):
+    vscode.dev redirects to the `vscode:mcp/install` handler with the server's JSON."""
+    import json
+    from urllib.parse import quote
+    config = json.dumps({"type": "http", "url": jam + "/mcp"}, separators=(",", ":"))
+    return f"https://vscode.dev/redirect/mcp/install?name=openagents-jam&config={quote(config, safe='')}"
+
+
 def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
     """A markdown file with this server's own URLs filled in.
 
@@ -121,7 +140,9 @@ def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8
     text = (text.replace("{JAM}", jam).replace("{API}", api)
             .replace("{APP}", svc.frontend_base()).replace("{LAUNCHER}", launcher)
             .replace("{LANDING}", svc.jam_landing())
-            .replace("{ADD_TO_CLAUDE}", add_to_claude_url(jam)))
+            .replace("{ADD_TO_CLAUDE}", add_to_claude_url(jam))
+            .replace("{ADD_TO_CURSOR}", add_to_cursor_url(jam))
+            .replace("{ADD_TO_VSCODE}", add_to_vscode_url(jam)))
     return PlainTextResponse(text, media_type=media_type,
                              headers={"Cache-Control": "public, max-age=300"})
 

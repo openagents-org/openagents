@@ -3,6 +3,7 @@ import asyncio
 import gzip
 import io
 import json
+import re
 import tarfile
 
 import pytest
@@ -1536,6 +1537,16 @@ def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_i
     # Claude's "Add custom connector" dialog with this server's Jam MCP address filled in.
     assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=OpenAgents%20Jam&connectorUrl=https%3A%2F%2F" in text
     assert "%2Fmcp" in text and "{ADD_TO_CLAUDE}" not in text
+    # Other apps get their own way: an install link where the app has one, a command for a
+    # command-line agent, the click path where there is neither.
+    import base64, json
+    from urllib.parse import parse_qs, urlparse
+    cursor = re.search(r"https://cursor\.com/install-mcp\?\S+", text).group(0)
+    assert json.loads(base64.b64decode(parse_qs(urlparse(cursor).query)["config"][0]))["url"].endswith("/mcp")
+    vscode = re.search(r"https://vscode\.dev/redirect/mcp/install\?\S+", text).group(0)
+    assert json.loads(parse_qs(urlparse(vscode).query)["config"][0]) == {"type": "http", "url": json.loads(base64.b64decode(parse_qs(urlparse(cursor).query)["config"][0]))["url"]}
+    assert "codex mcp add openagents-jam --url " in text and "claude mcp add --transport http openagents-jam " in text
+    assert "grok.com/connectors" in text and "{ADD_TO_" not in text
     assert "{CLOUD" not in text and "/agents" in text
     # A draft that only describes the work gets told to bring the results over.
     prose = {**DRAFT, "excerpts": [], "knowledge_summary": "x", "topics": [{"title": "Status of the fixes", "summary": "The three fixes had all merged and the report was updated. " * 12}]}
