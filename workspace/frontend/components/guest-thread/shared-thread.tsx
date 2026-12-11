@@ -5,6 +5,7 @@ import { AddAgentDialog } from '@/components/guest-thread/add-agent-dialog';
 import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dialog';
 import { SaveCard } from '@/components/share/owner-panel';
 import { ForkButton, ReportLink, VisitorAskBox } from '@/components/share/jam-fork-publish';
+import { JamSocialBar } from '@/components/share/jam-social';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useT } from '@/lib/i18n';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
@@ -105,7 +106,14 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
       cancelQueued={preview ? undefined : thread.cancelQueued}
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
-      headerActions={preview ? undefined : info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
+      headerActions={preview ? undefined : (
+        <>
+          {/* A published jam's views, likes and forks. On another host nobody is signed in: a like goes through the web app's page. */}
+          {info.published && <JamSocialBar token={token} bearer={idToken} authReady={!loading}
+            onSignIn={() => { if (elsewhere) toApp(false); else goToCentralLogin(() => { void signIn(); }); }} />}
+          {info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
+        </>
+      )}
       composerReplacement={readOnly ? (info.canFork ? (
         <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} startOpen={forkNow}
           elsewhere={elsewhere ? (ask?: string) => toApp(true, ask) : undefined} />

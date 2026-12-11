@@ -2182,3 +2182,74 @@ def test_a_live_agent_is_connected_in_a_second_step_and_keeps_how_it_works(clien
     r = client.post(f"/v1/jam/connect/{code}", json={"type": "codex"})
     assert r.status_code == 200 and r.json()["data"]["agent"] == {"name": "site-helper", "type": "codex"}
     assert client.get(f"/v1/jam/connect/{code}/status").json()["data"]["redeemed"] is True
+
+
+def test_a_published_jam_counts_views_and_likes(client, db, cloud, no_push, monkeypatch):
+    from app.services import jam_social
+    monkeypatch.setattr(jam_social, "_seen", {})
+    owner_account = {"Authorization": f"Bearer {_account('Nora Vale')}"}
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "social-helper"}, headers=owner_account)
+    token = _token(data["jam"])
+    # A private jam has no views or likes, and can't be liked.
+    assert client.get(f"/v1/jam/public/social/{token}").status_code == 404
+    assert client.post(f"/v1/jam/public/social/{token}/view").status_code == 404
+    client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
+    assert client.get(f"/v1/jam/public/social/{token}").json()["data"] == {"views": 0, "likes": 0, "forks": 0, "liked": False}
+
+    # A visitor's page counts once a day; another visitor counts again; the owner never does.
+    one, two = {"User-Agent": "browser-one"}, {"User-Agent": "browser-two"}
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers=one).json()["data"]["views"] == 1
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers=one).json()["data"]["views"] == 1
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers=two).json()["data"]["views"] == 2
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers=owner_account).json()["data"]["views"] == 2
+    reader = {"Authorization": f"Bearer {_account('Rita Reader')}"}
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers=reader).json()["data"]["views"] == 3
+    assert client.post(f"/v1/jam/public/social/{token}/view", headers={**reader, "User-Agent": "another-device"}).json()["data"]["views"] == 3
+
+    # A like needs a sign-in, is one per person, and can be taken back.
+    assert client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}).status_code == 401
+    liked = client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}, headers=reader).json()["data"]
+    assert liked["likes"] == 1 and liked["liked"] is True
+    assert client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}, headers=reader).json()["data"]["likes"] == 1
+    other = {"Authorization": f"Bearer {_account('Omar Other')}"}
+    assert client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}, headers=other).json()["data"]["likes"] == 2
+    assert client.get(f"/v1/jam/public/social/{token}").json()["data"]["liked"] is False            # nobody signed in
+    assert client.get(f"/v1/jam/public/social/{token}", headers=reader).json()["data"]["liked"] is True
+    back = client.put(f"/v1/jam/public/social/{token}/like", json={"on": False}, headers=other).json()["data"]
+    assert back["likes"] == 1 and back["liked"] is False
+
+    # The card in the feed carries the numbers; a fork shows on the page too.
+    card = client.get("/v1/jam/public/explore").json()["data"]["jams"][0]
+    assert (card["views"], card["likes"], card["forks"]) == (3, 1, 0)
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=other).json()["code"] == 0
+    assert client.get(f"/v1/jam/public/social/{token}").json()["data"]["forks"] == 1
+
+    # Unpublished: the numbers are gone from view, and kept for when it is public again.
+    client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner)
+    assert client.get(f"/v1/jam/public/social/{token}").status_code == 404
+    assert client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}, headers=other).status_code == 404
+    client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
+    assert client.get(f"/v1/jam/public/social/{token}").json()["data"]["views"] == 3
+
+
+def test_a_server_without_the_social_tables_shows_zeros(client, db, cloud, no_push, monkeypatch):
+    from sqlalchemy import text
+    from app.services import jam_social
+    monkeypatch.setattr(jam_social, "_seen", {})
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "bare-helper"}, headers={"Authorization": f"Bearer {_account('Bea Bare')}"})
+    token = _token(data["jam"])
+    client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
+    client.get("/v1/jam/public/explore")
+    db.execute(text("DROP TABLE jam_likes"))
+    db.execute(text("DROP TABLE jam_view_counts"))
+    db.commit()
+    try:
+        assert client.post(f"/v1/jam/public/social/{token}/view").json()["data"] == {"views": 0, "likes": 0, "forks": 0, "liked": False}
+        card = client.get("/v1/jam/public/explore").json()["data"]["jams"][0]
+        assert (card["views"], card["likes"]) == (0, 0)
+        reader = {"Authorization": f"Bearer {_account('Rae Reader')}"}
+        assert client.put(f"/v1/jam/public/social/{token}/like", json={"on": True}, headers=reader).status_code == 503
+        assert client.get(f"/v1/guest-links/public/{token}").json()["code"] == 0     # the jam itself still opens
+    finally:
+        from app.services.jam_cloud import models
+        models.Base.metadata.create_all(bind=db.get_bind(), tables=models.TABLES, checkfirst=True)
