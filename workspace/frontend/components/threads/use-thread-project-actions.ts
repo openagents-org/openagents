@@ -15,12 +15,15 @@ export function useThreadProjectActions({
   workspaceId,
   userId,
   sessions,
+  dmIds = [],
   setFilter,
   setSearchQuery,
 }: {
   workspaceId: string;
   userId: string;
   sessions: WorkspaceSession[];
+  /** Row ids of the viewer's direct messages; they are filed like threads. */
+  dmIds?: string[];
   setFilter: (filter: FilterTab) => void;
   setSearchQuery: (query: string) => void;
 }) {
@@ -34,8 +37,8 @@ export function useThreadProjectActions({
   ]);
 
   const projectCounts: Record<string, number> = {};
-  sessions.filter(s => s.status === 'active').forEach(s => {
-    const id = projectModel.assignments[s.sessionId] || 'unorganized';
+  [...sessions.filter(s => s.status === 'active').map(s => s.sessionId), ...dmIds].forEach(row => {
+    const id = projectModel.assignments[row] || 'unorganized';
     projectCounts[id] = (projectCounts[id] || 0) + 1;
   });
 
