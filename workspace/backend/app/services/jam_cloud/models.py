@@ -128,6 +128,26 @@ class JamComment(Base):
     __table_args__ = (Index("idx_jam_comment_artifact", "workspace_id", "channel_name", "artifact"),)
 
 
+class JamLike(Base):
+    """One signed-in person liked one published jam (services/jam_social)."""
+    __tablename__ = "jam_likes"
+
+    workspace_id = Column(Text, primary_key=True)
+    user_id = Column(Text, primary_key=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (Index("idx_jam_likes_user", "user_id"),)
+
+
+class JamViewCount(Base):
+    """How many times a published jam's page was opened by visitors (services/jam_social)."""
+    __tablename__ = "jam_view_counts"
+
+    workspace_id = Column(Text, primary_key=True)
+    views = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class JamPublished(Base):
     """A published jam's public name, for its address (/<owner>/<slug>), its owner's profile and
     the feed. An index only: whether a jam *is* public stays in its workspace's settings, and a
@@ -156,7 +176,7 @@ class JamPublished(Base):
 
 
 TABLES = [JamCopy.__table__, JamPack.__table__, JamWorkspaceVersion.__table__, JamCopyRun.__table__, JamComment.__table__,
-          JamPublished.__table__]
+          JamPublished.__table__, JamLike.__table__, JamViewCount.__table__]
 _ensured = False
 
 

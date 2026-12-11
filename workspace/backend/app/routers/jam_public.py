@@ -1,7 +1,7 @@
 """Published jams as public pages (hosted): the address of one, a person's, and the feed."""
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -49,6 +49,37 @@ def avatar(key: str, db: Session = Depends(get_db)):
     if found is None:
         return Response(status_code=404, headers={"Cache-Control": "public, max-age=300"})
     return Response(content=found[1], media_type=found[0], headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
+
+
+# ── Views and likes (services/jam_social) ──────────────────────────────────
+class Like(BaseModel):
+    on: bool
+
+
+def _address(request: Request) -> str:
+    forwarded = (request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "")
+
+
+@router.get("/social/{token}")
+def social(token: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """A published jam's views, likes and forks, and whether the signed-in person liked it."""
+    from app.services import jam_social
+    return _run(db, lambda: jam_social.state(db, token, authorization))
+
+
+@router.post("/social/{token}/view")
+def count_view(token: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """A visitor's browser opened the published jam: counted once per visitor per day."""
+    from app.services import jam_social
+    return _run(db, lambda: jam_social.count_view(db, token, authorization, _address(request), request.headers.get("user-agent")))
+
+
+@router.put("/social/{token}/like")
+def set_like(token: str, body: Like, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """The signed-in person likes the published jam, or takes the like back."""
+    from app.services import jam_social
+    return _run(db, lambda: jam_social.like(db, token, authorization, body.on))
 
 
 class Name(BaseModel):

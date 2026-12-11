@@ -292,6 +292,8 @@ def _card(db, rows: list) -> list:
     except Exception:   # a card without its live mark is better than no card
         logger.exception("jam public: could not read which jams are live")
         live, posted = set(), {}
+    from app.services import jam_social
+    social = jam_social.counts(db, jam_ids)
     out = []
     for r in rows:
         user, link = users.get(r.owner_user_id), links.get(r.owner_user_id)
@@ -300,6 +302,7 @@ def _card(db, rows: list) -> list:
         avatar = bool(user is not None and (user.avatar_url or "").startswith("data:image/"))
         out.append({
             "title": r.title or "Jam", "agent": r.agent or "", "summary": r.summary or "", "forks": int(r.forks or 0),
+            "views": social[str(r.workspace_id)]["views"], "likes": social[str(r.workspace_id)]["likes"],
             "publishedAt": svc._aware(r.published_at).isoformat() if r.published_at else None, "featured": r.featured_at is not None,
             "url": public_url(key, r.slug),
             "live": str(r.workspace_id) in live,
