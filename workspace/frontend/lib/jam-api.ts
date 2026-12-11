@@ -372,6 +372,7 @@ export async function fetchJamCredits(idToken: string, options: GuestApiOptions 
     balanceMicros: amount(data?.balanceMicros),
     trialGranted: !!data?.trialGranted,
     free: !!data?.free,
+    needsVerification: !!data?.needsVerification,
     topUpUrl: typeof data?.topUpUrl === 'string' && /^https:\/\//.test(data.topUpUrl) ? data.topUpUrl : null,
     pricesPerMillion: data?.pricesPerMillion ?? null,
   };
