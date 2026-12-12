@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { channelSessions, mergeConversationRows } from './conversation-list';
+import { channelSessions, mergeConversationRows, rowsInProject } from './conversation-list';
 import type { WorkspaceSession, DMConversation } from './types';
 const thread = { sessionId: 'thread', title: 'Bravo', lastEventAt: 20 } as WorkspaceSession;
 const dm = { agents: ['human:me', 'human:sam'], lastMessage: { timestamp: 30 } } as DMConversation;
@@ -48,4 +48,16 @@ it('keeps pinned DMs above other conversations and excludes routine queues', () 
   const pinned = { ...dm, pinned: true, lastMessage: { ...dm.lastMessage, timestamp: 1 } };
   const routine = { ...thread, sessionId: 'routines:posthog-analyst', starred: true };
   expect(mergeConversationRows([routine,thread],[pinned],'recent',()=> 'Sam').map(r=>r.kind)).toEqual(['dm','thread']);
+});
+
+it('files direct messages like threads: Unorganized unless moved to a project', () => {
+  const older = { sessionId: 'older', title: 'Alpha', lastEventAt: 10 } as WorkspaceSession;
+  const rows = mergeConversationRows([thread, older], [dm], 'recent', () => 'Sam');
+  // A DM nobody filed sits in Unorganized, in order with the threads there.
+  expect(rowsInProject(rows, { thread: 'p1' }, 'unorganized').map(r => r.id)).toEqual(['dm:human:me,human:sam', 'older']);
+  expect(rowsInProject(rows, { thread: 'p1' }, 'p1').map(r => r.id)).toEqual(['thread']);
+  // Moved to a project, it leaves Unorganized.
+  const filed = { thread: 'p1', 'dm:human:me,human:sam': 'p1' };
+  expect(rowsInProject(rows, filed, 'p1').map(r => r.id)).toEqual(['dm:human:me,human:sam', 'thread']);
+  expect(rowsInProject(rows, filed, 'unorganized').map(r => r.id)).toEqual(['older']);
 });

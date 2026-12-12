@@ -396,6 +396,27 @@ describe('Codex — what of stderr is quoted', () => {
     assert.doesNotMatch(quota, /lost its connection/);
   });
 
+  // Daily errors dashboard, 2026-12-10: every message failed this way and
+  // said only "Codex failed to complete this run".
+  it('a run that sent no credential says to sign Codex in', () => {
+    const errorMessage = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';
+    const detail = CodexAdapter._failureDetail({ errorMessage });
+    assert.match(detail, /Codex is not signed in on this device/);
+    assert.match(detail, /codex login/);
+    assert.doesNotMatch(detail, /lost its connection/);
+    // A key is set: it did not arrive, and asking for one again would not help.
+    const custom = CodexAdapter._failureDetail({ errorMessage }, { customProvider: { baseUrl: 'https://relay.example/v1' } });
+    assert.match(custom, /has an API key set, but it did not reach relay\.example/);
+    assert.match(custom, /Authorization header/);
+    const keyed = CodexAdapter._failureDetail({ errorMessage }, { hasKey: true });
+    assert.match(keyed, /has an OpenAI API key set, but Codex sent no credential/);
+    assert.doesNotMatch(keyed, /give this agent an OpenAI API key/);
+    // The ChatGPT sign-in's own step: a sign-in, whatever key is set.
+    const routing = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery unauthorized (401)' }, { hasKey: true });
+    assert.match(routing, /Codex is not signed in on this device/);
+    assert.doesNotMatch(routing, /give this agent an OpenAI API key/);
+  });
+
   it('a stream that dropped mid-run gets the same advice', () => {
     const detail = CodexAdapter._failureDetail({
       errorMessage: 'stream disconnected before completion: stream closed before response.completed',

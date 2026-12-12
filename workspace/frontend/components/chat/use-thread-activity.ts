@@ -23,7 +23,8 @@ export function useThreadActivity(currentSessionId: string | null, chatLogMessag
     const lastMsg = chatLogMessages[chatLogMessages.length - 1];
     if (lastMsg) {
       const isWorking = !isTerminalStatus(lastMsg) && isWorkingType(lastMsg);
-      updateLastMessage(currentSessionId, lastMsg.senderName, lastMsg.content, isWorking, lastMsg.senderType === 'agent');
+      const sentAt = lastMsg.createdAt ? Date.parse(lastMsg.createdAt) : NaN;
+      updateLastMessage(currentSessionId, lastMsg.senderName, lastMsg.content, isWorking, lastMsg.senderType === 'agent', Number.isFinite(sentAt) ? sentAt : undefined);
     } else {
       updateLastMessage(currentSessionId, '', '', false, false);
     }

@@ -141,6 +141,10 @@ const STALE_MESSAGE_MAX_AGE_MS = 60 * 60 * 1000;
 // queue was part of a multi-agent restart storm (issue #492).
 const MAX_CHANNEL_QUEUE = 20;
 const CURSOR_RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Polls are never more than 30 s apart while the adapter is healthy. A longer
+// silence means it was cut off (network down, machine asleep, process frozen)
+// and the next poll is a catch-up, judged like the first poll after a restart.
+const POLL_GAP_REPLAY_MS = 5 * 60 * 1000;
 
 // Heartbeat runs every 30s. A SINGLE failure is usually a transient blip (brief
 // network hiccup, server redeploy) that the next tick recovers from — surfacing
@@ -233,6 +237,8 @@ class BaseAdapter {
     // Acts for this one agent: X-Agent-Name on every request (permission model v1.1).
     this.client = new WorkspaceClient(this.endpoint, { agentName: this.agentName });
     this._lastEventId = null;
+    /** When the last poll succeeded (ms), to notice a long silence. */
+    this._lastPollOkAt = 0;
     this._cursorFile = this._cursorFilePath();
     this._lastPersistedCursor = null;
     this._resumedFromCursor = false;
@@ -1008,6 +1014,25 @@ class BaseAdapter {
   }
 
   /**
+   * Tell a channel something that is not progress on a turn. A plain message
+   * rather than a `status`: the workspace reads a status as "the agent is
+   * working", and one posted with no turn behind it is never followed by an
+   * answer — the thread then shows "Working" until someone writes in it.
+   */
+  async _postNotice(channel, content) {
+    try {
+      await this.client.sendMessage(this.workspaceId, channel, this.token, content, {
+        senderType: 'agent',
+        senderName: this.agentName,
+        metadata: { agent_mode: this._mode, notice: true },
+        sessionId: this._sessionId,
+      });
+    } catch (e) {
+      if (e instanceof SessionRevokedError) this._onSessionRevoked();
+    }
+  }
+
+  /**
    * The words of the stop notice. Override to tell the user something more
    * specific — both must keep matching /stopped|stopping failed/i.
    */
@@ -1437,10 +1462,23 @@ class BaseAdapter {
           this.workspaceId, this.agentName, this.token,
           { after: this._lastEventId }
         );
+        // Stopped while the request was out (the daemon stepped down, or the
+        // user stopped the agent): what came back belongs to whoever runs the
+        // agent now. Not dispatched, and the cursor is not moved.
+        if (this._stopRequested) break;
         messages = result.messages;
         rawCursor = result.cursor;
         composingActive = !!result.composing;
         this._pollAuthFailStreak = 0;
+        // Back in contact after a long silence: this poll carries everything
+        // sent meanwhile. Apply the same age limit as after a restart, so a
+        // request from hours ago is not started as if it had just been sent.
+        const pollAt = Date.now();
+        if (this._lastPollOkAt && pollAt - this._lastPollOkAt > POLL_GAP_REPLAY_MS) {
+          this._log(`Back in contact after ${formatDuration(pollAt - this._lastPollOkAt)}; catching up on what was sent meanwhile`);
+          this._resumedFromCursor = true;
+        }
+        this._lastPollOkAt = pollAt;
         const recovered = this._pollFailures.succeed();
         if (recovered) {
           this._log(`Poll recovered after ${recovered.count} unsuccessful attempt(s) over ${formatDuration(recovered.ms)}`);
@@ -1525,7 +1563,7 @@ class BaseAdapter {
         const mins = Math.round(STALE_MESSAGE_MAX_AGE_MS / 60000);
         this._log(`Skipped ${n} stale message(s) in ${ch} (older than ${mins} min, arrived while this agent was offline)`);
         try {
-          await this.sendStatus(ch, `Skipped ${n} message(s) sent more than ${mins} minutes ago while this agent was offline — resend if still needed.`);
+          await this._postNotice(ch, `Skipped ${n} message(s) sent more than ${mins} minutes ago while this agent was offline — resend if still needed.`);
         } catch {}
       }
       if (isReplay && incoming.length > 0) {
@@ -2418,6 +2456,7 @@ module.exports = BaseAdapter;
 module.exports.STALE_MESSAGE_MAX_AGE_MS = STALE_MESSAGE_MAX_AGE_MS;
 module.exports.MAX_CHANNEL_QUEUE = MAX_CHANNEL_QUEUE;
 module.exports.CURSOR_RESUME_MAX_AGE_MS = CURSOR_RESUME_MAX_AGE_MS;
+module.exports.POLL_GAP_REPLAY_MS = POLL_GAP_REPLAY_MS;
 module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;
 module.exports.buildPresenceFields = buildPresenceFields;

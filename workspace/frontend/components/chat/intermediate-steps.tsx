@@ -1,6 +1,6 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Activity, LoaderCircle } from 'lucide-react';
 import {
   Trace,
@@ -12,6 +12,7 @@ import {
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { agentLabel } from '@/lib/helpers';
 import { WorkingBubble } from './working-bubble';
+import { workLooksStale } from '@/lib/stale-work';
 import { StepItem } from './step-item';
 import type { Todo } from './todo-queue';
 import { isPlaceholderThinking, parseStepContent } from './step-parsing';
@@ -29,10 +30,23 @@ interface IntermediateStepsProps {
 
 export const IntermediateSteps = memo(function IntermediateSteps({ steps, agents, isActive = false }: IntermediateStepsProps) {
   const t = useT();
+  // The grace period of workLooksStale can run out with no prop changing, so
+  // the newest group looks at the clock again every half minute.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isActive) return;
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [isActive]);
   if (steps.length === 0) return null;
   const hasTerminalStatus = steps.some(isTerminalStatus);
-  const lastAgent = agents?.find(agent => agent.agentName === steps[steps.length - 1].senderName);
-  const active = isActive && !hasTerminalStatus && lastAgent?.status !== 'offline';
+  const newest = steps[steps.length - 1];
+  const lastAgent = agents?.find(agent => agent.agentName === newest.senderName);
+  // An update whose agent has since gone offline, or reports no run in this
+  // thread, is history: no spinner, no "Working" bubble.
+  const newestAt = newest.createdAt ? Date.parse(newest.createdAt) : NaN;
+  const stale = workLooksStale(lastAgent, newest.sessionId, newestAt, Math.max(now, Date.now()));
+  const active = isActive && !hasTerminalStatus && lastAgent?.status !== 'offline' && !stale;
 
   const lastStep = steps[steps.length - 1];
   const rows = steps.filter((step) => !isPlaceholderThinking(step));

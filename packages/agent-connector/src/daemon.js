@@ -1819,7 +1819,7 @@ async _runNodeCommand(n, cmd) {
 
     // Periodic status (heavy: JSON serialize + write) every 5s.
     this._statusInterval = setInterval(() => {
-      this._writeStatus();
+      if (this._stillOwnsDevice()) this._writeStatus();
     }, 5000);
 
     // Command file poll (cheap: existsSync on a tiny file) every 200ms so
@@ -1934,8 +1934,12 @@ async _runNodeCommand(n, cmd) {
     );
     await Promise.all(kills);
 
-    this._writeStatus();
-    this._cleanupPid();
+    // A daemon that stepped down leaves both files alone: they describe the
+    // daemon that took over.
+    if (!this._superseded) {
+      this._writeStatus();
+      this._cleanupPid();
+    }
     this._log('Daemon stopped');
     if (this._logWriter) await this._logWriter.flush();
 
@@ -3020,6 +3024,73 @@ async _runNodeCommand(n, cmd) {
     try {
       fs.writeFileSync(this.config.pidFile, String(process.pid), 'utf-8');
     } catch {}
+  }
+
+  /**
+   * Whether this daemon is still the one that runs the device's agents. Asked
+   * on every status tick.
+   *
+   * The start-up guards (daemonize, `up --foreground`) keep a second daemon
+   * from starting beside a healthy one, but they cannot help once one has
+   * started anyway — and a daemon that is frozen (a stopped job, a suspended
+   * machine) looks dead to them: it rewrites no status file, and a restart
+   * that could not kill it still removes the pid file. Such a daemon woke up
+   * seven hours after its replacement had started, took every message since
+   * as new, started them all again and died mid-turn, leaving the threads on
+   * "Working". So the pid file is the claim: a daemon that finds another
+   * RUNNING daemon named there stops at once, before its agents handle
+   * anything. A missing claim, or one naming a dead process, is restated.
+   *
+   * "Running" needs more than a live pid. Whoever starts a daemon writes its
+   * pid at once (daemonize, the launcher), before that process has decided
+   * whether it may run — the start-up guard can still turn it away a moment
+   * later. Yielding to it would leave the device with no daemon at all. A
+   * daemon that did start writes the status file with its own pid, at start
+   * and every five seconds, so the claim counts once the status file names
+   * the same process.
+   */
+  _stillOwnsDevice() {
+    if (this._shuttingDown) return false;
+    const owner = Daemon._readPid(this.config.pidFile);
+    if (owner === process.pid) return true;
+    if (owner && Daemon._isAlive(owner)) {
+      if (this._statusFilePid() !== owner) return true; // not (yet) a running daemon
+      this._yieldTo(owner);
+      return false;
+    }
+    this._writePid();
+    return true;
+  }
+
+  /** The pid in the status file, or null. */
+  _statusFilePid() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.config.statusFile, 'utf-8'));
+      return (raw && Number.isInteger(raw.pid)) ? raw.pid : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Stop because another daemon owns the device now. */
+  _yieldTo(owner) {
+    this._superseded = true;
+    this._log(`Another daemon (PID ${owner}) now runs this device's agents — stopping this one so no message is handled twice`, 'warn');
+    // Silence every agent before the first await: a poll already under way
+    // must not hand its messages to a turn.
+    for (const adapter of Object.values(this._adapters || {})) {
+      try { adapter.stop(); } catch {}
+    }
+    const exit = () => this._exitProcess(0);
+    // stop() waits on child processes; do not let a stuck one keep a
+    // superseded daemon alive.
+    const hardStop = setTimeout(exit, 15000);
+    if (hardStop.unref) hardStop.unref();
+    this.stop().then(exit, exit);
+  }
+
+  _exitProcess(code) {
+    process.exit(code);
   }
 
   _cleanupPid() {

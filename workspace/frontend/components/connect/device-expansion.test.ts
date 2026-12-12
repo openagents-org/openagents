@@ -9,7 +9,7 @@ import type { WorkspaceAgent, WorkspaceNode } from '@/lib/types';
 
 const api = vi.hoisted(() => ({
   getAgentCatalog: vi.fn(), getCloudProviders: vi.fn(), listCloudAgents: vi.fn(),
-  getHostedProviders: vi.fn(() => Promise.resolve([])), listHostedAgents: vi.fn(() => Promise.resolve([])),
+  getHostedProviders: vi.fn(() => Promise.resolve([])), listHostedAgents: vi.fn(() => Promise.resolve([])), listExternalAgents: vi.fn(() => Promise.resolve([])),
   listMyAcentaAgents: vi.fn(() => Promise.resolve([])), getMyAcentaUsage: vi.fn(() => Promise.resolve(null)),
   listNodes: vi.fn(), createPairingCode: vi.fn(), getPairingCodeStatus: vi.fn(), sendSetupEmail: vi.fn(),
   isConfigured: () => false,
