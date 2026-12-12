@@ -391,6 +391,9 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
   const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
   const namesMissing = !!nameProblem || !ownerName.trim();
+  // The agent section is held open while a name is missing. Keep it open once the name is
+  // there too: otherwise it folds away on the first letter typed, taking the field with it.
+  useEffect(() => { if (namesMissing) setOpenSections(now => now.agent ? now : { ...now, agent: true }); }, [namesMissing]);
   const emptyTopic = hasTopics ? messageIds.find(i => !topicText[i].trim()) : undefined;
   const blocker = !title.trim() ? t('jamSetup.blockerTitle')
     : nameProblem ? t('jamSetup.blockerAgentName') : !ownerName.trim() ? t('jamSetup.blockerOwnerName') : inviteProblem ? inviteProblem

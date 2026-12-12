@@ -96,6 +96,16 @@ describe("the owner's name", () => {
     expect(createButton().disabled).toBe(false);
   });
 
+  it('keeps the name field in view while the name is typed', async () => {
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save: async () => {} })); });
+    const section = () => host.querySelector('[data-jam-section="agent"]')!.getAttribute('data-open');
+    expect(section()).toBe('yes');
+    await type('A');
+    expect(section()).toBe('yes');   // it used to fold away on the first letter
+    await type('Alex');
+    expect(section()).toBe('yes');
+  });
+
   it("keeps the agent's name for the person when it sent one", async () => {
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save: async () => {}, accountName: 'Someone Else' })); });
     expect(input().value).toBe('Alex');
