@@ -223,6 +223,53 @@ describe('Binary discovery for GUI-launched processes', () => {
     assert.ok(discover({ SHELL: shell }).includes(shellOwned));
   });
 
+  it('asks the login shell for PATH only, never the whole environment', () => {
+    if (IS_WINDOWS) return;
+    // A fake $SHELL that records what it was asked to run, and answers the way
+    // `printenv PATH` does: the bare value, after some rc-file noise.
+    const shellOwned = mk('opt', 'path-only', 'bin');
+    const asked = path.join(shellDir, 'asked.txt');
+    const shell = path.join(shellDir, 'recording-shell');
+    fs.writeFileSync(
+      shell,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${asked}"\necho __OPENAGENTS_ENV__\necho "nvm banner"\necho "${shellOwned}:/usr/bin"\necho __OPENAGENTS_ENV__\n`,
+      'utf-8',
+    );
+    fs.chmodSync(shell, 0o755);
+    assert.ok(discover({ SHELL: shell }).includes(shellOwned));
+    const command = fs.readFileSync(asked, 'utf-8');
+    assert.match(command, /printenv PATH/);
+    assert.doesNotMatch(command, /command env\b/, 'the full environment is never dumped');
+  });
+
+  it('starts the login shell once for every process on the device', () => {
+    if (IS_WINDOWS) return;
+    // The daemon re-detects runtimes in fresh child processes every two
+    // minutes; each one starting a login shell is what CrowdStrike blocked.
+    const shellOwned = mk('opt', 'shared', 'bin');
+    const runs = path.join(shellDir, 'runs.txt');
+    const shell = path.join(shellDir, 'counting-shell');
+    fs.writeFileSync(
+      shell,
+      `#!/bin/sh\necho run >> "${runs}"\necho __OPENAGENTS_ENV__\necho "${shellOwned}"\necho __OPENAGENTS_ENV__\n`,
+      'utf-8',
+    );
+    fs.chmodSync(shell, 0o755);
+    for (let i = 0; i < 3; i++) assert.ok(discover({ SHELL: shell }).includes(shellOwned));
+    assert.equal(fs.readFileSync(runs, 'utf-8').trim().split('\n').length, 1);
+  });
+
+  it('a login shell that fails is not started again by the next process', () => {
+    if (IS_WINDOWS) return;
+    const runs = path.join(shellDir, 'failed-runs.txt');
+    const shell = path.join(shellDir, 'failing-shell');
+    fs.writeFileSync(shell, `#!/bin/sh\necho run >> "${runs}"\nexit 1\n`, 'utf-8');
+    fs.chmodSync(shell, 0o755);
+    discover({ SHELL: shell });
+    discover({ SHELL: shell });
+    assert.equal(fs.readFileSync(runs, 'utf-8').trim().split('\n').length, 1);
+  });
+
   it('a chatty or broken login shell never breaks discovery', () => {
     if (IS_WINDOWS) return;
     const known = mk('.opencode', 'bin');

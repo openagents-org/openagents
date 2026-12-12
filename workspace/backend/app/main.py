@@ -25,7 +25,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 # load before any request can write permission rows.
 import app.services.permission_cache  # noqa: E402,F401
 from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, public_profiles
-from app.routers import guest_links, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
+from app.routers import external_agents, guest_links, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -994,6 +994,7 @@ app.include_router(pilot.router)
 app.include_router(browser.router)
 app.include_router(cloud_agents.router)
 app.include_router(hosted_agents.router)
+app.include_router(external_agents.router)
 app.include_router(devices.router)
 app.include_router(events.router)
 app.include_router(feedback.router)

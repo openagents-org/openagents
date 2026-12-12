@@ -28,6 +28,11 @@ export function usePreviewContent(file: WorkspaceFile | undefined, kind: FileKin
   /** The text being edited; null when the file is just being viewed. */
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  /** The last save was refused because the file changed meanwhile. The draft
+   *  stays; the user picks between their version and the latest. */
+  const [conflict, setConflict] = useState(false);
+  /** The server refused the save for lack of permission: the file is read-only here. */
+  const [forbidden, setForbidden] = useState(false);
 
   // Load whatever this kind needs — text into state, PDFs into a blob URL,
   // media straight off the download route.
@@ -46,6 +51,8 @@ export function usePreviewContent(file: WorkspaceFile | undefined, kind: FileKin
     setContent(null);
     setContentHash(undefined);
     setDraft(null);
+    setConflict(false);
+    setForbidden(false);
     setError(null);
     setBlobUrl(null);
 
@@ -119,35 +126,83 @@ export function usePreviewContent(file: WorkspaceFile | undefined, kind: FileKin
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
+  /** Write `saved` over the file, refusing if it no longer hashes to `baseHash`. */
+  const save = useCallback(async (saved: string, baseHash: string | undefined) => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      await workspaceApi.updateFileContent(file.id, saved, baseHash);
+      const bytes = new TextEncoder().encode(saved);
+      setContent(saved);
+      setContentHash(await sha256Hex(bytes.buffer as ArrayBuffer).catch(() => undefined));
+      setDraft(null);
+      setConflict(false);
+      toast.success(t('files.fileSaved', { name: basename(file.filename) }));
+      void refreshFiles();
+    } catch (err) {
+      // Both refusals keep the draft: nothing the user typed is thrown away.
+      if (err instanceof ApiError && err.status === 409) setConflict(true);
+      else if (err instanceof ApiError && err.status === 403) {
+        setForbidden(true);
+        toast.error(t('files.noEditPermission'));
+      } else toast.error(err instanceof ApiError && err.serverMessage ? err.serverMessage : t('files.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  }, [file, refreshFiles, t]);
+
   const handleSave = useCallback(async () => {
     if (!file || draft === null || saving) return;
     if (!dirty) {
       setDraft(null);
       return;
     }
-    setSaving(true);
+    await save(draft, contentHash);
+  }, [file, draft, saving, dirty, contentHash, save]);
+
+  /** Read the file's current text again. An open draft is left as it is. */
+  const fetchLatest = useCallback(async () => {
+    if (!file) return null;
+    const res = await workspaceApi.fetchFile(file.id);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const bytes = await res.arrayBuffer();
+    const text = new TextDecoder().decode(bytes);
+    const hash = await sha256Hex(bytes).catch(() => undefined);
+    setContent(text);
+    setContentHash(hash);
+    return { text, hash };
+  }, [file]);
+
+  /** Conflict: drop the draft and show what is in the file now. */
+  const discardForLatest = useCallback(async () => {
     try {
-      const saved = draft;
-      await workspaceApi.updateFileContent(file.id, saved, contentHash);
-      const bytes = new TextEncoder().encode(saved);
-      setContent(saved);
-      setContentHash(await sha256Hex(bytes.buffer as ArrayBuffer).catch(() => undefined));
+      await fetchLatest();
       setDraft(null);
-      toast.success(t('files.fileSaved', { name: basename(file.filename) }));
-      void refreshFiles();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) toast.error(t('files.editConflict'));
-      else if (err instanceof ApiError && err.status === 403) toast.error(t('files.noEditPermission'));
-      else toast.error(err instanceof ApiError && err.serverMessage ? err.serverMessage : t('files.saveFailed'));
-    } finally {
-      setSaving(false);
+      setConflict(false);
+    } catch {
+      toast.error(t('files.loadFailed'));
     }
-  }, [file, draft, saving, dirty, contentHash, refreshFiles, t]);
+  }, [fetchLatest, t]);
+
+  /** Conflict: save the draft over the version that replaced the one it started from. */
+  const overwriteLatest = useCallback(async () => {
+    if (draft === null || saving) return;
+    try {
+      const latest = await fetchLatest();
+      await save(draft, latest?.hash);
+    } catch {
+      toast.error(t('files.saveFailed'));
+    }
+  }, [draft, saving, fetchLatest, save, t]);
 
   const cancelEdit = () => {
     if (dirty && !window.confirm(t('files.discardEdits'))) return;
     setDraft(null);
+    setConflict(false);
   };
 
-  return { content, blobUrl, loading, error, draft, setDraft, saving, dirty, handleSave, cancelEdit };
+  return {
+    content, blobUrl, loading, error, draft, setDraft, saving, dirty, handleSave, cancelEdit,
+    conflict, forbidden, discardForLatest, overwriteLatest, fetchLatest,
+  };
 }

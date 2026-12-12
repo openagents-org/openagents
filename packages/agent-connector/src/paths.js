@@ -19,6 +19,7 @@ const {
   wslBinDirs,
 } = require('./wsl');
 const { canBlock } = require('./probe-mode');
+const { readProbe, writeProbe } = require('./probe-cache');
 
 const IS_WINDOWS = process.platform === 'win32';
 const IS_MACOS = process.platform === 'darwin';
@@ -704,24 +705,35 @@ function _npmPrefix() {
     // The user's PATH first: it is their npm we are asking about.
     env: { ...process.env, PATH: _basePATH() },
   };
+  // What npm said to another process a moment ago still holds. See
+  // probe-cache.js: without this every short-lived `agn` child asks again.
+  const shared = readProbe('npm-prefix', opts.env.PATH, { maxAgeMs: SHARED_PROBE_TTL_MS });
+  if (shared !== undefined) {
+    accept(shared);
+    return npmPrefixCache;
+  }
+  const remember = (out) => writeProbe('npm-prefix', opts.env.PATH, String(out || '').trim());
   if (!canBlock()) {
     // npm takes a second or more to start on Windows. Answer "no custom
     // prefix" for now; the bin dirs are rebuilt once npm has said otherwise.
     try {
       const child = exec('npm config get prefix', opts, (err, stdout) => {
+        remember(err ? '' : stdout);
         if (!err && accept(String(stdout).trim())) _invalidateBinDirCaches();
       });
       if (child.stdin) child.stdin.end();
     } catch {}
     return npmPrefixCache;
   }
+  let out = '';
   try {
-    const out = execSync('npm config get prefix', {
+    out = execSync('npm config get prefix', {
       ...opts,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     accept(out);
   } catch {}
+  remember(out);
   return npmPrefixCache;
 }
 
@@ -746,10 +758,28 @@ function _basePATH() {
 
 const SHELL_PROBE_TIMEOUT_MS = 6000;
 const SHELL_ENV_DELIM = '__OPENAGENTS_ENV__';
+/** How long an answer in probe-cache.js stands before the probe runs again. */
+const SHARED_PROBE_TTL_MS = 30 * 60 * 1000;
 let loginShellDirsCache;
 
+function _loginShell() {
+  return process.env.SHELL || '/bin/zsh';
+}
+
 /**
- * The PATH entries a login shell would hand the user, harvested once.
+ * What the login shell is asked. Only PATH is printed (`printenv PATH`), never
+ * the whole environment: we use nothing else from it, and a background process
+ * dumping every variable of a login shell — API keys and tokens included — is
+ * what credential-stealing malware does, so endpoint-security tools flag it.
+ * `command printenv` is an external program, so the line works unchanged in
+ * zsh, bash and fish.
+ */
+function _loginShellArgv() {
+  return ['-ilc', `echo ${SHELL_ENV_DELIM}; command printenv PATH; echo ${SHELL_ENV_DELIM}`];
+}
+
+/**
+ * The PATH entries a login shell would hand the user.
  *
  * This is the general form of every "installed but not detected" report. A
  * launcher started from Finder / the Dock / a desktop entry does NOT inherit
@@ -760,19 +790,25 @@ let loginShellDirsCache;
  * ever be complete enough to cover it. Asking the shell is the only answer that
  * generalises: whatever `which opencode` finds in a terminal, we find too.
  *
- * Runs `$SHELL -ilc env` and reads the PATH line out of a delimited block, so a
- * chatty rc file (motd, version-manager banners, prompt setup) can't corrupt the
- * result. Best-effort throughout: no shell, an unusual shell that rejects the
- * flags, or a hang all fall back to the hardcoded dirs. Set
- * OPENAGENTS_SKIP_SHELL_PATH=1 to opt out.
+ * Runs `$SHELL -ilc 'printenv PATH'` and reads PATH out of a delimited block,
+ * so a chatty rc file (motd, version-manager banners, prompt setup) can't
+ * corrupt the result. The answer — an empty one too — is shared through
+ * probe-cache.js, so the shell starts at most once per SHARED_PROBE_TTL_MS on
+ * the device, not once per process. Best-effort throughout: no shell, an
+ * unusual shell that rejects the flags, or a hang all fall back to the
+ * hardcoded dirs. Set OPENAGENTS_SKIP_SHELL_PATH=1 to opt out.
  */
 function loginShellDirs() {
   if (loginShellDirsCache !== undefined) return loginShellDirsCache;
   loginShellDirsCache = [];
   if (IS_WINDOWS) return loginShellDirsCache;
   if (process.env.OPENAGENTS_SKIP_SHELL_PATH === '1') return loginShellDirsCache;
-  const shell = process.env.SHELL || '/bin/zsh';
-  const argv = ['-ilc', `echo ${SHELL_ENV_DELIM}; command env; echo ${SHELL_ENV_DELIM}`];
+  const shell = _loginShell();
+  const shared = readProbe('login-shell-path', shell, { maxAgeMs: SHARED_PROBE_TTL_MS });
+  if (Array.isArray(shared)) {
+    loginShellDirsCache = shared;
+    return loginShellDirsCache;
+  }
   const opts = {
     encoding: 'utf-8',
     timeout: SHELL_PROBE_TIMEOUT_MS,
@@ -784,8 +820,9 @@ function loginShellDirs() {
     if (!canBlock()) {
       // A login shell with nvm/oh-my-zsh in its rc files takes seconds. Search
       // the curated dirs meanwhile and add the shell's once it has answered.
-      const child = execFile(shell, argv, opts, (err, stdout) => {
+      const child = execFile(shell, _loginShellArgv(), opts, (err, stdout) => {
         const dirs = err ? [] : _parseLoginShellPath(stdout);
+        writeProbe('login-shell-path', shell, dirs);
         if (dirs.length) {
           loginShellDirsCache = dirs;
           _invalidateBinDirCaches();
@@ -794,26 +831,74 @@ function loginShellDirs() {
       if (child.stdin) child.stdin.end();
       return loginShellDirsCache;
     }
-    const out = execFileSync(shell, argv, {
-      ...opts,
-      // stdin closed, stderr dropped: an interactive shell with no tty writes
-      // job-control warnings there and we do not want them in the output.
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    let out = '';
+    try {
+      out = execFileSync(shell, _loginShellArgv(), {
+        ...opts,
+        // stdin closed, stderr dropped: an interactive shell with no tty writes
+        // job-control warnings there and we do not want them in the output.
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {}
     loginShellDirsCache = _parseLoginShellPath(out);
+    // A shell that failed is remembered too: one that an endpoint-security
+    // tool blocks would otherwise be started again by every process.
+    writeProbe('login-shell-path', shell, loginShellDirsCache);
   } catch {}
   return loginShellDirsCache;
 }
 
-/** The PATH entries in a delimited `env` dump, in order and deduplicated. */
+/**
+ * Make sure the shared login-shell answer is current, without blocking. For a
+ * long-lived process about to start several short ones (the daemon's runtime
+ * detection): asked here once, none of the children has to start a shell.
+ * @returns {Promise<void>}
+ */
+function refreshLoginShellDirs() {
+  return new Promise((resolve) => {
+    if (IS_WINDOWS || process.env.OPENAGENTS_SKIP_SHELL_PATH === '1') return resolve();
+    const shell = _loginShell();
+    if (Array.isArray(readProbe('login-shell-path', shell, { maxAgeMs: SHARED_PROBE_TTL_MS }))) return resolve();
+    try {
+      if (!fs.existsSync(shell)) return resolve();
+      const child = execFile(shell, _loginShellArgv(), {
+        encoding: 'utf-8',
+        timeout: SHELL_PROBE_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+        maxBuffer: 4 * 1024 * 1024,
+      }, (err, stdout) => {
+        const dirs = err ? [] : _parseLoginShellPath(stdout);
+        writeProbe('login-shell-path', shell, dirs);
+        const known = loginShellDirsCache || [];
+        if (dirs.join(SEP) !== known.join(SEP)) {
+          loginShellDirsCache = dirs;
+          _invalidateBinDirCaches();
+        }
+        resolve();
+      });
+      if (child.stdin) child.stdin.end();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * The PATH entries between the delimiters, in order and deduplicated. Reads a
+ * bare PATH value (`printenv PATH`) or the PATH line of a whole `env` dump.
+ */
 function _parseLoginShellPath(out) {
   const parts = String(out).split(SHELL_ENV_DELIM);
   if (parts.length < 3) return [];
-  const line = parts[1].split(/\r?\n/).find((l) => l.startsWith('PATH='));
-  if (!line) return [];
+  const lines = parts[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const named = lines.find((l) => l.startsWith('PATH='));
+  // Without a PATH= line the block is what printenv wrote: the value alone, on
+  // the last line (anything before it is rc-file noise).
+  const value = named ? named.slice('PATH='.length) : (lines[lines.length - 1] || '');
+  if (!named && /^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return [];
   const dirs = [];
   const seen = new Set();
-  for (const d of line.slice('PATH='.length).split(SEP)) {
+  for (const d of value.split(SEP)) {
     const dir = d.trim();
     if (dir && !seen.has(dir)) { seen.add(dir); dirs.push(dir); }
   }
@@ -1378,6 +1463,7 @@ module.exports = {
   clearBinaryLookupCache,
   primeBinaryLookup,
   loginShellDirs,
+  refreshLoginShellDirs,
   getRuntimePrefix,
   getCorePrefix,
   defaultAgentWorkdir,

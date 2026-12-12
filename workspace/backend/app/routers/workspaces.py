@@ -712,6 +712,8 @@ def remove_member(
 
     from app.services import hosted_agents
     hosted = hosted_agents.release(db, workspace.id, agent_name)
+    from app.services import external_agents
+    external_agents.release(db, workspace.id, agent_name)
     db.delete(member)
     db.commit()
     if hosted is not None:

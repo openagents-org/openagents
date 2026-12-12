@@ -334,6 +334,9 @@ async def _handle_agent_remove(event: Event, ctx: PipelineContext) -> Optional[E
     hosted = hosted_agents.release(db, workspace.id, agent_name)
     if hosted is not None:
         event.metadata["hosted_agent_id"] = hosted.id
+    # An agent from another app loses its link and event subscriptions.
+    from app.services import external_agents
+    external_agents.release(db, workspace.id, agent_name)
 
     new_master_name = None
 
@@ -879,7 +882,8 @@ def _member_is_online(m) -> bool:
     from app.config import config
     if (m.status or "").lower() != "online":
         return False
-    if (getattr(m, "agent_type", "") or "").startswith("cloud:"):
+    # Cloud agents and agents from other apps have no heartbeat loop.
+    if (getattr(m, "agent_type", "") or "").startswith(("cloud:", "external:")):
         return True
     hb = m.last_heartbeat
     if not hb:

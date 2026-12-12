@@ -18,6 +18,7 @@ const {
 } = require('./paths');
 const { isWslBinary, bridgedCommandString, wslHomeUnc } = require('./wsl');
 const { canBlock } = require('./probe-mode');
+const { readProbe, writeProbe, clearProbes } = require('./probe-cache');
 const { EnvManager } = require('./env');
 const { nodeDistUrls, installRegistry, userConfiguredRegistry } = require('./mirrors');
 const { resolveInstallableVersion, fetchPackument, unpinnedPackage } = require('./node-engines');
@@ -229,9 +230,34 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/**
+ * How long a `--version` answer shared through probe-cache.js stands while the
+ * binary on disk is unchanged. Bounded because the signature cannot see every
+ * update: a shell-script shim stays the same file when what it runs is replaced.
+ */
+const SHARED_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Identity of the file a binary path runs — resolved path, size and mtime — or
+ * null when it cannot be told. Null on Windows: an npm `.cmd` shim is not
+ * rewritten when its package updates, and a WSL path is not a file here.
+ */
+function binarySignature(binary) {
+  if (process.platform === 'win32') return null;
+  try {
+    const real = fs.realpathSync(String(binary));
+    const st = fs.statSync(real, { bigint: true });
+    if (!st.isFile()) return null;
+    return `${real}:${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Drop the version and sign-in caches (called on install/uninstall). */
 function clearVersionCache() {
   versionCache.clear();
+  clearProbes('version');
   loginStatusCache.clear();
   keychainItemCache.clear();
 }
@@ -819,11 +845,22 @@ class Installer {
     const cached = versionCache.get(key);
     if (cached && (Date.now() - cached.ts) < VERSION_CACHE_TTL_MS) return cached.version;
 
+    // The same file as when another process last asked: its version has not
+    // changed, so do not run it again. See probe-cache.js.
+    const sig = binarySignature(binary);
+    if (sig) {
+      const shared = readProbe('version', key, { maxAgeMs: SHARED_VERSION_TTL_MS, sig });
+      if (typeof shared === 'string') {
+        versionCache.set(key, { version: shared, ts: Date.now() });
+        return shared;
+      }
+    }
+
     if (!canBlock()) {
       // A node CLI's `--version` takes 0.5s+ (seconds for one inside WSL).
       // Report the last known version — or unknown, which healthCheck already
       // handles — and let the next check pick up the answer.
-      this._refreshVersion(key, versionCmd);
+      this._refreshVersion(key, versionCmd, sig);
       return cached ? cached.version : null;
     }
 
@@ -839,11 +876,13 @@ class Installer {
     } catch {}
 
     versionCache.set(key, { version, ts: Date.now() });
+    // Only an answer is kept: a probe that failed may work next time.
+    if (sig && version) writeProbe('version', key, version, { sig });
     return version;
   }
 
   /** _detectVersion's probe, off the calling thread. */
-  _refreshVersion(key, versionCmd) {
+  _refreshVersion(key, versionCmd, sig) {
     if (versionRefresh.has(key)) return;
     versionRefresh.add(key);
     try {
@@ -854,10 +893,9 @@ class Installer {
         windowsHide: true,
       }, (err, stdout) => {
         versionRefresh.delete(key);
-        versionCache.set(key, {
-          version: err ? null : parseVersionOutput(String(stdout).trim()),
-          ts: Date.now(),
-        });
+        const version = err ? null : parseVersionOutput(String(stdout).trim());
+        versionCache.set(key, { version, ts: Date.now() });
+        if (sig && version) writeProbe('version', key, version, { sig });
       });
       if (child.stdin) child.stdin.end();
     } catch {

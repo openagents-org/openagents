@@ -15,6 +15,8 @@ const {
   failureDetail,
   classifyFailureText,
   classifyRunFailure,
+  diskFullNotice,
+  DISK_FULL_GUIDANCE,
 } = require('../src/adapters/run-failure');
 
 describe('isFailedRun', () => {
@@ -56,6 +58,11 @@ describe('classifyFailureText', () => {
     ['config', 'could not parse providers.json — invalid json'],
     ['timeout', 'the request timed out after 600s'],
     ['session', 'Error resuming session: Invalid session identifier "abc"'],
+    ['disk', 'ENOSPC: no space left on device, write'],
+    ['disk', 'There is not enough space on the disk.'],
+    ['disk', 'SQLiteError: database or disk is full'],
+    // Outranks the cause the same text also names.
+    ['disk', 'request timed out: ENOSPC: no space left on device, write'],
   ];
   for (const [kind, text] of cases) {
     it(`${kind}: ${text.slice(0, 40)}`, () => {
@@ -249,5 +256,40 @@ describe('classifyRunFailure', () => {
       code: 3, stderr: 'boom: kz-91Ab_x7', cli: 'Acme CLI', secrets: ['kz-91Ab_x7'],
     });
     assert.equal(r.message, 'Acme CLI failed (exit 3): boom: [REDACTED]');
+  });
+});
+
+describe('diskFullNotice', () => {
+  it('turns a bare ENOSPC errno into guidance, quoting it as the details', () => {
+    const notice = diskFullNotice('ENOSPC: no space left on device, write');
+    assert.ok(notice.startsWith(DISK_FULL_GUIDANCE));
+    assert.match(notice, /Details: ENOSPC: no space left on device, write$/);
+  });
+
+  it('keeps an adapter prefix in the details', () => {
+    const notice = diskFullNotice('Error processing message: ENOSPC: no space left on device, open \'/x\'');
+    assert.match(notice, /Details: Error processing message: ENOSPC/);
+  });
+
+  it('leaves every other error alone', () => {
+    assert.equal(diskFullNotice('Error processing message: spawn claude ENOENT'), null);
+    // Linux's inotify limit is an ENOSPC too, and not a full disk.
+    assert.equal(diskFullNotice('ENOSPC: System limit for number of file watchers reached, watch \'/src\''), null);
+    assert.equal(classifyFailureText('Error: ENOSPC: System limit for number of file watchers reached'), null);
+    // The bare phrase may describe a container or another machine the agent
+    // was working on; only Node's errno text means a write here failed.
+    assert.equal(diskFullNotice('docker build failed: write /var/lib/docker/tmp: no space left on device'), null);
+    assert.equal(classifyFailureText('cp: error writing out.mp4: No space left on device'), null);
+    assert.equal(classifyFailureText('OSError: [Errno 28] No space left on device (inotify watch limit)'), null);
+    // An adapter's own wording, quoting the errno under it, stays whole.
+    assert.equal(diskFullNotice('CodeBuddy could not save its session.\n\nDetails: ENOSPC: no space left on device, write'), null);
+    assert.equal(diskFullNotice(''), null);
+    assert.equal(diskFullNotice(undefined), null);
+  });
+
+  it('does not wrap a message that already carries the guidance', () => {
+    const { message } = classifyRunFailure({ code: 1, stderr: 'ENOSPC: no space left on device, write', cli: 'Claude' });
+    assert.ok(message.startsWith(DISK_FULL_GUIDANCE));
+    assert.equal(diskFullNotice(message), null);
   });
 });

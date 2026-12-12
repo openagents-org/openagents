@@ -38,7 +38,8 @@ it('uses the canonical assigned recipient when the original event has no target 
   await act(async () => root.render(React.createElement(MessageAudience, {
     message: { ...message, metadata: { routing_choice: { status: 'assigned', agent: 'helper' } } }, isSender: true,
   })));
-  expect(host.textContent).toBe('helper'); expect(host.querySelector('button')).toBeNull();
+  // The sender can still hand a message sent without an @ to more agents.
+  expect(host.textContent).toBe('helperrouting.addAgents');
 });
 
 it.each(['wait', 'stop'])('labels a final agent turn as conversation for %s', async action => {

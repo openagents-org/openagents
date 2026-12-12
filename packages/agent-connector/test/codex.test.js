@@ -856,7 +856,7 @@ describe('Codex — what counts as a stale thread', () => {
     const sent = [];
     const fake = Object.assign(Object.create(CodexAdapter.prototype), {
       agentEnv: {}, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
-      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '',
+      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '', _busyRetryMs: 0,
       _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
       _spawnCodex: async (cmd) => { calls.push(cmd); return results[calls.length - 1]; },
       sendStatus: async (ch, m) => { sent.push({ kind: 'status', m }); },
@@ -891,6 +891,9 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(calls.length, 2);
     assert.equal(sent[sent.length - 1].kind, 'error');
     assert.match(sent[sent.length - 1].m, /array_above_max_length/);
+    // The message itself is over the limit, so the conversation is kept.
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.ok(!sent.some((s) => s.kind === 'status'), JSON.stringify(sent));
   });
 
   it('only the run error or the stderr reason counts as a too-large thread', () => {
@@ -947,6 +950,95 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'usage limit', stderr: 'Error: invalid_encrypted_content' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'stream disconnected before completion' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({}), false);
+  });
+
+  // Daily errors dashboard, 2026-12-02/03: Responses bridges in front of other
+  // models refused the thread's compacted state on every message of a channel.
+  it('a thread whose compacted state the endpoint cannot replay is dropped, said so, and run fresh', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: {"error":{"message":"This compaction checkpoint cannot be '
+          + 'converted to a text summary for this upstream","type":"invalid_request_error"}}' },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /compacted summary/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a reply cut short by state the bridge cannot replay is posted, and the next message starts a new thread', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: 'Checking the POS code', turnStarted: true, turnFailed: true,
+        errorMessage: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state '
+          + 'that Rustponses cannot replay' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 1);
+    assert.equal(fake._channelThreads.general, undefined);
+    assert.equal(sent[0].kind, 'response');
+    assert.match(sent[sent.length - 1].m, /continues in a new one/);
+  });
+
+  // Daily errors dashboard, 2026-12-02: four messages in a row failed while
+  // another codex process held the channel's thread.
+  const BUSY = { exitCode: 1, responseText: '', turnStarted: false,
+    stderr: 'WARN codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request\n'
+      + 'Error: thread/resume: thread/resume failed: thread old-thread already has an active writer' };
+
+  it('a thread another codex process holds is resumed again once, since the writer may be a run of ours still exiting', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, { exitCode: 0, responseText: 'same thread', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(calls[1].includes('resume'));
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, [{ kind: 'response', m: 'same thread' }]);
+  });
+
+  it('a thread another codex process keeps holding is left to it, and the turn runs in a new one', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, BUSY, { exitCode: 0, responseText: 'fresh answer', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 3);
+    assert.ok(calls[1].includes('resume'));
+    assert.ok(!calls[2].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /Another Codex process/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a new thread that fails for another reason keeps the old one, and says nothing about moving on', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: This compaction checkpoint cannot be converted to a text summary' },
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: 'stream disconnected before completion' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent.map((s) => s.kind), ['error'], JSON.stringify(sent));
+  });
+
+  it('a stop during the new thread keeps the old one', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: "Invalid 'input[3].content': array too long [array_above_max_length]" },
+      { stopped: true, responseText: '', exitCode: null },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, []);
+  });
+
+  it('a LiteLLM context-window refusal counts as a too-large thread', () => {
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'litellm.ContextWindowExceededError: litellm.BadRequestError: '
+      + 'ContextWindowExceededError: Nvidia_nimException - This model\'s maximum context length is 196608 tokens' }), true);
+    assert.equal(CodexAdapter._threadUnreplayable({ errorMessage: 'usage limit', stderr: 'Error: This compaction checkpoint cannot be converted' }), false);
+    assert.equal(CodexAdapter._threadBusy({ errorMessage: 'stream disconnected before completion' }), false);
   });
 
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {

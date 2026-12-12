@@ -44,6 +44,7 @@ const os = require('os');
 const path = require('path');
 
 const OpenCodeAdapter = require('./opencode');
+const { DISK_FULL_GUIDANCE } = require('./run-failure');
 const { buildClaudeSystemPrompt } = require('./workspace-prompt');
 const { whichBinary } = require('../paths');
 const { REASON } = require('./health-status');
@@ -96,6 +97,7 @@ const FAILURE_MESSAGES = {
   session_missing: 'MiMo Code no longer has this conversation\'s session. Send the message again to start a new one.',
   config_invalid: 'MiMo Code would not start because one of its config files is invalid — the file and what is wrong with it are below. Correct or remove that entry, then retry.',
   malformed_tool_call: "The model sent back a tool call MiMo Code could not read (it named no tool), so the run stopped. This comes from the model or the endpoint serving it, not from this agent's settings: retry, and if it keeps happening, switch this agent to another model or provider.",
+  disk_full: DISK_FULL_GUIDANCE,
   unknown_error: 'MiMo Code failed for an undetermined reason. Open diagnostics or retry.',
 };
 
@@ -455,7 +457,14 @@ class MiMoCodeAdapter extends OpenCodeAdapter {
       this._log(`MiMo Code has no session ${this._channelSessions[msgChannel]} — starting a new one`);
       delete this._channelSessions[msgChannel];
       this._saveSessions();
-      return super._runOpencode(content, msgChannel);
+      try {
+        return await super._runOpencode(content, msgChannel);
+      } catch (e2) {
+        // OpenCode's _handleMessage retries a missing session too; this turn
+        // has had its second run.
+        if (e2 && typeof e2 === 'object') e2.sessionRetried = true;
+        throw e2;
+      }
     }
   }
 

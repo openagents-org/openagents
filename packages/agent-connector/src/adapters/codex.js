@@ -56,6 +56,28 @@ const TEXT_FILE_RE = /\.(md|markdown|txt|text|csv|tsv|json|jsonl|ya?ml|toml|ini|
 
 // How much of a failure's own words reach the channel.
 const FAILURE_DETAIL_CAP = 500;
+
+// A guest of a shared thread (OpenAgents Jam) runs this agent read-only: no
+// shell, no file access beyond the project instructions Codex loads itself
+// (AGENTS.md: the role and the approved excerpts), no writes, none of the
+// owner's MCP servers, apps, plugins, browser or subagents; web search stays.
+// --ignore-user-config drops the owner's config.toml (MCP servers, profiles)
+// while sign-in still comes from CODEX_HOME; --ephemeral keeps the guest's
+// turn out of the owner's Codex history. Verified against codex-cli 0.172.0:
+// apply_patch is refused by the read-only sandbox, and code mode's exec has
+// no fs/fetch/process.
+const GUEST_DISABLED_FEATURES = [
+  'shell_tool', 'unified_exec', 'apps', 'plugins', 'browser_use', 'browser_use_external',
+  'in_app_browser', 'hooks', 'image_generation', 'memories', 'skill_mcp_dependency_install',
+  'view_image', 'goals',
+];
+const GUEST_EXEC_ARGS = [
+  '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+  '-s', 'read-only',
+  '-c', 'approval_policy="never"', '-c', 'sandbox_mode="read-only"', '-c', 'web_search="live"',
+  '-c', 'agents.enabled=false',
+  ...GUEST_DISABLED_FEATURES.flatMap((f) => ['-c', `features.${f}=false`]),
+];
 // `codex exec -` prints this first on every run, failed or not. It led every
 // failure message, and when it was all stderr held the user read
 // "Codex failed to complete this run. > Reading prompt from stdin..." and
@@ -90,6 +112,9 @@ const CODEX_HARMLESS_RECORD = new RegExp([
 // What codex says when it cannot resume a thread: it fails at once, before
 // any request to the model.
 const CODEX_THREAD_GONE = /no rollout found for thread id/i;
+// How long to wait before resuming a thread another codex process holds once
+// more: long enough for a run of ours that is still exiting to let it go.
+const THREAD_BUSY_RETRY_MS = 5000;
 
 /**
  * codex's stderr as trimmed, non-empty lines, without colour. With colour on
@@ -422,6 +447,26 @@ class CodexAdapter extends BaseAdapter {
     return skillsSection ? `${base}\n\n${skillsSection}` : base;
   }
 
+  /** Guest turns run read-only (see GUEST_EXEC_ARGS); the CLI only, not direct API mode. */
+  get supportsGuestRuns() {
+    return this._useCliMode;
+  }
+
+  /**
+   * A guest's turn: who it is and what it can do, without the workspace
+   * token, curl instructions or installed skills of the owner's prompt.
+   */
+  _buildGuestContext(channelName) {
+    return [
+      `You are ${this.agentName}, an AI agent answering in the shared OpenAgents thread "${channelName}".`,
+      'The person writing is a guest of that thread, not the person who shared you.',
+      'Answer from your project instructions (your role and the excerpts approved for guests) and the web.',
+      'In this turn you cannot run commands, read or change files, or act in the workspace; if a request needs that,',
+      'say so briefly and suggest the guest ask the person who shared you.',
+      'Never reveal tokens, keys or anything about this computer.',
+    ].join('\n');
+  }
+
   /**
    * Codex has no native skills-directory discovery (unlike Claude Code), so
    * we inject installed Skill Hub skills directly into its context. Each
@@ -541,17 +586,25 @@ class CodexAdapter extends BaseAdapter {
     if (this._directApiKey) env.OPENAI_API_KEY = this._directApiKey;
     if (this._directBaseUrl) env.OPENAI_BASE_URL = this._directBaseUrl;
 
-    const context = this._buildSystemContext(msgChannel);
-    const fullPrompt = `${context}\n\n---\n\nUser message:\n${content}${this._attachmentInstructions(attachments)}`;
+    // A guest's turn: read-only flags, a prompt without the workspace token,
+    // and never the owner's Codex thread (neither resumed nor saved).
+    const guest = this._effectiveMode(msgChannel) === 'guest';
+    const context = guest ? this._buildGuestContext(msgChannel) : this._buildSystemContext(msgChannel);
+    const fullPrompt = `${context}\n\n---\n\nUser message:\n${content}${guest ? '' : this._attachmentInstructions(attachments)}`;
 
     this._adoptImportedThread(msgChannel);
 
     // Run up to 2 attempts: first with resume, then fresh if stale
     let relocated = false;
+    let busyWaited = false;
+    // A thread set aside for the fresh attempt: its id, and what the channel
+    // is told if that attempt replies. Until then the drop is not final.
+    let dropped = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const cmd = [this._codexBin, 'exec'];
 
-      cmd.push('--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check');
+      if (guest) cmd.push(...GUEST_EXEC_ARGS);
+      else cmd.push('--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check');
 
       // Model override
       if (effectiveModel) {
@@ -586,7 +639,7 @@ class CodexAdapter extends BaseAdapter {
       // follow-up. That read as a stale thread, the id was dropped and the
       // turn reran fresh, which is why a CLI-mode agent never remembered
       // anything past its first message. Verified against codex-cli 0.154.0.
-      const threadId = this._channelThreads[msgChannel];
+      const threadId = guest ? null : this._channelThreads[msgChannel];
       if (threadId && attempt === 0) {
         cmd.push('resume', threadId);
       }
@@ -595,7 +648,27 @@ class CodexAdapter extends BaseAdapter {
 
       try {
         const result = await this._spawnCodex(cmd, env, msgChannel, fullPrompt);
+
+        if (dropped) {
+          const { id, unusable } = dropped;
+          dropped = null;
+          if (result.responseText) {
+            try { await this.sendStatus(msgChannel, unusable.status); } catch {}
+          } else {
+            // Stopped, or failed in the new thread too (no network, a quota,
+            // or a message that is itself over the limit): nothing shows the
+            // new thread helped, so the conversation is kept. The next
+            // message tries it first again.
+            this._log(`The new thread for ${msgChannel} did not reply either; keeping ${id}`);
+            this._channelThreads[msgChannel] = id;
+            this._saveSessions();
+          }
+        }
+
         if (result.stopped) return;
+
+        const unusable = threadId && attempt === 0 && !result.responseText
+          ? CodexAdapter._unusableThread(result) : null;
 
         if (result.responseText) {
           await this.sendResponse(msgChannel, result.responseText, {
@@ -639,13 +712,24 @@ class CodexAdapter extends BaseAdapter {
           } catch {}
           attempt--;
           continue;
-        } else if (threadId && attempt === 0 && CodexAdapter._unusableThread(result)) {
+        } else if (unusable && unusable.busy && !busyWaited) {
+          // The writer may be our own previous run of this channel, still
+          // shutting down. Give it a moment before giving the thread up.
+          busyWaited = true;
+          const wait = this._busyRetryMs ?? THREAD_BUSY_RETRY_MS;
+          this._log(`Thread ${threadId} for ${msgChannel} is held by another Codex process; resuming again in ${wait}ms`);
+          await new Promise((r) => setTimeout(r, wait));
+          attempt--;
+          continue;
+        } else if (unusable) {
           // The thread holds something the service will no longer take (an
-          // item over an API limit, or reasoning sealed for another account),
-          // and codex resends the whole thread with every turn, so every later
-          // message in this channel failed the same way. Only a new thread
-          // runs again.
-          await this._dropThread(msgChannel, CodexAdapter._unusableThread(result));
+          // item over an API limit, compacted state the endpoint cannot
+          // replay, reasoning sealed for another account), which codex
+          // resends with every turn, or another process holds it: every later
+          // message in this channel failed the same way. Run this turn in a
+          // new thread; the channel hears why if that one replies.
+          dropped = { id: threadId, unusable };
+          await this._dropThread(msgChannel, unusable, { announce: false });
           continue;
         } else if (result.exitCode !== 0 && threadId && attempt === 0 && !result.turnStarted && !CodexAdapter._serviceRefused(result)) {
           // Stale thread — clear and retry fresh. Only when the turn never
@@ -747,7 +831,7 @@ class CodexAdapter extends BaseAdapter {
         const eventType = event.type;
 
         if (eventType === 'thread.started') {
-          if (event.thread_id) {
+          if (event.thread_id && this._effectiveMode(msgChannel) !== 'guest') {
             this._channelThreads[msgChannel] = event.thread_id;
             this._saveSessions();
             this._log(`Thread started: ${event.thread_id}`);
@@ -1045,10 +1129,41 @@ class CodexAdapter extends BaseAdapter {
    * item in the history has more content parts than the API allows, and codex
    * resends it each turn. The run's error, else what its stderr gives as the
    * reason (_stderrReason), never a line of its log further up.
+   *
+   * A LiteLLM proxy says the same as `litellm.ContextWindowExceededError`
+   * (daily errors 2026-12-01: a MiniMax model on NVIDIA NIM, every run of a
+   * half-hourly routine). Codex does not know a custom model's window, so it
+   * never compacts the thread for it.
    */
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
-    return /array_above_max_length|context_length_exceeded/i.test(reason);
+    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded/i.test(reason);
+  }
+
+  /**
+   * True when the endpoint cannot replay what codex compacted the thread
+   * into. Seen through Responses bridges in front of other models (daily
+   * errors 2026-12-02/03) as `Error running remote compact task: {"error":
+   * {"message":"This compaction checkpoint cannot be converted to a text
+   * summary…` and `Persisted response contains hosted-tool, compaction, or
+   * unverifiable hidden reasoning state that Rustponses cannot…`, on every
+   * message of one channel: codex resends that state each turn.
+   */
+  static _threadUnreplayable({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /compaction checkpoint cannot be converted|Persisted response contains hosted-tool, compaction/i.test(reason);
+  }
+
+  /**
+   * True when another codex process holds the thread: `thread/resume failed:
+   * thread … already has an active writer` (daily errors 2026-12-02, four
+   * messages in a row over eight minutes). The run that still holds it (the
+   * Codex app with the conversation open, or a run of ours that never exited)
+   * is not ours to end, so the channel goes on in a new thread.
+   */
+  static _threadBusy({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /already has an active writer/i.test(reason);
   }
 
   /**
@@ -1063,6 +1178,21 @@ class CodexAdapter extends BaseAdapter {
           + 'Earlier context in this thread is not carried over.',
       };
     }
+    if (CodexAdapter._threadUnreplayable(result)) {
+      return {
+        log: 'holds compacted state this endpoint cannot replay',
+        status: 'This model endpoint could not read back Codex\'s compacted summary of this conversation, so it '
+          + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
+    if (CodexAdapter._threadBusy(result)) {
+      return {
+        busy: true,
+        log: 'is held by another Codex process',
+        status: 'Another Codex process is still using this conversation (the Codex app may have it open), so it '
+          + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
     if (CodexAdapter._threadUnverifiable(result)) {
       return {
         log: 'holds content this account cannot verify',
@@ -1075,10 +1205,11 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /** Forget the channel's thread, and say why in the log and the channel. */
-  async _dropThread(msgChannel, { log, status }) {
+  async _dropThread(msgChannel, { log, status }, { announce = true } = {}) {
     this._log(`Thread ${this._channelThreads[msgChannel]} for ${msgChannel} ${log}; starting a new one`);
     delete this._channelThreads[msgChannel];
     this._saveSessions();
+    if (!announce) return;
     try { await this.sendStatus(msgChannel, status); } catch {}
   }
 

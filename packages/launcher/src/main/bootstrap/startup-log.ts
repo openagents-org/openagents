@@ -18,15 +18,19 @@ import { app, dialog } from "electron"
 import { t } from "../i18n"
 
 export const STARTUP_LOG = path.join(os.homedir(), ".openagents", "startup.log")
-// One rotation, checked once per launch. This file is the first thing support
-// asks for, so it has to stay openable — append-only with no ceiling meant a
-// long-lived install grew it without bound. One previous generation is kept:
-// enough to cover "it broke, I restarted, now tell me what happened".
+// One rotation. This file is the first thing support asks for, so it has to
+// stay openable — append-only with no ceiling meant a long-lived install grew
+// it without bound. One previous generation is kept: enough to cover "it
+// broke, I restarted, now tell me what happened". The size is checked at the
+// first line of a launch and again after every ROTATE_CHECK_BYTES written, so
+// a run that logs in a loop cannot grow it past the ceiling either (one did,
+// to 464 MB — see consoleBroken below).
 const STARTUP_LOG_MAX_BYTES = 1_000_000
-let logRotated = false
-function rotateStartupLogOnce(): void {
-  if (logRotated) return
-  logRotated = true
+const ROTATE_CHECK_BYTES = 256_000
+let writtenSinceCheck = Infinity
+function rotateStartupLogIfLarge(): void {
+  if (writtenSinceCheck < ROTATE_CHECK_BYTES) return
+  writtenSinceCheck = 0
   try {
     if (fs.statSync(STARTUP_LOG).size < STARTUP_LOG_MAX_BYTES) return
     fs.renameSync(STARTUP_LOG, `${STARTUP_LOG}.1`)
@@ -36,13 +40,45 @@ function rotateStartupLogOnce(): void {
   }
 }
 
+// A launcher started from a terminal that has since closed has a stdout that
+// fails every write with EIO (EPIPE for a closed pipe). Node reports that as
+// an 'error' event on the stream; with no listener it became an uncaught
+// exception, which reportStartupError logged through slog, whose console.log
+// failed again — a loop that wrote "FATAL: Error: write EIO" ~30,000 times
+// and grew this file to 464 MB. The listener ends the loop: once the console
+// is gone, slog stops writing to it.
+// Only a stdout gone for good (EIO, EPIPE) turns console logging off; a
+// stderr error is swallowed (unhandled, it would start the same loop) but
+// does not silence stdout.
+let consoleBroken = false
+const GONE = new Set(["EIO", "EPIPE", "ERR_STREAM_DESTROYED"])
+function onStdoutError(err: NodeJS.ErrnoException): void {
+  if (GONE.has(String(err?.code))) consoleBroken = true
+}
+function onStderrError(): void {}
+process.stdout?.on?.("error", onStdoutError)
+process.stderr?.on?.("error", onStderrError)
+
+/** Test hook: take this module's stream listeners off again. */
+export function detachConsoleGuardForTests(): void {
+  process.stdout?.off?.("error", onStdoutError)
+  process.stderr?.off?.("error", onStderrError)
+}
+
 export function slog(msg: string): void {
   try {
     fs.mkdirSync(path.dirname(STARTUP_LOG), { recursive: true })
-    rotateStartupLogOnce()
-    fs.appendFileSync(STARTUP_LOG, `${new Date().toISOString()} ${msg}\n`)
+    rotateStartupLogIfLarge()
+    const line = `${new Date().toISOString()} ${msg}\n`
+    fs.appendFileSync(STARTUP_LOG, line)
+    writtenSinceCheck += Buffer.byteLength(line)
   } catch {}
-  console.log("[startup]", msg)
+  if (consoleBroken) return
+  try {
+    console.log("[startup]", msg)
+  } catch (err) {
+    if (GONE.has(String((err as NodeJS.ErrnoException)?.code))) consoleBroken = true
+  }
 }
 
 /**

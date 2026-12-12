@@ -26,6 +26,8 @@ function makeAdapter(overrides = {}) {
   });
   // Neutralize network/IO side effects for unit scope.
   adapter._log = () => {};
+  // The 1.x path under test, even on a machine with OpenCode 2.x installed.
+  adapter._findOpencodeV2Cli = () => null;
   return adapter;
 }
 
@@ -62,8 +64,9 @@ describe('OpenCode — version pin & install (8.1)', () => {
     assert.equal(OpenCodeAdapter._classifyVersion('1.16.9'), 'unsupported');
     assert.equal(OpenCodeAdapter._classifyVersion('1.17.0'), 'ok');
     assert.equal(OpenCodeAdapter._classifyVersion('1.17.11'), 'ok');
-    assert.equal(OpenCodeAdapter._classifyVersion('1.18.0'), 'degraded');
-    assert.equal(OpenCodeAdapter._classifyVersion('1.19.5'), 'degraded');
+    assert.equal(OpenCodeAdapter._classifyVersion('1.18.0'), 'ok');
+    assert.equal(OpenCodeAdapter._classifyVersion('1.19.6'), 'ok');
+    assert.equal(OpenCodeAdapter._classifyVersion('1.19.7'), 'degraded');
     // OpenCode 2 is a new command line (`run` has no --dir): blocked up front
     // instead of failing every message with "Unrecognized flag: --dir".
     assert.equal(OpenCodeAdapter._classifyVersion('2.0.0'), 'unsupported');

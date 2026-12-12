@@ -16,6 +16,19 @@ import { agentLabel } from '@/lib/helpers';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent } from '@/lib/types';
+import { availabilityDotClass, availabilityLabel, type AgentAvailability } from '@/lib/collab';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
+
+const AVAILABILITY_TONE: Record<AgentAvailability, 'success' | 'info' | 'warning' | 'destructive' | 'secondary'> = {
+  online: 'success',
+  busy: 'info',
+  checking: 'info',
+  waiting: 'warning',
+  unverified: 'secondary',
+  unavailable: 'destructive',
+  device_offline: 'destructive',
+  offline: 'secondary',
+};
 
 /**
  * Avatar, name and status. The display name is edited inline: any script is
@@ -55,11 +68,12 @@ export function AgentProfileHeader({ agent, canManage, refreshWorkspace }: { age
     }
   }, [agent, nameDraft, refreshWorkspace, t]);
 
-  const isOnline = agent.status === 'online';
+  const availability = useAgentAvailability()(agent);
+  const tone = AVAILABILITY_TONE[availability];
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-3">
-        <AgentAvatar name={agent.agentName} size={44} status={agent.status} showStatus />
+        <AgentAvatar name={agent.agentName} size={44} availability={availability} showStatus />
         <div className="min-w-0 flex-1">
           {editingName ? (
             <div className="flex items-center gap-1.5">
@@ -100,9 +114,9 @@ export function AgentProfileHeader({ agent, canManage, refreshWorkspace }: { age
             <p className="mt-0.5 truncate text-xs text-muted-foreground">@{agent.agentName}</p>
           )}
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge variant={isOnline ? 'success' : 'secondary'}>
-              <span className={cn('size-1.5 rounded-full', isOnline ? 'bg-success' : 'bg-muted-foreground/60')} />
-              {agent.status}
+            <Badge variant={tone}>
+              <span className={cn('size-1.5 rounded-full', availabilityDotClass(availability))} />
+              {availabilityLabel(t, availability, agent.queueDepth ?? 0)}
             </Badge>
             {/* Permission model v1.1: who can use it (replaces the personal badge) */}
             <AgentUsabilityLine agentName={agent.agentName} />

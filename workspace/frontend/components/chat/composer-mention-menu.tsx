@@ -95,10 +95,12 @@ export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessi
         // v1.1 M3: availability dot + short label; unreachable agents stay
         // selectable but read muted, with the "request waits" hint.
         const availability = availabilityOf(agent);
-        const unreachable = availability === 'offline' || availability === 'device_offline';
+        const unreachable = availability === 'offline' || availability === 'device_offline' || availability === 'unavailable';
         const hint = availability === 'device_offline'
           ? t('collab.presence.deviceOfflineHint')
-          : availability === 'offline' ? t('collab.presence.offlineHint') : undefined;
+          : availability === 'offline' ? t('collab.presence.offlineHint')
+          : availability === 'unavailable' ? t('collab.presence.unavailableHint')
+          : availability === 'unverified' ? t('collab.presence.unverifiedHint') : undefined;
         const label = agentLabel(agent);
         return (
           <MentionRow key={agent.agentName} title={hint} active={activeIndex === agentsStart + i} onPick={() => onPick({ type: 'agent', agent })} className={cn(unreachable && 'opacity-70')}>

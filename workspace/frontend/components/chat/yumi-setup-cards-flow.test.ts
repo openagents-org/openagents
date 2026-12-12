@@ -12,7 +12,8 @@ const api = vi.hoisted(() => ({
   getCloudProviders: vi.fn(),
 }));
 vi.mock('@/lib/api', () => ({ workspaceApi: api }));
-vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ agents: [], requestFirstThread: vi.fn(), refreshWorkspace: vi.fn() }) }));
+const workspace = vi.hoisted(() => ({ agents: [] as Array<{ agentName: string; status: string; joinedAt: string | null }> }));
+vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ agents: workspace.agents, requestFirstThread: vi.fn(), refreshWorkspace: vi.fn() }) }));
 vi.mock('@/components/layout/layout-context', () => ({ useLayout: () => ({ openView: vi.fn(), openMobileDetail: vi.fn(), openConnectSetup: vi.fn() }) }));
 vi.mock('@/components/connect/workspace-agent-setup', () => ({
   WorkspaceAgentSetup: ({ initialType }: { initialType?: string }) => React.createElement('div', null, `form:${initialType ?? 'gallery'}`),
@@ -25,7 +26,7 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 const { YumiSetupCards } = await import('./yumi-setup-cards');
 
 let cleanup: (() => Promise<void>) | null = null;
-afterEach(async () => { await cleanup?.(); cleanup = null; vi.useRealTimers(); });
+afterEach(async () => { await cleanup?.(); cleanup = null; vi.useRealTimers(); workspace.agents = []; });
 
 async function render(cards: Parameters<typeof YumiSetupCards>[0]['cards']) {
   const host = document.createElement('div'); document.body.append(host);
@@ -66,6 +67,25 @@ it('keeps an expired code to one line with a way to get a new one', async () => 
   const renew = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Get a new code'))!;
   await act(async () => renew.click());
   expect(host.textContent).toContain('WXYZ-9876');
+});
+
+it('from your agent: waits for the agent this join added, not one the device already ran', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const redeemedAt = '2026-12-03T08:34:00.000Z';
+  api.getPairingCodeStatus.mockResolvedValue({ redeemed: true, redeemedAt, nodeId: 'node-1', expired: false });
+  api.listNodes.mockResolvedValue([{ nodeId: 'node-1', name: 'lixiang2', hostname: 'lixiang2', status: 'online',
+    agents: [{ name: 'codex-1', type: 'codex', status: 'online' }], runtimes: [] }]);
+  workspace.agents = [{ agentName: 'codex-1', status: 'online', joinedAt: '2026-12-02T10:00:00.000Z' }];
+  const host = await render([{ type: 'pair_device', method: 'agent', code: 'ABCD-1234', expires_at: future() }]);
+  expect(host.textContent).toContain('lixiang2 is connected.');
+  expect(host.textContent).not.toContain('codex-1');
+
+  api.listNodes.mockResolvedValue([{ nodeId: 'node-1', name: 'lixiang2', hostname: 'lixiang2', status: 'online',
+    agents: [{ name: 'codex-1', type: 'codex', status: 'online' }, { name: 'opencode-lixiang2', type: 'opencode', status: 'online' }], runtimes: [] }]);
+  workspace.agents = [...workspace.agents, { agentName: 'opencode-lixiang2', status: 'online', joinedAt: '2026-12-03T08:34:20.000Z' }];
+  await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+  expect(host.textContent).toContain('opencode-lixiang2');
+  expect(host.textContent).not.toContain('codex-1');
 });
 
 it('only reports a device that already has agents', async () => {
