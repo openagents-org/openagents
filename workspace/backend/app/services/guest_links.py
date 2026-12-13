@@ -630,7 +630,7 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
     return {
         "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
         "workspace": {"name": workspace.name if is_share_ws else f"Shared by {link.owner_name or 'the owner'}"},
-        "owner": {"name": link.owner_name or "Owner"},
+        "owner": {"name": link.owner_name or UNNAMED_OWNER, "named": owner_named(link.owner_name)},
         # The link to copy and pass on: the short address, not the one in the address bar.
         "url": guest_url(link.token),
         **({"avatars": avatars} if avatars else {}),
@@ -952,6 +952,40 @@ def share_state(workspace: Workspace) -> Optional[dict]:
     return {"claimed": bool(workspace.creator_email)}
 
 
+# A jam made without a name or a sign-in: nobody is asked who they are. Guests see the agent
+# and the title; this word stands in wherever a sentence needs the owner's role.
+UNNAMED_OWNER = "Owner"
+UNNAMED_WORKSPACE = "Shared jam"
+
+
+def owner_named(name: Optional[str]) -> bool:
+    return bool((name or "").strip()) and (name or "").strip() != UNNAMED_OWNER
+
+
+def _name_owner(db: Session, workspace: Workspace, user) -> None:
+    """A jam made without a name takes the name of the account that claims it: on its links,
+    its workspace, and what its owner already said. A name someone chose is left alone."""
+    links = list(db.execute(select(ThreadGuestLink).where(
+        ThreadGuestLink.workspace_id == str(workspace.id))).scalars())
+    if any(owner_named(l.owner_name) for l in links):
+        return
+    name = clean_name(getattr(user, "display_name", None) or user.email.split("@")[0], 60)
+    if not owner_named(name):
+        return
+    for link in links:
+        link.owner_name = name
+    if (workspace.name or "") == UNNAMED_WORKSPACE:
+        workspace.name = f"{name}'s jam"
+    said = db.execute(select(EventRecord).where(
+        EventRecord.network_id == str(workspace.id), EventRecord.source == "human:owner",
+        EventRecord.type == "workspace.message.posted").limit(2000)).scalars()
+    for event in said:
+        payload = dict(event.payload or {})
+        if payload.get("sender_name") == UNNAMED_OWNER:
+            payload.update({"sender_name": name, "sender_display_name": name})
+            event.payload = payload
+
+
 def claim(db: Session, workspace: Workspace, token: Optional[str], user) -> dict:
     """Make an anonymously shared workspace the signed-in person's.
 
@@ -969,6 +1003,7 @@ def claim(db: Session, workspace: Workspace, token: Optional[str], user) -> dict
             return {"claimed": True, "already": True}
         raise LinkError(409, "Someone has already kept this workspace")
     workspace.creator_email = email
+    _name_owner(db, workspace, user)
     exists = db.execute(select(WorkspaceMembership).where(
         WorkspaceMembership.workspace_id == str(workspace.id), WorkspaceMembership.user_id == user.id,
     )).scalar_one_or_none()
@@ -1097,7 +1132,7 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     return {
         "workspace": {"id": str(workspace.id), "slug": workspace.slug, "name": workspace.name},
         "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
-        "owner": {"name": owner_name},
+        "owner": {"name": owner_name, "named": owner_named(owner_name)},
         **({"avatars": avatars} if avatars else {}),
         "agents": channel_agents(db, workspace, channel),
         "link": serialize_link(links[0]) if links else None,

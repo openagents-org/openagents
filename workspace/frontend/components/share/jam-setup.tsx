@@ -97,7 +97,9 @@ const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 
-function CopyField({ id, label, value, hint }: { id: string; label: string; value: string; hint: string }) {
+function CopyField({ id, label, value, hint, primary = false }: { id: string; label: string; value: string; hint: string;
+  /** The page's main action: a filled button that says what it copies. */
+  primary?: boolean }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   async function copyLink() {
@@ -107,8 +109,8 @@ function CopyField({ id, label, value, hint }: { id: string; label: string; valu
     <label htmlFor={id}>{label}</label>
     <div className="flex gap-2">
       <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()} />
-      <Button type="button" variant="outline" onClick={copyLink} aria-live="polite">
-        {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t('jamSetup.copy')}</Button>
+      <Button type="button" variant={primary ? 'default' : 'outline'} onClick={copyLink} aria-live="polite" data-jam-copy={primary ? 'main' : ''}>
+        {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t(primary ? 'jamSetup.copyLink' : 'jamSetup.copy')}</Button>
     </div>
     <p className="text-xs font-normal text-muted-foreground">{hint}</p>
   </div>;
@@ -140,13 +142,14 @@ function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy, signedIn = 
       <p className="text-sm text-muted-foreground">{t('jamSetup.connectStepBody', { agent: jam.agentName })}</p>
       <ConnectAgentPanel viewer="owner" agentName={jam.agentName} mint={mint} />
     </div>}
-    <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} />
-    <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')} />
-    {!signedIn && <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm" role="note" data-jam-unsaved="">
-      <p className="font-medium">{t('jamSetup.unsavedTitle')}</p>
-      <p className="mt-1 text-muted-foreground">{t('jamSetup.unsavedBody')}</p>
+    {/* The link to send comes first: the jam works as it is. Claiming it is offered, never required. */}
+    <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} primary />
+    {!signedIn && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm" role="note" data-jam-claim="">
+      <p><span className="font-medium">{t('jamSetup.claimTitle')}</span>{' '}<span className="text-muted-foreground">{t('jamSetup.claimBody')}</span></p>
+      <Button asChild variant="outline" size="sm"><a href={jam.ownerUrl}>{t('jamSetup.claimAction')} <ArrowRight /></a></Button>
     </div>}
-    <Button asChild><a href={jam.ownerUrl}>{t(signedIn ? 'jamSetup.openOwnerView' : 'jamSetup.openOwnerViewSave')} <ArrowRight /></a></Button>
+    <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')} />
+    <Button asChild variant="outline"><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>
     <p className="text-xs text-muted-foreground">{t('jamSetup.createdLater')}</p>
   </section>;
 }
@@ -247,9 +250,11 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   // The agent proposes its name; the owner may change it. Guests address it as @name, so the
   // opening message follows a rename where it mentions the old one.
   const [agentName, setAgentName] = useState(draft.agent_name);
-  // The agent never asks for the person's name: it sends one it already knows, else the page starts
-  // from the signed-in account's name, and the person can always change it here.
+  // Nobody is asked for their name. The agent sends one it already knows, else the signed-in
+  // account's name is used; either is shown in one line the person can change. With neither,
+  // the jam has no owner name until someone claims it.
   const [ownerName, setOwnerName] = useState(draft.owner_name || '');
+  const [editingOwner, setEditingOwner] = useState(false);
   const ownerTouched = useRef(false);
   useEffect(() => {
     if (!ownerTouched.current && !draft.owner_name && accountName) setOwnerName(accountName);
@@ -392,13 +397,13 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const overBudget = usedChars > MAX_SHARED_CHARS;
   const nothingShared = !messageIds.length && !fileIds.length && !intro.trim();
   const charParams = { used: formatNumber(usedChars), max: formatNumber(MAX_SHARED_CHARS) };
-  const namesMissing = !!nameProblem || !ownerName.trim();
+  const namesMissing = !!nameProblem;
   // The agent section is held open while a name is missing. Keep it open once the name is
   // there too: otherwise it folds away on the first letter typed, taking the field with it.
   useEffect(() => { if (namesMissing) setOpenSections(now => now.agent ? now : { ...now, agent: true }); }, [namesMissing]);
   const emptyTopic = hasTopics ? messageIds.find(i => !topicText[i].trim()) : undefined;
   const blocker = !title.trim() ? t('jamSetup.blockerTitle')
-    : nameProblem ? t('jamSetup.blockerAgentName') : !ownerName.trim() ? t('jamSetup.blockerOwnerName') : inviteProblem ? inviteProblem
+    : nameProblem ? t('jamSetup.blockerAgentName') : inviteProblem ? inviteProblem
     : emptyTopic !== undefined ? t('jamSetup.blockerTopicEmpty')
     : nothingShared ? t('jamSetup.blockerEmpty')
     : overBudget ? t('jamSetup.blockerTooLong', charParams)
@@ -543,13 +548,14 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
                     </p>
                   : <p className="text-xs text-muted-foreground">{t('jamSetup.agentNameHelp', { name: agentName })}</p>}
               </div>
-              <div className="space-y-1.5" data-jam-owner-name-field="">
-                <Label htmlFor={formId + '-owner-name'}>{t('jamSetup.ownerName')}</Label>
-                <Input id={formId + '-owner-name'} value={ownerName} maxLength={60} autoComplete="name" disabled={!save} data-jam-owner-name=""
-                  aria-invalid={!ownerName.trim()} placeholder={t('jamSetup.ownerNamePlaceholder')}
-                  onChange={e => { ownerTouched.current = true; setOwnerName(e.target.value); }} />
-                <p className="text-xs text-muted-foreground">{t('jamSetup.ownerNameHelp')}</p>
-              </div>
+              {editingOwner
+                ? <div className="space-y-1.5" data-jam-owner-name-field="">
+                    <Label htmlFor={formId + '-owner-name'}>{t('jamSetup.ownerName')}</Label>
+                    <Input id={formId + '-owner-name'} value={ownerName} maxLength={60} autoComplete="name" disabled={!save} data-jam-owner-name="" autoFocus
+                      onChange={e => { ownerTouched.current = true; setOwnerName(e.target.value); }} />
+                    <p className="text-xs text-muted-foreground">{t('jamSetup.ownerNameHelp')}</p>
+                  </div>
+                : null}
               {cloudCopies && <div data-jam-hosting=""><HostingChoice value={hosting} change={setHosting} stacked /></div>}
               {/* What a cloud copy is built from. A live agent's knowledge summary is still saved with the jam (so it can move to the cloud later), without being shown here. */}
               {cloudCopies && cloud && <PackReview editable={!!save} knowledge={knowledge} setKnowledge={setKnowledge} gist={draft.knowledge_summary}
@@ -627,6 +633,12 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
         <div className="shrink-0 space-y-2 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))]" data-jam-proof-actions="">
           {blocker && <button className="block text-left text-xs text-destructive underline underline-offset-2" type="button" onClick={showBlocker} data-jam-blocker="">{blocker}</button>}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          {/* The one place the owner's name appears, and only when there is one: nothing is asked. */}
+          {!editingOwner && ownerName.trim() && <p className="text-xs text-muted-foreground" data-jam-shown-as="">
+            {t('jamSetup.shownAs', { name: ownerName.trim() })}
+            {save && <>{' · '}<button type="button" className="underline underline-offset-4 hover:text-foreground" data-jam-shown-as-change=""
+              onClick={() => { setEditingOwner(true); openSection('agent'); }}>{t('jamSetup.shownAsChange')}</button></>}
+          </p>}
           {save && <Button className="h-10 w-full justify-between rounded-md bg-violet-700 px-3.5 font-semibold text-white hover:bg-violet-800 disabled:bg-border disabled:text-muted-foreground disabled:opacity-100 dark:bg-violet-400 dark:text-violet-950 dark:hover:bg-violet-300" disabled={busy || !!blocker || safetyChecking} form={formId} type="submit">
             {busy || safetyChecking ? <LoaderCircle className="animate-spin" /> : null}{safetyChecking ? t('jamSafety.checking') : t('jamSetup.createJam')}<ArrowRight /></Button>}
           {!wide && <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={previewGuest}><Eye />{t('jamSetup.previewAsGuest')}</Button>}

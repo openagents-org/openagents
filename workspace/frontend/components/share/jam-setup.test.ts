@@ -77,38 +77,45 @@ describe("the owner's name", () => {
     });
   };
 
-  it('starts from the account when the agent sent no name, and sends what the owner leaves', async () => {
+  const shown = () => host.querySelector('[data-jam-shown-as]');
+  const change = async () => { await act(async () => { (host.querySelector('[data-jam-shown-as-change]') as HTMLButtonElement).click(); }); };
+
+  it('asks for no name: the jam is created without one when neither the agent nor the account has it', async () => {
+    const save = vi.fn(async (_: JamSelection) => {});
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save })); });
+    expect(input()).toBeNull();
+    expect(shown()).toBeNull();
+    expect(createButton().disabled).toBe(false);
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).not.toHaveProperty('owner_name');
+  });
+
+  it('shows the account name in one line when the agent sent none, and it can be changed', async () => {
     const save = vi.fn(async (_: JamSelection) => {});
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save, accountName: 'Maya' })); });
+    expect(input()).toBeNull();
+    expect(shown()?.textContent).toContain('jamSetup.shownAs:{"name":"Maya"}');
+    await change();
     expect(input().value).toBe('Maya');
     await type('Maya Chen');
     await act(async () => { createButton().click(); });
     expect(save.mock.calls[0][0]).toMatchObject({ owner_name: 'Maya Chen' });
   });
 
-  it('asks for a name on the page when neither the agent nor the account has one', async () => {
+  it('a name cleared on the page never stops the jam', async () => {
     const save = vi.fn(async (_: JamSelection) => {});
-    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save })); });
-    expect(input().value).toBe('');
-    expect(createButton().disabled).toBe(true);
-    expect(host.textContent).toContain('jamSetup.blockerOwnerName');
-    await type('Alex');
+    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save })); });
+    await change();
+    await type('');
     expect(createButton().disabled).toBe(false);
-  });
-
-  it('keeps the name field in view while the name is typed', async () => {
-    await act(async () => { root.render(React.createElement(DraftForm, { draft: draft({ owner_name: null }), save: async () => {} })); });
-    const section = () => host.querySelector('[data-jam-section="agent"]')!.getAttribute('data-open');
-    expect(section()).toBe('yes');
-    await type('A');
-    expect(section()).toBe('yes');   // it used to fold away on the first letter
-    await type('Alex');
-    expect(section()).toBe('yes');
+    expect(host.querySelector('[data-jam-section="agent"]')!.getAttribute('data-open')).toBe('yes');   // the field stays in view
+    await act(async () => { createButton().click(); });
+    expect(save.mock.calls[0][0]).not.toHaveProperty('owner_name');
   });
 
   it("keeps the agent's name for the person when it sent one", async () => {
     await act(async () => { root.render(React.createElement(DraftForm, { draft: draft(), save: async () => {}, accountName: 'Someone Else' })); });
-    expect(input().value).toBe('Alex');
+    expect(shown()?.textContent).toContain('jamSetup.shownAs:{"name":"Alex"}');
   });
 });
 
@@ -412,9 +419,13 @@ describe('a created jam with a cloud copy', () => {
     expect(host.querySelector('[data-jam-connect-step]')).toBeNull();
     expect((host.querySelector('#jam-guest-link') as HTMLInputElement).value).toBe(jam.guestUrl);
     expect((host.querySelector('#jam-owner-link') as HTMLInputElement).value).toBe(jam.ownerUrl);
-    // Created without an account: the owner link is the only way back, and the page says so.
-    expect(host.querySelector('[data-jam-unsaved]')).not.toBeNull();
-    expect(host.textContent).toContain('jamSetup.openOwnerViewSave');
+    // Created without an account: the link to send is the main action; claiming is offered after it.
+    expect(host.querySelector('[data-jam-copy="main"]')?.textContent).toContain('jamSetup.copyLink');
+    const claim = host.querySelector('[data-jam-claim]')!;
+    expect(claim.textContent).toContain('jamSetup.claimTitle');
+    expect(claim.querySelector('a')?.getAttribute('href')).toBe(jam.ownerUrl);
+    expect(host.querySelector('#jam-guest-link')!.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(claim.compareDocumentPosition(host.querySelector('#jam-owner-link')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('a live agent is a second step: the page shows the sentence with a pairing code and waits for it', async () => {
@@ -679,7 +690,7 @@ describe('the setup layout: sections, one list, and the work area', () => {
   });
 
   it('keeps "Your agent" open while a name is missing, and the blocker leads to its section', async () => {
-    await render({ owner_name: null });
+    await render({ agent_name: '' });
     expect(open('agent')).toBe('yes');
     await click('[data-jam-section-toggle="agent"]');
     expect(open('agent')).toBe('yes');   // can't be closed on a name that stops the jam

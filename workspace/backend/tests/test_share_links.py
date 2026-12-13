@@ -569,6 +569,41 @@ def test_instructions_can_install_a_test_build_of_the_launcher(client, monkeypat
 
 # --- the owner's light jam, keeping and moving the conversation -----------
 
+def test_a_jam_needs_no_name_and_takes_the_claimers(client, db, monkeypatch, no_push):
+    _people(db, monkeypatch, "alex")
+    data = _published(client, owner_name=None)
+    owner = {"X-Workspace-Token": data["token"]}
+    info = client.get(f"/v1/guest-links/public/{_token(data)}").json()["data"]
+    assert info["owner"] == {"name": "Owner", "named": False}, "nobody was asked who they are"
+    assert _room(client, data).json()["data"]["owner"]["named"] is False
+    # What the owner says before claiming is theirs afterwards too.
+    said = client.post(f"/v1/guest-links/jam/messages?network={data['slug']}", json={"content": "Welcome in."}, headers=owner)
+    assert said.status_code == 200, said.text
+
+    r = client.post("/v1/guest-links/claim", json={"network": data["workspaceId"]}, headers={**owner, "Authorization": "Bearer alex"})
+    assert r.status_code == 200, r.text
+    info = client.get(f"/v1/guest-links/public/{_token(data)}").json()["data"]
+    assert info["owner"] == {"name": "Alex", "named": True}
+    assert info["workspace"]["name"] == "Alex's jam"
+    mine = [m for m in _messages(client, _token(data)) if "Welcome in." in str(m) or "Review PR #18" in str(m)]
+    assert len(mine) == 2 and all("Alex" in str(m) and "Owner" not in str(m) for m in mine), mine
+
+
+def test_claiming_keeps_a_name_the_owner_chose(client, db, monkeypatch, no_push):
+    _people(db, monkeypatch, "alex")
+    data = _published(client, owner_name="Sasha")
+    r = client.post("/v1/guest-links/claim", json={"network": data["workspaceId"]},
+                    headers={"X-Workspace-Token": data["token"], "Authorization": "Bearer alex"})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/v1/guest-links/public/{_token(data)}").json()["data"]["owner"] == {"name": "Sasha", "named": True}
+
+
+def test_only_a_claimed_jam_can_be_published(client, no_push):
+    data = _published(client, owner_name=None)
+    r = client.post(f"/v1/jam/publish?network={data['slug']}", json={"on": True}, headers={"X-Workspace-Token": data["token"]})
+    assert r.status_code == 409 and "Claim this jam" in r.text, r.text
+
+
 def _room(client, data, token=None):
     return client.get(f"/v1/guest-links/jam?network={data['slug']}",
                       headers={"X-Workspace-Token": token or data["token"]})

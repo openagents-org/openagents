@@ -19,7 +19,8 @@ export interface ShareJam {
   workspace: { id: string; slug: string; name: string };
   /** `responseMode`: "proactive" (the agent answers a question without an @mention) or "passive" (only an @mention). */
   thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };
-  owner: { name: string };
+  /** `named` is false for a jam made without a name and not claimed yet: `name` is then only a role word. */
+  owner: { name: string; named?: boolean };
   avatars?: JamAvatars;
   agents: GuestThreadAgent[];
   link: GuestLink | null;

@@ -140,6 +140,12 @@ def _ready(client, cloud, **kw):
     return data, owner, network
 
 
+def _claimed(client, owner, network, name="Pat Owner"):
+    """The owner signs in from the owner link: a jam is published under an account."""
+    r = client.post("/v1/guest-links/claim", json={"network": network}, headers={**owner, "Authorization": f"Bearer {_account(name)}"})
+    assert r.status_code == 200, r.text
+
+
 def _verified(db, email):
     user = db.query(User).filter_by(email=email).one()
     user.email_verified_at = svc._now()
@@ -1474,6 +1480,9 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
     assert client.post(f"/v1/guest-links/public/{token}/report", json={"reason": "spam"}).status_code == 400   # nothing to report on a private jam
     assert client.get(f"/v1/guest-links/public/{token}/card").status_code == 404                               # and no card for its link preview
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}).json()["code"] == 404           # the owner alone
+    unclaimed = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
+    assert unclaimed.status_code == 409 and unclaimed.json()["data"] == {"claim": True}                       # under an account, not anonymously
+    _claimed(client, owner, network)
     state = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]
     assert state["published"] is True
     info = client.get(f"/v1/guest-links/public/{token}").json()["data"]
@@ -1679,6 +1688,7 @@ def test_publishing_is_refused_while_the_conversation_holds_a_secret(client, db,
     token = _token(data["jam"])
     maya = _guest(client, token, "Maya")
     assert _post(client, token, maya["session"], "the staging login is hunter2-is-the-admin-password").status_code == 200
+    _claimed(client, owner, network)
     refused = client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner)
     assert refused.status_code == 409 and refused.json()["data"]["safety"]["blocked"] is True
     found = [f for c in refused.json()["data"]["safety"]["checkers"] for f in c["findings"] if f["blocking"]]

@@ -159,6 +159,9 @@ def set_published(db, workspace, channel, on: bool, ignore=()) -> dict:
         # A fork's agent is someone else's work, sealed: the public place for it is the jam it came from.
         if _share(workspace).get("forked_from"):
             raise svc.LinkError(409, "A forked jam can't be published: its agent belongs to the jam it was forked from.")
+        # A public jam is someone's: it is listed under an account and a name.
+        if not workspace.creator_email:
+            raise svc.LinkError(409, "Claim this jam to publish it: sign in from your owner link, then publish.", data={"claim": True})
         copy = _copy(db, workspace, channel)
         if copy is None:
             raise svc.LinkError(409, "Move the agent to the cloud to publish: a public jam's agent has to answer without your computer.")

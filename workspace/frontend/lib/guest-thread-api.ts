@@ -61,7 +61,8 @@ export interface GuestThreadInfo {
   canAdd?: boolean;
   thread: { name: string; title: string | null; responseMode?: 'proactive' | 'passive' };
   workspace: { name: string };
-  owner: { name: string };
+  /** `named` is false for a jam made without a name and not claimed yet: `name` is then only a role word. */
+  owner: { name: string; named?: boolean };
   /** Profile pictures of the people here, where their account has one. */
   avatars?: JamAvatars;
   agents: GuestThreadAgent[];
