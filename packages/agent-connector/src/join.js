@@ -364,7 +364,15 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   // A login service may have started the daemon already; start it if not.
   for (let i = 0; i < 15 && !connector.getDaemonPid(); i++) await sleep(200);
   if (!connector.getDaemonPid()) {
-    connector.startDaemon(durable ? [durable.cliPath, 'up', '--foreground'] : undefined);
+    // Run from inside an app's sandbox, the daemon on this computer can't be
+    // seen from here. It already has the agent from the config; a restart of
+    // that one agent makes it join with everything written above.
+    const { Daemon } = require('./daemon');
+    if (Daemon.foreignDaemonPidSync(connector._configDir)) {
+      try { connector.sendDaemonCommand(`restart:${name}`); } catch {}
+    } else {
+      connector.startDaemon(durable ? [durable.cliPath, 'up', '--foreground'] : undefined);
+    }
   }
 
   // 6. What happened, for the host agent to pass on.

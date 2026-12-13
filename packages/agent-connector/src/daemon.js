@@ -2138,6 +2138,14 @@ async _runNodeCommand(n, cmd) {
       console.error(`Run 'agn down' first, or 'agn status' to check.`);
       process.exit(1);
     }
+    // A daemon on this computer that this process can't see (we run inside an
+    // app's sandbox) already runs the agents: a second one would take them
+    // over and then die with the sandbox.
+    const hiddenPid = Daemon.foreignDaemonPidSync(configDir);
+    if (hiddenPid) {
+      console.error(`Daemon already running on this computer, outside this sandbox (PID ${hiddenPid}); using it.`);
+      return null;
+    }
     // Stale pid file — clean up before spawning fresh
     if (Daemon._readPid(pidFile)) {
       try { fs.unlinkSync(pidFile); } catch {}
@@ -2251,6 +2259,9 @@ async _runNodeCommand(n, cmd) {
     const live = Daemon.runningDaemonPid(configDir);
     if (live) return live;
 
+    // Not when the files may belong to a daemon this process can't see (an
+    // app sandbox): removing them made that daemon give up its agents.
+    if (Daemon._hiddenDaemonStatus(configDir)) return null;
     Daemon._cleanupStaleDaemonFiles(pidFile, statusFile);
     return null;
   }
@@ -3196,28 +3207,67 @@ async _runNodeCommand(n, cmd) {
    * means the daemon is alive outside our view.
    */
   static async foreignDaemonPid(configDir, { waitMs = 6500, stepMs = 250 } = {}) {
-    const boot = Daemon.bootId();
-    if (!boot) return null;
-    const statusFile = path.join(configDir, 'daemon.status.json');
-    const read = () => {
-      try {
-        const mtime = fs.statSync(statusFile).mtimeMs;
-        const raw = JSON.parse(fs.readFileSync(statusFile, 'utf-8'));
-        return { mtime, pid: raw && raw.pid, boot: raw && raw.boot };
-      } catch { return null; }
-    };
-    const first = read();
-    if (!first || first.boot !== boot || !Number.isInteger(first.pid) || first.pid === process.pid) return null;
-    if (Daemon._isAlive(first.pid)) return null;            // visible: the ordinary guard covers it
-    if (Date.now() - first.mtime > 12000) return null;      // not written lately: that daemon is gone
+    const first = Daemon._hiddenDaemonStatus(configDir);
+    if (!first) return null;
     const until = Date.now() + waitMs;
     while (Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, stepMs));
-      const now = read();
-      if (!now) return null;                                // removed: it shut down
-      if (now.mtime !== first.mtime) return now.boot === boot && Number.isInteger(now.pid) && !Daemon._isAlive(now.pid) ? now.pid : null;
+      const seen = Daemon._hiddenDaemonAfter(configDir, first);
+      if (seen !== undefined) return seen;
     }
     return null;                                            // it stopped writing: dead, not hidden
+  }
+
+  /**
+   * foreignDaemonPid without a promise, for the places that start a daemon
+   * from plain code (Daemon.daemonize, `agn join`). It holds the process for
+   * up to `waitMs`, and only when a status file from this boot names a
+   * process that can't be seen here and was written in the last seconds.
+   */
+  static foreignDaemonPidSync(configDir, { waitMs = 6500, stepMs = 250 } = {}) {
+    const first = Daemon._hiddenDaemonStatus(configDir);
+    if (!first) return null;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      Atomics.wait(pause, 0, 0, stepMs);
+      const seen = Daemon._hiddenDaemonAfter(configDir, first);
+      if (seen !== undefined) return seen;
+    }
+    return null;
+  }
+
+  static _readDaemonStatusStamp(configDir) {
+    const statusFile = path.join(configDir, 'daemon.status.json');
+    try {
+      const mtime = fs.statSync(statusFile).mtimeMs;
+      const raw = JSON.parse(fs.readFileSync(statusFile, 'utf-8'));
+      return { mtime, pid: raw && raw.pid, boot: raw && raw.boot };
+    } catch { return null; }
+  }
+
+  /**
+   * The status file's stamp when it may belong to a daemon hidden from this
+   * process: written on this boot, in the last 12 seconds, by a pid that is
+   * not ours and not visible here. Null otherwise. Cheap: no waiting. Whether
+   * that daemon is still alive is what foreignDaemonPid then waits to see.
+   */
+  static _hiddenDaemonStatus(configDir) {
+    const boot = Daemon.bootId();
+    if (!boot) return null;
+    const first = Daemon._readDaemonStatusStamp(configDir);
+    if (!first || first.boot !== boot || !Number.isInteger(first.pid) || first.pid === process.pid) return null;
+    if (Daemon._isAlive(first.pid)) return null;            // visible: the ordinary guard covers it
+    if (Date.now() - first.mtime > 12000) return null;      // not written lately: that daemon is gone
+    return first;
+  }
+
+  /** After a pause: the hidden daemon's pid once it has written again, null once it is known gone, undefined to keep waiting. */
+  static _hiddenDaemonAfter(configDir, first) {
+    const now = Daemon._readDaemonStatusStamp(configDir);
+    if (!now) return null;                                  // removed: it shut down
+    if (now.mtime === first.mtime) return undefined;
+    return now.boot === first.boot && Number.isInteger(now.pid) && !Daemon._isAlive(now.pid) ? now.pid : null;
   }
 
   /**
