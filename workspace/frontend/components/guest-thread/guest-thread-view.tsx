@@ -957,6 +957,15 @@ function SharePanelList({ part, ownerName, viewerIsOwner, agents, people, identi
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
+              {/* With the agents, where the owner looks for it: it brings more of their agent's work into the jam. */}
+              {addFromAgent && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={addFromAgent.onClick} data-add-from-agent="">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><Plus className="size-3" /></span>
+                    <span className="truncate">{addFromAgent.label}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -989,14 +998,6 @@ function SharePanelList({ part, ownerName, viewerIsOwner, agents, people, identi
                   <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={invite.onClick} title={invite.hint} data-invite-people="">
                     <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><UserPlus className="size-3" /></span>
                     <span className="truncate">{invite.label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              {addFromAgent && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton className={cn(row, 'text-muted-foreground hover:text-foreground')} onClick={addFromAgent.onClick} data-add-from-agent="">
-                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed"><Plus className="size-3" /></span>
-                    <span className="truncate">{addFromAgent.label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}

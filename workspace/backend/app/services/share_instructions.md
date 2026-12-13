@@ -89,7 +89,7 @@ The response's `data.setupUrl` is the private setup link (the script prints it).
 
 ## 3. Give the link and stop
 
-Give **only the person who asked** the private setup link, in one short message: “Open this page to choose what to share and who can participate, then click **Create jam**. The page gives you the links to send to your team. You don't need to come back here.” The link expires in an hour.
+Give **only the person who asked** the private setup link, in one short message: “Open this page to choose what to share and who can participate, then click **Create jam**. The page gives you the links to send to your team. You don't need to come back here.” Put the link on a line of its own, with nothing after it on that line: a word or a full stop glued to its end breaks it. The link expires in an hour.
 
 **Then end your turn.** Do not wait, do not check whether the jam was created, do not open the link yourself, and do not run anything else. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
 
