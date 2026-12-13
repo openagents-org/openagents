@@ -213,7 +213,17 @@ async function cmdCreate(connector, flags, positional) {
   try {
     // Stored absolute: a relative --path is relative to this shell, and the
     // daemon that later runs the agent has a different cwd.
-    connector.addAgent({ name, type, role, path: flags.path ? path.resolve(String(flags.path)) : process.cwd() });
+    // An OpenCode agent needs a model on its command line. Nothing sets one
+    // here (a jam's live agent is made this way), so keep the one the
+    // person's own OpenCode uses; a model set for the agent later wins.
+    let env;
+    if (type === 'opencode') {
+      try {
+        const model = require('./join').opencodeModelForNewAgent();
+        if (model) env = { OPENCODE_DEFAULT_MODEL: model };
+      } catch {}
+    }
+    connector.addAgent({ name, type, role, path: flags.path ? path.resolve(String(flags.path)) : process.cwd(), ...(env ? { env } : {}) });
 
     // Signal daemon to pick up the new agent
     try { connector.sendDaemonCommand('reload'); } catch {}
