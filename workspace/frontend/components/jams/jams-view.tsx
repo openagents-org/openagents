@@ -43,7 +43,7 @@ function defaultNavigate(href: string) {
 export function shareInstruction(t: ReturnType<typeof useT>, apiBase = getApiBaseUrl()): string {
   const base = apiBase.replace(/\/+$/, '');
   // On openagents.org the short Jam address hands an agent the same instructions.
-  const url = /(^|\.)openagents\.org$/.test(hostOf(base)) ? 'https://jam.openagents.org/' : `${base}/v1/share/instructions`;
+  const url = /(^|\.)openagents\.org$/.test(hostOf(base)) ? 'https://jam.openagents.org/skill.md' : `${base}/v1/share/instructions`;
   return t('jams.instruction', { url });
 }
 
