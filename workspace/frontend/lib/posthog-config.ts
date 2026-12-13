@@ -19,6 +19,8 @@ export const WORKSPACE_ANALYTICS_CONFIG = {
 // and the fragment, and link tokens in the path become ":token".
 export const JAM_PRIVACY_FILTER = `function (event) {
   if (!event) return event;
+  // The sign-in bridge is a hidden frame on our Jam pages, not a page anybody opened.
+  if (window.location.pathname === '/auth/bridge') return null;
   function isJam(path) { return path === '/jam' || path.indexOf('/jam/') === 0; }
   if (isJam(window.location.pathname)) {
     if (typeof window.__oaJamRecordingSync === 'function') window.__oaJamRecordingSync();

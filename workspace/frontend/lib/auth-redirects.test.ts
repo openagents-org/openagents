@@ -55,3 +55,17 @@ it('can bypass inline login even on localhost', () => {
   expect(popup).not.toHaveBeenCalled();
   expect(location.href).toContain('https://openagents.org/login?returnTo=');
 });
+
+
+it('on the Jam host, sign-in opens in a new tab that ends on the web app, and the page stays', () => {
+  const href = 'https://jam.openagents.org/setup#draft-secret';
+  const location = { hostname: 'jam.openagents.org', href };
+  const open = vi.fn();
+  vi.stubGlobal('window', { location, open });
+  goToCentralLogin();
+  expect(location.href).toBe(href);
+  expect(open).toHaveBeenCalledWith('https://openagents.org/login?returnTo=https%3A%2F%2Fworkspace.openagents.org%2Fauth%2Freturn', '_blank', 'noopener');
+  expect(JSON.stringify(open.mock.calls)).not.toContain('draft-secret');
+  goToCentralLogin(undefined, { signUp: true });
+  expect(open).toHaveBeenLastCalledWith('https://openagents.org/signup?returnTo=https%3A%2F%2Fworkspace.openagents.org%2Fauth%2Freturn', '_blank', 'noopener');
+});

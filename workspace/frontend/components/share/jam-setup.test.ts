@@ -12,7 +12,7 @@ vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.
 const login = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: login }));
 
-import { DraftForm, JamSetup, linkSecret, type Draft, type JamSelection } from './jam-setup';
+import { DraftForm, JamSetup, SetupAccount, linkSecret, type Draft, type JamSelection } from './jam-setup';
 import { svgDataUrl } from './jam-file-preview';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -822,5 +822,33 @@ describe('the secret in a setup link', () => {
     expect(linkSecret('#draft:d1')).toBe('draft:d1');
     expect(linkSecret('#tok')).toBe('tok');
     expect(linkSecret('')).toBe('');
+  });
+});
+
+
+describe('who is signed in, at the top of the setup page', () => {
+  const show = (props: React.ComponentProps<typeof SetupAccount>) => act(async () => { root.render(React.createElement(SetupAccount, props)); });
+
+  it('names the signed-in account', async () => {
+    await show({ user: { email: 'alex@example.com', displayName: 'Alex', photoURL: null }, loading: false, onSignIn: vi.fn() });
+    const box = host.querySelector('[data-setup-account="signed-in"]')!;
+    expect(box.getAttribute('title')).toBe('alex@example.com');
+    expect(box.querySelector('[data-setup-account-name]')!.textContent).toBe('jamSetup.signedInAs:{"name":"Alex"}');
+    expect(box.textContent).toContain('jamSetup.signedInNote');
+    expect(host.querySelector('[data-setup-account-sign-in]')).toBeNull();
+  });
+
+  it('says so when nobody is signed in, and offers the sign-in', async () => {
+    const onSignIn = vi.fn();
+    await show({ user: null, loading: false, onSignIn });
+    const box = host.querySelector('[data-setup-account="signed-out"]')!;
+    expect(box.textContent).toContain('jamSetup.notSignedIn');
+    await act(async () => { (box.querySelector('[data-setup-account-sign-in]') as HTMLButtonElement).click(); });
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('shows nothing while the sign-in is still being read', async () => {
+    await show({ user: null, loading: true, onSignIn: vi.fn() });
+    expect(host.querySelector('[data-setup-account]')).toBeNull();
   });
 });

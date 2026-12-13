@@ -219,6 +219,8 @@ def _publish_result(db: Session, link: ThreadGuestLink, created: bool) -> dict:
         "agentName": channel.master_agent,
         "ownerUrl": owner_url(workspace, channel.name),
         "guestUrl": guest_url(link.token),
+        # In somebody's account (created signed in, or saved from the owner page since).
+        "saved": bool(workspace.creator_email),
         "link": serialize_link(link),
     }
 

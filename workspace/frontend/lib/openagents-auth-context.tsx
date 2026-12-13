@@ -3,6 +3,8 @@
 import { rememberSignedIn } from './auth-redirects';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { capture, identify } from './analytics';
+import { bridgeAppOrigin, BRIDGE_RETURN_PATH } from './auth-bridge';
+import { connectAuthBridge, type AuthBridge } from './auth-bridge-client';
 import { desktopHost } from './desktop-host';
 import { workspaceApi } from './api';
 import {
@@ -61,6 +63,8 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   const [session, setSession] = useState<WorkspaceSession | null>(null);
   const sessionRef = useRef<WorkspaceSession | null>(null);
   sessionRef.current = session;
+  // On a bridged address (the Jam host): the link to the web app's sign-in.
+  const bridgeRef = useRef<AuthBridge | null>(null);
 
   useEffect(() => {
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -68,8 +72,27 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
     setIsOpenAgentsDomain(isDomain);
 
     if (!isDomain) {
-      setLoading(false);
-      return;
+      // One of our own pages on another address (the Jam host): the sign-in lives on the
+      // web app's address, so ask it who is signed in (lib/auth-bridge). Any other host is
+      // somebody's own deployment, with no OpenAgents sign-in.
+      const appOrigin = bridgeAppOrigin(hostname);
+      if (!appOrigin) {
+        setLoading(false);
+        return;
+      }
+      const bridge = connectAuthBridge(appOrigin, (state) => {
+        setUser(state.user);
+        setIdToken(state.token);
+        setLoading(false);
+      });
+      bridgeRef.current = bridge;
+      const refresher = async () => bridge.fresh();
+      workspaceApi.setBearerRefresher(refresher);
+      return () => {
+        bridge.stop();
+        bridgeRef.current = null;
+        workspaceApi.clearBearerRefresher(refresher);
+      };
     }
 
     // A workspace-issued session (the Google-free path, see lib/workspace-session)
@@ -240,6 +263,10 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   const signIn = useCallback(async () => {
     const host = desktopHost();
     if (host) { host.signIn(); return; }
+    // On a bridged address the sign-in happens on the web app, in its own tab; this page
+    // picks it up when the person comes back (lib/auth-bridge-client).
+    const appOrigin = typeof window !== 'undefined' ? bridgeAppOrigin(window.location.hostname) : null;
+    if (appOrigin) { window.open(appOrigin + BRIDGE_RETURN_PATH, '_blank', 'noopener'); return; }
     const { signInWithGoogle, getIdToken, getFreshIdToken, getResolvedEmail } = await import('./firebase');
     const firebaseUser = await signInWithGoogle();
     const token = await getIdToken();
@@ -285,6 +312,7 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
     setIdToken(null);
     const host = desktopHost();
     if (host) { host.signOut(); return; }
+    if (bridgeRef.current) { bridgeRef.current.signOut(); return; }
     const { signOutUser } = await import('./firebase');
     await signOutUser();
   }, []);

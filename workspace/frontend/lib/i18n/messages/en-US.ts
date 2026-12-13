@@ -2744,7 +2744,20 @@ export const messages = {
     previousTopic: 'Previous topic',
     nextTopic: 'Next topic',
   },
+  authReturn: {
+    title: 'You’re signed in',
+    signedInAs: 'Signed in as {name}.',
+    body: 'Go back to the tab you came from: it now shows your account. You can close this tab.',
+    myJams: 'My jams',
+    checking: 'Checking your sign-in…',
+  },
+
   jamSetup: {
+    signedInAs: 'Signed in as {name}',
+    signedInNote: 'Your jam is kept in this account',
+    notSignedIn: 'Not signed in',
+    notSignedInNote: 'Sign in to keep this jam in your account',
+    signIn: 'Sign in',
     clearAllFiles: 'Untick all files',
     selectAllFiles: 'Tick all files',
     pageTitle: 'Set up your jam · OpenAgents',
