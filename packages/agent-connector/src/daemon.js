@@ -2865,6 +2865,8 @@ async _runNodeCommand(n, cmd) {
   _writeStatus() {
     try {
       const status = { agents: this.getStatus(), pid: process.pid };
+      const boot = Daemon.bootId();
+      if (boot) status.boot = boot;   // see foreignDaemonPid
       fs.writeFileSync(this.config.statusFile, JSON.stringify(status, null, 2), 'utf-8');
     } catch {}
   }
@@ -3169,6 +3171,53 @@ async _runNodeCommand(n, cmd) {
    */
   static runningDaemonPid(configDir) {
     return Daemon._liveDaemonPids(configDir)[0] || null;
+  }
+
+  /**
+   * This machine's boot id (Linux), or null. Unlike a process id it reads the
+   * same inside a sandbox or container on the machine as outside it.
+   */
+  static bootId() {
+    if (process.platform !== 'linux') return null;
+    try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim() || null; } catch { return null; }
+  }
+
+  /**
+   * The pid of a daemon that runs this device's agents on this machine but
+   * that this process cannot see, or null.
+   *
+   * An agent app that sandboxes its commands (Codex, WorkBuddy) runs `agn up`
+   * in its own process namespace: the real daemon's pid looks dead from in
+   * there, so a second daemon used to start, join the workspace as every
+   * agent (the real daemon's sessions were revoked), and die with the app's
+   * command, leaving all of them offline. The status file tells the two
+   * apart: a live daemon rewrites it every 5 s, with its machine's boot id.
+   * Same boot id, a pid we can't see and a file that is still being written
+   * means the daemon is alive outside our view.
+   */
+  static async foreignDaemonPid(configDir, { waitMs = 6500, stepMs = 250 } = {}) {
+    const boot = Daemon.bootId();
+    if (!boot) return null;
+    const statusFile = path.join(configDir, 'daemon.status.json');
+    const read = () => {
+      try {
+        const mtime = fs.statSync(statusFile).mtimeMs;
+        const raw = JSON.parse(fs.readFileSync(statusFile, 'utf-8'));
+        return { mtime, pid: raw && raw.pid, boot: raw && raw.boot };
+      } catch { return null; }
+    };
+    const first = read();
+    if (!first || first.boot !== boot || !Number.isInteger(first.pid) || first.pid === process.pid) return null;
+    if (Daemon._isAlive(first.pid)) return null;            // visible: the ordinary guard covers it
+    if (Date.now() - first.mtime > 12000) return null;      // not written lately: that daemon is gone
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+      const now = read();
+      if (!now) return null;                                // removed: it shut down
+      if (now.mtime !== first.mtime) return now.boot === boot && Number.isInteger(now.pid) && !Daemon._isAlive(now.pid) ? now.pid : null;
+    }
+    return null;                                            // it stopped writing: dead, not hidden
   }
 
   /**

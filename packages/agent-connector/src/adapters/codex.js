@@ -78,6 +78,55 @@ const GUEST_EXEC_ARGS = [
   '-c', 'agents.enabled=false',
   ...GUEST_DISABLED_FEATURES.flatMap((f) => ['-c', `features.${f}=false`]),
 ];
+/**
+ * `-c` overrides that give a guest's turn the model and model provider the
+ * owner set in their Codex config.toml.
+ *
+ * --ignore-user-config (above) drops the whole file, including a custom
+ * `model_provider`. Someone who runs Codex through their own endpoint then
+ * had every guest request sent to api.openai.com with that endpoint's key:
+ * 401, "Incorrect API key provided". Only the model, its reasoning effort and
+ * the one provider table are carried over; MCP servers, profiles and the rest
+ * stay out. A provider line that holds a secret (a token or key written into
+ * the file) is left out too: command lines are logged and visible to other
+ * processes. `env_key` only names a variable, so it stays.
+ */
+function guestModelArgs(configText) {
+  if (!configText) return [];
+  const line = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/;
+  const literal = (raw) => {
+    // One-line TOML values only: a string, a number, a boolean, an inline table or array.
+    const v = raw.replace(/\s+#[^"']*$/, '').trim();
+    return /^("([^"\\]|\\.)*"|'[^']*'|true|false|-?\d+(\.\d+)?|\{.*\}|\[.*\])$/.test(v) ? v : null;
+  };
+  const top = {};
+  const tables = {};
+  let table = null;
+  for (const text of configText.split(/\r?\n/)) {
+    const header = /^\s*\[\s*(.+?)\s*\]\s*(#.*)?$/.exec(text);
+    if (header) { table = header[1]; continue; }
+    const kv = line.exec(text);
+    if (!kv || text.trim().startsWith('#')) continue;
+    const value = literal(kv[2]);
+    if (value === null) continue;
+    if (table === null) top[kv[1]] = value;
+    else (tables[table] = tables[table] || {})[kv[1]] = value;
+  }
+  const args = [];
+  for (const key of ['model', 'model_reasoning_effort']) if (top[key]) args.push('-c', `${key}=${top[key]}`);
+  const provider = top.model_provider && /^["']([A-Za-z0-9_-]+)["']$/.exec(top.model_provider);
+  if (!provider) return args;
+  const name = provider[1];
+  const fields = tables[`model_providers.${name}`] || tables[`model_providers."${name}"`];
+  if (!fields) return args;   // a built-in provider, or one we can't read: Codex's default applies
+  args.push('-c', `model_provider=${top.model_provider}`);
+  for (const [key, value] of Object.entries(fields)) {
+    if (key !== 'env_key' && /token|secret|password|api_key|bearer/i.test(key)) continue;
+    args.push('-c', `model_providers.${name}.${key}=${value}`);
+  }
+  return args;
+}
+
 // `codex exec -` prints this first on every run, failed or not. It led every
 // failure message, and when it was all stderr held the user read
 // "Codex failed to complete this run. > Reading prompt from stdin..." and
@@ -447,6 +496,14 @@ class CodexAdapter extends BaseAdapter {
     return skillsSection ? `${base}\n\n${skillsSection}` : base;
   }
 
+  /** The owner's model settings for a guest's turn, read from their Codex config (see guestModelArgs). */
+  _guestModelArgs() {
+    try {
+      const home = (this.agentEnv && this.agentEnv.CODEX_HOME) || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      return guestModelArgs(fs.readFileSync(path.join(home, 'config.toml'), 'utf-8'));
+    } catch { return []; }
+  }
+
   /** Guest turns run read-only (see GUEST_EXEC_ARGS); the CLI only, not direct API mode. */
   get supportsGuestRuns() {
     return this._useCliMode;
@@ -626,6 +683,12 @@ class CodexAdapter extends BaseAdapter {
         if (this._customProvider.reasoningEffort) {
           cmd.push('-c', `model_reasoning_effort=${q(this._customProvider.reasoningEffort)}`);
         }
+      }
+
+      else if (guest) {
+        // The owner's own model provider, which --ignore-user-config dropped.
+        const own = this._guestModelArgs();
+        cmd.push(...(effectiveModel ? own.filter((arg, i) => !(arg.startsWith('model=') || own[i + 1]?.startsWith('model='))) : own));
       }
 
       // Working directory
@@ -1702,4 +1765,5 @@ class CodexAdapter extends BaseAdapter {
   }
 }
 
+CodexAdapter.guestModelArgs = guestModelArgs;
 module.exports = CodexAdapter;

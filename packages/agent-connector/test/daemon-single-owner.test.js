@@ -109,3 +109,48 @@ describe('Daemon — steps down when another daemon owns the device', () => {
     assert.equal(fs.existsSync(daemon.config.pidFile), false);
   });
 });
+
+/**
+ * An app that sandboxes its commands runs `agn up` where the real daemon's pid
+ * can't be seen. Starting a second daemon there took every agent away from the
+ * real one and then died with the command.
+ */
+describe('Daemon — a daemon outside the sandbox counts as running', { skip: process.platform !== 'linux' }, () => {
+  let tmpDir;
+  let writer;
+  const GONE = 4194000;   // above any pid this machine hands out here: "not visible from in here"
+
+  beforeEach(() => { tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-foreign-')); });
+  afterEach(() => { clearInterval(writer); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  const write = (extra = {}) => fs.writeFileSync(path.join(tmpDir, 'daemon.status.json'),
+    JSON.stringify({ agents: {}, pid: GONE, boot: Daemon.bootId(), at: Date.now() + Math.random(), ...extra }));
+  const check = () => Daemon.foreignDaemonPid(tmpDir, { waitMs: 600, stepMs: 40 });
+
+  it('finds it while its status file keeps being written', async () => {
+    write();
+    writer = setInterval(() => write(), 60);
+    assert.equal(await check(), GONE);
+  });
+
+  it('does not mistake a daemon that died for one that is hidden', async () => {
+    write();
+    assert.equal(await check(), null);
+  });
+
+  it('ignores a status file from another machine sharing the folder', async () => {
+    write({ boot: 'another-machine' });
+    writer = setInterval(() => write({ boot: 'another-machine' }), 60);
+    assert.equal(await check(), null);
+  });
+
+  it('leaves a daemon it can see to the ordinary check', async () => {
+    write({ pid: process.ppid });
+    writer = setInterval(() => write({ pid: process.ppid }), 60);
+    assert.equal(await check(), null);
+  });
+
+  it('says nothing when no daemon ever ran', async () => {
+    assert.equal(await check(), null);
+  });
+});

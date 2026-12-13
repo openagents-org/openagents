@@ -110,6 +110,9 @@ function table(rows, headers) {
 // Commands
 // ---------------------------------------------------------------------------
 
+// `agn up` from inside an app's sandbox, while the daemon runs outside it.
+const FOREIGN_DAEMON = (pid) => `Daemon already running on this computer, outside this sandbox (PID ${pid}); using it.`;
+
 async function cmdUp(connector, flags) {
   if (flags.foreground) {
     // Run in foreground. daemonize() already guards its own child, but the
@@ -124,6 +127,8 @@ async function cmdUp(connector, flags) {
       print(`Daemon already running (PID ${other}); not starting another.`);
       return;
     }
+    const hidden = await Daemon.foreignDaemonPid(daemon.config.configDir);
+    if (hidden) { print(FOREIGN_DAEMON(hidden)); return; }
     await daemon.start();
   } else {
     const pid = connector.getDaemonPid();
@@ -131,6 +136,8 @@ async function cmdUp(connector, flags) {
       print(`Daemon already running (PID ${pid})`);
       return;
     }
+    const hidden = await Daemon.foreignDaemonPid(connector._configDir);
+    if (hidden) { print(FOREIGN_DAEMON(hidden)); return; }
     // Daemonize
     const foregroundArgs = [process.argv[1], 'up', '--foreground'];
     if (flags.config) foregroundArgs.push('--config', flags.config);
