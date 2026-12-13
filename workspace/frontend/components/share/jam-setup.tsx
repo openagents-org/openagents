@@ -69,6 +69,8 @@ export interface Draft {
   topics?: JamTopic[];
 }
 interface Published {
+  /** The jam is in an account (created signed in, or saved since): the owner link is not the only way back. */
+  saved?: boolean;
   slug: string;
   token: string;
   ownerUrl: string;
@@ -653,8 +655,10 @@ export function linkSecret(hash: string): string {
   return /^[A-Za-z0-9_-]{43}./.test(body) ? body.slice(0, 43) : body;
 }
 
-export function JamSetupShell({ children, status, wide = true }: {
+export function JamSetupShell({ children, status, wide = true, aside }: {
   children: React.ReactNode; status?: string;
+  /** Shown at the right of the header: who is signed in. */
+  aside?: React.ReactNode;
   /** The page fills the screen under the header (the draft); otherwise one narrow, centred column. */
   wide?: boolean;
 }) {
@@ -684,6 +688,7 @@ export function JamSetupShell({ children, status, wide = true }: {
         <h1 className="min-w-0 truncate text-[15px] font-medium" data-jam-setup-title="">{title}</h1>
       </>}
       {status && <span className="shrink-0 rounded-sm border border-amber-600/45 px-1.5 font-mono text-[11px] leading-5 tracking-wide whitespace-nowrap text-amber-700 uppercase" data-jam-setup-status="">{status}</span>}
+      {aside && <div className="ml-auto flex min-w-0 shrink-0 items-center">{aside}</div>}
     </header>
     <ShellTitle.Provider value={setTitle}>
       {wide
@@ -691,6 +696,38 @@ export function JamSetupShell({ children, status, wide = true }: {
         : <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-2xl px-3 py-6 min-[375px]:px-5 sm:px-8 sm:py-8">{children}</div></div>}
     </ShellTitle.Provider>
   </main>;
+}
+
+/**
+ * Who this page is for, at the right of the header: the signed-in account (the jam is then created
+ * in it, and "Your name" starts from it), or that nobody is signed in, with the way to sign in.
+ * Signing in opens in another tab, so the draft on this page is kept; the page notices on return.
+ */
+export function SetupAccount({ user, loading, onSignIn }: {
+  user: { email: string; displayName: string; photoURL?: string | null } | null; loading: boolean; onSignIn: () => void;
+}) {
+  const t = useT();
+  if (loading) return null;
+  if (!user) {
+    return <div className="flex items-center gap-2.5" data-setup-account="signed-out">
+      <span className="hidden text-right text-xs leading-tight text-muted-foreground sm:block">
+        <span className="block font-medium text-foreground">{t('jamSetup.notSignedIn')}</span>
+        <span className="block">{t('jamSetup.notSignedInNote')}</span>
+      </span>
+      <Button size="sm" variant="outline" onClick={onSignIn} data-setup-account-sign-in="">{t('jamSetup.signIn')}</Button>
+    </div>;
+  }
+  const name = (user.displayName || '').trim() || user.email;
+  return <div className="flex min-w-0 items-center gap-2.5" data-setup-account="signed-in" title={user.email}>
+    <span className="min-w-0 text-right text-xs leading-tight text-muted-foreground">
+      <span className="block max-w-[14rem] truncate font-medium text-foreground" data-setup-account-name="">{t('jamSetup.signedInAs', { name })}</span>
+      <span className="hidden sm:block">{t('jamSetup.signedInNote')}</span>
+    </span>
+    {user.photoURL
+      // eslint-disable-next-line @next/next/no-img-element
+      ? <img src={user.photoURL} alt="" referrerPolicy="no-referrer" className="size-7 shrink-0 rounded-full" />
+      : <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-violet-100 text-xs font-semibold text-violet-800">{name.slice(0, 1).toUpperCase()}</span>}
+  </div>;
 }
 
 type SetupError = { key: MessageKey; expired?: boolean } | { text: string; final?: boolean };
@@ -781,7 +818,8 @@ export function JamSetup() {
     return response.blob();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secret, draftId ? idToken : null]);
-  return <JamSetupShell wide={state?.status === 'draft' && state.mode !== 'add'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}>
+  return <JamSetupShell wide={state?.status === 'draft' && state.mode !== 'add'} status={state?.status === 'draft' ? t('jamSetup.privateDraft') : undefined}
+      aside={<SetupAccount user={user} loading={authLoading} onSignIn={() => goToCentralLogin(() => { void signIn(); })} />}>
       {needsSignIn ? <div className={section} data-setup-sign-in=""><p>{t('jamSetup.signInToReview')}</p>
           <Button onClick={() => goToCentralLogin(() => { void signIn(); })}>{t('jamSetup.signInButton')}</Button></div>
         : error ? <div className={section}><p role="alert">{'key' in error ? t(error.key) : error.text}</p>
@@ -793,7 +831,7 @@ export function JamSetup() {
           const result = await request<Review>(setupApi() + '/add', { method: 'POST', headers: { 'Content-Type': 'application/json', ...draftHeaders() }, body: JSON.stringify(selection) });
           if (window.location.hash.slice(1) === secret) setState(result);
         }} />
-        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy} signedIn={!!draftId}
+        : state.status === 'published' ? <PublishedJam jam={state.jam} draft={state.draft} fromApp={!!draftId} copy={state.copy} signedIn={!!draftId || !!state.jam.saved}
           loadCopy={async () => {
             const next = await request<Review>(setupApi(), { headers: draftHeaders(), cache: 'no-store' });
             return next.status === 'published' ? next.copy ?? null : null;

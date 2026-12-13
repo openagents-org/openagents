@@ -159,6 +159,8 @@ def test_signed_in_publisher_owns_the_workspace(client, db, monkeypatch, no_push
     data = _published(client, headers={"Authorization": "Bearer alex"}, owner_name=None)
     ws = db.get(Workspace, data["workspaceId"])
     assert ws.creator_email == "alex@acme.test"
+    assert data["saved"] is True, "the created page says the jam is in an account"
+    assert _published(client)["saved"] is False, "made signed out: the owner link is the only way back"
     assert db.query(WorkspaceMembership).filter_by(workspace_id=ws.id, role="owner").count() == 1
     msgs = _messages(client, _token(data))
     assert msgs[0]["payload"]["sender_name"] == "Alex A"

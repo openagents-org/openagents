@@ -2715,7 +2715,20 @@ export const messages: Messages = {
     previousTopic: '上一个话题',
     nextTopic: '下一个话题',
   },
+  authReturn: {
+    title: '你已登录',
+    signedInAs: '已登录：{name}。',
+    body: '回到刚才的标签页，那里现在会显示你的账号。这个标签页可以关闭。',
+    myJams: '我的 Jam',
+    checking: '正在确认登录状态…',
+  },
+
   jamSetup: {
+    signedInAs: '已登录：{name}',
+    signedInNote: '你的 Jam 会保存在这个账号里',
+    notSignedIn: '未登录',
+    notSignedInNote: '登录后可把这个 Jam 保存到你的账号',
+    signIn: '登录',
     clearAllFiles: '取消勾选所有文件',
     selectAllFiles: '勾选所有文件',
     pageTitle: '设置你的 Jam · OpenAgents',

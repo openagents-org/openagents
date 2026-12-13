@@ -1,4 +1,5 @@
 import { desktopHost } from './desktop-host';
+import { bridgeAppOrigin, BRIDGE_RETURN_PATH } from './auth-bridge';
 
 // Central auth redirects for the workspace app.
 //
@@ -46,9 +47,20 @@ export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceC
     fallbackSignIn?.();
     return;
   }
+  const page = options?.signUp ? 'signup' : 'login';
+  // One of our pages on another address (the Jam host): the sign-in is kept on the web app's
+  // address, and the central site hands a sign-in only to that one. So the person signs in in
+  // a new tab that ends on the web app, and this page, left open, picks the sign-in up when
+  // they come back (lib/auth-bridge). This page's own address never leaves it: on the setup
+  // page it carries the draft's secret.
+  const appOrigin = bridgeAppOrigin(window.location.hostname);
+  if (appOrigin) {
+    window.open(`${CENTRAL}/${page}?returnTo=${encodeURIComponent(appOrigin + BRIDGE_RETURN_PATH)}`, '_blank', 'noopener');
+    return;
+  }
   const returnTo = encodeURIComponent(window.location.href);
   // The central site has both pages; each returns here once the person is in.
-  window.location.href = `${CENTRAL}/${options?.signUp ? 'signup' : 'login'}?returnTo=${returnTo}`;
+  window.location.href = `${CENTRAL}/${page}?returnTo=${returnTo}`;
 }
 
 /**
