@@ -103,6 +103,20 @@ function opencodeFallbackModel({ env, cwd, run, binaries }) {
   return exported ? opencodeSessionModel(exported) : null;
 }
 
+/**
+ * The model a new OpenCode agent starts with when nothing sets one: the model
+ * of the OpenCode chat in this folder (the one running the command), else
+ * what opencodeFallbackModel finds. `provider/model`, or null.
+ */
+function opencodeModelForNewAgent({ env = process.env, cwd = process.cwd(), run = runOpencodeCli, binaries } = {}) {
+  const bins = binaries || opencodeHostBinaries(env);
+  try {
+    const chat = findOpencodeChat({ env, cwd, run, binaries: bins });
+    if (chat && chat.model) return chat.model;
+  } catch {}
+  try { return opencodeFallbackModel({ env, cwd, run, binaries: bins }); } catch { return null; }
+}
+
 function runOpencodeCli(args, { env, cwd, bin }) {
   const { whichBinary } = require('./paths');
   const exe = bin || whichBinary('opencode') || 'opencode';
@@ -412,4 +426,4 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   return 0;
 }
 
-module.exports = { join, pairDevice, workspaceWebUrl, defaultAgentName };
+module.exports = { join, pairDevice, workspaceWebUrl, defaultAgentName, opencodeModelForNewAgent };

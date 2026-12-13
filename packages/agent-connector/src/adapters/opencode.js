@@ -1540,6 +1540,9 @@ class OpenCodeAdapter extends BaseAdapter {
   /** OpenCode's own model for this agent's folder (see opencodeOwnModel), '' when none. Read once a minute at most. */
   _ownModel() {
     if (this._cliLabel() !== 'OpenCode') return '';
+    // What `agn create` found in the person's OpenCode when the agent was made.
+    const kept = String((this.agentEnv || {}).OPENCODE_DEFAULT_MODEL || '').trim();
+    if (kept.includes('/')) return kept;
     const now = Date.now();
     if (this._ownModelRead && now - this._ownModelRead.at < 60000) return this._ownModelRead.model;
     let model = '';
