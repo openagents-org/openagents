@@ -153,4 +153,62 @@ describe('Daemon — a daemon outside the sandbox counts as running', { skip: pr
   it('says nothing when no daemon ever ran', async () => {
     assert.equal(await check(), null);
   });
+
+  it('keeps the hidden daemon\'s files when a command asks whether a daemon runs', () => {
+    // Removing them (the stale-file cleanup) made the real daemon give up its agents.
+    write();
+    fs.writeFileSync(path.join(tmpDir, 'daemon.pid'), String(GONE));
+    assert.equal(Daemon.readDaemonPid(tmpDir), null);
+    assert.ok(fs.existsSync(path.join(tmpDir, 'daemon.status.json')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'daemon.pid')));
+  });
+
+  it('still clears the files of a daemon that stopped a while ago', () => {
+    write();
+    fs.writeFileSync(path.join(tmpDir, 'daemon.pid'), String(GONE));
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(path.join(tmpDir, 'daemon.status.json'), old, old);
+    assert.equal(Daemon.readDaemonPid(tmpDir), null);
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'daemon.status.json')));
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'daemon.pid')));
+  });
+
+  describe('from code that cannot wait on a promise', () => {
+    let child;
+    // The waiting check holds this process, so the "daemon" writes from another one.
+    const startWriter = () => {
+      const file = path.join(tmpDir, 'daemon.status.json');
+      const code = `const fs=require('fs');setInterval(()=>fs.writeFileSync(${JSON.stringify(file)},JSON.stringify({agents:{},pid:${GONE},boot:${JSON.stringify(Daemon.bootId())},at:Date.now()})),50);`;
+      child = require('child_process').spawn(process.execPath, ['-e', code], { stdio: 'ignore' });
+    };
+    afterEach(() => { if (child) child.kill(); child = null; });
+
+    it('finds the hidden daemon', () => {
+      write();
+      startWriter();
+      assert.equal(Daemon.foreignDaemonPidSync(tmpDir, { waitMs: 3000, stepMs: 50 }), GONE);
+    });
+
+    it('does not start a second daemon beside it', () => {
+      write();
+      startWriter();
+      const marker = path.join(tmpDir, 'started');
+      const errors = [];
+      const original = console.error;
+      console.error = (line) => errors.push(String(line));
+      let result;
+      try {
+        result = Daemon.daemonize(tmpDir, ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, '1')`]);
+      } finally { console.error = original; }
+      assert.equal(result, null);
+      assert.match(errors.join('\n'), /outside this sandbox/);
+      assert.ok(!fs.existsSync(marker));
+      assert.ok(!fs.existsSync(path.join(tmpDir, 'daemon.pid')));
+    });
+
+    it('starts one when the status file is no longer written', () => {
+      write();
+      assert.equal(Daemon.foreignDaemonPidSync(tmpDir, { waitMs: 400, stepMs: 40 }), null);
+    });
+  });
 });
