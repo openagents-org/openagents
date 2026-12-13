@@ -138,7 +138,7 @@ it('explains jams and offers the share one-liner when there are none', async () 
   expect(host.querySelector('[data-jams-instruction]')?.textContent).toBe('jams.instruction:{"url":"https://api.test/v1/share/instructions"}');
   // On openagents.org the sentence carries the short Jam address.
   const { shareInstruction } = await import('./jams-view');
-  expect(shareInstruction(t, 'https://workspace-endpoint.openagents.org/')).toBe('jams.instruction:{"url":"https://jam.openagents.org/"}');
+  expect(shareInstruction(t, 'https://workspace-endpoint.openagents.org/')).toBe('jams.instruction:{"url":"https://jam.openagents.org/skill.md"}');
 });
 
 it('copies the guest link and makes a jam a workspace', async () => {
