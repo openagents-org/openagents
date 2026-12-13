@@ -1518,7 +1518,9 @@ class OpenCodeAdapter extends BaseAdapter {
   _resolveModel() {
     const env = this.agentEnv || process.env;
     const model = (env.OPENCODE_MODEL || env.LLM_MODEL || '').trim();
-    if (!model) return '';
+    // None set for the agent: the one the person's own OpenCode config names
+    // (or they picked last), so the agent runs on what OpenCode would use.
+    if (!model) return this._ownModel();
     // Already provider-qualified (e.g. "openai/gpt-4o", "anthropic/claude-…").
     if (model.includes('/')) return model;
     // A custom gateway's models aren't in opencode's openai catalog — route
@@ -1533,6 +1535,19 @@ class OpenCodeAdapter extends BaseAdapter {
       ? 'anthropic'
       : 'openai';
     return `${provider}/${model}`;
+  }
+
+  /** OpenCode's own model for this agent's folder (see opencodeOwnModel), '' when none. Read once a minute at most. */
+  _ownModel() {
+    if (this._cliLabel() !== 'OpenCode') return '';
+    const now = Date.now();
+    if (this._ownModelRead && now - this._ownModelRead.at < 60000) return this._ownModelRead.model;
+    let model = '';
+    try {
+      model = require('../host-agent').opencodeOwnModel({ ...process.env, ...(this.agentEnv || {}) }, this._resolveCwd()) || '';
+    } catch {}
+    this._ownModelRead = { at: now, model };
+    return model;
   }
 
   /**
@@ -2174,7 +2189,8 @@ class OpenCodeAdapter extends BaseAdapter {
     // OpenCode Zen's `opencode/…` free models need no sign-in at all, and any
     // provider id other than openai/anthropic comes from OpenCode's own config.
     // Blocking those would refuse a run the CLI can make.
-    const model = val('OPENCODE_MODEL') || val('LLM_MODEL');
+    let model = val('OPENCODE_MODEL') || val('LLM_MODEL');
+    if (!model) { try { model = this._ownModel(); } catch {} }
     const provider = model.includes('/') ? model.split('/')[0].toLowerCase() : '';
     if (provider && provider !== 'openai' && provider !== 'anthropic') return 'unknown';
 

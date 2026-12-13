@@ -23,7 +23,7 @@ const { AUTH_MODE_KEY, CLI_LOGIN } = require('./env');
 const { defaultAgentWorkdir } = require('./paths');
 const {
   detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
-  claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel,
+  claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel, opencodeOwnModel,
   opencodeTranscript, opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
 } = require('./host-agent');
 const { findOpencodeV2Cli, opencodeRuntimePreference } = require('./opencode-v2');
@@ -58,9 +58,9 @@ function findOpencodeChat({ env, cwd, run, binaries }) {
     const session = pickOpencodeSession(json(bin, ['session', 'list', '--format', 'json']), cwd);
     if (session && (!best || (Number(session.updated) || 0) > (Number(best.session.updated) || 0))) best = { bin, session };
   }
+  const isExport = (e) => !!e && typeof e === 'object' && Array.isArray(e.messages);
   if (!best) return null;
   const { bin, session } = best;
-  const isExport = (e) => !!e && typeof e === 'object' && Array.isArray(e.messages);
   // `export <id>` in 1.x; 2.x moved it to `session export <id>`.
   let exported = json(bin, ['export', session.id]);
   if (!isExport(exported)) exported = json(bin, ['session', 'export', session.id]);
@@ -71,6 +71,36 @@ function findOpencodeChat({ env, cwd, run, binaries }) {
     model: exported ? opencodeSessionModel(exported) : null,
     exported,
   };
+}
+
+/**
+ * The model for an OpenCode agent whose own chat gave none (the command ran
+ * in another folder than the chat, or the chat could not be read): what the
+ * person's OpenCode config names, else the model of their newest OpenCode
+ * chat in any folder. `provider/model`, or null.
+ */
+function opencodeFallbackModel({ env, cwd, run, binaries }) {
+  const own = opencodeOwnModel(env, cwd);
+  if (own) return own;
+  const json = (bin, args) => {
+    const r = run(args, { env, cwd, bin });
+    if (!r || r.status !== 0 || !r.stdout) return null;
+    const out = String(r.stdout);
+    const start = out.search(/[[{]/);
+    if (start < 0) return null;
+    try { return JSON.parse(out.slice(start)); } catch { return null; }
+  };
+  let best = null;
+  for (const bin of binaries) {
+    const sessions = json(bin, ['session', 'list', '--format', 'json']);
+    for (const session of Array.isArray(sessions) ? sessions : []) {
+      if (!session || !session.id) continue;
+      if (!best || (Number(session.updated) || 0) > (Number(best.session.updated) || 0)) best = { bin, session };
+    }
+  }
+  if (!best) return null;
+  const exported = json(best.bin, ['export', best.session.id]) || json(best.bin, ['session', 'export', best.session.id]);
+  return exported ? opencodeSessionModel(exported) : null;
 }
 
 function runOpencodeCli(args, { env, cwd, bin }) {
@@ -296,6 +326,13 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
           hiddenKeyProvider = agentEnv.OPENCODE_MODEL.split('/')[0];
         }
       }
+    }
+    if (!agentEnv.OPENCODE_MODEL) {
+      const model = opencodeFallbackModel({
+        env, cwd: deps.cwd || process.cwd(), run: deps.runOpencode || runOpencodeCli,
+        binaries: deps.opencodeBinaries || opencodeHostBinaries(env),
+      });
+      if (model) agentEnv.OPENCODE_MODEL = model;
     }
   }
   const workDir = typeof flags.path === 'string' ? path.resolve(flags.path) : (defaultDir || defaultAgentWorkdir(name));
