@@ -788,7 +788,7 @@ class JamHostMiddleware:
 
     # Web app pages shown on this host, and what those pages load from their own origin.
     _WEB_PAGES = {"/setup": "/jam/setup"}
-    _WEB_PREFIXES = ("/_next/", "/icons/", "/images/")
+    _WEB_PREFIXES = ("/_next/", "/icons/", "/images/", "/fonts/")
     _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
                             "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",
                             "/logo-icon.png", "/logo-black.png", "/logo-white.png", "/logo-color.png",

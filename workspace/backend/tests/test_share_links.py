@@ -1505,6 +1505,8 @@ def test_jam_host_shows_the_setup_page_from_the_web_app(client, monkeypatch):
     assert seen[-1][0] == "https://app.example.test/_next/static/chunks/app.js?v=1"
     assert client.head("/setup", headers=h).status_code == 200
     assert client.get("/_next/static/nope.js", headers=h).status_code == 404, "the web app's answer is passed on"
+    client.get("/fonts/jam/host-grotesk.woff2", headers=h)
+    assert seen[-1][0] == "https://app.example.test/fonts/jam/host-grotesk.woff2", "the setup page's fonts load on the jam host"
     before = len(seen)
     for path in ("/login", "/jam/setup", "/_next/../v1/workspaces", "/icons//x", "/v1/workspaces"):
         assert client.get(path, headers=h).status_code == 404, path

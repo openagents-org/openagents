@@ -166,13 +166,15 @@ export function GuestComposer({ agents, people, askAgent, onAskAgentChange, draf
                 data-ask-blocked={askBlocked ? '' : undefined}
                 title={askBlocked || (pressed ? t('guestThread.askAgentHint', { agent: agentDisplayName(agent) }) : t('guestThread.commentHint', { agent: agentDisplayName(agent) }))}
                 className={cn(
-                  'h-auto min-w-0 shrink-0 rounded-[4px] px-2 py-[3px] font-mono text-xs font-normal whitespace-nowrap',
+                  // One agent: a long name ends in "…" instead of being cut at the edge. Several: the row scrolls.
+                  'h-auto min-w-0 rounded-[4px] px-2 py-[3px] font-mono text-xs font-normal whitespace-nowrap',
+                  agents.length === 1 ? 'max-w-full shrink' : 'shrink-0',
                   pressed ? 'bg-violet-700/[0.16] text-violet-700 hover:bg-violet-700/[0.2] hover:text-violet-700 data-[state=on]:bg-violet-700/[0.16] data-[state=on]:text-violet-700 dark:text-violet-300 dark:data-[state=on]:text-violet-300'
                     : 'bg-muted text-muted-foreground line-through hover:bg-muted',
                   askBlocked && 'cursor-not-allowed opacity-60',
                 )}
               >
-                {t('guestThread.askAgent', { agent: agentDisplayName(agent) === agent.name ? `@${agent.name}` : agentDisplayName(agent) })}
+                <span className="min-w-0 truncate">{t('guestThread.askAgent', { agent: agentDisplayName(agent) === agent.name ? `@${agent.name}` : agentDisplayName(agent) })}</span>
               </Toggle>
             );
           })}

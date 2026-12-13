@@ -641,6 +641,18 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   </JamFileSource>;
 }
 
+/**
+ * The secret in a setup link's `#…` part. An agent's message sometimes glues
+ * the next word or a full stop onto the link ("…Q2wIt", "…Q2w."), and the page
+ * then said the link was invalid. A secret is 43 letters, digits, `-` and `_`;
+ * anything after that is not part of it.
+ */
+export function linkSecret(hash: string): string {
+  const body = (hash || '').replace(/^#/, '');
+  // Only a full secret with something after it; an app's draft (`draft:<id>`) and anything else stay as given.
+  return /^[A-Za-z0-9_-]{43}./.test(body) ? body.slice(0, 43) : body;
+}
+
 export function JamSetupShell({ children, status, wide = true }: {
   children: React.ReactNode; status?: string;
   /** The page fills the screen under the header (the draft); otherwise one narrow, centred column. */
@@ -705,7 +717,7 @@ export function JamSetup() {
     function readLink() {
       setState(undefined);
       setError(null);
-      setSecret(window.location.hash.slice(1));
+      setSecret(linkSecret(window.location.hash));
     }
     readLink();
     window.addEventListener('hashchange', readLink);

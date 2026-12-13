@@ -12,7 +12,7 @@ vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => auth.
 const login = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: login }));
 
-import { DraftForm, JamSetup, type Draft, type JamSelection } from './jam-setup';
+import { DraftForm, JamSetup, linkSecret, type Draft, type JamSelection } from './jam-setup';
 import { svgDataUrl } from './jam-file-preview';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -806,5 +806,21 @@ describe('the setup layout: sections, one list, and the work area', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(host.querySelector('[data-jam-setup-title]')?.textContent).toBe('Bakery review');
+  });
+});
+
+describe('the secret in a setup link', () => {
+  const secret = 'aB3_'.repeat(10) + 'x-Z';
+  it('drops a word or a full stop an agent glued onto the link', () => {
+    expect(secret).toHaveLength(43);
+    expect(linkSecret(`#${secret}It`)).toBe(secret);
+    expect(linkSecret(`#${secret}.`)).toBe(secret);
+    expect(linkSecret(`#${secret})`)).toBe(secret);
+  });
+  it('leaves a whole secret, an app draft and a short value as they are', () => {
+    expect(linkSecret(`#${secret}`)).toBe(secret);
+    expect(linkSecret('#draft:d1')).toBe('draft:d1');
+    expect(linkSecret('#tok')).toBe('tok');
+    expect(linkSecret('')).toBe('');
   });
 });
