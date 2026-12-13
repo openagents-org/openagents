@@ -581,7 +581,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             ? <JamTag className="hidden md:inline-flex" title={t('shareJam.ownerNotice')} data-jam-owner-badge="">{t('jamPage.ownerBadge')}</JamTag>
             : (info.ownerProfileUrl
               ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-[13px] text-violet-700 underline-offset-4 hover:underline md:inline dark:text-violet-300" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
-              : <span className="hidden shrink-0 truncate text-[13px] text-muted-foreground md:inline">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
+              // A jam nobody put a name on leads with its agent and title: no "by Owner".
+              : info.owner.named !== false && <span className="hidden shrink-0 truncate text-[13px] text-muted-foreground md:inline" data-jam-owner-byline="">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
         </div>
         {headerActions && (
           <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">
