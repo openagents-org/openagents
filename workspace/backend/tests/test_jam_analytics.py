@@ -201,3 +201,14 @@ def test_a_visit_is_counted_once_across_backend_processes(monkeypatch):
     monkeypatch.setattr(cache, "_lazy_client", down)
     jam_analytics._seen.clear()
     assert jam_analytics.once("view:jam:visitor", 1800) is True         # counted here instead
+
+
+def test_reading_the_skill_file_is_counted_with_the_kind_of_reader(client, db, no_push, sent):
+    for agent in ("curl/8.5", "Claude-User/1.0", "Mozilla/5.0 (compatible; Twitterbot/1.0)", "Mozilla/5.0 (Macintosh) Chrome/131"):
+        assert client.get("/jam/start.md", headers={"User-Agent": agent}).status_code == 200
+    assert client.get("/jam/start.md", headers={"User-Agent": "curl/8.5"}).status_code == 200   # again within ten minutes: one read
+    assert client.get("/jam/skill.md", headers={"User-Agent": "node"}).status_code == 200
+    reads = _named(sent, "jam_instructions_read")
+    assert [(props["doc"], props["reader"]) for _, props in reads] == [
+        ("start", "command_line"), ("start", "claude"), ("start", "crawler"), ("start", "browser"), ("skill", "node")]
+    assert all(props["$process_person_profile"] is False and "curl" not in repr(props) for _, props in reads)
