@@ -806,7 +806,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       )}
       {addFromAgent && !preview && <AddFromAgentDialog open={addOpen} onOpenChange={setAddOpen} action={addFromAgent} />}
 
-      {!isOwner && cancelName && (
+      {/* A guest's first post, or an owner who isn't signed in asking a cloud copy: the same prompt, with the message kept. */}
+      {cancelName && (
         <GuestNameDialog open={!!nameRequest} reason={nameRequest?.reason ?? null} onJoin={handleJoin} onCancel={cancelName} onSignIn={signInKeepingDraft} freeCredits={info.agents.some(isCloudCopy)} />
       )}
     </SidebarProvider>

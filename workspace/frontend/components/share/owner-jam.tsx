@@ -60,6 +60,8 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   // A signed-in owner opens their jam without the owner link's token.
   const jam = useOwnerJam(slug, token, { idToken: getIdToken, signedIn: !!user && !!idToken, ready: !loading });
   const [keepOpen, setKeepOpen] = useState(false);
+  /** The sign-in prompt for an owner who asks a cloud copy while signed out. */
+  const [askSignIn, setAskSignIn] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkFocus, setLinkFocus] = useState<GuestLinkSection | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -137,6 +139,16 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
     if (takeKeepIntent(slug)) setKeepOpen(true);
   }, [loading, user, idToken, jam.status, kept, slug]);
 
+  // "Sign in to claim" on the created page opens this page with #claim: go straight to the
+  // sign-in. Back here signed in, the jam is claimed by the effect below, with nothing to click.
+  const claimAsked = useRef(false);
+  useEffect(() => {
+    if (loading || claimAsked.current || typeof window === 'undefined' || window.location.hash !== '#claim') return;
+    claimAsked.current = true;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!user) goToCentralLogin(() => { void signIn(); });
+  }, [loading, user, signIn]);
+
   // Signed in on the owner page: the jam belongs to that account, with nothing to click. (A jam
   // made before signing in has no account until now; the first account to open it keeps it.)
   const autoSaved = useRef(false);
@@ -201,6 +213,15 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
     } catch {
       setKeepOpen(true);
     }
+  };
+  // A cloud copy answers on the asker's credits, so it can't answer someone who isn't signed in.
+  // Asking it signed out used to post the question as a comment nobody answered; now the page
+  // asks to sign in first and keeps what was typed (as it does for a guest).
+  const asksCopy = (content: string) => hasCopy && ((data.thread.responseMode ?? 'proactive') === 'proactive'
+    || data.agents.some((agent) => content.includes(`@${agent.name}`)));
+  const send: typeof jam.send = (pending) => {
+    if (!signedIn && asksCopy(pending.content)) { setAskSignIn(true); return 'needs-name'; }
+    return jam.send(pending);
   };
   const ownerPanel = (
     <OwnerPanel link={currentLink} guestCount={guestCount} onOpenSettings={openSettings} onPreview={openPreview}
@@ -275,7 +296,9 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
         olderState={jam.olderState}
         onLoadOlder={jam.loadOlder}
         sendTick={jam.sendTick}
-        send={jam.send}
+        send={send}
+        nameRequest={askSignIn ? { reason: 'sign-in' } : null}
+        cancelName={() => setAskSignIn(false)}
         retry={jam.retry}
         cancelQueued={jam.cancelQueued}
         headerActions={headerActions}
