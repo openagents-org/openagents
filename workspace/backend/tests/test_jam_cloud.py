@@ -289,8 +289,12 @@ def test_cloud_needs_the_feature_and_live_without_approval_needs_invites(client,
 
 # ── Asking the copy ────────────────────────────────────────────────────────
 
-def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, cloud, no_push):
+def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, cloud, no_push, monkeypatch):
     data, owner, network = _ready(client, cloud)
+    from app.services import analytics as _analytics
+    answered = []   # the copy's answer is counted for the product team (it does not pass the events route)
+    monkeypatch.setattr(_analytics, "analytics_enabled", lambda: True)
+    monkeypatch.setattr(_analytics, "capture", lambda who, event, props=None, set_props=None, **_: answered.append((event, props)) or True)
     token = _token(data["jam"])
     guest = _guest(client, token, "Maya")
     _verified(db, "maya@guest-acct.test")
@@ -318,6 +322,8 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     reply = messages[-1]
     assert reply["payload"]["content"] == "Done: the title in index.html is now Hello."
     assert reply["metadata"]["jam_run"] == {"id": run["run_id"], "status": "done", "costMicros": 2280, "paidBy": "Maya", "seconds": 4}
+    replies = [props for event, props in answered if event == "jam_agent_replied"]
+    assert len(replies) == 1 and replies[0]["agent_hosting"] == "cloud" and "Hello" not in repr(answered)
     statuses = [m["payload"]["content"] for m in messages if m["payload"].get("message_type") == "status"]
     assert statuses == ["Working on it…", "Edit › index.html"]
     # The page the owner handed over is still one file in the jam, now with the copy's change (so a pin on
