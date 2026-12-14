@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Flag, GitFork, Globe } from 'lucide-react';
 import { LiveSettingRow } from './jam-live';
 import { JamSafetyCheck } from './jam-safety-check';
@@ -14,7 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { GuestThreadError } from '@/lib/guest-thread-api';
 import type { JamCredentials } from '@/lib/jam-api';
-import { fetchForks, forkJam, keepAskFor, ownerPathOf, publishJam, reportJam, revokeFork, setAllowFork, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
+import { fetchForks, forkJam, keepAskFor, ownerPathOf, pictureForUpload, publishJam, removeJamCover, reportJam, revokeFork, setAllowFork, setJamCover, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
 import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
 import { cn } from '@/lib/utils';
 import { useFormatters, useT } from '@/lib/i18n';
@@ -289,6 +289,58 @@ function PublicAddress({ creds, state, onChange, idToken }: { creds: JamCredenti
   );
 }
 
+/**
+ * The jam's cover image, in the Publish dialog: the picture on its link preview and on its card
+ * in the feed. Set before publishing or changed at any time after; without one the jam keeps
+ * the card drawn from its title.
+ */
+function CoverImage({ creds, state, onChange }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void }) {
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<'set' | 'remove' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy('set'); setError(null);
+    try { onChange(await setJamCover(creds, await pictureForUpload(file))); }
+    catch (e) { setError(said(e, t('jamFork.coverFailed'))); }
+    finally { setBusy(null); if (input.current) input.current.value = ''; }
+  };
+  const remove = async () => {
+    setBusy('remove'); setError(null);
+    try { onChange(await removeJamCover(creds)); } catch (e) { setError(said(e, t('jamFork.coverFailed'))); } finally { setBusy(null); }
+  };
+  return (
+    <div className="flex flex-col gap-1.5 text-sm" data-jam-cover={state.cover ? 'set' : 'none'}>
+      <span className="font-medium">{t('jamFork.cover')}</span>
+      <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true"
+        onChange={(e) => void pick(e.target.files?.[0])} data-jam-cover-input="" />
+      {state.cover
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={state.cover} alt={t('jamFork.cover')} className="aspect-[1200/630] w-full rounded-lg border object-cover" data-jam-cover-image="" />
+        : (
+          <button type="button" disabled={busy !== null} onClick={() => input.current?.click()} data-jam-cover-add=""
+            className="flex aspect-[1200/630] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-muted-foreground transition-colors hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+            {busy === 'set' ? <Spinner /> : <span className="font-medium text-foreground">{t('jamFork.coverAdd')}</span>}
+            <span className="px-6 text-center text-xs">{t('jamFork.coverHint')}</span>
+          </button>
+        )}
+      {state.cover && (
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => input.current?.click()} data-jam-cover-change="">
+            {busy === 'set' && <Spinner data-icon="inline-start" />}{t('jamFork.coverChange')}
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void remove()} data-jam-cover-remove="">
+            {busy === 'remove' && <Spinner data-icon="inline-start" />}{t('jamFork.coverRemove')}
+          </Button>
+          <span className="ml-auto text-xs text-muted-foreground">{t('jamFork.coverHint')}</span>
+        </div>
+      )}
+      {error && <p className="text-destructive" role="alert" data-jam-cover-error="">{error}</p>}
+    </div>
+  );
+}
+
 export function PublishButton({ creds, state, onChange, idToken, claimed = true, signedIn = true, onClaim }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null;
   /** A public jam is listed under an account: one nobody has claimed is claimed first, from this dialog. */
   claimed?: boolean; signedIn?: boolean; onClaim?: () => void }) {
@@ -340,6 +392,8 @@ export function PublishButton({ creds, state, onChange, idToken, claimed = true,
                 </ul>
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
             {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
+            {/* Before publishing (once the jam can be published) and at any time after. */}
+            {!safety && (published || (!!state.cloudReady && !state.forkedFrom)) && <div className="mt-4"><CoverImage creds={creds} state={state} onChange={onChange} /></div>}
             {!safety && published && <div className="mt-3 divide-y rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /><LiveSettingRow creds={creds} state={state} onChange={onChange} /></div>}
             {needsClaim && <p className="mt-3 text-sm text-muted-foreground" data-jam-publish-claim="">{t('jamFork.publishNeedsClaim')}</p>}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}

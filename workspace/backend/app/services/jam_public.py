@@ -292,7 +292,7 @@ def _card(db, rows: list) -> list:
     except Exception:   # a card without its live mark is better than no card
         logger.exception("jam public: could not read which jams are live")
         live, posted = set(), {}
-    from app.services import jam_social
+    from app.services import jam_cover, jam_social
     social = jam_social.counts(db, jam_ids)
     out = []
     for r in rows:
@@ -305,6 +305,8 @@ def _card(db, rows: list) -> list:
             "views": social[str(r.workspace_id)]["views"], "likes": social[str(r.workspace_id)]["likes"],
             "publishedAt": svc._aware(r.published_at).isoformat() if r.published_at else None, "featured": r.featured_at is not None,
             "url": public_url(key, r.slug),
+            # The owner's cover image, when they set one (services/jam_cover).
+            "cover": jam_cover.url(db.get(Workspace, r.workspace_id), r.token),
             "live": str(r.workspace_id) in live,
             "updatedAt": svc._aware(posted[r.workspace_id]).isoformat() if posted.get(r.workspace_id) else None,
             "by": {"name": (user.display_name if user is not None else None) or handles.get(r.owner_user_id) or "OpenAgents member",

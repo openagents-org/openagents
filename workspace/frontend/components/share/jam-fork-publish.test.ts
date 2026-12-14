@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   setAllowFork: vi.fn(), setResponseMode: vi.fn(), publishJam: vi.fn(), fetchForks: vi.fn(async () => [] as unknown[]), revokeFork: vi.fn(),
-  forkJam: vi.fn(), keepAskFor: vi.fn(),
+  forkJam: vi.fn(), keepAskFor: vi.fn(), setJamCover: vi.fn(), removeJamCover: vi.fn(), pictureForUpload: vi.fn(async () => 'data:image/jpeg;base64,AAAA'),
 }));
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key);
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => ({ formatDate: () => 'D' }) }));
@@ -32,6 +32,7 @@ beforeEach(() => {
   root = createRoot(host);
   Object.values(api).forEach((fn) => fn.mockReset());
   api.fetchForks.mockResolvedValue([]);
+  api.pictureForUpload.mockResolvedValue('data:image/jpeg;base64,AAAA');
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 const render = async (node: React.ReactElement) => { await act(async () => { root.render(node); }); await act(async () => { await Promise.resolve(); }); };
@@ -169,5 +170,47 @@ describe('publishing and forks', () => {
     await click('[data-jam-fork-allow]');
     expect(api.setAllowFork).toHaveBeenCalledWith(creds, false);
     expect(onChange).toHaveBeenCalledWith({ cloudReady: true, published: true, allowFork: false });
+  });
+});
+
+describe('the cover image of a jam', () => {
+  const pick = async () => {
+    const input = host.querySelector('[data-jam-cover-input]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'cover.png', { type: 'image/png' })] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+  };
+
+  it('can be added before publishing', async () => {
+    api.setJamCover.mockResolvedValue({ cloudReady: true, published: false, cover: 'https://api.test/cover?v=1' });
+    const onChange = vi.fn();
+    await render(React.createElement(PublishButton, { creds, state: { cloudReady: true, published: false }, onChange }));
+    await click('[data-jam-publish]');
+    expect(host.querySelector('[data-jam-cover="none"] [data-jam-cover-add]')).not.toBeNull();
+    await pick();
+    expect(api.setJamCover).toHaveBeenCalledWith(creds, 'data:image/jpeg;base64,AAAA');
+    expect(onChange).toHaveBeenCalledWith({ cloudReady: true, published: false, cover: 'https://api.test/cover?v=1' });
+  });
+
+  it('is shown on a published jam, where the owner changes or removes it', async () => {
+    api.removeJamCover.mockResolvedValue({ cloudReady: true, published: true, cover: null });
+    const onChange = vi.fn();
+    await render(React.createElement(PublishButton, { creds, state: { cloudReady: true, published: true, publicUrl: 'https://jam.test/pat/one', publicName: 'one', cover: 'https://api.test/cover?v=1' }, onChange }));
+    await click('[data-jam-publish]');
+    expect((host.querySelector('[data-jam-cover="set"] [data-jam-cover-image]') as HTMLImageElement).src).toBe('https://api.test/cover?v=1');
+    expect(host.querySelector('[data-jam-cover-change]')).not.toBeNull();
+    await click('[data-jam-cover-remove]');
+    expect(api.removeJamCover).toHaveBeenCalledWith(creds);
+    expect(onChange).toHaveBeenCalledWith({ cloudReady: true, published: true, cover: null });
+  });
+
+  it('says so when the picture could not be saved, and is not offered for a fork', async () => {
+    api.setJamCover.mockRejectedValue(new Error('nope'));
+    await render(React.createElement(PublishButton, { creds, state: { cloudReady: true, published: false }, onChange: vi.fn() }));
+    await click('[data-jam-publish]');
+    await pick();
+    expect(host.querySelector('[data-jam-cover-error]')).not.toBeNull();
+    await render(React.createElement(PublishButton, { creds, state: { cloudReady: true, published: false, forkedFrom: { title: 'Moonhop', owner: 'Tom' } }, onChange: vi.fn() }));
+    expect(host.querySelector('[data-jam-cover]')).toBeNull();
   });
 });

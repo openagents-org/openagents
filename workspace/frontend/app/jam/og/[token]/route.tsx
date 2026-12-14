@@ -2,13 +2,16 @@ import { ImageResponse } from 'next/og';
 import { fetchJamCard } from '@/components/jam/jam-metadata';
 
 /**
- * The image in a published jam's link preview: its title, its agent and who shared it.
+ * The image in a published jam's link preview: the owner's cover image, or a card drawn from
+ * its title, its agent and who shared it.
  * Any other jam is sent to the image all jams share.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const card = await fetchJamCard(token, { avatar: true });
   if (!card) return Response.redirect(new URL('/jam-og.png?v=2', request.url), 302);
+  // The owner's own cover image replaces the drawn card.
+  if (card.cover && /^https:\/\//.test(card.cover)) return Response.redirect(card.cover, 302);
   const title = card.title.length > 90 ? `${card.title.slice(0, 88)}…` : card.title;
   const initial = Array.from(card.owner.trim())[0]?.toUpperCase() ?? '?';
   const logo = new URL('/jam-logo-icon.png', request.url).toString();

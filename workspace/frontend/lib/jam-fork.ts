@@ -22,6 +22,8 @@ export interface JamPublicState {
   hasHandle?: boolean;
   /** Scheduled posts as the owner set them (a live jam); null when never set. */
   live?: JamLive | null;
+  /** The owner's cover image, shown on the link preview and on the jam's cards; null when none is set. */
+  cover?: string | null;
 }
 
 export interface JamForkEntry { id: string; owner: string | null; at: string | null; status: string; revoked: boolean }
@@ -53,6 +55,44 @@ export function publishJam(creds: JamCredentials, on: boolean, options: GuestApi
 /** The owner picks the last part of the published jam's address. The old one keeps forwarding. */
 export function setPublicName(creds: JamCredentials, name: string, options: GuestApiOptions = {}): Promise<JamPublicState> {
   return request(`${base(options)}/v1/jam/public/name?${q(creds)}`, { method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ name }) }, options);
+}
+
+/** The owner sets or replaces the cover image (`image`: a data URL; the server crops it to the card's shape). */
+export function setJamCover(creds: JamCredentials, image: string, options: GuestApiOptions = {}): Promise<JamPublicState> {
+  return request(`${base(options)}/v1/jam/public/cover?${q(creds)}`, { method: 'PUT', headers: jamHeaders(creds, null, true), body: JSON.stringify({ image }) }, options);
+}
+
+export function removeJamCover(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamPublicState> {
+  return request(`${base(options)}/v1/jam/public/cover?${q(creds)}`, { method: 'DELETE', headers: jamHeaders(creds) }, options);
+}
+
+/**
+ * A picked picture as a JPEG data URL no wider or taller than `max` pixels, so a phone photo
+ * uploads quickly. The server draws the final card-shaped image.
+ */
+export async function pictureForUpload(file: File, max = 2000): Promise<string> {
+  const source = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('unreadable'));
+    reader.readAsDataURL(file);
+  });
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('unreadable'));
+    el.src = source;
+  });
+  const scale = Math.min(1, max / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return source;
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.9);
 }
 
 export type JamResponseMode = 'proactive' | 'passive';
