@@ -683,6 +683,17 @@ describe('Codex — partial run that then failed', () => {
     assert.ok(sent[0].content.includes('no longer installed'));
   });
 
+  // Daily errors dashboard, 2026-12-14: "Codex couldn't run — ENOSPC: no
+  // space left on device, write" and nothing about what to do.
+  it('says the disk is full when a write of its own hit a full disk', async () => {
+    const { fake, sent } = fakeAdapter({});
+    fake._spawnCodex = async () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+    await fake._handleViaSubprocess('fix it', 'general');
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].content, /^⚠️ \*\*Codex couldn't run\*\* — The device this agent runs on is out of disk space/);
+    assert.match(sent[0].content, /Details: ENOSPC: no space left on device, write$/);
+  });
+
   it('stays quiet when the run reconnected and completed', async () => {
     // codex emits `error` events for retries it recovers from.
     const { fake, sent } = fakeAdapter({

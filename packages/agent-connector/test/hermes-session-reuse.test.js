@@ -506,3 +506,43 @@ describe('Hermes: what a run reports', () => {
     assert.deepEqual([seen.responses, seen.errors], [[], []]);
   });
 });
+
+// Daily errors dashboard, 2026-12-14: "Error processing message: spawn
+// ENAMETOOLONG" on Windows, where a whole command line stops at 32,767
+// characters and the message is the value of `-q`.
+describe('Hermes: a message too long for the command line', () => {
+  const HermesAdapter = require('../src/adapters/hermes');
+
+  it('knows the limit of each platform', () => {
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24000), 'win32'), false);
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'win32'), true);
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'linux'), false);
+    assert.equal(HermesAdapter.queryTooLong('字'.repeat(40000), 'darwin'), true, 'counted in bytes');
+  });
+
+  it('goes to Hermes in an owner-only file that -q points at, removed after the run', async () => {
+    const long = 'please summarise: ' + 'x'.repeat(200 * 1024);
+    let file = null;
+    let saved = null;
+    const { a, seen } = makeHermes({ script: [ran({ text: 'summary', sessionId: 's1' })] });
+    const run = a._runHermes;
+    a._runHermes = async (prompt, ...rest) => {
+      file = /Read the whole file first: (\S+)/.exec(prompt)[1];
+      saved = fs.readFileSync(file, 'utf-8');
+      if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      return run(prompt, ...rest);
+    };
+    await say(a, long);
+    assert.ok(seen.runs[0].prompt.length < 1000);
+    assert.ok(saved.includes(long));
+    assert.equal(fs.existsSync(file), false);
+    assert.deepEqual(seen.responses, ['summary']);
+  });
+
+  it('a message that fits still goes as it is', async () => {
+    const { a, seen } = makeHermes({ script: [ran({ text: 'ok', sessionId: 's1' })] });
+    await say(a, 'hello there');
+    assert.doesNotMatch(seen.runs[0].prompt, /Read the whole file first/);
+    assert.match(seen.runs[0].prompt, /hello there/);
+  });
+});

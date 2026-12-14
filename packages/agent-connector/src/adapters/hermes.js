@@ -31,7 +31,7 @@ const { execSync, execFile } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, bridgeSpawn, isWslBinary } = require('../wsl');
+const { spawn, bridgeSpawn, isWslBinary, toWslPath } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
@@ -100,7 +100,14 @@ const RELEASE_DATE_RE = /\((\d{4})\.(\d{1,2})\.(\d{1,2})\)/;
 const SEMVER_RE = /\bv(\d+)\.(\d+)\.(\d+)\b/;
 // Our prefill files, in os.tmpdir(); they carry the workspace token. One left
 // behind by a killed daemon is removed at the next start once this old.
-const PREFILL_FILE_RE = /^openagents-hermes-[0-9a-f]+\.json$/;
+const PREFILL_FILE_RE = /^openagents-hermes-[0-9a-f]+\.(?:json|txt)$/;
+// The longest message that goes to Hermes as the value of `-q`. Windows caps
+// a whole command line at 32,767 characters and refuses a longer one with
+// "spawn ENAMETOOLONG" (quotes in the message are escaped, which lengthens
+// it); Linux caps one argument at 128 KiB. A longer message is saved to a file
+// (PREFILL_FILE_RE, swept the same way) that `-q` points at.
+const MAX_QUERY_CHARS_WINDOWS = 24000;
+const MAX_QUERY_BYTES = 100 * 1024;
 const STALE_PREFILL_MS = 60 * 60 * 1000;
 // `prefill_messages_file:` in config.yaml, at top level or under `agent:`.
 const CONFIG_PREFILL_RE = /^[ \t]*prefill_messages_file[ \t]*:(.*)$/gm;
@@ -546,6 +553,38 @@ class HermesAdapter extends BaseAdapter {
     }
   }
 
+  /** Whether `prompt` is too long to pass as the value of `-q` on this platform. */
+  static queryTooLong(prompt, platform = process.platform) {
+    const text = String(prompt || '');
+    return platform === 'win32'
+      ? text.length > MAX_QUERY_CHARS_WINDOWS
+      : Buffer.byteLength(text, 'utf-8') > MAX_QUERY_BYTES;
+  }
+
+  /** What `-q` says in place of a message saved to `file`. */
+  static promptFilePointer(file) {
+    return 'This message is too long to pass to you directly, so it was saved to a file. '
+      + `Read the whole file first: ${file}\n`
+      + 'It holds the message and its context. Then handle it exactly as if it had been sent to you here.';
+  }
+
+  /**
+   * Save a message too long for the command line to an owner-only file (it
+   * can carry the workspace instructions and their token). Null when it can't
+   * be written; the run then goes ahead with the message as it is.
+   */
+  _writePromptFile(prompt) {
+    const file = path.join(os.tmpdir(), `openagents-hermes-${crypto.randomBytes(8).toString('hex')}.txt`);
+    try {
+      fs.writeFileSync(file, prompt, { encoding: 'utf-8', mode: 0o600 });
+      this._log(`Message is ${prompt.length} characters, too long for the command line; passing it to Hermes in a file`);
+      return file;
+    } catch (e) {
+      this._log(`Could not write the long message to a file (${e.message}); passing it on the command line`);
+      return null;
+    }
+  }
+
   // ------------------------------------------------------------------
   // Output parsing
   // ------------------------------------------------------------------
@@ -811,12 +850,18 @@ class HermesAdapter extends BaseAdapter {
     const instructions = this._buildWorkspaceInstructions(channelName);
     const prefillFile = await this._writePrefill(instructions);
     let run;
+    let promptFile = null;
     try {
-      const prompt = await this._buildPrompt(channelName, content, resumeId, prefillFile ? '' : instructions);
+      let prompt = await this._buildPrompt(channelName, content, resumeId, prefillFile ? '' : instructions);
+      if (HermesAdapter.queryTooLong(prompt)) {
+        promptFile = this._writePromptFile(prompt);
+        if (promptFile) prompt = HermesAdapter.promptFilePointer(isWslBinary(this._hermesBin) ? toWslPath(promptFile) : promptFile);
+      }
       run = await this._runHermes(prompt, channelName, resumeId, prefillFile);
     } finally {
       // Hermes reads it once, at startup.
       if (prefillFile) try { fs.unlinkSync(prefillFile); } catch {}
+      if (promptFile) try { fs.unlinkSync(promptFile); } catch {}
     }
 
     // Whatever the exit code, a reported session exists and holds this turn.

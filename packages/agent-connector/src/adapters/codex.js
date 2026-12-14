@@ -28,6 +28,7 @@ const https = require('https');
 const { whereBinary } = require('../paths');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
+const { diskFullNotice } = require('./run-failure');
 const { pendingImport } = require('../session-imports');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
@@ -843,7 +844,11 @@ class CodexAdapter extends BaseAdapter {
           return;
         }
         this._log(`Error in subprocess: ${e.message}`);
-        await this.sendError(msgChannel, `⚠️ **Codex couldn't run** — ${CodexAdapter._redact(e.message)}`);
+        // sendError explains a bare ENOSPC, but not once it follows this
+        // heading: a full disk read "Codex couldn't run — ENOSPC: no space
+        // left on device, write" with nothing about what to do.
+        const reason = CodexAdapter._redact(e.message);
+        await this.sendError(msgChannel, `⚠️ **Codex couldn't run** — ${diskFullNotice(reason) || reason}`);
         return;
       }
     }

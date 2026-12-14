@@ -146,6 +146,11 @@ function classifyOutputText(text) {
   // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
   // was a stack trace with no next step.
   if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // The same on Windows, seen through npm's .cmd shim: it runs the native
+  // program it expects next to the package ("…\node_modules\.bin\..\
+  // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
+  // that program was never put there (2026-12-14, Claude).
+  if (/node_modules[\\/]+\.bin[\\/]+[^\n]*\.exe"?'? is not recognized as an internal or external command/.test(text)) return CODE.INSTALL_INCOMPLETE;
   // Gemini CLI signed in with a personal Google account: Google ended that
   // free Code Assist tier, and the CLI says "IneligibleTierError: This client
   // is no longer supported for Gemini Code Assist for individuals". Read as a
@@ -279,6 +284,18 @@ function localRefusal(text, envs = []) {
     const hit = settings.find((x) => x.port === m[2]);
     if (hit) return { where: m[1] === '::1' ? `[::1]:${m[2]}` : `${m[1]}:${m[2]}`, key: hit.key, proxy: hit.proxy };
   }
+  // The direct test's own timeout ("Request to 127.0.0.1:4000 timed out
+  // after 30s", utils.request): something there took the connection and never
+  // answered — a relay stuck on its upstream, Ollama loading a model — which
+  // "check the network and firewall" did not describe either (2026-12-14:
+  // ports 4000, 8787, 11434, 20128). Only at the start: that is where the
+  // test writes it, and a relay's quoted error is not.
+  const slow = /^Request to (127(?:\.\d{1,3}){3}|\[::1\]|localhost|0\.0\.0\.0)(?::(\d{1,5}))? timed out after (\d+)s\b/i.exec(str.trim());
+  if (slow) {
+    // The test calls the base URL itself, never through a proxy setting.
+    const hit = settings.find((x) => !x.proxy && (slow[2] ? x.port === slow[2] : x.port === '80' || x.port === '443'));
+    if (hit) return { where: slow[2] ? `${slow[1]}:${slow[2]}` : slow[1], key: hit.key, proxy: hit.proxy, timedOutAfter: Number(slow[3]) };
+  }
   return null;
 }
 
@@ -397,9 +414,11 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
     case CODE.NETWORK: {
       const local = localRefusal(extra.detail, [agentEnv, process.env]);
       const setting = local && (local.proxy ? `proxy setting (${local.key})` : `base URL (${local.key})`);
-      lines.push(local
-        ? `Nothing is answering at ${local.where} on this device, where the agent's ${setting} points. The local service there (a relay or proxy such as CC Switch, Ollama, or similar) is not running. Start it, or change that setting, then test again.`
-        : `The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`);
+      lines.push(!local
+        ? `The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`
+        : local.timedOutAfter
+          ? `The local service at ${local.where} on this device, where the agent's ${setting} points, took the connection but did not answer within ${local.timedOutAfter}s. It may be stuck waiting on its own upstream provider, or still loading a model (Ollama loads one on first use). Check that service (a relay or proxy such as CC Switch, LiteLLM, Ollama, or similar) and its logs, then test again.`
+          : `Nothing is answering at ${local.where} on this device, where the agent's ${setting} points. The local service there (a relay or proxy such as CC Switch, Ollama, or similar) is not running. Start it, or change that setting, then test again.`);
       break;
     }
     case CODE.TIMEOUT:
@@ -684,6 +703,11 @@ const PROBE_NOISE = new RegExp([
   // Newer Claude Code: "this sign-in can end at any time from now until
   // 2026-11-25 … Run claude auth login now" (daily errors dashboard, 2026-11-23).
   /^Warning: this sign-in can end at any time\b/,
+  // Node's own notices from inside a CLI: "(node:68748) [DEP0190]
+  // DeprecationWarning: Passing args to a child process with shell option
+  // true …" was quoted as why Codex failed its test (2026-12-14).
+  /^\(node:\d+\) (?:\[\w+\] )?(?:Deprecation|Experimental)Warning:/,
+  /^\(Use `node --trace-(?:deprecation|warnings) /,
 ].map((r) => r.source).join('|'), 'i');
 
 /**

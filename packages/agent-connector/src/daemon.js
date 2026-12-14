@@ -205,6 +205,29 @@ function installFailureOf(stdout) {
 }
 
 /**
+ * Windows NTSTATUS codes a process that Windows itself stopped exits with,
+ * printed as unsigned decimals ("exited with code 3221225794") that nobody can
+ * read (daily errors dashboard, 2026-12-14: 0xC0000142 for every agent on one
+ * PC, 0xC0000005 on another).
+ */
+const WINDOWS_CRASHES = {
+  0xC0000005: 'it crashed (access violation)',
+  0xC0000135: 'a DLL it needs is missing',
+  0xC0000142: 'a DLL failed to initialize as it started',
+  0xC0000409: 'it crashed (stack buffer overrun)',
+  0xC000001D: 'it crashed (illegal instruction)',
+};
+
+/** `{ hex, what }` for an exit code that is a Windows crash status, else null. */
+function windowsCrash(code) {
+  const n = Number(code);
+  if (!Number.isInteger(n)) return null;
+  const u = n < 0 ? n >>> 0 : n;
+  const what = WINDOWS_CRASHES[u];
+  return what ? { hex: `0x${u.toString(16).toUpperCase().padStart(8, '0')}`, what } : null;
+}
+
+/**
  * One line that says why a crashed `agn probe` child died. Node's stack dump
  * starts with "node:internal/modules/cjs/loader:1433 / throw err; / ^", which
  * is all a 400-char head of it ever showed; the line that names the problem
@@ -220,8 +243,13 @@ function probeCrashSummary(stderr, { code = null, signal = null } = {}) {
     ? `The test process was stopped (${signal}) before it reported a result`
     : (said ? '' : code == null
       ? 'The test process ended before it reported a result'
-      : `The test process exited with code ${code} before it reported a result`);
+      : `The test process exited with code ${code}${crashNote(code)} before it reported a result`);
   return [ended, said].filter(Boolean).join(': ');
+}
+
+function crashNote(code) {
+  const crash = windowsCrash(code);
+  return crash ? ` (${crash.hex}: Windows stopped it because ${crash.what})` : '';
 }
 
 /**
@@ -360,7 +388,11 @@ class Daemon {
           guidance: [
             r.signal
               ? 'The test was stopped before it finished, usually because OpenAgents was restarting or quitting. Test again.'
-              : 'The OpenAgents test could not start on this device. Restart OpenAgents and test again; if it keeps failing, reinstall OpenAgents.',
+              : windowsCrash(r.code)
+                ? 'Windows stopped the OpenAgents test process, so the agent itself was never tested. Security software blocking it, '
+                  + 'or the computer running low on memory, are the usual causes. Restart the computer (or allow OpenAgents in the '
+                  + 'security software), then test again; if it keeps failing, reinstall OpenAgents.'
+                : 'The OpenAgents test could not start on this device. Restart OpenAgents and test again; if it keeps failing, reinstall OpenAgents.',
           ],
           at: new Date().toISOString(),
         };

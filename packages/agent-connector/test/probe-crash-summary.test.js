@@ -41,3 +41,13 @@ describe('parseProbeOutput', () => {
     assert.equal(parseProbeOutput('Segmentation fault'), null);
   });
 });
+
+// Daily errors dashboard, 2026-12-14: "exited with code 3221225794".
+describe('probeCrashSummary on Windows', () => {
+  it('says what a Windows crash status means', () => {
+    assert.equal(probeCrashSummary('', { code: 3221225794 }),
+      'The test process exited with code 3221225794 (0xC0000142: Windows stopped it because a DLL failed to initialize as it started) before it reported a result');
+    assert.match(probeCrashSummary('', { code: -1073741819 }), /\(0xC0000005: Windows stopped it because it crashed \(access violation\)\)/);
+    assert.equal(probeCrashSummary('', { code: 1 }), 'The test process exited with code 1 before it reported a result');
+  });
+});

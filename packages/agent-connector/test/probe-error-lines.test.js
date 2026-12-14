@@ -152,3 +152,39 @@ describe('connection test: local services, web pages, the Codex banner', () => {
     assert.match(msg({ stderr: 'sandbox: Landlock failed: permission denied' }, CODE.CLI_ERROR), /Landlock failed/);
   });
 });
+
+// Daily errors dashboard, 2026-12-14.
+describe('connection test: Node notices, a slow local service, a missing native program', () => {
+  const { buildGuidance, localRefusal } = require('../src/probe');
+  const entry = { name: 'codex', label: 'Codex', env_config: [] };
+  const BASE = { OPENAI_BASE_URL: 'http://127.0.0.1:4000/v1' };
+
+  it("Node's own deprecation notice is not the reason", () => {
+    const stderr = [
+      '(node:68748) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.',
+      '(Use `node --trace-deprecation ...` to show where the warning was created)',
+      'ERROR: unexpected status 401 Unauthorized: Incorrect API key provided',
+    ].join('\n');
+    assert.match(msg({ stderr }, classifyFailure(stderr)), /^ERROR: unexpected status 401/);
+    assert.equal(classifyFailure(stderr), CODE.INVALID_API_KEY);
+  });
+
+  it('a local service that timed out is named, with what to check', () => {
+    const detail = 'Request to 127.0.0.1:4000 timed out after 30s';
+    assert.deepEqual(localRefusal(detail, [BASE]),
+      { where: '127.0.0.1:4000', key: 'OPENAI_BASE_URL', proxy: false, timedOutAfter: 30 });
+    const g = buildGuidance(classifyFailure(detail), entry, BASE, { detail }).join(' ');
+    assert.match(g, /The local service at 127\.0\.0\.1:4000 on this device, where the agent's base URL \(OPENAI_BASE_URL\) points, took the connection but did not answer within 30s/);
+    // Another port, a proxy on that port, or a remote host: the network advice.
+    assert.equal(localRefusal('Request to 127.0.0.1:8787 timed out after 30s', [BASE]), null);
+    assert.equal(localRefusal('Request to 127.0.0.1:7890 timed out after 30s', [{ HTTPS_PROXY: 'http://127.0.0.1:7890' }]), null);
+    assert.equal(localRefusal('Request to api.example.com timed out after 30s', [BASE]), null);
+    assert.equal(localRefusal('Request to localhost timed out after 30s', [{ LLM_BASE_URL: 'http://localhost/v1' }]).where, 'localhost');
+  });
+
+  it("npm's .cmd shim pointing at a native program that is not there is an incomplete install", () => {
+    const out = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' is not recognized as an internal or external command,\noperable program or batch file.`;
+    assert.equal(classifyFailure(out), CODE.INSTALL_INCOMPLETE);
+    assert.notEqual(classifyFailure("'F:\\Program' is not recognized as an internal or external command,"), CODE.INSTALL_INCOMPLETE);
+  });
+});
