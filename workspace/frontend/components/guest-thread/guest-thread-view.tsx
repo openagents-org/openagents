@@ -74,6 +74,7 @@ import { JamAccountMenu, type JamAccount, type JamAccountCredits } from '@/compo
 import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
 import { ShareArtifactViewer, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
+import { ShareBrowserThumb, ShareFileThumb, ShareRoutineThumb } from './share-artifact-thumb';
 import { useShareResources } from './use-share-resources';
 import { mainArtifact, type ShareFile, type ShareResourceSource, type ShareResources } from '@/lib/share-resources';
 import type { AttachmentSource } from '@/components/chat/message-attachments';
@@ -503,6 +504,13 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       : (() => { const tab = resources.browsers.find((x) => x.id === artifact.id); return tab ? { kind: 'browser' as const, id: tab.id, title: tab.title, url: tab.url } : null; })();
     if (next) openArtifact(next);
   };
+  // Each artifact's tile shows it small: the picture, a video's first frame, the page, the browser's screen.
+  const artifactThumb = resourceSource ? (artifact: WorkArtifact) => {
+    if (artifact.kind === 'routine') return <ShareRoutineThumb />;
+    if (artifact.kind === 'browser') return <ShareBrowserThumb source={resourceSource} id={artifact.id} title={artifact.name} />;
+    const file = resources.files.find((f) => f.id === artifact.id);
+    return file ? <ShareFileThumb source={resourceSource} file={file} /> : null;
+  } : undefined;
   const canWrite = info.canPost && !removed && !preview && !composerReplacement;
   const askAbout = (topicTitle: string) => {
     setTab('chat');
@@ -520,7 +528,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   };
   const rows = (hasWork || twoSides) && (
     <div data-share-resources="">
-      <JamWorkRows topics={workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip}
+      <JamWorkRows topics={workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
         activeTopic={shownTopic?.id ?? null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
         // The open file's actions (comments, download, …) are put here by its viewer.
         trailing={twoSides && !shownTopic && openSelection ? <>
