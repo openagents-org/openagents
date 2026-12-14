@@ -126,11 +126,13 @@ export function PackReview({ editable = true, knowledge, setKnowledge, gist, ski
 const DONE: CopyView['status'][] = ['ready', 'failed', 'off'];
 
 /** After Create jam: how far the cloud copy is (the agent hands over the pack, then it is checked). */
-export function CloudCopyStatus({ agentName, initial, load, jam }: {
+export function CloudCopyStatus({ agentName, initial, load, jam, quiet = false }: {
   agentName: string; initial: CopyView | null;
   /** Reads the copy again from the setup status. */
   load: () => Promise<CopyView | null>;
   jam: { slug: string; token: string };
+  /** Once the copy is ready, say so in one line without a box: nothing is left to do or watch. */
+  quiet?: boolean;
 }) {
   const t = useT();
   const [copy, setCopy] = useState<CopyView | null>(initial);
@@ -169,6 +171,11 @@ export function CloudCopyStatus({ agentName, initial, load, jam }: {
   ];
   const label: MessageKey = status === 'ready' ? 'jamSetup.copyReady' : status === 'checking' ? 'jamSetup.copyChecking'
     : status === 'failed' ? 'jamSetup.copyFailed' : status === 'off' ? 'jamSetup.copyOff' : 'jamSetup.copyWaiting';
+  if (quiet && status === 'ready') {
+    return <p className="flex items-start gap-2.5 text-sm text-muted-foreground" role="status" data-copy-status={status}>
+      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+      <span><strong className="font-semibold text-foreground">@{agentName}</strong> · {t(label)}. {t('jamSetup.copyReadyHint')}</span></p>;
+  }
   return <div className="space-y-2 rounded-lg bg-muted px-4 py-3 text-sm" role="status" data-copy-status={status}>
     <p className="flex items-start gap-2">
       {status === 'ready' ? <Check size={16} className="mt-0.5 shrink-0 text-primary" /> : settled ? <Cloud size={16} className="mt-0.5 shrink-0" /> : <LoaderCircle size={16} className="mt-0.5 shrink-0 animate-spin" />}

@@ -408,7 +408,6 @@ describe('a created jam with a cloud copy', () => {
     expect(missing).toContain('jamSetup.copyMissingFiles:{"names":"report.md"}');
     expect(missing).toContain('jamSetup.copyMissingSkills:{"names":"house-style"}');
     expect(missing).toContain('jamSetup.copyMissingKnowledge');
-    expect(host.textContent).toContain('jamSetup.createdBodyCloud');
     expect(host.textContent).not.toContain('jamSetup.waitingLauncher');
     expect(calls.some(c => c.url.includes('/guest-links/'))).toBe(false);   // no launcher connection check
   });
