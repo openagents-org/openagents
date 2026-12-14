@@ -1,5 +1,6 @@
 'use client';
 
+import { jamSignal } from '@/lib/jam-signal';
 import { JamLogo } from '@/components/jam/jam-logo';
 import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -483,7 +484,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     : isOwner ? (onInvite ? { label: t('jamAgents.invitePeople'), onClick: onInvite } : null)
     : info.access === 'invited' ? null
     : { label: inviteCopy.isCopied ? t('jamAgents.inviteLinkCopied') : t('jamAgents.invitePeople'), hint: t('jamAgents.inviteCopiesLink'),
-        onClick: () => inviteCopy.copyToClipboard(info.publicUrl || info.url || `${window.location.origin}${window.location.pathname}`) };
+        onClick: () => { inviteCopy.copyToClipboard(info.publicUrl || info.url || `${window.location.origin}${window.location.pathname}`); jamSignal('guest_link_copied'); } };
   const addAgentLabel = isOwner ? t('jamAgents.addAnAgent') : t('jamAgents.bringYourAgent');
   const [addOpen, setAddOpen] = useState(false);
   const addAction: InviteAction | null = addFromAgent && !preview ? { label: t('jamAdd.button'), onClick: () => setAddOpen(true) } : null;

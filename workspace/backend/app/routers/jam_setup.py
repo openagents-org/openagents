@@ -21,8 +21,9 @@ from app.database import get_db
 from app.models import JamSetupDraft, ThreadGuestLink
 from app.routers.guest_links import PublishRequest, _fail, _ok
 from app.services import guest_links as svc
+from app.services import jam_analytics
 
-router = APIRouter(prefix="/v1/jam/setup", tags=["share"])
+router = APIRouter(prefix="/v1/jam/setup", tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 FileName = Annotated[str, Field(min_length=1, max_length=240)]
 SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 Email = Annotated[str, Field(max_length=320)]
@@ -174,6 +175,7 @@ def new_draft(db, body: SetupDraft, mcp: dict | None = None, secret: str | None 
         if existing is None:
             raise
         return secret, existing
+    jam_analytics.draft_created(row.key_hash, body, from_app=mcp is not None)
     return secret, row
 
 
@@ -458,7 +460,10 @@ def _make_copy(db, row, owner) -> None:
 def status(x_jam_setup: str = Header(""), x_jam_draft: str = Header(""), authorization: str | None = Header(None),
            db: Session = Depends(get_db)):
     try:
-        return _ok(_state(db, _lookup(db, x_jam_setup, draft_id=x_jam_draft, authorization=authorization)))
+        row = _lookup(db, x_jam_setup, draft_id=x_jam_draft, authorization=authorization)
+        from app.services import jam_additions
+        jam_analytics.setup_opened(db, row, authorization, addition=jam_additions.is_addition(row))
+        return _ok(_state(db, row))
     except svc.LinkError as e:
         return _fail(e)
 
@@ -539,6 +544,11 @@ def confirm(selection: Selection, x_jam_setup: str = Header(""), x_jam_draft: st
             row.draft = {**row.draft, **selected}
             svc.publish(db, PublishRequest(**_publish_fields(row.draft)), owner, setup_draft=row)
             if row.published_workspace:
+                from app.models import Workspace as _Workspace
+                jam_analytics.created(db, db.get(_Workspace, row.published_workspace), authorization, draft_key=row.key_hash,
+                                      hosting=hosting, topics=len(selected.get("excerpts") or []), files=len(selected.get("files") or []),
+                                      skills=len(selected.get("skills") or []), access=selection.access,
+                                      from_app=MCP_FIELD in row.draft)
                 _add_draft_files(db, row)
             if row.draft.get("hosting") == "cloud" and row.published_workspace:
                 _make_copy(db, row, owner)

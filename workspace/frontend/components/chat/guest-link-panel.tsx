@@ -1,5 +1,6 @@
 'use client';
 
+import { jamSignal } from '@/lib/jam-signal';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Globe, Link2Off, Lock, Plus, UserX, X } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -207,7 +208,7 @@ export function GuestLinkPanel({ channel, agentName, links, error, setLinks, cli
       <div className="flex flex-col gap-1.5">
         <div className={cn('flex gap-2', compact && 'flex-col')}>
           <Input aria-label={t('share.guestLink')} readOnly value={link.url} className="select-all" onFocus={(e) => e.target.select()} />
-          <Button onClick={() => copy.copyToClipboard(link.url)} className="shrink-0">
+          <Button onClick={() => { copy.copyToClipboard(link.url); jamSignal('guest_link_copied'); }} className="shrink-0">
             {copy.isCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copy.isCopied ? t('common.copied') : t('share.copyLink')}
           </Button>
         </div>

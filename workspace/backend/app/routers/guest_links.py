@@ -54,11 +54,12 @@ from app.database import get_db
 from app.response import ResponseCode, json_response, success_response
 from app.routers.network import _emit_event_blocking, _resolve_workspace
 from app.services import guest_links as svc
+from app.services import jam_analytics
 from openagents.core.onm_events import Event
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1", tags=["share"])
+router = APIRouter(prefix="/v1", tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 
 
 def _stamp_payer(event, email) -> None:
@@ -167,6 +168,7 @@ def share_instructions():
     The person pastes one line into Claude Code (or any agent):
     "Start a jam: read {API}/jam" (the short form, served by ``root_router``).
     """
+    jam_analytics.instructions_read("instructions")
     return _render_markdown(_INSTRUCTIONS)
 
 
@@ -179,6 +181,7 @@ def share_skill():
     goes stale. Launchers fetch it from {API}/jam/skill.md; on the jam host it is
     /skill-install.md.
     """
+    jam_analytics.instructions_read("skill")
     return _render_markdown(_SKILL)
 
 
@@ -190,6 +193,7 @@ def share_start():
     read a skill gets everything in one request, instead of a pointer it has to follow
     with a second one (each request is another approval in some apps).
     """
+    jam_analytics.instructions_read("start")
     skill = _SKILL.read_text(encoding="utf-8")
     header = skill[:skill.index("\n---\n", 4) + 5] if skill.startswith("---\n") else ""
     return _markdown_response(_fill_markdown(header + "\n" + _INSTRUCTIONS.read_text(encoding="utf-8")))
@@ -203,7 +207,7 @@ def share_llms():
 
 
 # Short, unversioned addresses people can type: {API}/jam, {API}/jam/start.md and {API}/jam/skill.md.
-root_router = APIRouter(tags=["share"])
+root_router = APIRouter(tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 root_router.add_api_route("/jam", share_instructions, methods=["GET"])
 root_router.add_api_route("/jam/skill.md", share_skill, methods=["GET"])
 root_router.add_api_route("/jam/start.md", share_start, methods=["GET"])
@@ -246,9 +250,14 @@ def publish(body: PublishRequest, db: Session = Depends(get_db), authorization: 
         # person believes is in their account.
         return json_response(ResponseCode.UNAUTHORIZED, "Your sign-in expired. Sign in again, or publish without an account.")
     try:
-        return _ok(svc.publish(db, body, owner))
+        result = svc.publish(db, body, owner)
     except svc.LinkError as e:
         return _fail(e)
+    if result.get("created"):
+        from app.models import Workspace
+        jam_analytics.created(db, db.get(Workspace, result["workspaceId"]), authorization, hosting="local",
+                              excerpts=len(body.excerpts or []))
+    return _ok(result)
 
 
 # ---------------------------------------------------------------------------
@@ -297,9 +306,12 @@ def claim_workspace(body: ClaimRequest, db: Session = Depends(get_db),
     if workspace is None or workspace.status == "deleted":
         return json_response(ResponseCode.NOT_FOUND, "Workspace not found")
     try:
-        return _ok(svc.claim(db, workspace, x_workspace_token, user))
+        result = svc.claim(db, workspace, x_workspace_token, user)
     except svc.LinkError as e:
         return _fail(e)
+    if not result.get("already"):
+        jam_analytics.claimed(db, workspace, authorization)
+    return _ok(result)
 
 
 class LinkCreate(BaseModel):
@@ -396,7 +408,9 @@ def describe_link(token: str, db: Session = Depends(get_db), x_guest_session: Op
 def create_guest(token: str, body: GuestCreate, db: Session = Depends(get_db),
                  authorization: Optional[str] = Header(None)):
     try:
-        return _ok(svc.create_guest(db, token, body.name, authorization))
+        result = svc.create_guest(db, token, body.name, authorization)
+        jam_analytics.guest_joined(db, svc.live_link(db, token, authorization)[1], authorization)
+        return _ok(result)
     except svc.LinkError as e:
         return _fail(e)
 
@@ -488,6 +502,7 @@ def guest_post(token: str, body: GuestMessage, background_tasks: BackgroundTasks
     from app.routers.sharing import _after_message_hooks
     _after_message_hooks(background_tasks, str(workspace.id), posted)
     jam_pings.notify(db, workspace, channel, pinged, guest.display_name, content, background_tasks)
+    jam_analytics.message_posted(db, workspace, authorization, role="guest", to_agent=not pinged, held=bool(hold_id))
 
     from app.models import EventRecord
     record = db.get(EventRecord, posted.id)
@@ -564,6 +579,7 @@ def owner_room(network: str, db: Session = Depends(get_db), x_workspace_token: O
         authorization: Optional[str] = Header(None)):
     try:
         workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        jam_analytics.owner_opened(db, workspace, authorization)
         return _ok(svc.describe_room(db, workspace, channel))
     except svc.LinkError as e:
         return _fail(e)
@@ -629,6 +645,7 @@ def owner_room_post(network: str, body: GuestMessage, background_tasks: Backgrou
     from app.routers.sharing import _after_message_hooks
     _after_message_hooks(background_tasks, str(workspace.id), posted)
     jam_pings.notify(db, workspace, channel, pinged, name, content, background_tasks)
+    jam_analytics.message_posted(db, workspace, authorization, role="owner", to_agent=not pinged)
     from app.models import EventRecord
     record = db.get(EventRecord, posted.id)
     return _ok(svc.serialize_event(record) if record is not None else {"id": posted.id})
@@ -705,7 +722,9 @@ def fork_shared_thread(token: str, body: ForkRequest, db: Session = Depends(get_
     if user is None:
         return json_response(ResponseCode.UNAUTHORIZED, "Sign in to copy this conversation")
     try:
-        return _ok(svc.fork_for_guest(db, token, user, body.target, authorization))
+        result = svc.fork_for_guest(db, token, user, body.target, authorization)
+        jam_analytics.forked(db, svc.live_link(db, token, authorization)[1], authorization, kind="conversation")
+        return _ok(result)
     except svc.LinkError as e:
         return _fail(e)
 
@@ -939,6 +958,7 @@ def room_delete(network: str, db: Session = Depends(get_db),
                 x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
     try:
         workspace, _channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        jam_analytics.owner_did(db, workspace, authorization, "deleted")
         svc.delete_room(db, workspace)
         return _ok({"deleted": True})
     except svc.LinkError as e:
@@ -985,7 +1005,10 @@ def room_edit_details(network: str, body: DetailsBody, db: Session = Depends(get
     """The owner changes the jam's title, its agent's name or the opening message."""
     try:
         workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
-        return _ok(svc.edit_details(db, workspace, channel, title=body.title, agent_name=body.agent_name, intro=body.intro))
+        result = svc.edit_details(db, workspace, channel, title=body.title, agent_name=body.agent_name, intro=body.intro)
+        jam_analytics.owner_did(db, workspace, authorization, "details_edited", title=body.title is not None,
+                                agent_name=body.agent_name is not None, intro=body.intro is not None)
+        return _ok(result)
     except svc.LinkError as e:
         return _fail(e)
 

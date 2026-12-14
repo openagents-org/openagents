@@ -571,6 +571,9 @@ def send_event(
         # Authoritative activation checkpoint (server-side PostHog, keyed by email).
         from app.services.analytics import track_message_posted
         background_tasks.add_task(track_message_posted, str(workspace.id), event_snapshot)
+        if (workspace.settings or {}).get("openagents_share"):   # a jam: its agent answered
+            from app.services import jam_analytics
+            jam_analytics.agent_replied(workspace, event_snapshot.get("source"), event_snapshot.get("payload"))
         from app.services.cloud_agent import invoke_cloud_agents
         background_tasks.add_task(invoke_cloud_agents, str(workspace.id), event_snapshot)
         # Drive any workflow run bound to this channel (advance to the next step).
