@@ -126,6 +126,45 @@ def _attach(db, workspace: Workspace, agent_name: str) -> Optional[WorkspaceMemb
     return member
 
 
+# ── Moving with its jam into one of the owner's workspaces ─────────────────
+
+BUSY_STATES = ("waiting", "starting", "queued", "running")
+
+
+def check_movable(db, workspace: Workspace, copy: JamCopy) -> None:
+    """A copy follows its jam into a workspace unless it is answering right now, or the jam is public."""
+    busy = db.execute(select(func.count()).select_from(JamCopyRun).where(
+        JamCopyRun.copy_id == copy.id, JamCopyRun.state.in_(BUSY_STATES))).scalar()
+    if busy:
+        raise CopyError(409, f"{copy.agent_name} is answering right now. Move the jam once it has finished.")
+    from app.services import jam_fork
+    if jam_fork.is_published(workspace):
+        # A public jam has an address, a place in the feed and forks that are made from this copy.
+        raise CopyError(409, "This jam is public. Make it private first (Publish, then Unpublish), then move it.")
+
+
+def follow_jam(db, source: Workspace, channel_name: str, target: Workspace, new_channel_name: str) -> None:
+    """The jam's thread now lives in `target` as `new_channel_name`: its copy record (a cloud copy, or
+    what a local agent's copy would be built from), the copy's runs and the comments on its artifacts
+    point there. The pack and the saved files are stored under the copy's id, so they stay where they are."""
+    if not ensure_tables(db):
+        return
+    from .models import JamComment
+    for copy in db.execute(select(JamCopy).where(JamCopy.workspace_id == str(source.id),
+                                                 JamCopy.channel_name == channel_name)).scalars().all():
+        cloud = (copy.draft or {}).get("mode") != LOCAL
+        copy.workspace_id, copy.channel_name = str(target.id), new_channel_name
+        for run in db.execute(select(JamCopyRun).where(JamCopyRun.copy_id == copy.id)).scalars():
+            run.workspace_id, run.channel_name = str(target.id), new_channel_name
+        if cloud:
+            db.flush()
+            _attach(db, target, copy.agent_name)          # the member is a copy there too, routed to the cloud
+            _set_status(db, copy, copy.status, copy.error)  # ready stays ready: nothing is rebuilt
+    for comment in db.execute(select(JamComment).where(JamComment.workspace_id == str(source.id),
+                                                       JamComment.channel_name == channel_name)).scalars():
+        comment.workspace_id, comment.channel_name = str(target.id), new_channel_name
+
+
 # ── Local or cloud: one agent, switched by its owner ───────────────────────
 #
 # A jam has one agent of its owner's. It runs on the owner's computer or as a cloud copy, and the
