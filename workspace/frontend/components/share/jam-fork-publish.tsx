@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Flag, GitFork, Globe } from 'lucide-react';
 import { LiveSettingRow } from './jam-live';
 import { JamSafetyCheck } from './jam-safety-check';
@@ -12,7 +12,9 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { GuestThreadError } from '@/lib/guest-thread-api';
+import { GuestThreadError, type PinnedArtifact } from '@/lib/guest-thread-api';
+import { coverCandidates, drawCover, type CoverCandidate } from '@/lib/jam-cover-draft';
+import type { ShareResourceSource } from '@/lib/share-resources';
 import type { JamCredentials } from '@/lib/jam-api';
 import { fetchForks, forkJam, keepAskFor, ownerPathOf, pictureForUpload, publishJam, removeJamCover, reportJam, revokeFork, setAllowFork, setJamCover, setPublicName, setResponseMode, type JamForkEntry, type JamPublicState, type JamResponseMode } from '@/lib/jam-fork';
 import { applySelection, safetyOf, type SafetyReport } from '@/lib/jam-safety';
@@ -289,12 +291,81 @@ function PublicAddress({ creds, state, onChange, idToken }: { creds: JamCredenti
   );
 }
 
+/** What the Publish dialog knows about a cover it can make from one of the jam's artifacts. */
+export interface CoverSuggestion {
+  /** The drawn picture (a data URL), once ready. */
+  image: string | null;
+  /** The artifact it was made from. */
+  from: CoverCandidate | null;
+  busy: boolean;
+  /** More than one artifact could be the cover. */
+  hasOthers: boolean;
+  /** Make it from the next artifact instead. */
+  next: () => void;
+  /** The owner wants no cover: nothing is set when publishing. */
+  declined: boolean;
+  setDeclined: (declined: boolean) => void;
+}
+
+/**
+ * A cover drawn from one of the jam's artifacts, for a jam without one: the artifact is picked
+ * for the owner (lib/jam-cover-draft `coverCandidates`), and one that gives no picture is passed
+ * over for the next. Nothing is saved here; publishing saves it (PublishButton).
+ */
+export function useCoverSuggestion(source: ShareResourceSource | null | undefined, pinned: PinnedArtifact | null | undefined, enabled: boolean): CoverSuggestion {
+  const [candidates, setCandidates] = useState<CoverCandidate[] | null>(null);
+  const [index, setIndex] = useState(0);
+  const [drawn, setDrawn] = useState<{ image: string; from: CoverCandidate } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [declined, setDeclined] = useState(false);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const key = enabled && source ? source.key : '';
+  const pinKey = pinned ? `${pinned.kind}:${pinned.id}` : '';
+  useEffect(() => {
+    if (!key || !sourceRef.current) { setCandidates(null); setDrawn(null); setIndex(0); return; }
+    let stale = false;
+    setBusy(true);
+    sourceRef.current.fetchResources()
+      .then((resources) => { if (!stale) { setCandidates(coverCandidates(resources, pinned)); setIndex(0); } })
+      .catch(() => { if (!stale) { setCandidates([]); setBusy(false); } });
+    return () => { stale = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, pinKey]);
+  useEffect(() => {
+    if (!candidates || !sourceRef.current) return;
+    if (candidates.length === 0) { setBusy(false); setDrawn(null); return; }
+    const abort = new AbortController();
+    const from = sourceRef.current;
+    setBusy(true);
+    void (async () => {
+      // From the chosen artifact on, the first one that gives a picture (going round once).
+      for (let step = 0; step < candidates.length; step++) {
+        const candidate = candidates[(index + step) % candidates.length];
+        const image = await drawCover(from, candidate, abort.signal);
+        if (abort.signal.aborted) return;
+        if (image) { setDrawn({ image, from: candidate }); setBusy(false); return; }
+      }
+      setDrawn(null); setBusy(false);
+    })();
+    return () => abort.abort();
+  }, [candidates, index]);
+  const next = useCallback(() => {
+    if (!candidates || candidates.length < 2) return;
+    const at = drawn ? candidates.indexOf(drawn.from) : index;
+    setIndex((at + 1) % candidates.length);
+  }, [candidates, drawn, index]);
+  return { image: drawn?.image ?? null, from: drawn?.from ?? null, busy, hasOthers: (candidates?.length ?? 0) > 1, next, declined, setDeclined };
+}
+
 /**
  * The jam's cover image, in the Publish dialog: the picture on its link preview and on its card
- * in the feed. Set before publishing or changed at any time after; without one the jam keeps
- * the card drawn from its title.
+ * in the feed. Set before publishing or changed at any time after. A jam without one is offered
+ * a cover made from one of its artifacts (`suggestion`), which publishing sets unless the owner
+ * picks another artifact, uploads a picture, or wants none; then the jam keeps the card drawn
+ * from its title.
  */
-function CoverImage({ creds, state, onChange }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void }) {
+function CoverImage({ creds, state, onChange, suggestion }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; suggestion?: CoverSuggestion | null }) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<'set' | 'remove' | null>(null);
@@ -308,25 +379,38 @@ function CoverImage({ creds, state, onChange }: { creds: JamCredentials; state: 
   };
   const remove = async () => {
     setBusy('remove'); setError(null);
-    try { onChange(await removeJamCover(creds)); } catch (e) { setError(said(e, t('jamFork.coverFailed'))); } finally { setBusy(null); }
+    // Taken off on purpose: the suggestion is not put back in its place at the next publish.
+    try { onChange(await removeJamCover(creds)); suggestion?.setDeclined(true); } catch (e) { setError(said(e, t('jamFork.coverFailed'))); } finally { setBusy(null); }
   };
+  const useSuggested = async () => {
+    if (!suggestion?.image) return;
+    setBusy('set'); setError(null);
+    try { onChange(await setJamCover(creds, suggestion.image)); } catch (e) { setError(said(e, t('jamFork.coverFailed'))); } finally { setBusy(null); }
+  };
+  const suggested = !state.cover && !!suggestion && !suggestion.declined && (!!suggestion.image || suggestion.busy) ? suggestion : null;
   return (
-    <div className="flex flex-col gap-1.5 text-sm" data-jam-cover={state.cover ? 'set' : 'none'}>
+    <div className="flex flex-col gap-1.5 text-sm" data-jam-cover={state.cover ? 'set' : suggested ? 'suggested' : 'none'}>
       <span className="font-medium">{t('jamFork.cover')}</span>
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true"
         onChange={(e) => void pick(e.target.files?.[0])} data-jam-cover-input="" />
       {state.cover
         // eslint-disable-next-line @next/next/no-img-element
         ? <img src={state.cover} alt={t('jamFork.cover')} className="aspect-[1200/630] w-full rounded-lg border object-cover" data-jam-cover-image="" />
-        : (
+        : suggested ? (
+          <div className="relative aspect-[1200/630] w-full overflow-hidden rounded-lg border bg-muted/40" data-jam-cover-suggested={suggested.image ? 'ready' : 'drawing'}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {suggested.image && <img src={suggested.image} alt={t('jamFork.cover')} className="size-full object-cover" />}
+            {suggested.busy && <span className="absolute inset-0 grid place-items-center bg-background/60"><Spinner /></span>}
+          </div>
+        ) : (
           <button type="button" disabled={busy !== null} onClick={() => input.current?.click()} data-jam-cover-add=""
-            className="flex aspect-[1200/630] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-muted-foreground transition-colors hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+            className="flex aspect-[1200/630] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-muted-foreground outline-none hover:border-foreground/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60">
             {busy === 'set' ? <Spinner /> : <span className="font-medium text-foreground">{t('jamFork.coverAdd')}</span>}
             <span className="px-6 text-center text-xs">{t('jamFork.coverHint')}</span>
           </button>
         )}
       {state.cover && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => input.current?.click()} data-jam-cover-change="">
             {busy === 'set' && <Spinner data-icon="inline-start" />}{t('jamFork.coverChange')}
           </Button>
@@ -336,12 +420,31 @@ function CoverImage({ creds, state, onChange }: { creds: JamCredentials; state: 
           <span className="ml-auto text-xs text-muted-foreground">{t('jamFork.coverHint')}</span>
         </div>
       )}
+      {suggested && (
+        <>
+          <p className="text-xs text-muted-foreground" data-jam-cover-suggested-note="">
+            {suggested.from ? t(state.published ? 'jamFork.coverSuggestedPublished' : 'jamFork.coverSuggested', { name: suggested.from.name }) : t('jamFork.coverDrawing')}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {state.published && (
+              <Button size="sm" disabled={busy !== null || !suggested.image} onClick={() => void useSuggested()} data-jam-cover-use="">
+                {busy === 'set' && <Spinner data-icon="inline-start" />}{t('jamFork.coverUse')}
+              </Button>
+            )}
+            {suggested.hasOthers && <Button variant="outline" size="sm" disabled={busy !== null || suggested.busy} onClick={suggested.next} data-jam-cover-next="">{t('jamFork.coverNext')}</Button>}
+            <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => input.current?.click()} data-jam-cover-upload="">{t('jamFork.coverUpload')}</Button>
+            <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => suggested.setDeclined(true)} data-jam-cover-none="">{t('jamFork.coverNone')}</Button>
+          </div>
+        </>
+      )}
       {error && <p className="text-destructive" role="alert" data-jam-cover-error="">{error}</p>}
     </div>
   );
 }
 
-export function PublishButton({ creds, state, onChange, idToken, claimed = true, signedIn = true, onClaim }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null;
+export function PublishButton({ creds, state, onChange, idToken, claimed = true, signedIn = true, onClaim, artifacts, pinned }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null;
+  /** Where the jam's artifacts are read: a jam without a cover is offered one made from them. */
+  artifacts?: ShareResourceSource | null; pinned?: PinnedArtifact | null;
   /** A public jam is listed under an account: one nobody has claimed is claimed first, from this dialog. */
   claimed?: boolean; signedIn?: boolean; onClaim?: () => void }) {
   const t = useT();
@@ -354,10 +457,16 @@ export function PublishButton({ creds, state, onChange, idToken, claimed = true,
   const [refusal, setRefusal] = useState<SafetyReport | null>(null);
   const [ignored, setIgnored] = useState<ReadonlySet<string>>(() => new Set());
   const safety = refusal ? applySelection(refusal, null, ignored) : null;
+  // Drawn while the dialog is open and the jam has no cover (and could have one).
+  const suggestion = useCoverSuggestion(artifacts, pinned, open && !state.cover && !state.forkedFrom && (published || !!state.cloudReady));
   const act = async () => {
     setBusy(true); setError(null);
     try {
-      const next = await publishJam(creds, !published, { ignore: [...ignored] });
+      let next = await publishJam(creds, !published, { ignore: [...ignored] });
+      if (next.published && !next.cover && suggestion.image && !suggestion.declined) {
+        // No cover chosen: the jam goes out with the one made from its artifact. (A failure here leaves the jam published without it.)
+        try { next = { ...next, ...(await setJamCover(creds, suggestion.image)) }; } catch { /* the card drawn from the title stands in */ }
+      }
       onChange(next);
       // Just published: the dialog stays to show the address to pass on.
       setOpen(!!next.published && !!next.publicUrl); setRefusal(null); setIgnored(new Set());
@@ -393,7 +502,7 @@ export function PublishButton({ creds, state, onChange, idToken, claimed = true,
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
             {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
             {/* Before publishing (once the jam can be published) and at any time after. */}
-            {!safety && (published || (!!state.cloudReady && !state.forkedFrom)) && <div className="mt-4"><CoverImage creds={creds} state={state} onChange={onChange} /></div>}
+            {!safety && (published || (!!state.cloudReady && !state.forkedFrom)) && <div className="mt-4"><CoverImage creds={creds} state={state} onChange={onChange} suggestion={artifacts ? suggestion : null} /></div>}
             {!safety && published && <div className="mt-3 divide-y rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /><LiveSettingRow creds={creds} state={state} onChange={onChange} /></div>}
             {needsClaim && <p className="mt-3 text-sm text-muted-foreground" data-jam-publish-claim="">{t('jamFork.publishNeedsClaim')}</p>}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}
