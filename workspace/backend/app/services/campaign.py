@@ -25,6 +25,7 @@ configured, so self-hosted deployments carry zero behavior change.
 
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -268,24 +269,91 @@ def mailbox_taken(db: Session, user: User) -> bool:
     return any(canonical_mailbox(e) == canon for _, e in rows)
 
 
+_IDENTITY_SIGN_IN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken"
+_account_asks: dict = {}          # user id -> time of the last server-made ask (monotonic)
+_ACCOUNT_ASK_EVERY_S = 15.0
+
+
+def _account_id_token(user: User) -> Optional[str]:
+    """A short-lived Firebase ID token for this user, made here, that
+    openagents.org accepts. None when this server cannot sign one.
+
+    A browser on a workspace session holds nothing openagents.org can check
+    (that session is ours alone), so questions asked on the person's behalf
+    need a token of their own. The token names the same uid openagents.org's
+    hand-off uses; an email/password account has no Firebase record, so its
+    address travels as a claim, exactly as in that hand-off. Never raises.
+    """
+    uid = (getattr(user, "firebase_uid", None) or "").strip()
+    if not uid or not user.email or not config.FIREBASE_CREDENTIALS_JSON or not config.FIREBASE_WEB_API_KEY:
+        return None
+    try:
+        from firebase_admin import auth as fb_auth
+
+        from app import firebase_auth
+
+        if not firebase_auth._init_firebase():
+            return None
+        claims = {"email": user.email} if uid.startswith("oaweb:") else None
+        custom = fb_auth.create_custom_token(uid, claims)
+        if isinstance(custom, bytes):
+            custom = custom.decode()
+        r = httpx.post(
+            _IDENTITY_SIGN_IN_URL,
+            params={"key": config.FIREBASE_WEB_API_KEY},
+            json={"token": custom, "returnSecureToken": True},
+            timeout=8.0,
+        )
+        if r.status_code != 200:
+            logger.warning("campaign: could not make an account token for %s (%s)", user.id, r.status_code)
+            return None
+        return (r.json() or {}).get("idToken") or None
+    except Exception as exc:  # noqa: BLE001 — best effort
+        logger.warning("campaign: could not make an account token for %s: %s", user.id, exc)
+        return None
+
+
+def account_bearer(user: User, bearer: Optional[str]) -> Optional[str]:
+    """The bearer to show openagents.org for this user: the browser's own when
+    it is a Firebase token, else one made here (see _account_id_token)."""
+    from app.firebase_auth import looks_like_workspace_session
+
+    if bearer and not looks_like_workspace_session(bearer):
+        return bearer
+    return _account_id_token(user)
+
+
 def sync_email_verification(db: Session, user: User, bearer: Optional[str]) -> bool:
     """Ask openagents.org whether this account's address is confirmed and stamp
     the user if so. Returns True when the user is verified afterwards.
 
-    Needed because a Firebase session established BEFORE the workspace handoff
-    started carrying `oa_email_verified` keeps its old claims until the next
-    sign-in — without this, a long-lived legit session would sit behind the
-    verify wall. Also covers providers whose token lacks the claim. Best-effort:
-    any failure just leaves the user unverified for now. Never raises.
+    Needed because a sign-in made BEFORE the person clicked the link in their
+    inbox keeps saying "not confirmed" until the next sign-in — without this,
+    someone who confirms right after signing up would sit behind the verify
+    wall. Also covers providers whose token lacks the claim. Best-effort: any
+    failure just leaves the user unverified for now. Never raises.
     """
     if user.email_verified_at:
         return True
-    if not bearer or not config.ACCOUNT_API_URL:
+    if not config.ACCOUNT_API_URL:
         return False
     try:
+        from app.firebase_auth import looks_like_workspace_session
+
+        if not bearer or looks_like_workspace_session(bearer):
+            # The token is made here, which costs a call to Google: pages that poll get one ask per window.
+            now = time.monotonic()
+            if now - _account_asks.get(user.id, -_ACCOUNT_ASK_EVERY_S) < _ACCOUNT_ASK_EVERY_S:
+                return False
+            if len(_account_asks) > 5000:
+                _account_asks.clear()
+            _account_asks[user.id] = now
+        token = account_bearer(user, bearer)
+        if not token:
+            return False
         r = httpx.get(
             f"{config.ACCOUNT_API_URL.rstrip('/')}/v1/me",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers={"Authorization": f"Bearer {token}"},
             timeout=5.0,
         )
         if r.status_code != 200:
@@ -300,6 +368,40 @@ def sync_email_verification(db: Session, user: User, bearer: Optional[str]) -> b
     except Exception as exc:  # noqa: BLE001 — decorative lookup
         logger.debug("campaign: account API verification lookup failed: %s", exc)
     return False
+
+
+def resend_verification(db: Session, user: User, bearer: Optional[str]) -> Optional[dict]:
+    """Have openagents.org send the confirmation link again. Returns
+    {"sent", "email_verified"}, or None when it could not be asked. An address
+    that turns out to be confirmed already is stamped here. Never raises."""
+    if user.email_verified_at:
+        return {"sent": False, "email_verified": True}
+    if not config.ACCOUNT_API_URL:
+        return None
+    try:
+        token = account_bearer(user, bearer)
+        if not token:
+            return None
+        r = httpx.post(
+            f"{config.ACCOUNT_API_URL.rstrip('/')}/v1/auth/resend-verification",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=8.0,
+        )
+        if r.status_code == 429:
+            return {"sent": True, "email_verified": False}   # one went out under a minute ago
+        if r.status_code != 200:
+            return None
+        data = (r.json() or {}).get("data") or {}
+        same_user = (data.get("email") or "").strip().lower() == (user.email or "").lower()
+        verified = same_user and data.get("email_verified") is True
+        if verified:
+            user.email_verified_at = datetime.now(timezone.utc)
+            db.commit()
+            logger.info("campaign: verification synced from account API for %s", user.id)
+        return {"sent": bool(data.get("sent")), "email_verified": bool(verified)}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("campaign: resend of the verification mail failed: %s", exc)
+        return None
 
 
 def ineligible_reason(user: Optional[User]) -> Optional[str]:

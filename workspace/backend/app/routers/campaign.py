@@ -44,11 +44,9 @@ def campaign_status(
     db.commit()  # persist any user upsert from resolve_current_user
     if campaign.ineligible_reason(user) == "unverified":
         # The token didn't vouch for the address — ask openagents.org before
-        # showing the verify wall. Only Firebase bearers are meaningful there
-        # (a workspace session JWT is ours alone).
-        bearer = extract_bearer(authorization)
-        if bearer and not looks_like_workspace_session(bearer):
-            campaign.sync_email_verification(db, user, bearer)
+        # showing the verify wall. (A workspace session means nothing there;
+        # the service then asks with a token of its own.)
+        campaign.sync_email_verification(db, user, extract_bearer(authorization))
     # Keys are minted here only. A raw Firebase bearer may belong to an account
     # created straight in Firebase, skipping openagents.org sign-up (captcha,
     # per-IP cap): require openagents.org to know the account before minting.
@@ -62,6 +60,23 @@ def campaign_status(
             if claims.get("provider") == "firebase":
                 confirmed = campaign.account_api_confirms(bearer) is True
     return success_response(campaign.status_payload(db, user, account_confirmed=confirmed))
+
+
+@router.post("/resend-verification")
+def resend_verification(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Send the confirmation link again for the signed-in account. Asked here,
+    not from the browser: openagents.org cannot read a workspace session."""
+    user = resolve_current_user(db, authorization)
+    if not user:
+        return json_response(ResponseCode.UNAUTHORIZED, "Sign-in required")
+    db.commit()
+    result = campaign.resend_verification(db, user, extract_bearer(authorization))
+    if result is None:
+        return json_response(ResponseCode.INTERNAL_ERROR, "The email could not be sent right now.")
+    return success_response(result)
 
 
 @router.get("/models")
