@@ -56,7 +56,7 @@ import {
   defaultAskAgent,
   guestAvatarSeed,
   humanSeed,
-  formatMicros,
+  formatBalance,
   isOptimistic,
   newPendingSend,
   splitSeed,
@@ -322,7 +322,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     if (credits.credits.free) return { amount: '', level: 'free' as const };
     const trial = credits.credits.trialMicros ?? 0, paid = credits.credits.balanceMicros ?? 0, left = trial + paid;
     return {
-      amount: formatMicros(left, formatNumber), trial: formatMicros(trial, formatNumber), paid: formatMicros(paid, formatNumber),
+      amount: formatBalance(left, formatNumber), trial: formatBalance(trial, formatNumber), paid: formatBalance(paid, formatNumber),
       topUpUrl: credits.credits.topUpUrl,
       // Nothing left and an unverified email: the trial credits are one click away, not "out".
       level: left === 0 ? (credits.credits.needsVerification ? 'verify' as const : 'empty' as const) : left < LOW_CREDITS_MICROS ? 'low' as const : 'ok' as const,
