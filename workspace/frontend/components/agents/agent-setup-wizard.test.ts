@@ -40,8 +40,14 @@ async function open({ signedIn = false, type = 'codex', detailFails = false, det
   } as unknown as AgentSetupApi;
   const node = { nodeId: 'n1', name: 'My server', launcherVersion: '0.2.230', agents: existingNames.map(name => ({ name, type })), runtimes: [{ type, installed, ready: signedIn, signedIn, browserLogin, browserLoginMethods, loginCommand: loginCommand ?? (type === 'codex' ? 'codex login' : type === 'claude' ? 'claude auth login' : undefined), cliModels: deviceModels }] } as unknown as WorkspaceNode;
   const onQueued = vi.fn();
-  await act(async () => root.render(React.createElement(AgentSetup, { node, catalog: [{ name: type, label: type } as AgentCatalogEntry], initialType: type, api, extensions: { guided: true }, onBack: () => {}, onChanged: () => {}, onQueued })));
-  return { api, onQueued };
+  const render = (n: WorkspaceNode) => root.render(React.createElement(AgentSetup, { node: n, catalog: [{ name: type, label: type } as AgentCatalogEntry], initialType: type, api, extensions: { guided: true }, onBack: () => {}, onChanged: () => {}, onQueued }));
+  await act(async () => render(node));
+  // A later heartbeat: the same device with its runtime changed.
+  const redetect = async (patch: Record<string, unknown>) => {
+    const runtimes = (node as unknown as { runtimes: Record<string, unknown>[] }).runtimes.map((rt) => ({ ...rt, ...patch }));
+    await act(async () => render({ ...node, runtimes } as unknown as WorkspaceNode));
+  };
+  return { api, onQueued, redetect };
 }
 async function click(text: string) {
   const button = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
@@ -272,6 +278,32 @@ it('takes a model id the device does not list through Custom', async () => {
   expect(creates(api)[0][2]).toMatchObject({ model: 'unlisted-model' });
 });
 
+
+it('keeps a started sign-in when detection reads an old credentials file as signed in', async () => {
+  // The login is under way on the device (its start has not answered yet).
+  const { api, redetect } = await open({ browserLogin: true, installed: false, listNodeCommands: async () => [] });
+  await choose('subscription');
+  const start = [...host.querySelectorAll('button')].find((b) => /sign in/i.test(b.textContent || '') && !/terminal/i.test(b.textContent || ''))!;
+  await act(async () => start.click());
+  // Installing put the CLI back, and its old credentials file read "signed in".
+  await redetect({ installed: true, signedIn: true, ready: true, auth: { mode: 'subscription', keyMasked: null } });
+  expect(host.querySelector('[data-testid="browser-agent-login"]')).toBeTruthy();
+  expect(host.textContent).not.toContain('Already signed in');
+  expect(vi.mocked(api.enqueueNodeCommand).mock.calls.some((c) => c[1] === 'login_cancel')).toBe(false);
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="agent-setup-submit"]')!.disabled).toBe(true);
+});
+
+it('does not trust a sign-in the device is still checking', async () => {
+  const { redetect } = await open({ signedIn: true, browserLogin: true });
+  await redetect({ signInChecking: true, auth: { mode: 'subscription', keyMasked: null } });
+  await choose('subscription');
+  expect(host.textContent).not.toContain('Already signed in');
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="agent-setup-submit"]')!.disabled).toBe(true);
+  // Checked and working: signed in.
+  await redetect({ signInChecking: undefined });
+  expect(host.textContent).toContain('Already signed in');
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="agent-setup-submit"]')!.disabled).toBe(false);
+});
 
 it('offers browser sign-in only when the connector advertises support', async () => {
   await open({ browserLogin: true });

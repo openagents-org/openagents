@@ -40,11 +40,11 @@ export function safeLoginUrl(type: string, value?: string, method?: string): str
   } catch { /* A malformed device response must never become a sign-in link. */ }
 }
 
-export function BrowserAgentLogin({ api, nodeId, type, method, agent, needsInstall = false, onSignedIn, onFailed }: {
+export function BrowserAgentLogin({ api, nodeId, type, method, agent, needsInstall = false, onStarted, onSignedIn, onFailed }: {
   api: AgentSetupApi; nodeId: string; type: string;
   /** Which account to sign in to, for an agent with a choice (OpenCode: chatgpt, copilot). */
   method?: string;
-  agent: string; needsInstall?: boolean; onSignedIn: () => void;
+  agent: string; needsInstall?: boolean; onStarted?: () => void; onSignedIn: () => void;
   /** Sign-in failed or expired: the host offers the manual way in. */
   onFailed?: () => void;
 }) {
@@ -131,6 +131,7 @@ export function BrowserAgentLogin({ api, nodeId, type, method, agent, needsInsta
     // and an expired/failed old session can hide a valid new sign-in link.
     sessionRef.current = null;
     setSession(null);
+    onStarted?.();
     setBusy(true); setError(false); setCode(''); setSubmitted(false); setCopied(false); setCopyFailed(false);
     try { receive(await command('login_start', method ? { type, method } : { type })); }
     catch { if (alive.current) setError(true); }

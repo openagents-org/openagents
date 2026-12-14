@@ -1,5 +1,7 @@
 'use client';
 
+import type { ReactNode } from 'react';
+
 import { MessageCircle, MoreVertical, Pin, Star } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { agentLabel } from '@/lib/helpers';
@@ -28,9 +30,11 @@ interface DmRowProps {
   pendingDm: string | null;
   onSelect: (dmId: string) => void;
   onPreference: (dmId: string, update: { pinned?: boolean; starred?: boolean }) => void;
+  /** "Move to project" entries for the row menu, as on thread rows. */
+  projectActions?: ReactNode;
 }
 
-export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference }: DmRowProps) {
+export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference, projectActions }: DmRowProps) {
   const { agents, currentSessionId, unreadDmSessionIds, unreadDmCounts, unreadSignals, currentUser } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -127,6 +131,7 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
               <DropdownMenuItem disabled={!!pendingDm} onSelect={() => onPreference(dmId, { starred: !convo.starred })}>
                 <Star />{t(convo.starred ? 'threads.unstar' : 'threads.star')}
               </DropdownMenuItem>
+              {projectActions}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

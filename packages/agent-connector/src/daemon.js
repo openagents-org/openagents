@@ -17,13 +17,16 @@ const {
   AUTH_MODE_KEY, CLI_LOGIN, MODEL_MODE_KEY, MODEL_DEFAULT, credentialKeys, isCliLogin, modelKeys, stripForCliLogin, typeEnvFor,
 } = require('./env');
 const { configuredModel } = require('./agent-model');
-const { getEnhancedEnv, whichBinary, IS_WINDOWS, defaultAgentWorkdir, resolveAgentWorkdir } = require('./paths');
+const { getEnhancedEnv, refreshLoginShellDirs, whichBinary, IS_WINDOWS, defaultAgentWorkdir, resolveAgentWorkdir } = require('./paths');
 const { hostFreeEnv } = require('./host-agent');
 const { LogWriter } = require('./log-writer');
 const { redactDiagnostic } = require('./adapters/health-status');
 const { installCommandFor } = require('./probe');
 const { deviceCredentialKey, decryptCredentials } = require('./credential-envelope');
 const { BrowserLogin, BROWSER_LOGIN_TYPES, loginMethods } = require('./browser-login');
+const {
+  PROVABLE_SIGN_INS, SIGN_IN_PROOF_TIMEOUT_MS, signInFingerprint, signInVerdict, proofIsCurrent, withSignInProof, needsSignInProof,
+} = require('./sign-in-proof');
 
 /** Types whose endpoint is one device-wide config file of their own. None
  *  left: OpenClaw gives each keyed agent a private store (adapters/openclaw.js)
@@ -110,6 +113,14 @@ function probeMaxAge(last, maxAgeMs) {
 }
 // Probe results a runtime reinstall fixes: tested again as soon as one succeeds.
 const REPROBE_AFTER_REPAIR = new Set(['version_incompatible', 'install_incomplete']);
+// What a connection test on a CLI that was out of date can have said; a key or
+// a sign-in it lacks is not fixed by updating it.
+const REPROBE_AFTER_UPDATE = new Set([...REPROBE_AFTER_REPAIR,
+  'not_installed', 'service_unavailable', 'cli_error', 'empty_response', 'timeout']);
+// How long an agent's start waits for an update of its CLI under way, and how
+// long after a failed update the next agent start tries again.
+const RUNTIME_UPDATE_START_WAIT_MS = 10 * 60 * 1000;
+const RUNTIME_UPDATE_RETRY_MS = 60 * 60 * 1000;
 
 /**
  * Mask an API key for display (same shape the workspace backend uses for
@@ -194,6 +205,46 @@ function installFailureOf(stdout) {
 }
 
 /**
+ * Windows NTSTATUS codes a process that Windows itself stopped exits with,
+ * printed as unsigned decimals ("exited with code 3221225794") that nobody can
+ * read (daily errors dashboard, 2026-12-14: 0xC0000142 for every agent on one
+ * PC, 0xC0000005 on another).
+ */
+const RESTART_FIX = 'Restart the computer (or allow OpenAgents in its security software, which can block it), then test again; '
+  + 'if it keeps failing, reinstall OpenAgents.';
+const WINDOWS_CRASHES = {
+  0xC0000005: { what: 'it crashed (access violation)', fix: RESTART_FIX },
+  0xC0000142: {
+    what: 'a DLL failed to initialize as it started',
+    fix: 'Windows could not start the OpenAgents test process, usually because security software blocked it or the '
+      + 'computer is low on memory. ' + RESTART_FIX,
+  },
+  0xC0000135: {
+    what: 'a DLL it needs is missing',
+    fix: 'Part of what the OpenAgents test process needs is missing on this computer. Reinstall OpenAgents, and install '
+      + "Microsoft's Visual C++ Redistributable if it is not there, then test again.",
+  },
+  0xC000001D: {
+    what: 'the processor does not support an instruction it uses',
+    fix: "This computer's processor cannot run the Node.js build OpenAgents uses. Run the agent on a newer computer.",
+  },
+  0xC0000409: {
+    what: 'it ended on a fatal error',
+    fix: 'The OpenAgents test process stopped on a fatal error before it could report one. Restart OpenAgents and test '
+      + 'again; if it keeps failing, reinstall OpenAgents.',
+  },
+};
+
+/** `{ hex, what, fix }` for an exit code that is a Windows crash status, else null. */
+function windowsCrash(code) {
+  const n = Number(code);
+  if (!Number.isInteger(n)) return null;
+  const u = n < 0 ? n >>> 0 : n;
+  const known = WINDOWS_CRASHES[u];
+  return known ? { hex: `0x${u.toString(16).toUpperCase().padStart(8, '0')}`, ...known } : null;
+}
+
+/**
  * One line that says why a crashed `agn probe` child died. Node's stack dump
  * starts with "node:internal/modules/cjs/loader:1433 / throw err; / ^", which
  * is all a 400-char head of it ever showed; the line that names the problem
@@ -209,8 +260,13 @@ function probeCrashSummary(stderr, { code = null, signal = null } = {}) {
     ? `The test process was stopped (${signal}) before it reported a result`
     : (said ? '' : code == null
       ? 'The test process ended before it reported a result'
-      : `The test process exited with code ${code} before it reported a result`);
+      : `The test process exited with code ${code}${crashNote(code)} before it reported a result`);
   return [ended, said].filter(Boolean).join(': ');
+}
+
+function crashNote(code) {
+  const crash = windowsCrash(code);
+  return crash ? ` (${crash.hex}: ${crash.what})` : '';
 }
 
 /**
@@ -253,6 +309,8 @@ class Daemon {
     this._nodeClients = new Map();       // node_id -> WorkspaceClient, one per private connection
     this._runningCommands = new Set();   // node-command ids currently executing
     this._runtimes = [];                 // detected agent runtimes for the node view
+    this._signInProofs = new Map();      // type -> { fingerprint, verdict, at }: does the CLI's sign-in really work (sign-in-proof.js)
+    this._signInChecks = new Map();      // type -> in-flight proof
     this._runtimesInterval = null;
     this._probes = this._loadProbes();   // type → last smoke-test result (persisted)
     this._probeInterval = null;
@@ -270,6 +328,8 @@ class Daemon {
     this._lifecycleSeq = 0;
     this._launchedAs = {};
     this._runtimeRepairs = new Map(); // agent type → in-flight reinstall of its supported version
+    this._runtimeUpgrades = new Map(); // agent type → in-flight background update of a runtime that still runs
+    this._runtimeUpgradeFailedAt = new Map(); // agent type → when its last background update failed
   }
 
   // ── Agent smoke tests (probes) ─────────────────────────────────────────
@@ -308,8 +368,17 @@ class Daemon {
    */
   async _probeAgent(name) {
     if (this._probeInFlight.has(name)) return this._probes[name] || null;
-    const agent = this.config.getAgent(name);
+    let agent = this.config.getAgent(name);
     if (!agent) return null;
+    // The test runs the agent's CLI: not while npm replaces it (a running
+    // opencode.exe fails the update on Windows), and not to report a CLI
+    // missing that is only being swapped. It runs on the new one after.
+    const updating = this._runtimeUpgrades.get(agent.type || 'openclaw');
+    if (updating) {
+      await this._waitForRuntimeUpdate(updating.job);
+      agent = this.config.getAgent(name);
+      if (!agent || this._probeInFlight.has(name)) return this._probes[name] || null;
+    }
     const type = agent.type || 'openclaw';
     this._probeInFlight.add(name);
     try {
@@ -336,7 +405,9 @@ class Daemon {
           guidance: [
             r.signal
               ? 'The test was stopped before it finished, usually because OpenAgents was restarting or quitting. Test again.'
-              : 'The OpenAgents test could not start on this device. Restart OpenAgents and test again; if it keeps failing, reinstall OpenAgents.',
+              : windowsCrash(r.code)
+                ? `The agent itself was not tested. ${windowsCrash(r.code).fix}`
+                : 'The OpenAgents test could not start on this device. Restart OpenAgents and test again; if it keeps failing, reinstall OpenAgents.',
           ],
           at: new Date().toISOString(),
         };
@@ -386,9 +457,9 @@ class Daemon {
    * "<version> is not supported"; nothing tested it again until the hourly
    * sweep, so the device card kept that error for an agent that now worked.
    */
-  _reprobeAfterRepair(agentType) {
+  _reprobeAfterRepair(agentType, failed = (p) => REPROBE_AFTER_REPAIR.has(p.code)) {
     const due = this.config.getAgents().filter((a) => (a.type || 'openclaw') === agentType
-      && this._probes[a.name] && REPROBE_AFTER_REPAIR.has(this._probes[a.name].code));
+      && this._probes[a.name] && failed(this._probes[a.name]));
     if (!due.length) return;
     (async () => {
       for (const a of due) {
@@ -660,8 +731,12 @@ class Daemon {
   }
 
   _heartbeatRuntimes() {
-    return (this._runtimes || []).map((rt) => {
-      if (!rt) return rt;
+    return (this._runtimes || []).map((detected) => {
+      if (!detected) return detected;
+      // A credentials file is not a working sign-in: say what the check found.
+      const rt = PROVABLE_SIGN_INS.includes(detected.type)
+        ? withSignInProof(detected, this._signInProofs.get(detected.type), signInFingerprint(detected.type), this._signInChecks.has(detected.type))
+        : detected;
       // Whatever `agn login` can sign in, which is wider than _hasCliSignIn:
       // OpenCode signs in without the registry marking it a sign-in agent.
       const out = this._agnLoginFor(rt.type) ? { ...rt, loginCommand: agnLoginCommand(rt.type) } : rt;
@@ -1072,6 +1147,31 @@ class Daemon {
     return { baseUrl, apiKey, protocol };
   }
 
+  /**
+   * The models a Cursor key (or, without one, the CLI's own sign-in) can use.
+   * `agentEnv` is the env an existing agent runs on. For a key typed in the
+   * form there is none, and a Cursor key or token in the daemon's own
+   * environment is left out: the test is of the key typed.
+   */
+  async _listCursorModels({ apiKey = '', agentEnv = {} } = {}) {
+    const { Installer } = require('./installer');
+    const { runCommand } = require('./probe');
+    const { shouldUseShellForBinary } = require('./adapters/health-status');
+    const { listCursorModels } = require('./cursor-models');
+    const binary = new Installer(this.registry, this.config.configDir).which('cursor');
+    const env = getEnhancedEnv();
+    delete env.CURSOR_API_KEY;
+    delete env.CURSOR_AUTH_TOKEN;
+    Object.assign(env, agentEnv);
+    return listCursorModels({
+      binary,
+      apiKey,
+      env,
+      run: runCommand,
+      shell: !!binary && shouldUseShellForBinary(binary),
+    });
+  }
+
   _agentEndpoint(a) {
     let typeEnv = {};
     try { typeEnv = this.envManager.load(a.type) || {}; } catch {}
@@ -1261,6 +1361,9 @@ class Daemon {
       ? Array.from({ length: Math.min(RUNTIME_DETECT_GROUPS, types.length) }, (_, i) =>
         types.filter((_, j) => j % RUNTIME_DETECT_GROUPS === i))
       : [null];
+    // Ask the login shell for PATH here, once, when the shared answer has
+    // aged out — otherwise each of the children below starts a shell of its own.
+    try { await refreshLoginShellDirs(); } catch {}
     const found = new Map();
     await Promise.all(groups.map(async (group) => {
       const args = group ? ['runtimes', '--json', '--types', group.join(',')] : ['runtimes', '--json'];
@@ -1279,6 +1382,58 @@ class Daemon {
     this._runtimes = order.map((type) => found.get(type) || previous.get(type)).filter(Boolean);
     this._cliModelsAfterDetection(previous);
     this._probeNewlyReady(previous);
+    this._proveSignIns();
+  }
+
+  /**
+   * Whether `type`'s sign-in on this device really works: a tiny prompt on the
+   * CLI's own login (`agn probe <type> --sign-in`). 'valid', 'invalid' or
+   * 'unknown' (no network, rate limit: nothing said against it). Kept per
+   * credentials file, so it runs again only for a new sign-in or on a recheck.
+   */
+  async _proveSignIn(type, { retryUnknown = false } = {}) {
+    if (!PROVABLE_SIGN_INS.includes(type)) return 'unknown';
+    const known = this._signInProofs.get(type);
+    if (proofIsCurrent(known, signInFingerprint(type)) && !(retryUnknown && known.verdict === 'unknown')) return known.verdict;
+    if (this._signInChecks.has(type)) return this._signInChecks.get(type);
+    const check = (async () => {
+      let verdict = 'unknown';
+      try {
+        const r = await this._runAgn(['probe', type, '--sign-in', '--json'], { timeoutMs: SIGN_IN_PROOF_TIMEOUT_MS });
+        verdict = signInVerdict(parseProbeOutput(r.stdout));
+      } catch {}
+      // The file as the check left it: Claude Code rewrites its credentials
+      // while it tries to renew a dead sign-in, and a verdict filed under the
+      // file from before matched nothing, so the dead sign-in read signed in.
+      this._signInProofs.set(type, { fingerprint: signInFingerprint(type), verdict, at: Date.now() });
+      return verdict;
+    })().finally(() => this._signInChecks.delete(type));
+    this._signInChecks.set(type, check);
+    return check;
+  }
+
+  /**
+   * Check, in the background, each sign-in detection calls
+   * signed in that has no current proof. The workspace hears "checking" while
+   * it runs and "not signed in" if the sign-in turns out dead.
+   */
+  _proveSignIns() {
+    const due = (this._runtimes || []).filter((rt) => needsSignInProof(rt)
+      && !proofIsCurrent(this._signInProofs.get(rt.type), signInFingerprint(rt.type)))
+      .map((rt) => rt.type);
+    if (!due.length || this._provingSignIns) return;
+    this._provingSignIns = (async () => {
+      // All at once (two types at most), so each reads "checking" until it answers.
+      const checks = due.map((type) => {
+        const before = this._signInProofs.get(type);
+        return this._proveSignIn(type).catch(() => 'unknown').then((verdict) => {
+          if (!before || before.verdict !== verdict) this._log(`Sign-in check for ${type}: ${verdict}`);
+        });
+      });
+      this._nodeHeartbeat().catch(() => {});
+      await Promise.all(checks);
+      await this._nodeHeartbeat();
+    })().catch(() => {}).finally(() => { this._provingSignIns = null; });
   }
 
   /**
@@ -1483,14 +1638,34 @@ async _runNodeCommand(n, cmd) {
             const result = await this._runAgn(['runtimes', '--json', '--types', type], { timeoutMs: 30_000 });
             return result.code === 0 && JSON.parse(result.stdout).some(rt => rt.type === type && rt.signedIn === true);
           },
-          onDone: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
+          // However a sign-in ends, report the type again at once: the page must
+          // not keep a "signed in" read from before the login touched its files.
+          onEnd: () => { this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {}); },
+          // A new sign-in: whatever was proven about the old one no longer applies.
+          onDone: (type) => { this._signInProofs.delete(type); },
         });
         const owner = `${n.workspace_id}:${n.node_id}`;
         if (action === 'login_start') {
           const type = args.type;
           const binary = await this._prepareBrowserLogin(type);
           const method = typeof args.method === 'string' ? args.method : undefined;
-          data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          // Never run a CLI's login over a sign-in already in place: `codex
+          // login --device-auth` deletes ~/.codex/auth.json as it starts, so a
+          // device with an existing Codex login was signed out by the very
+          // sign-in meant to confirm it — and the page, shown "signed in" by the
+          // detection that ran just before, then created an agent with no login.
+          // Only for a type with one way to sign in (counted on every platform):
+          // OpenCode's ChatGPT and Copilot logins are separate accounts.
+          // "Signed in" on disk is checked for real first (sign-in-proof.js): a
+          // sign-in that can no longer be renewed is still a file, and both CLIs
+          // call it logged in. Only one proven dead gets the login.
+          if (loginMethods(type, 'linux').length <= 1 && await this._browserLogins.verify(type).catch(() => false)
+            && await this._proveSignIn(type, { retryUnknown: true }).catch(() => 'unknown') !== 'invalid') {
+            data = this._browserLogins.alreadySignedIn(owner, type, method);
+            this._refreshRuntimes().then(() => this._nodeHeartbeat()).catch(() => {});
+          } else {
+            data = this._browserLogins.start(owner, type, binary, getEnhancedEnv(), process.platform, method);
+          }
         } else if (action === 'login_input') {
           if (!cmd.args?.encryptedCredentials) throw new Error('Authorization codes must be encrypted for this device.');
           data = this._browserLogins.input(owner, args.sessionId, args.config?.code);
@@ -1516,18 +1691,33 @@ async _runNodeCommand(n, cmd) {
         // exists (the add-agent form), the endpoint comes with the command and
         // the key sealed for this device.
         let endpoint;
-        if (name) {
-          const agent = this.config.getAgent(name);
-          if (!agent || !this._agentOnNodeWorkspace(agent, n)) {
-            throw new Error(`Agent '${name}' is not managed by this workspace`);
-          }
-          endpoint = this._agentEndpoint(agent);
-          if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
-        } else {
-          if (!args.type) throw new Error('Missing agent name');
-          endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
+        let listed;
+        const agent = name ? this.config.getAgent(name) : null;
+        if (name && (!agent || !this._agentOnNodeWorkspace(agent, n))) {
+          throw new Error(`Agent '${name}' is not managed by this workspace`);
         }
-        const listed = await listEndpointModels(endpoint);
+        if (!name && !args.type) throw new Error('Missing agent name');
+        if ((agent ? agent.type : args.type) === 'cursor') {
+          // A Cursor key is for Cursor's service, not a model API: its CLI
+          // tests it and lists the account's models (src/cursor-models.js).
+          // An existing agent is tested on the env it runs on (_buildAgentEnv:
+          // its settings over the daemon's, a signed-in agent's keys dropped);
+          // before it exists, on the key the form typed. A typed endpoint is
+          // not used: the Cursor agent has nowhere to keep one.
+          const agentEnv = agent ? this._buildAgentEnv(agent) : {};
+          listed = await this._listCursorModels({
+            apiKey: String((agent ? agentEnv.CURSOR_API_KEY : args.apiKey) || '').trim(),
+            agentEnv,
+          });
+        } else {
+          if (agent) {
+            endpoint = this._agentEndpoint(agent);
+            if (!endpoint.baseUrl) throw new Error(`Agent '${name}' uses its CLI's default endpoint`);
+          } else {
+            endpoint = this._typedEndpoint(args.type, String(args.baseUrl || '').trim(), String(args.apiKey || '').trim());
+          }
+          listed = await listEndpointModels(endpoint);
+        }
         ok = listed.models.length > 0;
         message = ok ? `Listed ${listed.models.length} model(s)` : listed.error;
         data = { models: listed.models };
@@ -1542,7 +1732,10 @@ async _runNodeCommand(n, cmd) {
         const sessions = await runLocalSessions('listLocalSessions', [args.type, {
           limit: Number(args.limit) || 200,
         }], { timeoutMs: 40000 });
-        data = { type: args.type, sessions };
+        // What the list can't show and why (OpenCode 2.x sessions, for now).
+        // Never fails the listing.
+        const notices = await runLocalSessions('localSessionNotices', [args.type], { timeoutMs: 10000 }).catch(() => ({}));
+        data = { type: args.type, sessions, notices };
         ok = true;
         message = `Found ${sessions.length} session(s)`;
       } else if (action === 'import_local_session') {
@@ -1673,7 +1866,7 @@ async _runNodeCommand(n, cmd) {
 
     // Periodic status (heavy: JSON serialize + write) every 5s.
     this._statusInterval = setInterval(() => {
-      this._writeStatus();
+      if (this._stillOwnsDevice()) this._writeStatus();
     }, 5000);
 
     // Command file poll (cheap: existsSync on a tiny file) every 200ms so
@@ -1788,8 +1981,12 @@ async _runNodeCommand(n, cmd) {
     );
     await Promise.all(kills);
 
-    this._writeStatus();
-    this._cleanupPid();
+    // A daemon that stepped down leaves both files alone: they describe the
+    // daemon that took over.
+    if (!this._superseded) {
+      this._writeStatus();
+      this._cleanupPid();
+    }
     this._log('Daemon stopped');
     if (this._logWriter) await this._logWriter.flush();
 
@@ -1988,6 +2185,14 @@ async _runNodeCommand(n, cmd) {
       console.error(`Run 'agn down' first, or 'agn status' to check.`);
       process.exit(1);
     }
+    // A daemon on this computer that this process can't see (we run inside an
+    // app's sandbox) already runs the agents: a second one would take them
+    // over and then die with the sandbox.
+    const hiddenPid = Daemon.foreignDaemonPidSync(configDir);
+    if (hiddenPid) {
+      console.error(`Daemon already running on this computer, outside this sandbox (PID ${hiddenPid}); using it.`);
+      return null;
+    }
     // Stale pid file — clean up before spawning fresh
     if (Daemon._readPid(pidFile)) {
       try { fs.unlinkSync(pidFile); } catch {}
@@ -2101,6 +2306,9 @@ async _runNodeCommand(n, cmd) {
     const live = Daemon.runningDaemonPid(configDir);
     if (live) return live;
 
+    // Not when the files may belong to a daemon this process can't see (an
+    // app sandbox): removing them made that daemon give up its agents.
+    if (Daemon._hiddenDaemonStatus(configDir)) return null;
     Daemon._cleanupStaleDaemonFiles(pidFile, statusFile);
     return null;
   }
@@ -2354,6 +2562,61 @@ async _runNodeCommand(n, cmd) {
     return next;
   }
 
+  /**
+   * Update a runtime the launcher installed when the adapter reports it is
+   * older than the version the registry now pins, without stopping the agent.
+   * Unlike _repairRuntime the old version still works, so the agent starts at
+   * once; its messages wait for the update (holdForRuntimeUpgrade) and then
+   * run on the new version, and a failed update leaves the old one in place.
+   *
+   * OpenCode's free models stopped answering OpenCode 1.17.x ("Unexpected
+   * server error"), and only new installs got the version the pin moved to
+   * (daily errors dashboard, 2026-12-07). One update per agent type at a time;
+   * agents of that type starting meanwhile wait for it before their preflight
+   * (_adapterLoop), and so do connection tests (_probeAgent). After a failure
+   * a later start tries again, at most once an hour.
+   */
+  /** An update's job, or the start-wait deadline, whichever comes first. */
+  async _waitForRuntimeUpdate(job) {
+    let timer;
+    await Promise.race([job, new Promise((r) => { timer = setTimeout(r, RUNTIME_UPDATE_START_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
+  _upgradeRuntimeInBackground(name, agentType, adapter) {
+    // An agent starting while the update runs waits for it whatever its own
+    // check says: the CLI it would ask its version is the one being replaced.
+    let running = this._runtimeUpgrades.get(agentType);
+    if (!running) {
+      let wanted = null;
+      try { wanted = typeof adapter.runtimeUpgrade === 'function' ? adapter.runtimeUpgrade() : null; } catch {}
+      if (!wanted) return null;
+      // A failed update (offline at boot, a file in use on Windows) is tried
+      // again by a later start, not on every one.
+      const failedAt = this._runtimeUpgradeFailedAt.get(agentType);
+      if (failedAt && Date.now() - failedAt < RUNTIME_UPDATE_RETRY_MS) return null;
+      this._log(`${name}: ${agentType} ${wanted.from} is older than ${wanted.to}; updating it in the background`);
+      const { Installer } = require('./installer');
+      const installer = new Installer(this.registry, this.config.configDir);
+      const job = installer.installStreaming(agentType, () => {})
+        .then(() => {
+          this._runtimeUpgradeFailedAt.delete(agentType);
+          this._log(`${agentType} updated to ${wanted.to}`);
+          this._reprobeAfterRepair(agentType, (p) => REPROBE_AFTER_UPDATE.has(p.code));
+          return true;
+        }, (e) => {
+          this._runtimeUpgradeFailedAt.set(agentType, Date.now());
+          this._log(`${agentType} update failed, keeping ${wanted.from}: ${redactDiagnostic(String(e && e.message || e)).slice(0, 500)}`, 'warn');
+          return false;
+        })
+        .finally(() => this._runtimeUpgrades.delete(agentType));
+      running = { job, wanted };
+      this._runtimeUpgrades.set(agentType, running);
+    }
+    if (typeof adapter.holdForRuntimeUpgrade === 'function') adapter.holdForRuntimeUpgrade(running.job, running.wanted);
+    return running.job;
+  }
+
   async _adapterLoop(name, agentCfg, info, network) {
     const { createAdapter } = require('./adapters');
     const { skillsToDisabledModules } = require('./skill-catalog');
@@ -2418,6 +2681,14 @@ async _runNodeCommand(n, cmd) {
     const superseded = () => this._shuttingDown
       || this._stoppedAgents.has(name)
       || this._processes[name] !== info;
+    // An update of this type's CLI under way (_upgradeRuntimeInBackground):
+    // preflight would ask the half-replaced CLI its version, and could take
+    // it for missing or start a second install into the same folder.
+    const updating = this._runtimeUpgrades.get(agentType);
+    if (updating) {
+      await this._waitForRuntimeUpdate(updating.job);
+      if (superseded()) return;
+    }
     try {
       // Awaited: most adapters answer synchronously, but DeepSeek's check of a
       // newer harness preview runs a child process and must not block the
@@ -2442,6 +2713,7 @@ async _runNodeCommand(n, cmd) {
     }
     // Again here, for a preflight that threw: the catch above continues.
     if (superseded()) return;
+    this._upgradeRuntimeInBackground(name, agentType, adapter);
 
     // Store adapter reference for stop and duplicate detection
     this._adapters[name] = adapter;
@@ -2651,6 +2923,8 @@ async _runNodeCommand(n, cmd) {
   _writeStatus() {
     try {
       const status = { agents: this.getStatus(), pid: process.pid };
+      const boot = Daemon.bootId();
+      if (boot) status.boot = boot;   // see foreignDaemonPid
       fs.writeFileSync(this.config.statusFile, JSON.stringify(status, null, 2), 'utf-8');
     } catch {}
   }
@@ -2812,6 +3086,73 @@ async _runNodeCommand(n, cmd) {
     } catch {}
   }
 
+  /**
+   * Whether this daemon is still the one that runs the device's agents. Asked
+   * on every status tick.
+   *
+   * The start-up guards (daemonize, `up --foreground`) keep a second daemon
+   * from starting beside a healthy one, but they cannot help once one has
+   * started anyway — and a daemon that is frozen (a stopped job, a suspended
+   * machine) looks dead to them: it rewrites no status file, and a restart
+   * that could not kill it still removes the pid file. Such a daemon woke up
+   * seven hours after its replacement had started, took every message since
+   * as new, started them all again and died mid-turn, leaving the threads on
+   * "Working". So the pid file is the claim: a daemon that finds another
+   * RUNNING daemon named there stops at once, before its agents handle
+   * anything. A missing claim, or one naming a dead process, is restated.
+   *
+   * "Running" needs more than a live pid. Whoever starts a daemon writes its
+   * pid at once (daemonize, the launcher), before that process has decided
+   * whether it may run — the start-up guard can still turn it away a moment
+   * later. Yielding to it would leave the device with no daemon at all. A
+   * daemon that did start writes the status file with its own pid, at start
+   * and every five seconds, so the claim counts once the status file names
+   * the same process.
+   */
+  _stillOwnsDevice() {
+    if (this._shuttingDown) return false;
+    const owner = Daemon._readPid(this.config.pidFile);
+    if (owner === process.pid) return true;
+    if (owner && Daemon._isAlive(owner)) {
+      if (this._statusFilePid() !== owner) return true; // not (yet) a running daemon
+      this._yieldTo(owner);
+      return false;
+    }
+    this._writePid();
+    return true;
+  }
+
+  /** The pid in the status file, or null. */
+  _statusFilePid() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.config.statusFile, 'utf-8'));
+      return (raw && Number.isInteger(raw.pid)) ? raw.pid : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Stop because another daemon owns the device now. */
+  _yieldTo(owner) {
+    this._superseded = true;
+    this._log(`Another daemon (PID ${owner}) now runs this device's agents — stopping this one so no message is handled twice`, 'warn');
+    // Silence every agent before the first await: a poll already under way
+    // must not hand its messages to a turn.
+    for (const adapter of Object.values(this._adapters || {})) {
+      try { adapter.stop(); } catch {}
+    }
+    const exit = () => this._exitProcess(0);
+    // stop() waits on child processes; do not let a stuck one keep a
+    // superseded daemon alive.
+    const hardStop = setTimeout(exit, 15000);
+    if (hardStop.unref) hardStop.unref();
+    this.stop().then(exit, exit);
+  }
+
+  _exitProcess(code) {
+    process.exit(code);
+  }
+
   _cleanupPid() {
     try { fs.unlinkSync(this.config.pidFile); } catch {}
     try { fs.unlinkSync(this.config.statusFile); } catch {}
@@ -2891,6 +3232,92 @@ async _runNodeCommand(n, cmd) {
   }
 
   /**
+   * This machine's boot id (Linux), or null. Unlike a process id it reads the
+   * same inside a sandbox or container on the machine as outside it.
+   */
+  static bootId() {
+    if (process.platform !== 'linux') return null;
+    try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim() || null; } catch { return null; }
+  }
+
+  /**
+   * The pid of a daemon that runs this device's agents on this machine but
+   * that this process cannot see, or null.
+   *
+   * An agent app that sandboxes its commands (Codex, WorkBuddy) runs `agn up`
+   * in its own process namespace: the real daemon's pid looks dead from in
+   * there, so a second daemon used to start, join the workspace as every
+   * agent (the real daemon's sessions were revoked), and die with the app's
+   * command, leaving all of them offline. The status file tells the two
+   * apart: a live daemon rewrites it every 5 s, with its machine's boot id.
+   * Same boot id, a pid we can't see and a file that is still being written
+   * means the daemon is alive outside our view.
+   */
+  static async foreignDaemonPid(configDir, { waitMs = 6500, stepMs = 250 } = {}) {
+    const first = Daemon._hiddenDaemonStatus(configDir);
+    if (!first) return null;
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+      const seen = Daemon._hiddenDaemonAfter(configDir, first);
+      if (seen !== undefined) return seen;
+    }
+    return null;                                            // it stopped writing: dead, not hidden
+  }
+
+  /**
+   * foreignDaemonPid without a promise, for the places that start a daemon
+   * from plain code (Daemon.daemonize, `agn join`). It holds the process for
+   * up to `waitMs`, and only when a status file from this boot names a
+   * process that can't be seen here and was written in the last seconds.
+   */
+  static foreignDaemonPidSync(configDir, { waitMs = 6500, stepMs = 250 } = {}) {
+    const first = Daemon._hiddenDaemonStatus(configDir);
+    if (!first) return null;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      Atomics.wait(pause, 0, 0, stepMs);
+      const seen = Daemon._hiddenDaemonAfter(configDir, first);
+      if (seen !== undefined) return seen;
+    }
+    return null;
+  }
+
+  static _readDaemonStatusStamp(configDir) {
+    const statusFile = path.join(configDir, 'daemon.status.json');
+    try {
+      const mtime = fs.statSync(statusFile).mtimeMs;
+      const raw = JSON.parse(fs.readFileSync(statusFile, 'utf-8'));
+      return { mtime, pid: raw && raw.pid, boot: raw && raw.boot };
+    } catch { return null; }
+  }
+
+  /**
+   * The status file's stamp when it may belong to a daemon hidden from this
+   * process: written on this boot, in the last 12 seconds, by a pid that is
+   * not ours and not visible here. Null otherwise. Cheap: no waiting. Whether
+   * that daemon is still alive is what foreignDaemonPid then waits to see.
+   */
+  static _hiddenDaemonStatus(configDir) {
+    const boot = Daemon.bootId();
+    if (!boot) return null;
+    const first = Daemon._readDaemonStatusStamp(configDir);
+    if (!first || first.boot !== boot || !Number.isInteger(first.pid) || first.pid === process.pid) return null;
+    if (Daemon._isAlive(first.pid)) return null;            // visible: the ordinary guard covers it
+    if (Date.now() - first.mtime > 12000) return null;      // not written lately: that daemon is gone
+    return first;
+  }
+
+  /** After a pause: the hidden daemon's pid once it has written again, null once it is known gone, undefined to keep waiting. */
+  static _hiddenDaemonAfter(configDir, first) {
+    const now = Daemon._readDaemonStatusStamp(configDir);
+    if (!now) return null;                                  // removed: it shut down
+    if (now.mtime === first.mtime) return undefined;
+    return now.boot === first.boot && Number.isInteger(now.pid) && !Daemon._isAlive(now.pid) ? now.pid : null;
+  }
+
+  /**
    * Return all distinct live daemon PIDs for this configDir (never including
    * the calling process), gathered from BOTH the pid file and the status file.
    * The pid file is considered first so its PID sorts ahead of the status
@@ -2928,4 +3355,4 @@ Daemon.IMPORT_BATCH = 50;
 // Tools whose imported sessions the same tool's agent continues (see _importLocalSession).
 Daemon.RESUMABLE_IMPORTS = new Set(['claude', 'codex', 'opencode']);
 
-module.exports = { Daemon, filesystemRoots, probeCrashSummary, parseProbeOutput, withFailureStreak, probeMaxAge };
+module.exports = { Daemon, filesystemRoots, probeCrashSummary, windowsCrash, parseProbeOutput, withFailureStreak, probeMaxAge };

@@ -146,6 +146,11 @@ function classifyOutputText(text) {
   // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
   // was a stack trace with no next step.
   if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // The same on Windows, seen through npm's .cmd shim: it runs the native
+  // program it expects next to the package ("…\node_modules\.bin\..\
+  // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
+  // that program was never put there (2026-12-14, Claude).
+  if (/node_modules[\\/]+\.bin[\\/]+[^\n]*\.exe"?'? ?(?:is not recognized as an internal or external command|不是内部或外部命令)/.test(text)) return CODE.INSTALL_INCOMPLETE;
   // Gemini CLI signed in with a personal Google account: Google ended that
   // free Code Assist tier, and the CLI says "IneligibleTierError: This client
   // is no longer supported for Gemini Code Assist for individuals". Read as a
@@ -165,7 +170,10 @@ function classifyOutputText(text) {
   // weekly limit · resets Nov 27, 2am" (twelve tests from one user, daily
   // errors dashboard 2026-11-26) and "You've hit your limit". The plan-cap
   // words are listed: "hit your rate/concurrency limit" means wait, not pay.
-  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|额度|余额/.test(text)
+  // OpenCode's used-up free tier, "Free usage limit reached. Connect a
+  // provider or subscribe to OpenCode", comes with a 429 but is the same kind
+  // of cap (daily errors dashboard, 2026-12-08).
+  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|free usage limit reached|额度|余额/.test(text)
     || /\bspend(?:ing)? limit\b|hit your (?:(?:weekly|daily|monthly|session|5-hour|plan) )?(?:usage |spend(?:ing)? )?limits?\b|subscription (?:has )?expired|(?:does not|doesn't) have an? (?:valid|active) [\w -]{0,24}subscription/.test(text)) return CODE.OUT_OF_CREDIT;
   if (/rate[- ]?limit|too many requests|\b429\b|overloaded|\b529\b/.test(text)) return CODE.RATE_LIMITED;
   // Ahead of the 403 rule below (see REGION_BLOCKED).
@@ -235,12 +243,138 @@ function classifyFailure(output, { timedOut = false, spawnError = null } = {}) {
   return classifyOutputText(text) || (reconnecting ? CODE.NETWORK : CODE.CLI_ERROR);
 }
 
+const ENDPOINT_SETTING = /^(?:\w*_)?(?:BASE_URL|API_BASE|API_BASE_URL|ENDPOINT|HOST)$|^(?:HTTPS?|ALL)_PROXY$/i;
+const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|\[?::1\]?|localhost|0\.0\.0\.0)$/i;
+
+/**
+ * The setting that sent this test to a local service that is not running:
+ * `{ where: '127.0.0.1:8400', key: 'LLM_BASE_URL', proxy: false }`, or null.
+ *
+ * "connect ECONNREFUSED 127.0.0.1:8400" read as "check your network and
+ * firewall", which sent people the wrong way: the agent's base URL (or its
+ * proxy) points at a relay, proxy or Ollama on this device that is not up
+ * (daily errors dashboard, 2026-12-10: ports 8400, 11434, 3000, 3425, 20128).
+ * Only a refusal at the very host and port one of the agent's own settings
+ * names counts: a local MCP server that is down says nothing about the
+ * model's endpoint, and a relay quoting its own upstream ("proxy: upstream
+ * unavailable: connect ECONNREFUSED …") is about that machine's localhost.
+ */
+function localRefusal(text, envs = []) {
+  const settings = [];
+  // One value per name, the agent's own over the daemon's: a stale
+  // OPENAI_BASE_URL in the daemon's environment is not where an agent that
+  // sets its own points.
+  const merged = {};
+  for (const env of [...envs].reverse()) Object.assign(merged, env || {});
+  for (const [key, value] of Object.entries(merged)) {
+    // Endpoints and proxies only; NO_PROXY lists hosts to bypass.
+    if (!ENDPOINT_SETTING.test(key) || typeof value !== 'string') continue;
+    let url;
+    try { url = new URL(/^[a-z][\w+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`); } catch { continue; }
+    if (!LOOPBACK.test(url.hostname)) continue;
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    settings.push({ port, key, proxy: /PROXY$/i.test(key) });
+  }
+  if (!settings.length) return null;
+  const refused = /\bECONNREFUSED\s+(127(?:\.\d{1,3}){3}|::1|localhost|0\.0\.0\.0):(\d{1,5})\b/gi;
+  const str = String(text || '');
+  let m;
+  while ((m = refused.exec(str))) {
+    if (/upstream[^\n]{0,40}$/i.test(str.slice(0, m.index))) continue;
+    const hit = settings.find((x) => x.port === m[2]);
+    if (hit) return { where: m[1] === '::1' ? `[::1]:${m[2]}` : `${m[1]}:${m[2]}`, key: hit.key, proxy: hit.proxy };
+  }
+  // The direct test's own timeout ("Request to 127.0.0.1:4000 timed out
+  // after 30s", utils.request): something there took the connection and never
+  // answered — a relay stuck on its upstream, Ollama loading a model — which
+  // "check the network and firewall" did not describe either (2026-12-14:
+  // ports 4000, 8787, 11434, 20128). Only at the start: that is where the
+  // test writes it, and a relay's quoted error is not.
+  const slow = /^Request to (127(?:\.\d{1,3}){3}|\[::1\]|localhost|0\.0\.0\.0)(?::(\d{1,5}))? timed out after (\d+)s\b/i.exec(str.trim());
+  if (slow) {
+    // The test calls the base URL itself, never through a proxy setting.
+    const hit = settings.find((x) => !x.proxy && (slow[2] ? x.port === slow[2] : x.port === '80' || x.port === '443'));
+    if (hit) return { where: slow[2] ? `${slow[1]}:${slow[2]}` : slow[1], key: hit.key, proxy: hit.proxy, timedOutAfter: Number(slow[3]) };
+  }
+  return null;
+}
+
+/** How a summarised page reads; the guidance keys off it. */
+const PAGE_SENTENCE = 'The endpoint answered with a web page';
+
+/** Where markup starts: an HTML page, not an API's answer. */
+const HTML_MARKER = /<(?:!doctype\s+html|html|head|body|title)\b/i;
+
+/**
+ * A web page where an API answer was expected (an HTML error page, a
+ * Cloudflare check, a captive portal), in one sentence; '' for anything else.
+ * The raw markup was quoted as the reason — "…3h_ctkfaeun7f.js" async="">
+ * </script><meta name="robots" …><title>OpenAI</title>…" — which a person
+ * cannot read.
+ */
+function htmlPageSummary(text) {
+  const s = String(text || '');
+  const at = s.search(HTML_MARKER);
+  if (at < 0) return '';
+  const before = s.slice(0, at);
+  const status = /\b(?:status|HTTP)\s+([1-5]\d{2})\b/i.exec(before);
+  const title = /<title[^>]*>\s*([^<]{1,80}?)\s*<\/title>/i.exec(s);
+  // What the CLI said ahead of the page ("ERROR: unexpected status 502 Bad
+  // Gateway", or a JSON reason), unless that too is markup cut off mid-page.
+  const lead = scrub(before.replace(/[:\s]+$/, '').trim());
+  const said = lead && !/[<>]/.test(lead) && !lead.startsWith('…')
+    ? `${lead.length > 240 ? `${lead.slice(0, 239)}…` : lead}: ` : '';
+  const what = [status ? `HTTP ${status[1]}` : '', title ? `"${scrub(title[1])}"` : ''].filter(Boolean).join(', ');
+  return `${said}${PAGE_SENTENCE}${what ? ` (${what})` : ''} instead of an API response. `
+    + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.';
+}
+
+/**
+ * A page split over lines, the status on one ("ERROR: unexpected status 403
+ * Forbidden:") and the markup on the lines right below it, summarised with
+ * that line ahead of it; '' when the picked line is not followed by a page.
+ * Only there: markup elsewhere in the output (an MCP side service's login
+ * page) says nothing about the reason that was picked.
+ */
+function pageAfter(res, picked) {
+  if (!picked || picked.includes('\n')) return '';
+  for (const stream of [res.stderr, res.stdout]) {
+    const raw = String(stream || '').split(/\r?\n/);
+    const at = raw.findIndex((l) => { const t = scrub(probeLine(l)); return t && (t === picked || t.endsWith(picked)); });
+    if (at < 0) continue;
+    const rest = raw.slice(at + 1);
+    const next = rest.findIndex((l) => l.trim());
+    // The very next line opens with markup, and the page starts within it
+    // or the two lines after.
+    if (next < 0 || !rest[next].trim().startsWith('<')) continue;
+    if (!HTML_MARKER.test(rest.slice(next, next + 3).join('\n'))) continue;
+    return htmlPageSummary(`${picked} ${rest.slice(next).join('\n')}`);
+  }
+  return '';
+}
+
+/**
+ * What to do about a web page in place of an API answer. The status code
+ * alone read a Cloudflare 403 as a rejected key, sending people to replace
+ * a key that was fine.
+ */
+function pageGuidance(label) {
+  return [
+    `${label}'s endpoint answered with a web page, so the request did not get as far as the API: your key or sign-in may well be fine.`,
+    'Check the base URL (it should be the API address, usually ending in /v1), and whether a proxy, firewall or VPN on this network is intercepting the request, then test again.',
+  ];
+}
+
 /** Human next-steps for a code. Plain strings, no markup, no secrets. */
 function buildGuidance(code, entry, agentEnv, extra = {}) {
   const label = (entry && (entry.label || entry.name)) || 'This agent';
   const type = (entry && entry.name) || 'agent';
   const login = entry && entry.check_ready && entry.check_ready.login_command;
   const flavor = authFlavor(entry, agentEnv);
+  // A page in place of the answer: what its status would mean (a rejected
+  // key for a 403) is not what happened, except where the status is the
+  // provider's own (busy, rate-limited, out of credit).
+  if (extra.page && ![CODE.SERVICE_UNAVAILABLE, CODE.RATE_LIMITED, CODE.OUT_OF_CREDIT].includes(code)) return pageGuidance(label);
   const lines = [];
   switch (code) {
     case CODE.NOT_INSTALLED:
@@ -277,9 +411,16 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
     case CODE.RATE_LIMITED:
       lines.push(`The provider is rate-limiting ${label}. Wait a few minutes and test again.`);
       break;
-    case CODE.NETWORK:
-      lines.push(`The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`);
+    case CODE.NETWORK: {
+      const local = localRefusal(extra.detail, [agentEnv, process.env]);
+      const setting = local && (local.proxy ? `proxy setting (${local.key})` : `base URL (${local.key})`);
+      lines.push(!local
+        ? `The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`
+        : local.timedOutAfter
+          ? `The local service at ${local.where} on this device, where the agent's ${setting} points, took the connection but did not answer within ${local.timedOutAfter}s. It may be stuck waiting on its own upstream provider, or still loading a model (Ollama loads one on first use). Check that service (a relay or proxy such as CC Switch, LiteLLM, Ollama, or similar) and its logs, then test again.`
+          : `Nothing is answering at ${local.where} on this device, where the agent's ${setting} points. The local service there (a relay or proxy such as CC Switch, Ollama, or similar) is not running. Start it, or change that setting, then test again.`);
       break;
+    }
     case CODE.TIMEOUT:
       lines.push(`${label} did not answer within ${Math.round((extra.timeoutMs || DEFAULT_TIMEOUT_MS) / 1000)}s. It may be waiting for interactive input (a first-run consent or login prompt).`);
       lines.push(`On the device, run the agent's CLI once in a terminal to clear any prompt, then test again.`);
@@ -352,8 +493,8 @@ async function directApiVerdict(agentEnv, entry, model, baseUrl, protocol) {
     ok: false,
     method: 'llm_api',
     code,
-    message: tail(res.error, OUTPUT_CAP),
-    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error) }),
+    message: htmlPageSummary(res.error) || tail(res.error, OUTPUT_CAP),
+    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error), detail: res.error, page: Boolean(htmlPageSummary(res.error)) }),
   };
 }
 
@@ -541,6 +682,11 @@ const PROBE_NOISE = new RegExp([
   /^OpenAI Codex v\d/,
   /^-{4,}$/,
   /^(workdir|model|provider|approval|sandbox|reasoning effort|reasoning summaries|session id): \S+$/,
+  // A workdir with spaces in it, and the sandbox line with its writable
+  // roots: "sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network
+  // access enabled)" was quoted as why a probe timed out.
+  /^workdir: (?:[a-z]:[\\/]|\/|~).*$/,
+  /^sandbox: [\w-]+(?: \[[^\]]*\])?(?: \([^)]*\))?$/,
   /^(user|hi)$/,
   /^hook: /,
   /^mcp startup:/,
@@ -557,6 +703,11 @@ const PROBE_NOISE = new RegExp([
   // Newer Claude Code: "this sign-in can end at any time from now until
   // 2026-11-25 … Run claude auth login now" (daily errors dashboard, 2026-11-23).
   /^Warning: this sign-in can end at any time\b/,
+  // Node's own notices from inside a CLI: "(node:68748) [DEP0190]
+  // DeprecationWarning: Passing args to a child process with shell option
+  // true …" was quoted as why Codex failed its test (2026-12-14).
+  /^\(node:\d+\) (?:\[\w+\] )?(?:Deprecation|Experimental)Warning:/,
+  /^\(Use `node --trace-(?:deprecation|warnings) /,
 ].map((r) => r.source).join('|'), 'i');
 
 /**
@@ -636,7 +787,9 @@ function failureMessage(res, code, timeoutMs) {
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
     || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
-  const detail = tail(telling || fallback, OUTPUT_CAP);
+  const picked = telling || fallback;
+  const page = htmlPageSummary(picked) || pageAfter(res, picked);
+  const detail = page || tail(picked, OUTPUT_CAP);
   if (res.timedOut) {
     const prefix = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
     return detail ? `${prefix}: ${detail}` : prefix;
@@ -979,10 +1132,12 @@ async function probeAgentType(connector, type, opts = {}) {
     }
     if (unexplained && staticVerdict) return done(staticVerdict);
 
+    const message = failureMessage(res, code, timeoutMs);
     return done({
-      ok: false, method: 'cli', code,
-      message: failureMessage(res, code, timeoutMs),
-      guidance: buildGuidance(code, entry, agentEnv, { timeoutMs }),
+      ok: false, method: 'cli', code, message,
+      guidance: buildGuidance(code, entry, agentEnv, {
+        timeoutMs, detail: `${res.stderr || ''}\n${res.stdout || ''}`, page: message.includes(PAGE_SENTENCE),
+      }),
     });
   }
 
@@ -1058,8 +1213,10 @@ async function probeAgentType(connector, type, opts = {}) {
     const code = directFailureCode(res && res.error, protocol);
     return done({
       ok: false, method: 'llm_api', code,
-      message: tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
-      guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res && res.error) }),
+      message: htmlPageSummary(res && res.error) || tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
+      guidance: buildGuidance(code, entry, agentEnv, {
+        param: refusedParam(res && res.error), detail: res && res.error, page: Boolean(htmlPageSummary(res && res.error)),
+      }),
     });
   }
 
@@ -1077,4 +1234,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, localRefusal, htmlPageSummary, pageGuidance, CODE, DEFAULT_TIMEOUT_MS };

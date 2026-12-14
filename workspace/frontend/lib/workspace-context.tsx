@@ -9,6 +9,7 @@ import { StopRequestTracker, confirmsStop } from './stop-requests';
 import { useOpenAgentsAuth } from './openagents-auth-context';
 import { generateUserId, getStoredIdentity, storeIdentity } from './identity';
 import { networkAgentToWorkspaceAgent, networkChannelToSession } from './types';
+import { workLooksStale } from './stale-work';
 import { desktopHost, requestedDesktopThread } from './desktop-host';
 import { requestedResource } from './resource-link';
 import { isOpaqueThreadId, requestedThreadId, resolveThreadLink } from './thread-link';
@@ -155,6 +156,8 @@ interface LastMessageInfo {
   isStatus?: boolean;
   /** Sender is an agent. Only an agent's message can confirm a stop. */
   isAgent?: boolean;
+  /** When the message was sent (unix ms), to tell a stale progress update. */
+  at?: number;
 }
 
 interface WorkspaceContextValue {
@@ -180,7 +183,7 @@ interface WorkspaceContextValue {
   monitorMode: boolean;
   acknowledgeCompletion: (sessionId: string) => void;
   agentModes: Record<string, string>;
-  updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean) => void;
+  updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => void;
   setSessionActive: (sessionId: string, active: boolean) => void;
   /** The server unarchived this thread because a person wrote in it: show it as active. */
   markSessionUnarchived: (sessionId: string) => void;
@@ -727,7 +730,7 @@ export function WorkspaceProvider({
     };
   }, [currentUser.id, currentUser.name]);
 
-  const updateLastMessage = useCallback((sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean) => {
+  const updateLastMessage = useCallback((sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => {
     // Only the agent can confirm a stop. Treating any non-status message as
     // confirmation let the user's own just-sent message clear the latch and
     // cancel the retry and give-up timers, with nothing actually stopped.
@@ -744,15 +747,40 @@ export function WorkspaceProvider({
       if (!content && !prev[sessionId]) return prev;
       const existing = prev[sessionId];
       const truncated = content.slice(0, 100);
-      if (existing && existing.content === truncated && existing.senderName === senderName && existing.isStatus === isStatus) {
+      if (existing && existing.content === truncated && existing.senderName === senderName && existing.isStatus === isStatus && existing.at === at) {
         return prev;
       }
       return {
         ...prev,
-        [sessionId]: { senderName, content: truncated, isStatus },
+        [sessionId]: { senderName, content: truncated, isStatus, at },
       };
     });
   }, []);
+
+  // Threads whose last progress update still stands. See workLooksStale: an
+  // update is dropped once its agent is offline or reports no run in the
+  // thread. Re-checked on a timer too, since the grace period can run out with
+  // nothing else changing.
+  const [staleCheckAt, setStaleCheckAt] = useState(() => Date.now());
+  const hasActiveSessions = activeSessionIds.size > 0;
+  useEffect(() => {
+    if (!hasActiveSessions) return;
+    const timer = setInterval(() => setStaleCheckAt(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [hasActiveSessions]);
+  const liveSessionIds = useMemo(() => {
+    const now = Math.max(staleCheckAt, Date.now());
+    let live: Set<string> | null = null;
+    for (const sessionId of activeSessionIds) {
+      const last = lastMessageBySession[sessionId];
+      if (!last?.isStatus) continue;
+      const agent = agents.find((a) => a.agentName === last.senderName);
+      if (!workLooksStale(agent, sessionId, last.at, now)) continue;
+      live = live ?? new Set(activeSessionIds);
+      live.delete(sessionId);
+    }
+    return live ?? activeSessionIds;
+  }, [activeSessionIds, lastMessageBySession, agents, staleCheckAt]);
 
   const setSessionActive = useCallback((sessionId: string, active: boolean) => {
     setActiveSessionIds((prev) => {
@@ -1059,7 +1087,7 @@ export function WorkspaceProvider({
                 });
               }
               const isAgent = (pick.source || '').startsWith('openagents:');
-              return { sessionId: ch.sessionId, senderName: sender, content, isStatus, isAgent };
+              return { sessionId: ch.sessionId, senderName: sender, content, isStatus, isAgent, at: pick.timestamp };
             } catch { /* ignore */ }
             return null;
           })
@@ -1068,7 +1096,7 @@ export function WorkspaceProvider({
         for (let i = 0; i < previews.length; i++) {
           const p = previews[i];
           if (p && p.content) {
-            batch[p.sessionId] = { senderName: p.senderName, content: p.content.slice(0, 100), isStatus: p.isStatus, isAgent: p.isAgent };
+            batch[p.sessionId] = { senderName: p.senderName, content: p.content.slice(0, 100), isStatus: p.isStatus, isAgent: p.isAgent, at: p.at };
           }
           // Mark timestamp as known only after successful fetch (so failures retry next poll)
           if (p) {
@@ -2324,7 +2352,7 @@ export function WorkspaceProvider({
         loading,
         error,
         lastMessageBySession,
-        activeSessionIds,
+        activeSessionIds: liveSessionIds,
         stoppingSessionIds,
         completedSessionIds,
         monitorMode,

@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { ChevronRight, Settings } from 'lucide-react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Item, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item';
@@ -20,6 +21,7 @@ export function MoreAgents({ agents, moreOnline, owned, showLabels = true, onNav
   agents: WorkspaceAgent[]; moreOnline: number; owned: boolean; showLabels?: boolean; onNavigate?: () => void;
 }) {
   const t = useT();
+  const availabilityOf = useAgentAvailability();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const { currentUser, setCurrentSessionId } = useWorkspace();
@@ -51,7 +53,7 @@ export function MoreAgents({ agents, moreOnline, owned, showLabels = true, onNav
               setSelectedAgentName(null); setCurrentSessionId(dmSessionId(myAddress(currentUser), `openagents:${agent.agentName}`));
               openView('threads'); setThreadFilter('all'); openMobileDetail(); setOpen(false); onNavigate?.();
             }}>
-              <ItemMedia><AgentAvatar name={agent.agentName} size={24} status={agent.status} showStatus /></ItemMedia>
+              <ItemMedia><AgentAvatar name={agent.agentName} size={24} availability={availabilityOf(agent)} showStatus /></ItemMedia>
               <ItemContent className="min-w-0"><ItemTitle className="max-w-full truncate font-normal">{agentLabel(agent)}</ItemTitle></ItemContent>
             </button>
           </Item>

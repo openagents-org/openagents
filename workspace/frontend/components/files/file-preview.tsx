@@ -157,7 +157,7 @@ export function FilePreview() {
         <FilePreviewActions
           file={file}
           kind={kind}
-          editable={kind === 'markdown' && content !== null}
+          editable={kind === 'markdown' && content !== null && !preview.forbidden}
           editing={draft !== null}
           saving={saving}
           dirty={dirty}

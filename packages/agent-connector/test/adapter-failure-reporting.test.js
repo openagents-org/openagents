@@ -499,3 +499,48 @@ describe('An unclassified exception is redacted before it reaches the channel', 
     assert.deepEqual(offenders, []);
   });
 });
+
+describe('A full disk reaches the channel as guidance, not a bare errno', () => {
+  const { DISK_FULL_GUIDANCE } = require('../src/adapters/run-failure');
+  const BaseAdapter = require('../src/adapters/base');
+
+  /** The real sendError, with only the workspace call faked. */
+  function withRealSendError(a) {
+    a.posted.sent = [];
+    a.sendError = BaseAdapter.prototype.sendError;
+    a.client = { ...a.client, sendMessage: async (_ws, _ch, _tok, text) => { a.posted.sent.push(text); } };
+    return a;
+  }
+
+  it('rewrites an ENOSPC thrown while preparing a turn', async () => {
+    // What the Claude adapter posted when its MCP config could not be written.
+    const a = withRealSendError(makeHermes());
+    await a.sendError('chan-1', 'ENOSPC: no space left on device, write');
+
+    assert.equal(a.posted.sent.length, 1);
+    assert.ok(a.posted.sent[0].startsWith(DISK_FULL_GUIDANCE), a.posted.sent[0]);
+    assert.match(a.posted.sent[0], /Details: ENOSPC: no space left on device, write$/);
+  });
+
+  it('covers the channel worker\'s catch-all for every adapter', async () => {
+    const a = withRealSendError(makeHermes());
+    a._handleMessage = async () => { throw new Error('ENOSPC: no space left on device, write'); };
+
+    await a._channelWorker('chan-1', { ...MSG });
+
+    assert.equal(a.posted.sent.length, 1);
+    assert.ok(a.posted.sent[0].startsWith(DISK_FULL_GUIDANCE), a.posted.sent[0]);
+    assert.match(a.posted.sent[0], /Details: Agent error: ENOSPC/);
+  });
+
+  it('posts any other error unchanged', async () => {
+    const a = withRealSendError(makeHermes());
+    await a.sendError('chan-1', 'Error processing message: spawn hermes ENOENT');
+    // About a container the agent was building, not this device.
+    await a.sendError('chan-1', 'Build failed: write /var/lib/docker/overlay2/x: no space left on device');
+    assert.deepEqual(a.posted.sent, [
+      'Error processing message: spawn hermes ENOENT',
+      'Build failed: write /var/lib/docker/overlay2/x: no space left on device',
+    ]);
+  });
+});

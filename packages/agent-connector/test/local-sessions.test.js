@@ -6,7 +6,7 @@ require('./helpers/temp-home').useTempHome(); // keep session records out of the
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { listLocalSessions, readLocalSession, maskSecrets } = require('../src/local-sessions');
+const { listLocalSessions, localSessionNotices, readLocalSession, maskSecrets } = require('../src/local-sessions');
 
 const CLAUDE_ID = '11111111-2222-3333-4444-555555555555';
 const OA_CLAUDE_ID = '99999999-2222-3333-4444-555555555555';
@@ -515,5 +515,37 @@ describe('local sessions: newer Codex context blocks', () => {
       assert.equal(session.messageCount, 2);
       assert.equal(session.messageCount, readLocalSession('codex', session.id, { env }).messages.length);
     }
+  });
+});
+
+describe('local session notices', () => {
+  // OpenCode 2.x keeps its sessions in session_v2, next to the 1.x session
+  // table it leaves in place (OpenCode desktop 2.4.4); the importer reads only
+  // the 1.x table, so the picker says how many it can't show.
+  it('counts OpenCode 2.x sessions the importer cannot read, minus ones a workspace agent ran', (t) => {
+    let DatabaseSync;
+    try { ({ DatabaseSync } = require('node:sqlite')); } catch { return t.skip('node:sqlite unavailable'); }
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oc2-notices-'));
+    const dataHome = path.join(root, 'data');
+    const oaHome = path.join(root, 'oa');
+    fs.mkdirSync(path.join(dataHome, 'opencode'), { recursive: true });
+    fs.mkdirSync(path.join(oaHome, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(oaHome, 'sessions', 'workspace-opencode.ids'), 'ses_ws\n');
+    const env = { XDG_DATA_HOME: dataHome, OPENAGENTS_HOME: oaHome };
+
+    assert.deepEqual(localSessionNotices('opencode', { env }), {}, 'no database');
+    const db = new DatabaseSync(path.join(dataHome, 'opencode', 'opencode.db'));
+    db.exec(`CREATE TABLE session (id TEXT, parent_id TEXT);
+      CREATE TABLE session_v2 (id TEXT, parent_id TEXT);
+      INSERT INTO session VALUES ('ses_old', NULL), ('ses_both', NULL);
+      INSERT INTO session_v2 VALUES ('ses_both', NULL), ('ses_desktop', NULL), ('ses_desktop2', NULL),
+        ('ses_child', 'ses_desktop'), ('ses_ws', NULL);`);
+    assert.deepEqual(localSessionNotices('opencode', { env }), { opencodeV2Sessions: 2 });
+    // Only the 2.x table: every top-level session there.
+    db.exec('DROP TABLE session');
+    assert.deepEqual(localSessionNotices('opencode', { env }), { opencodeV2Sessions: 3 });
+    db.close();
+    assert.deepEqual(localSessionNotices('codex', { env }), {});
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

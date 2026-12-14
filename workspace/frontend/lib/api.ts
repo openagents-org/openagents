@@ -3,8 +3,6 @@ import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
 import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
-import type { GuestLink, ThreadGuestRecord } from './guest-links';
-import type { ShareRequest as GuestRequestRecord } from './jam-api';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -18,6 +16,9 @@ import type {
   CloudAgentProvider,
   HostedAgent,
   HostedAgentProvider,
+  ExternalAgent,
+  ExternalAgentApp,
+  ExternalAgentSetup,
   AcentaAccount,
   AcentaUsage,
   DMConversation,
@@ -484,7 +485,7 @@ class WorkspaceApi {
    * that was already paired keeps its node id when it redeems a new code, so
    * this — not a new entry in the node list — is how such a pairing shows.
    */
-  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; nodeId: string | null; expired: boolean }> {
+  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; redeemedAt?: string | null; nodeId: string | null; expired: boolean }> {
     return this.request(`/v1/workspaces/${this.requireWorkspace()}/pairing-codes/${encodeURIComponent(code)}`);
   }
 
@@ -927,8 +928,11 @@ class WorkspaceApi {
     replyTo?: string,
     /** Extra event metadata, e.g. `yumi_setup` for a setup choice tapped in a Yumi message. */
     metadata?: Record<string, unknown>,
+    /** The same key on a retry stores the message once, however many attempts reach the server. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source: `human:${senderId || senderName}`,
       target: `channel/${channelName}`,
@@ -970,9 +974,12 @@ class WorkspaceApi {
     replyTo?: string,
     metadata?: Record<string, unknown>,
     attachments?: { fileId: string; filename: string; contentType: string; url: string }[],
+    /** See sendMessage. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     const isAgent = counterpart.startsWith('openagents:');
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source,
       target: counterpart,
@@ -1829,6 +1836,44 @@ class WorkspaceApi {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Agents from other apps (ChatGPT, Grok, Claude, Meta AI) over MCP
+  // ---------------------------------------------------------------------------
+
+  async listExternalAgents(): Promise<ExternalAgent[]> {
+    const res = await this.request<{ external_agents: ExternalAgent[] }>(
+      `/v1/external-agents?network=${this.requireWorkspace()}`
+    );
+    return res.external_agents;
+  }
+
+  async addExternalAgent(agentName: string, app: ExternalAgentApp, displayName?: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>('/v1/external-agents', {
+      method: 'POST',
+      body: JSON.stringify({ network: this.requireWorkspace(), agent_name: agentName, app, display_name: displayName || null }),
+    });
+  }
+
+  /** A fresh link code and setup message, to connect or reconnect the other app. */
+  async newExternalAgentLinkCode(agentName: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/link-code?network=${this.requireWorkspace()}`, { method: 'POST' });
+  }
+
+  /** Set the wake-up webhook; an empty address clears it. Omit the key to keep the saved one. */
+  async setExternalAgentWebhook(agentName: string, url: string, key?: string): Promise<ExternalAgent> {
+    return this.request<ExternalAgent>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}?network=${this.requireWorkspace()}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ webhook_url: url, ...(key !== undefined && { webhook_key: key }) }),
+      });
+  }
+
+  async testExternalAgentWebhook(agentName: string): Promise<{ ok: boolean; status: number | null; error: string | null }> {
+    return this.request(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/test-webhook?network=${this.requireWorkspace()}`, { method: 'POST' });
+  }
+
   /** Mint a one-time Google OAuth consent URL. Authenticated via headers so
    * the workspace token never appears in a URL (logs, browser history). */
   async getGoogleOAuthUrl(agentName: string, model: string): Promise<{ url: string }> {
@@ -1882,6 +1927,17 @@ class WorkspaceApi {
     });
   }
 
+  /**
+   * Hand a sent message to several agents at once (a message sent without an
+   * @). Agents it already went to are skipped, so a retry after a partial
+   * failure dispatches each one once; `results` says how each went.
+   */
+  async assignRoutingAgents(messageId: string, agents: string[]): Promise<RoutingAssignment> {
+    return this.request(`/v1/events/${encodeURIComponent(messageId)}/routing?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'POST', body: JSON.stringify({ agents, reclassify: true }),
+    });
+  }
+
   /** Send an event through the mod pipeline. */
   async sendEvent(event: {
     type: string;
@@ -1890,11 +1946,14 @@ class WorkspaceApi {
     payload?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
     visibility?: string;
+    /** Messages only: a UUID that makes a resent message a no-op on the server. */
+    idempotencyKey?: string;
   }): Promise<ONMEvent> {
     const network = this.requireWorkspace();
+    const { idempotencyKey, ...rest } = event;
     return this.request<ONMEvent>('/v1/events', {
       method: 'POST',
-      body: JSON.stringify({ ...event, network }),
+      body: JSON.stringify({ ...rest, network, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) }),
     });
   }
 
@@ -2891,9 +2950,17 @@ class WorkspaceApi {
     return { items: raw?.items || [] };
   }
 
-  /** "Why can I see this?" for the caller. */
-  async explainAccess(resourceKind: ResourceKind, resourceId: string): Promise<AccessExplanation> {
+  /** What the workspace recorded of an agent's work (replies, threads) over the last 7 and 30 days. */
+  async getAgentUsage(agentName: string): Promise<AgentUsage> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    return this.request<AgentUsage>(`/v1/agents/${encodeURIComponent(agentName)}/usage?${params}`);
+  }
+
+  /** "Why can I see this?" for the caller — or, with `right`, whether they may
+   * do that (`act` is what editing a file's content takes). */
+  async explainAccess(resourceKind: ResourceKind, resourceId: string, right?: 'read' | 'act'): Promise<AccessExplanation> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), resource_kind: resourceKind, resource_id: resourceId });
+    if (right) params.set('right', right);
     return this.request<AccessExplanation>(`/v1/access/explain?${params}`);
   }
 
@@ -2905,112 +2972,6 @@ class WorkspaceApi {
 
   async getThreadLink(sessionId: string): Promise<{ id: string; session_id: string }> {
     return this.request('/v1/thread-links', { method: 'POST', body: JSON.stringify({ network: this.requireWorkspace(), session_id: sessionId }) });
-  }
-
-  // ── OpenAgents Jam: guest links into one thread (owner/admin only) ──
-
-  async listGuestLinks(channel: string): Promise<GuestLink[]> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
-    const data = await this.request<{ links?: GuestLink[] }>(`/v1/guest-links?${params}`);
-    return data?.links || [];
-  }
-
-  /** OpenAgents Jam: guests' requests in this thread waiting for the owner (owner/admin). */
-  async listGuestRequests(channel: string): Promise<GuestRequestRecord[]> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
-    const data = await this.request<{ requests?: GuestRequestRecord[] }>(`/v1/guest-links/requests?${params}`);
-    return data?.requests || [];
-  }
-
-  async decideGuestRequest(id: string, channel: string, decision: 'approve' | 'decline'): Promise<GuestRequestRecord> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
-    const data = await this.request<{ request: GuestRequestRecord }>(`/v1/guest-links/requests/${encodeURIComponent(id)}?${params}`, {
-      method: 'POST',
-      body: JSON.stringify({ decision }),
-    });
-    return data.request;
-  }
-
-  async createGuestLink(channel: string, expiresAt: string | null): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>('/v1/guest-links', {
-      method: 'POST',
-      body: JSON.stringify({ network: this.requireWorkspace(), channel, expires_at: expiresAt }),
-    });
-    return data.link;
-  }
-
-  async updateGuestLinkExpiry(id: string, expiresAt: string | null): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ expires_at: expiresAt }),
-    });
-    return data.link;
-  }
-
-  async updateGuestLinkCanPost(id: string, canPost: boolean): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ can_post: canPost }),
-    });
-    return data.link;
-  }
-
-  /** OpenAgents Jam: the thread's guests (owner/admin). */
-  async listThreadGuests(channel: string): Promise<ThreadGuestRecord[]> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
-    const data = await this.request<{ guests?: ThreadGuestRecord[] }>(`/v1/guest-links/guests?${params}`);
-    return data?.guests || [];
-  }
-
-  async removeThreadGuest(channel: string, guestId: string): Promise<ThreadGuestRecord> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), channel });
-    const data = await this.request<{ guest: ThreadGuestRecord }>(`/v1/guest-links/guests/${encodeURIComponent(guestId)}?${params}`, { method: 'DELETE' });
-    return data.guest;
-  }
-
-  async updateGuestLinkAllowGuestAgents(id: string, allow: boolean): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ allow_guest_agents: allow }),
-    });
-    return data.link;
-  }
-
-  async updateGuestLinkAccess(id: string, access: 'link' | 'signed_in' | 'invited'): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ access }),
-    });
-    return data.link;
-  }
-
-  async addGuestLinkInvites(id: string, emails: string[]): Promise<{ link: GuestLink; added: string[] }> {
-    const data = await this.request<{ link: GuestLink; added?: string[] }>(`/v1/guest-links/${encodeURIComponent(id)}/invites?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'POST',
-      body: JSON.stringify({ emails }),
-    });
-    return { link: data.link, added: data.added || [] };
-  }
-
-  async removeGuestLinkInvite(id: string, email: string): Promise<GuestLink> {
-    const params = new URLSearchParams({ network: this.requireWorkspace(), email });
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}/invites?${params}`, { method: 'DELETE' });
-    return data.link;
-  }
-
-  async updateGuestLinkApprovalMode(id: string, mode: 'none' | 'owner' | 'off'): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ approval_mode: mode }),
-    });
-    return data.link;
-  }
-
-  async revokeGuestLink(id: string): Promise<GuestLink> {
-    const data = await this.request<{ link: GuestLink }>(`/v1/guest-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, {
-      method: 'DELETE',
-    });
-    return data.link;
   }
 
   async resolveThreadLink(id: string): Promise<{ id: string; session_id: string }> {
@@ -3134,6 +3095,23 @@ class WorkspaceApi {
     });
     return mapFileResponse(raw);
   }
+}
+
+/** GET /v1/agents/{agent}/usage. Times are unix ms. */
+export interface AgentUsage {
+  agent_name: string;
+  generated_at: number;
+  windows: { days: number; since: number; replies: number; threads: number }[];
+}
+
+/** POST /v1/events/{id}/routing with several agents. `results[agent]` is
+ * `assigned`, `already_assigned`, or why that agent was refused. */
+export interface RoutingAssignment {
+  status: string;
+  agent?: string;
+  agents?: string[];
+  assignment_event_ids?: Record<string, string>;
+  results?: Record<string, string>;
 }
 
 export const workspaceApi = new WorkspaceApi();

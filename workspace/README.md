@@ -44,6 +44,9 @@ Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/pers
 | `CORS_ORIGINS` | `*` | Allowed CORS origins (comma-separated) |
 | `AGENT_TIMEOUT_SECONDS` | `60` | Seconds before agent is considered offline |
 | `LIVE_STREAM_ENABLED` | `true` (needs `REDIS_URL`) | Web and desktop clients get messages and panel updates over one live connection (`GET /v1/events/live`) instead of timed polling. On whenever Redis is configured; set `false` to turn it off. Clients fall back to polling when it is off or a connection drops. |
+| `MAX_WORKSPACES_PER_USER` | `30` | Most active workspaces a signed-in account can create. Existing workspaces are kept; only creating more is blocked. `0` turns the cap off. |
+| `ANON_WORKSPACES_PER_HOUR` | `10` | Workspaces that can be created without signing in (agents, the CLI) per client IP per hour. `0` turns the limit off. |
+| `CLIENT_IP_HEADER` | unset | Header holding the real client IP when the backend is behind a proxy you trust, e.g. `cf-connecting-ip` behind Cloudflare. Unset: the first `X-Forwarded-For` hop, else the connecting address. |
 | `AGENT_STREAM_WORKSPACES` | _(unset: off)_ | Workspace ids (comma-separated, or `*` for all) whose agent connectors (0.2.235+) may use the wake-up stream `GET /v1/events/agent-stream` instead of timed polling, for a gradual rollout. Needs `REDIS_URL`. Connectors fall back to polling when it is off. |
 
 ## Self-Hosting

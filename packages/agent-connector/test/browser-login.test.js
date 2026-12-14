@@ -199,3 +199,45 @@ it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', ()
     assert.throws(() => manager.start('owner', 'cursor', '/bin/cursor-agent', {}, 'win32'), /not supported/);
   } finally { manager.close(); }
 });
+
+describe('sign-in state stays honest', () => {
+  function fake() {
+    const procs = [];
+    const spawnProcess = () => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+      proc.stdin = Object.assign(new EventEmitter(), { write() {}, destroy() {} });
+      proc.kill = () => { proc.killed = true; };
+      proc.pid = 999999;
+      procs.push(proc);
+      return proc;
+    };
+    const ended = [];
+    const manager = new BrowserLogin({ spawnProcess, verify: async () => false, onEnd: (type, status) => ended.push(`${type}:${status}`) });
+    return { manager, procs, ended };
+  }
+
+  it('reports every end — cancelled and failed too, not only done', async () => {
+    const { manager, procs, ended } = fake();
+    try {
+      const a = manager.start('owner', 'codex', '/bin/codex', {}, 'linux');
+      manager.cancel('owner', a.sessionId);
+      manager.start('owner', 'claude', '/bin/claude', {}, 'linux');
+      procs[1].emit('error', new Error('boom'));
+      assert.deepEqual(ended, ['codex:cancelled', 'claude:failed']);
+    } finally { manager.close(); }
+  });
+
+  it('answers "done" without running any login for a type already signed in', () => {
+    const { manager, procs } = fake();
+    try {
+      const s = manager.alreadySignedIn('owner', 'codex');
+      assert.equal(s.status, 'done');
+      assert.equal(s.type, 'codex');
+      assert.ok(s.sessionId && Number.isFinite(s.expiresAt));
+      assert.equal(procs.length, 0);
+      assert.equal(manager.read('owner', s.sessionId).status, 'done');
+      assert.throws(() => manager.read('someone-else', s.sessionId));
+    } finally { manager.close(); }
+  });
+});

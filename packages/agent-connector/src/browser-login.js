@@ -64,10 +64,20 @@ function loginDetails(type, raw, method) {
 
 /** Native CLI owns OAuth and stores its credentials. Never relay its raw output. */
 class BrowserLogin {
-  constructor({ spawnProcess = spawn, verify, onDone = () => {} } = {}) {
+  /**
+   * @param {object} [opts]
+   * @param {(type: string) => Promise<boolean>} opts.verify - whether the type is signed in now
+   * @param {(type: string) => void} [opts.onDone] - a sign-in finished signed in
+   * @param {(type: string, status: string) => void} [opts.onEnd] - a sign-in ended,
+   *   however it ended (done, failed, cancelled): what the device reports about
+   *   the type may have changed — a CLI's login can remove the sign-in it had
+   *   before (`codex login` deletes ~/.codex/auth.json as it starts).
+   */
+  constructor({ spawnProcess = spawn, verify, onDone = () => {}, onEnd = () => {} } = {}) {
     this.spawnProcess = spawnProcess;
     this.verify = verify;
     this.onDone = onDone;
+    this.onEnd = onEnd;
     this.sessions = new Map();
   }
 
@@ -119,6 +129,7 @@ class BrowserLogin {
       session.url = undefined;
       session.code = undefined;
       clearTimeout(session.timer);
+      try { this.onEnd(type, status); } catch { /* reporting only */ }
     };
     const receive = chunk => {
       if (!['starting', 'waiting'].includes(session.status)) return;
@@ -152,6 +163,19 @@ class BrowserLogin {
     return this.read(owner, session.id);
   }
 
+  /**
+   * A finished session for a type that is signed in already, with no login run:
+   * a CLI's login can sign it out first (`codex login --device-auth` deletes
+   * the credentials it finds), so it is never started over a sign-in in place.
+   */
+  alreadySignedIn(owner, type, method) {
+    const session = { id: crypto.randomUUID(), owner, type, method: method && LOGIN_SPECS[type]?.[method] ? method : undefined, status: 'done', raw: '', expiresAt: Date.now() + 10 * 60_000 };
+    this.sessions.set(session.id, session);
+    const cleanup = setTimeout(() => this.sessions.delete(session.id), 15 * 60_000);
+    cleanup.unref?.();
+    return this.read(owner, session.id);
+  }
+
   session(owner, id) {
     const session = this.sessions.get(id);
     if (!session || session.owner !== owner) throw new Error('Sign-in expired. Start again.');
@@ -176,6 +200,7 @@ class BrowserLogin {
     const session = this.session(owner, id);
     if (['starting', 'waiting'].includes(session.status)) {
       session.status = 'cancelled';
+      try { this.onEnd(session.type, 'cancelled'); } catch { /* reporting only */ }
       session.raw = ''; session.url = undefined; session.code = undefined;
       clearTimeout(session.timer);
       if (session.windows) {

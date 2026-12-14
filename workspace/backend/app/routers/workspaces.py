@@ -23,7 +23,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -63,9 +63,6 @@ PUBLIC_WORKSPACE_SETTINGS = frozenset({
     # connectors instead of timed polling (see app/services/agent_stream.py).
     "realtime_stream",
 })
-# Shown to clients but set only by the server: "openagents_share" marks a
-# workspace made by OpenAgents Share (the owner sees a "keep it" banner).
-READ_ONLY_PUBLIC_SETTINGS = frozenset({"openagents_share"})
 
 
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
@@ -187,7 +184,7 @@ def _format_workspace(ws: Workspace, members: list, now: datetime, token=None, a
     # Only documented display/behavior settings cross the API boundary.
     # Credentials and server-only settings must never ride along in this map.
     public_settings = {key: value for key, value in settings.items()
-                       if key in PUBLIC_WORKSPACE_SETTINGS or key in READ_ONLY_PUBLIC_SETTINGS}
+                       if key in PUBLIC_WORKSPACE_SETTINGS}
     # Web and desktop clients open GET /v1/events/live when this is true. It
     # reports the server-wide setting (on by default with Redis), not a
     # per-workspace toggle; older clients still read it from here.
@@ -249,6 +246,7 @@ def _format_channel(ch: Channel, db=None) -> dict:
 @router.post("")
 def create_workspace(
     body: WorkspaceCreateRequest,
+    request: Request,
     db: Session = Depends(get_db),
     authorization: Optional[str] = Header(None),
 ):
@@ -276,8 +274,24 @@ def create_workspace(
     now = datetime.now(timezone.utc)
 
     from app.access import resolve_current_user
+    from app.services import workspace_limits
     owner = resolve_current_user(db, authorization)
     creator_email = owner.email if owner else body.creator_email
+
+    if owner:
+        if workspace_limits.user_limit_reached(db, owner.email):
+            return json_response(
+                ResponseCode.FORBIDDEN,
+                f"You already have {workspace_limits.MAX_WORKSPACES_PER_USER} workspaces, the most one account "
+                "can create. Delete one you no longer use to create another.",
+                data={"error_code": "workspace_limit_reached", "limit": workspace_limits.MAX_WORKSPACES_PER_USER},
+            )
+    elif workspace_limits.anonymous_limit_reached(workspace_limits.client_ip(request)):
+        return json_response(
+            ResponseCode.TOO_MANY_REQUESTS,
+            "Too many workspaces created from this address. Sign in to create more, or try again in an hour.",
+            data={"error_code": "workspace_rate_limited", "limit_per_hour": workspace_limits.ANON_WORKSPACES_PER_HOUR},
+        )
 
     workspace = Workspace(
         slug=slug,
@@ -403,11 +417,15 @@ def list_workspaces(
     workspaces = db.execute(query.order_by(Workspace.last_activity_at.desc())).scalars().all()
     now = datetime.now(timezone.utc)
 
-    # OpenAgents Share jams live in the person's jam list (GET /v1/jams),
-    # like gists beside repositories, until they keep one as a workspace.
-    from app.services.guest_links import is_room
+    # A database that once ran the hosted share-link feature can hold
+    # workspaces it made (settings["openagents_share"]). They were never in
+    # this list unless their owner kept them as a workspace; that stays so.
+    def _share_leftover(ws) -> bool:
+        share = (ws.settings or {}).get("openagents_share")
+        return isinstance(share, dict) and not share.get("kept_as_workspace")
+
     results = [_format_workspace(ws, ws.members, now, authorization=authorization)
-               for ws in workspaces if not is_room(ws)]
+               for ws in workspaces if not _share_leftover(ws)]
 
     return success_response(results)
 
@@ -692,6 +710,8 @@ def remove_member(
 
     from app.services import hosted_agents
     hosted = hosted_agents.release(db, workspace.id, agent_name)
+    from app.services import external_agents
+    external_agents.release(db, workspace.id, agent_name)
     db.delete(member)
     db.commit()
     if hosted is not None:

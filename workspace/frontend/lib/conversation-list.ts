@@ -25,6 +25,12 @@ export function mergeConversationRows(threads: WorkspaceSession[], dms: DMConver
   });
 }
 
+/** The project group a row is filed under. Direct messages are filed like
+ *  threads: in the project they were moved to, otherwise under Unorganized. */
+export function rowsInProject(rows: ConversationRow[], assignments: Record<string, string>, projectId: string): ConversationRow[] {
+  return rows.filter(row => (assignments[row.id] || 'unorganized') === projectId);
+}
+
 /** Channels are a label on active threads, not a separate conversation type. */
 export function channelSessions(sessions: WorkspaceSession[]) {
   return sessions.filter((s) => !isIssueWorkSession(s) && !isRoutineSession(s) && s.isChannel && s.status === 'active' && !s.sessionId.startsWith('dm:'));

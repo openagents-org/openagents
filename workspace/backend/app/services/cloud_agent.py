@@ -455,16 +455,23 @@ async def _invoke_assistant_agent(
         # unexpectedly" on the next query (e.g. in _post_response). The next
         # DB op re-checks-out a validated connection (pool_pre_ping).
         db.rollback()
-        msg = await chat_completion_tools(
-            api_key=api_key,
-            provider=provider,
-            model=model,
-            messages=messages,
-            tools=use_tools,
-            system_prompt=system_prompt,
-            max_tokens=max_tokens,
-            base_url=base_url,
-        )
+        for attempt in range(2):
+            msg = await chat_completion_tools(
+                api_key=api_key,
+                provider=provider,
+                model=model,
+                messages=messages,
+                tools=use_tools,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                base_url=base_url,
+                disable_thinking=config.YUMI_THINKING == "off",
+            )
+            # An empty answer (no text, no tool call) is a model hiccup, e.g.
+            # thinking used up max_tokens: ask once more before giving up.
+            if msg.get("tool_calls") or (msg.get("content") or "").strip():
+                break
+            logger.warning("assistant %s: empty model reply (attempt %d)", agent_name, attempt + 1)
 
         tool_calls = msg.get("tool_calls")
         if not tool_calls:
@@ -1145,6 +1152,14 @@ async def _post_response(
         )
     except Exception:
         logger.warning("cloud_agent: failed to schedule watch notify", exc_info=True)
+
+    # A cloud agent (Yumi) can address an agent that lives in another app.
+    try:
+        from app.services.external_agents import deliver_for_event
+
+        _followup_executor.submit(deliver_for_event, workspace_id, snapshot)
+    except Exception:
+        logger.warning("cloud_agent: failed to schedule external agent delivery", exc_info=True)
 
     # Cloud replies do not pass through the HTTP endpoint's background
     # dispatch hook. Continue the server-authorized chain here as well.

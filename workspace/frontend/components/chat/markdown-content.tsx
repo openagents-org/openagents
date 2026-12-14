@@ -59,7 +59,7 @@ interface MarkdownContentProps {
   /** The viewer's own mention handle (their email). Mentions of it render
    * with a stronger, Slack-style highlight. */
   selfMention?: string;
-  /** Inline code naming one of these files opens it (e.g. `report.md` in a jam). */
+  /** Inline code naming one of these files opens it, e.g. `report.md`. */
   fileRefs?: Record<string, () => void>;
 }
 

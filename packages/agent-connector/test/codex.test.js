@@ -396,6 +396,27 @@ describe('Codex — what of stderr is quoted', () => {
     assert.doesNotMatch(quota, /lost its connection/);
   });
 
+  // Daily errors dashboard, 2026-12-10: every message failed this way and
+  // said only "Codex failed to complete this run".
+  it('a run that sent no credential says to sign Codex in', () => {
+    const errorMessage = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';
+    const detail = CodexAdapter._failureDetail({ errorMessage });
+    assert.match(detail, /Codex is not signed in on this device/);
+    assert.match(detail, /codex login/);
+    assert.doesNotMatch(detail, /lost its connection/);
+    // A key is set: it did not arrive, and asking for one again would not help.
+    const custom = CodexAdapter._failureDetail({ errorMessage }, { customProvider: { baseUrl: 'https://relay.example/v1' } });
+    assert.match(custom, /has an API key set, but it did not reach relay\.example/);
+    assert.match(custom, /Authorization header/);
+    const keyed = CodexAdapter._failureDetail({ errorMessage }, { hasKey: true });
+    assert.match(keyed, /has an OpenAI API key set, but Codex sent no credential/);
+    assert.doesNotMatch(keyed, /give this agent an OpenAI API key/);
+    // The ChatGPT sign-in's own step: a sign-in, whatever key is set.
+    const routing = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery unauthorized (401)' }, { hasKey: true });
+    assert.match(routing, /Codex is not signed in on this device/);
+    assert.doesNotMatch(routing, /give this agent an OpenAI API key/);
+  });
+
   it('a stream that dropped mid-run gets the same advice', () => {
     const detail = CodexAdapter._failureDetail({
       errorMessage: 'stream disconnected before completion: stream closed before response.completed',
@@ -662,6 +683,17 @@ describe('Codex — partial run that then failed', () => {
     assert.ok(sent[0].content.includes('no longer installed'));
   });
 
+  // Daily errors dashboard, 2026-12-14: "Codex couldn't run — ENOSPC: no
+  // space left on device, write" and nothing about what to do.
+  it('says the disk is full when a write of its own hit a full disk', async () => {
+    const { fake, sent } = fakeAdapter({});
+    fake._spawnCodex = async () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+    await fake._handleViaSubprocess('fix it', 'general');
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].content, /^⚠️ \*\*Codex couldn't run\*\* — The device this agent runs on is out of disk space/);
+    assert.match(sent[0].content, /Details: ENOSPC: no space left on device, write$/);
+  });
+
   it('stays quiet when the run reconnected and completed', async () => {
     // codex emits `error` events for retries it recovers from.
     const { fake, sent } = fakeAdapter({
@@ -856,7 +888,7 @@ describe('Codex — what counts as a stale thread', () => {
     const sent = [];
     const fake = Object.assign(Object.create(CodexAdapter.prototype), {
       agentEnv: {}, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
-      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '',
+      _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '', _busyRetryMs: 0,
       _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
       _spawnCodex: async (cmd) => { calls.push(cmd); return results[calls.length - 1]; },
       sendStatus: async (ch, m) => { sent.push({ kind: 'status', m }); },
@@ -891,6 +923,9 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(calls.length, 2);
     assert.equal(sent[sent.length - 1].kind, 'error');
     assert.match(sent[sent.length - 1].m, /array_above_max_length/);
+    // The message itself is over the limit, so the conversation is kept.
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.ok(!sent.some((s) => s.kind === 'status'), JSON.stringify(sent));
   });
 
   it('only the run error or the stderr reason counts as a too-large thread', () => {
@@ -947,6 +982,95 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'usage limit', stderr: 'Error: invalid_encrypted_content' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({ errorMessage: 'stream disconnected before completion' }), false);
     assert.equal(CodexAdapter._threadUnverifiable({}), false);
+  });
+
+  // Daily errors dashboard, 2026-12-02/03: Responses bridges in front of other
+  // models refused the thread's compacted state on every message of a channel.
+  it('a thread whose compacted state the endpoint cannot replay is dropped, said so, and run fresh', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: {"error":{"message":"This compaction checkpoint cannot be '
+          + 'converted to a text summary for this upstream","type":"invalid_request_error"}}' },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /compacted summary/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a reply cut short by state the bridge cannot replay is posted, and the next message starts a new thread', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: 'Checking the POS code', turnStarted: true, turnFailed: true,
+        errorMessage: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state '
+          + 'that Rustponses cannot replay' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 1);
+    assert.equal(fake._channelThreads.general, undefined);
+    assert.equal(sent[0].kind, 'response');
+    assert.match(sent[sent.length - 1].m, /continues in a new one/);
+  });
+
+  // Daily errors dashboard, 2026-12-02: four messages in a row failed while
+  // another codex process held the channel's thread.
+  const BUSY = { exitCode: 1, responseText: '', turnStarted: false,
+    stderr: 'WARN codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request\n'
+      + 'Error: thread/resume: thread/resume failed: thread old-thread already has an active writer' };
+
+  it('a thread another codex process holds is resumed again once, since the writer may be a run of ours still exiting', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, { exitCode: 0, responseText: 'same thread', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(calls[1].includes('resume'));
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, [{ kind: 'response', m: 'same thread' }]);
+  });
+
+  it('a thread another codex process keeps holding is left to it, and the turn runs in a new one', async () => {
+    const { fake, calls, sent } = fakeAdapter([BUSY, BUSY, { exitCode: 0, responseText: 'fresh answer', turnStarted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 3);
+    assert.ok(calls[1].includes('resume'));
+    assert.ok(!calls[2].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /Another Codex process/);
+    assert.equal(sent[1].m, 'fresh answer');
+  });
+
+  it('a new thread that fails for another reason keeps the old one, and says nothing about moving on', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: 'Error running remote compact task: This compaction checkpoint cannot be converted to a text summary' },
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: 'stream disconnected before completion' },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent.map((s) => s.kind), ['error'], JSON.stringify(sent));
+  });
+
+  it('a stop during the new thread keeps the old one', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true,
+        errorMessage: "Invalid 'input[3].content': array too long [array_above_max_length]" },
+      { stopped: true, responseText: '', exitCode: null },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.equal(fake._channelThreads.general, 'old-thread');
+    assert.deepEqual(sent, []);
+  });
+
+  it('a LiteLLM context-window refusal counts as a too-large thread', () => {
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'litellm.ContextWindowExceededError: litellm.BadRequestError: '
+      + 'ContextWindowExceededError: Nvidia_nimException - This model\'s maximum context length is 196608 tokens' }), true);
+    assert.equal(CodexAdapter._threadUnreplayable({ errorMessage: 'usage limit', stderr: 'Error: This compaction checkpoint cannot be converted' }), false);
+    assert.equal(CodexAdapter._threadBusy({ errorMessage: 'stream disconnected before completion' }), false);
   });
 
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {

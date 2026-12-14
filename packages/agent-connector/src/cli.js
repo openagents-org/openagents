@@ -110,6 +110,9 @@ function table(rows, headers) {
 // Commands
 // ---------------------------------------------------------------------------
 
+// `agn up` from inside an app's sandbox, while the daemon runs outside it.
+const FOREIGN_DAEMON = (pid) => `Daemon already running on this computer, outside this sandbox (PID ${pid}); using it.`;
+
 async function cmdUp(connector, flags) {
   if (flags.foreground) {
     // Run in foreground. daemonize() already guards its own child, but the
@@ -124,6 +127,8 @@ async function cmdUp(connector, flags) {
       print(`Daemon already running (PID ${other}); not starting another.`);
       return;
     }
+    const hidden = await Daemon.foreignDaemonPid(daemon.config.configDir);
+    if (hidden) { print(FOREIGN_DAEMON(hidden)); return; }
     await daemon.start();
   } else {
     const pid = connector.getDaemonPid();
@@ -131,6 +136,8 @@ async function cmdUp(connector, flags) {
       print(`Daemon already running (PID ${pid})`);
       return;
     }
+    const hidden = await Daemon.foreignDaemonPid(connector._configDir);
+    if (hidden) { print(FOREIGN_DAEMON(hidden)); return; }
     // Daemonize
     const foregroundArgs = [process.argv[1], 'up', '--foreground'];
     if (flags.config) foregroundArgs.push('--config', flags.config);
@@ -206,7 +213,17 @@ async function cmdCreate(connector, flags, positional) {
   try {
     // Stored absolute: a relative --path is relative to this shell, and the
     // daemon that later runs the agent has a different cwd.
-    connector.addAgent({ name, type, role, path: flags.path ? path.resolve(String(flags.path)) : process.cwd() });
+    // An OpenCode agent needs a model on its command line. Nothing sets one
+    // here (a jam's live agent is made this way), so keep the one the
+    // person's own OpenCode uses; a model set for the agent later wins.
+    let env;
+    if (type === 'opencode') {
+      try {
+        const model = require('./join').opencodeModelForNewAgent();
+        if (model) env = { OPENCODE_DEFAULT_MODEL: model };
+      } catch {}
+    }
+    connector.addAgent({ name, type, role, path: flags.path ? path.resolve(String(flags.path)) : process.cwd(), ...(env ? { env } : {}) });
 
     // Signal daemon to pick up the new agent
     try { connector.sendDaemonCommand('reload'); } catch {}
@@ -1059,16 +1076,24 @@ async function cmdTestLLM(connector, _flags, positional) {
 
 async function cmdProbe(connector, flags, positional) {
   const target = positional[0];
-  if (!target) { print('Usage: agn probe <type|agent> [--json]'); return; }
+  if (!target) { print('Usage: agn probe <type|agent> [--json] [--sign-in]'); return; }
 
   // Accept an agent name — probe its type on that agent's own env, so a
   // signed-in agent is tested on its sign-in rather than the type's key.
+  // --sign-in (as for `agn models`): the target is a type, tested on the
+  // device's own CLI sign-in with no key at all. A credentials file on disk
+  // is not a working sign-in: `claude auth status` and `codex login status`
+  // both say "logged in" for one that can no longer be renewed.
   let type = target;
   let agentEnv;
-  try {
-    const agent = connector.config.getAgent(target);
-    if (agent) { type = agent.type || 'openclaw'; agentEnv = agent.env || {}; }
-  } catch {}
+  if (flags && flags['sign-in']) {
+    agentEnv = { [AUTH_MODE_KEY]: CLI_LOGIN };
+  } else {
+    try {
+      const agent = connector.config.getAgent(target);
+      if (agent) { type = agent.type || 'openclaw'; agentEnv = agent.env || {}; }
+    } catch {}
+  }
 
   const result = await connector.probeAgentType(type, { agentEnv });
   // The daemon probes by agent name: a name that is neither an agent here nor
@@ -1326,7 +1351,7 @@ Commands:
   tool-mode [agent] [mode]    View/set tool mode (mcp or skills)
   autostart [--disable]       Enable/disable auto-start on login
   test-llm <type>             Test LLM connection
-  probe <type|agent> [--json] Smoke-test an agent (tiny end-to-end prompt)
+  probe <type|agent> [--json] [--sign-in] Smoke-test an agent (tiny end-to-end prompt)
   models <type|agent> [--json] List the models the agent's CLI offers its signed-in account
                               (--sign-in: a type, on the device's own sign-in)
   logs [agent] [--lines N]    View daemon logs
