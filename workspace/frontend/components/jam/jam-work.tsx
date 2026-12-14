@@ -17,7 +17,7 @@ const LABEL = 'flex shrink-0 items-center gap-[7px] whitespace-nowrap text-[12.5
 const HINT = 'text-xs font-normal text-muted-foreground';
 const CHIP = 'inline-flex max-w-64 shrink-0 items-center border bg-card outline-none transition-colors focus-visible:ring-2 focus-visible:ring-violet-600/40';
 
-export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, onTopic, onArtifact, labels, trailing, className }: {
+export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, onTopic, onArtifact, labels, trailing, thumb, className }: {
   topics: WorkTopic[];
   artifacts: WorkArtifact[];
   activeTopic?: string | null;
@@ -27,6 +27,8 @@ export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, on
   labels: { topics: string; topicsHint: string; artifacts: string; artifactsHint: string; noArtifacts: string; flagged?: string };
   /** At the end of the artifacts row (setup: "Preview as guest"). */
   trailing?: ReactNode;
+  /** A small preview of the artifact. With it the artifacts are tiles (the preview over the name) instead of chips. */
+  thumb?: (artifact: WorkArtifact) => ReactNode;
   className?: string;
 }) {
   return (
@@ -60,8 +62,12 @@ export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, on
               {artifacts.map((artifact) => {
                 const on = activeArtifact === artifact.id;
                 const Icon = artifact.kind === 'browser' ? Globe : artifact.kind === 'routine' ? CalendarClock : FileText;
-                const chip = cn(CHIP, 'gap-1.5 rounded-[4px] py-1 pr-2.5 pl-[7px] font-mono text-xs', on ? 'border-foreground text-foreground shadow-[inset_0_-2px_0_var(--foreground)]' : 'text-muted-foreground hover:border-foreground');
-                const inner = <><Icon className="size-[13px] shrink-0" aria-hidden="true" /><span className="truncate">{artifact.name}</span></>;
+                const chip = thumb
+                  ? cn(CHIP, 'w-[124px] flex-col items-stretch gap-1 rounded-[5px] p-1 text-left font-mono text-[11px]', on ? 'border-foreground text-foreground shadow-[inset_0_-2px_0_var(--foreground)]' : 'text-muted-foreground hover:border-foreground hover:text-foreground')
+                  : cn(CHIP, 'gap-1.5 rounded-[4px] py-1 pr-2.5 pl-[7px] font-mono text-xs', on ? 'border-foreground text-foreground shadow-[inset_0_-2px_0_var(--foreground)]' : 'text-muted-foreground hover:border-foreground');
+                const inner = thumb
+                  ? <><span className="block h-[50px] w-full overflow-hidden rounded-[3px] border bg-muted" data-jam-artifact-thumb="">{thumb(artifact)}</span><span className="truncate px-0.5 leading-[1.35]">{artifact.name}</span></>
+                  : <><Icon className="size-[13px] shrink-0" aria-hidden="true" /><span className="truncate">{artifact.name}</span></>;
                 return (
                   <li key={`${artifact.kind}:${artifact.id}`} className="flex shrink-0">
                     {artifact.kind === 'routine'

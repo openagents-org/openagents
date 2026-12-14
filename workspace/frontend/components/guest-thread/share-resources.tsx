@@ -16,6 +16,7 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useT } from '@/lib/i18n';
 import type { ShareFile, ShareResourceSource, ShareResources } from '@/lib/share-resources';
 import { cn } from '@/lib/utils';
+import { isAudioFile, isVideoFile } from './share-artifact-thumb';
 import { useShareFileUrl } from './use-share-resources';
 
 /** What the artifact viewer has open. Attachments may not be in the shelf, so the file carries its own name and type. */
@@ -344,6 +345,22 @@ function ShareFileBody({ source, selection, onDownload, annotate = false }: {
   // A web project needs the workspace's project host; on a share page it is a download.
   const body = loaded.type === 'project' ? { failed: false, type: 'application/octet-stream' }
     : annotate && loaded.type === 'html' && typeof loaded.text === 'string' ? { ...loaded, text: withAnnotator(loaded.text) } : loaded;
+  // Video and sound play here (the workspace's viewer offers them as a download).
+  if (!body.failed && body.url && isVideoFile(body.type, selection.name)) {
+    return (
+      <div className="flex h-full items-center justify-center bg-black" data-artifact-video="">
+        <video key={body.url} src={body.url} controls playsInline preload="metadata" className="max-h-full max-w-full" aria-label={selection.name} />
+      </div>
+    );
+  }
+  if (!body.failed && body.url && isAudioFile(body.type, selection.name)) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" data-artifact-audio="">
+        <p className="text-sm text-muted-foreground">{selection.name}</p>
+        <audio key={body.url} src={body.url} controls preload="metadata" className="w-full max-w-md" aria-label={selection.name} />
+      </div>
+    );
+  }
   return <ArtifactBody loaded={body} filename={selection.name} onDownload={onDownload} />;
 }
 

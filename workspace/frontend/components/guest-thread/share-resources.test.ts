@@ -83,6 +83,17 @@ it('shows an image from a blob URL', async () => {
   expect(host.querySelector('img')?.getAttribute('src')).toMatch(/^blob:/);
 });
 
+it('plays a video, and a sound file, in the page', async () => {
+  await view({ kind: 'file', id: 'clip', name: 'closing-shot.mp4', contentType: 'video/mp4' }, { clip: { body: 'mp4', type: 'video/mp4' } });
+  const video = host.querySelector('[data-artifact-video] video')!;
+  expect(video.getAttribute('src')).toMatch(/^blob:/);
+  expect(video.hasAttribute('controls')).toBe(true);
+  expect(host.querySelector('[data-artifact-download]')).toBeNull();
+  // The type is sometimes missing: the name decides.
+  await view({ kind: 'file', id: 'song', name: 'theme.mp3', contentType: 'application/octet-stream' }, { song: { body: 'mp3', type: 'application/octet-stream' } });
+  expect(host.querySelector('[data-artifact-audio] audio')?.getAttribute('src')).toMatch(/^blob:/);
+});
+
 it('offers a download for anything it can’t show', async () => {
   const src = await view({ kind: 'file', id: 'zip', name: 'bundle.zip', contentType: 'application/zip' }, { zip: { body: 'PK', type: 'application/zip' } });
   const fallback = host.querySelector('[data-artifact-download]')!;
