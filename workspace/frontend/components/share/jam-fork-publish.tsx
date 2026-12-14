@@ -289,12 +289,15 @@ function PublicAddress({ creds, state, onChange, idToken }: { creds: JamCredenti
   );
 }
 
-export function PublishButton({ creds, state, onChange, idToken }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null }) {
+export function PublishButton({ creds, state, onChange, idToken, claimed = true, signedIn = true, onClaim }: { creds: JamCredentials; state: JamPublicState; onChange: (next: JamPublicState) => void; idToken?: string | null;
+  /** A public jam is listed under an account: one nobody has claimed is claimed first, from this dialog. */
+  claimed?: boolean; signedIn?: boolean; onClaim?: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const published = !!state.published;
+  const needsClaim = !claimed && !published && !!onClaim && !!state.cloudReady && !state.forkedFrom;
   // Publishing is refused while the conversation holds a secret: the dialog shows what was found.
   const [refusal, setRefusal] = useState<SafetyReport | null>(null);
   const [ignored, setIgnored] = useState<ReadonlySet<string>>(() => new Set());
@@ -338,11 +341,14 @@ export function PublishButton({ creds, state, onChange, idToken }: { creds: JamC
               : <p className="text-sm" data-jam-publish-needs-cloud="">{t('jamFork.publishNeedsCloud')}</p>)}
             {!safety && published && state.publicUrl && <PublicAddress creds={creds} state={state} onChange={onChange} idToken={idToken} />}
             {!safety && published && <div className="mt-3 divide-y rounded-lg border"><ForkSettingRow creds={creds} state={state} onChange={onChange} /><LiveSettingRow creds={creds} state={state} onChange={onChange} /></div>}
+            {needsClaim && <p className="mt-3 text-sm text-muted-foreground" data-jam-publish-claim="">{t('jamFork.publishNeedsClaim')}</p>}
             {error && <p className="mt-3 text-sm text-destructive" role="alert" data-jam-publish-error="">{error}</p>}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t(published && state.publicUrl ? 'common.close' : 'common.cancel')}</Button>
-            {(published || (state.cloudReady && !state.forkedFrom)) && <Button variant={published ? 'destructive' : 'default'} disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
+            {needsClaim
+              ? <Button onClick={() => { setOpen(false); onClaim?.(); }} data-jam-publish-claim-action="">{t(signedIn ? 'shareJam.keep' : 'shareJam.signInToSave')}</Button>
+              : (published || (state.cloudReady && !state.forkedFrom)) && <Button variant={published ? 'destructive' : 'default'} disabled={busy || !!safety?.blocked} onClick={() => void act()} data-jam-publish-confirm="">
               {busy && <Spinner data-icon="inline-start" />}{t(safety ? 'jamSafety.publishAnyway' : published ? 'jamFork.unpublish' : 'jamFork.publish')}</Button>}
           </DialogFooter>
         </DialogContent>

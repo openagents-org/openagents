@@ -194,6 +194,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const agentNames = useMemo(() => agents.map((a) => a.agentName), [agents]);
   const agentLabels = useMemo(() => Object.fromEntries(info.agents.map((a) => [a.name, agentDisplayName(a)])), [info.agents]);
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
+  /** Made without a name and not claimed: `info.owner.name` is only the word "Owner". */
+  const unnamedOwner = info.owner.named === false;
+  const topicByline = unnamedOwner ? t(isOwner ? 'jamPage.topicBylineYou' : 'jamPage.topicBylineUnnamed') : t('jamPage.topicByline', { owner: info.owner.name });
   // A message sent while an agent is busy waits in the agent's queue: it's left out of the
   // thread (so the running task's steps and reply stay together) and listed above the
   // composer, then shown where the agent starts on it — as in a workspace thread.
@@ -288,7 +291,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const credits = useJamCredits(loadCredits, askingCopy || !!account, copyReplies);
   const statusFolds = !!waiting && (!!statusAgent && (offline || statusAgent.acceptsGuests !== false));
   const identity = isOwner
-    ? { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') }
+    // A jam nobody put a name on: its owner is "You" to themself, not "Owner · Owner (you)".
+    ? (unnamedOwner ? { name: t('guestThread.you'), seed: humanSeed(info.owner.name), role: t('guestThread.ownerBadge') }
+      : { name: info.owner.name, seed: humanSeed(info.owner.name), role: t('shareJam.ownerYou') })
     : guest ? { name: guest.name, seed: guestAvatarSeed(guest.id), role: t('guestThread.guestBadge') }
     // Signed in but not in the jam yet (they haven't posted or saved it): still their account row, with its menu and credits.
     : account ? { name: account.name, seed: `account:${account.email}`, role: t('guestThread.guestBadge') } : null;
@@ -528,7 +533,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     const asked = statusAgent && canWrite && !guestAsksOff ? agentDisplayName(statusAgent) : null;
     return (
       <JamTopicPage key={topic.id} title={topic.title} position={t('jamWork.topicPosition', { index: at + 1, total: topics.length })}
-        byline={<span data-jam-topic-added-by={topic.addedBy ? '' : undefined}>{topic.addedBy ? t('jamAdd.addedBy', { name: topic.addedBy }) : t('jamPage.topicByline', { owner: info.owner.name })}</span>}
+        byline={<span data-jam-topic-added-by={topic.addedBy ? '' : undefined}>{topic.addedBy ? t('jamAdd.addedBy', { name: topic.addedBy }) : topicByline}</span>}
         previous={before ? { title: before.title, onOpen: () => openTopic(before.id) } : null}
         next={after ? { title: after.title, onOpen: () => openTopic(after.id) } : null}
         labels={{ previous: t('jamWork.previousTopic'), next: t('jamWork.nextTopic') }}
@@ -559,7 +564,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     ...(isOwner && ownerPanel ? [{ value: 'owner' as const, label: t('jamPage.tabSharing') }] : []),
   ];
   const sidebarProps = {
-    ownerName: info.owner.name, viewerIsOwner: isOwner, agents: info.agents, people, identity, account, accountCredits, onResendVerification, onSignOut,
+    ownerName: info.owner.name, unnamedOwner, viewerIsOwner: isOwner, agents: info.agents, people, identity, account, accountCredits, onResendVerification, onSignOut,
     expiresAt: isOwner ? undefined : info.expiresAt, agentActions, invite, addFromAgent: addAction, addAgentLabel,
     notice: isOwner ? t('shareJam.ownerNotice') : removed ? t('guestThread.removedNotice') : info.published && !guest ? t('jamFork.publicNotice') : info.canPost ? t('guestThread.guestNotice') : t('guestThread.readOnlyNotice'),
   };
@@ -588,6 +593,17 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">
             {headerActions}
           </div>
+        )}
+        {/* Who is signed in, on every tab: their picture and what they have left for cloud copies. The same menu as the People tab's row. */}
+        {account && identity && (
+          <JamAccountMenu account={account} credits={accountCredits} ownerNote={isOwner} onSignOut={onSignOut}>
+            <button type="button" className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-1.5 text-[13px] hover:bg-muted', !headerActions && 'ml-auto')}
+              aria-label={t('jamAccount.signedInAs', { name: account.name })} title={t('jamAccount.signedInAs', { name: account.name })} data-jam-header-account="">
+              <PersonAvatar seed={identity.seed} name={account.name} className="size-5" />
+              {accountCredits && accountCredits.level !== 'free' && accountCredits.level !== 'verify'
+                && <span className={cn('hidden tabular-nums text-muted-foreground sm:inline', accountCredits.level === 'low' && 'text-amber-600', accountCredits.level === 'empty' && 'text-destructive')} data-jam-header-credits="">{accountCredits.amount}</span>}
+            </button>
+          </JamAccountMenu>
         )}
       </header>
 
@@ -908,10 +924,11 @@ function AgentRow({ agent, ownerName, viewerIsOwner, rowClass, onRemove }: { age
   );
 }
 
-function SharePanelList({ part, ownerName, viewerIsOwner, agents, people, identity, account, accountCredits, onResendVerification, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel, addFromAgent = null }: {
+function SharePanelList({ part, ownerName, unnamedOwner = false, viewerIsOwner, agents, people, identity, account, accountCredits, onResendVerification, onSignOut, expiresAt, notice, ownerPanel, agentActions, invite, addAgentLabel, addFromAgent = null }: {
   /** Which tab this is: the jam's agents, or its people (and who you are). */
   part: 'agents' | 'people';
   ownerName: string;
+  unnamedOwner?: boolean;
   viewerIsOwner: boolean;
   agents: GuestThreadAgent[];
   people: ThreadPerson[];
@@ -982,10 +999,11 @@ function SharePanelList({ part, ownerName, viewerIsOwner, agents, people, identi
                     <div>
                       <PersonAvatar seed={person.avatarSeed} name={person.name} />
                       <span className="flex min-w-0 items-center gap-1">
-                        <span className="truncate">{person.name}</span>
-                        {person.isSelf && <span className="shrink-0 text-xs text-muted-foreground">({t('guestThread.you')})</span>}
+                        {/* An owner without a name is "You" to themself and "Owner" to guests, said once. */}
+                        <span className="truncate">{unnamedOwner && person.role === 'owner' && person.isSelf ? t('guestThread.you') : person.name}</span>
+                        {person.isSelf && !(unnamedOwner && person.role === 'owner') && <span className="shrink-0 text-xs text-muted-foreground">({t('guestThread.you')})</span>}
                       </span>
-                      {person.role !== 'member' && (
+                      {person.role !== 'member' && !(unnamedOwner && person.role === 'owner' && !person.isSelf) && (
                         <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                           {person.role === 'owner' ? t('guestThread.ownerBadge') : t('guestThread.guestBadge')}
                         </span>
@@ -1367,7 +1385,7 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                 <p className="truncate text-[17px] font-semibold tracking-[-0.01em]">{agentDisplayName(seedAgent) === seedAgent.name ? `@${seedAgent.name}` : agentDisplayName(seedAgent)}</p>
                 <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
                   <span className={cn('size-1.5 shrink-0 rounded-full', seedAgent.online ? 'bg-emerald-600' : 'bg-muted-foreground/50')} aria-hidden="true" />
-                  <span className="truncate">{t('jamPage.agentOf', { owner: info.owner.name })} · {placeOf(seedAgent, info.owner.name, !!viewer.isOwner).label}</span>
+                  <span className="truncate">{info.owner.named === false ? t(viewer.isOwner ? 'jamPage.agentOfYou' : 'jamPage.agentOfUnnamed') : t('jamPage.agentOf', { owner: info.owner.name })} · {placeOf(seedAgent, info.owner.name, !!viewer.isOwner).label}</span>
                 </p>
               </div>
             </div>

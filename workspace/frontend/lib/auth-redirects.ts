@@ -1,5 +1,6 @@
 import { desktopHost } from './desktop-host';
 import { bridgeAppOrigin, BRIDGE_RETURN_PATH } from './auth-bridge';
+import { loginReturnUrl } from './owner-token';
 
 // Central auth redirects for the workspace app.
 //
@@ -58,7 +59,8 @@ export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceC
     window.open(`${CENTRAL}/${page}?returnTo=${encodeURIComponent(appOrigin + BRIDGE_RETURN_PATH)}`, '_blank', 'noopener');
     return;
   }
-  const returnTo = encodeURIComponent(window.location.href);
+  // An owner page's address holds the jam's private token: it returns without it (lib/owner-token).
+  const returnTo = encodeURIComponent(loginReturnUrl(window.location.href));
   // The central site has both pages; each returns here once the person is in.
   window.location.href = `${CENTRAL}/${page}?returnTo=${returnTo}`;
 }

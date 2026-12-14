@@ -257,7 +257,7 @@ export function KeepConversationDialog({ open, onOpenChange, network, token, thr
     <Dialog open={open} onOpenChange={(next) => { if (!busy || next) onOpenChange(next); }}>
       <DialogContent className="sm:max-w-md" data-keep-dialog="">
         <DialogHeader>
-          <DialogTitle>{t('shareJam.keepTitle')}</DialogTitle>
+          <DialogTitle>{t(saved && signedIn ? 'shareJam.moveTitle' : 'shareJam.keepTitle')}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">{body}</DialogBody>

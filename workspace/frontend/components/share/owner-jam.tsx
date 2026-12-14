@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { agentDisplayName, newPendingSend } from '@/lib/guest-thread';
 import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
+import { forgetOwnerToken, recallOwnerToken } from '@/lib/owner-token';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { claimShare, fetchJamCredits, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath, requestAddCode } from '@/lib/jam-api';
@@ -42,6 +43,15 @@ import { KeepConversationDialog, takeKeepIntent } from './keep-conversation-dial
  * conversation" instead of the full workspace UI.
  */
 export function OwnerJam({ slug, token, navigate }: { slug: string; token: string; navigate?: (href: string) => void }) {
+  // Back from signing in, the address has no token (it never went to the login site): the one
+  // kept in this browser opens the jam until the account does.
+  const [resolved, setResolved] = useState<string | null>(token || null);
+  useEffect(() => { if (!token) setResolved(recallOwnerToken(slug)); }, [slug, token]);
+  if (resolved === null) return <GuestLinkState state="loading" variant="owner" />;
+  return <OwnerJamView slug={slug} token={resolved} navigate={navigate} />;
+}
+
+function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; navigate?: (href: string) => void }) {
   const t = useT();
   const { user, idToken, loading, signIn, signOut } = useOpenAgentsAuth();
   const idTokenRef = useRef(idToken);
@@ -134,7 +144,7 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
   useEffect(() => {
     if (loading || !user || !idToken || !unclaimed || autoSaved.current) return;
     autoSaved.current = true;
-    claimShare({ ...jam.creds }, idToken).then(() => { setSavedHere(true); void jam.refresh(); }).catch(() => { /* the card still offers it */ });
+    claimShare({ ...jam.creds }, idToken).then(() => { setSavedHere(true); forgetOwnerToken(slug); void jam.refresh(); }).catch(() => { /* the card still offers it */ });
   }, [loading, user, idToken, unclaimed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // "Ask privately": the message typed in the published jam this one was forked from. It is sent
@@ -235,15 +245,16 @@ export function OwnerJam({ slug, token, navigate }: { slug: string; token: strin
       </a>
     </Button>
   ) : (
-    <Button size="sm" onClick={() => setKeepOpen(true)} data-owner-keep="">
-      <span className="hidden sm:inline">{t('shareJam.keep')}</span>
-      <span className="sm:hidden">{t('shareJam.keepShort')}</span>
+    // Not in an account yet: claim it. Once it is, the same dialog only moves it to a workspace.
+    <Button size="sm" variant={claimed ? 'outline' : 'default'} onClick={() => setKeepOpen(true)} data-owner-keep={claimed ? 'move' : 'claim'}>
+      <span className="hidden sm:inline">{t(claimed ? 'shareJam.move' : 'shareJam.keep')}</span>
+      <span className="sm:hidden">{t(claimed ? 'shareJam.moveShort' : 'shareJam.keepShort')}</span>
     </Button>
   );
   // The workspace thread header's share button, opening the guest link controls.
   const headerActions = (
     <>
-      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} />}
+      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} claimed={claimed} signedIn={signedIn} onClaim={() => void save()} />}
       <Button variant="outline" size="sm" className="max-lg:hidden" onClick={() => openSettings(null)} data-owner-link-button="">{t('shareJam.guestLinkButton')}</Button>
       {user && (
         <Button variant="outline" size="sm" asChild className="max-lg:hidden" data-owner-my-jams="">
