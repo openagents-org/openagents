@@ -47,6 +47,21 @@ export function JamFileSource({ sampleBase, uploaded = NONE, load, children }: {
   </Source.Provider>;
 }
 
+/** Read one of the draft's files as bytes: picked on the page, uploaded to the private draft, or a sample. */
+export function useJamFileReader(): (file: string) => Promise<Blob> {
+  const source = useContext(Source);
+  return useCallback(async (file: string) => {
+    if (!source) throw new Error('no file source');
+    const local = source.local.get(file);
+    if (local) return local;
+    if (source.load && source.uploaded.has(file)) return source.load(file);
+    if (!source.sampleBase) throw new Error('not uploaded');
+    const response = await fetch(source.sampleBase + '/' + encodeURIComponent(file));
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.blob();
+  }, [source]);
+}
+
 type Preview = { kind: 'text'; text: string; clipped: boolean } | { kind: 'page'; html: string } | { kind: 'image' | 'pdf'; url: string } | { kind: 'error'; message: string };
 const textLimit = 128 * 1024;
 // A web page is shown as the page, not its source, up to this size (the jam's own thumbnail has the same limit).

@@ -498,7 +498,7 @@ export function DraftForm({ draft, save, sampleBase, cloudCopies = false, upload
   const field = 'grid gap-1.5 text-sm font-medium';
 
   return <JamFileSource sampleBase={sampleBase} uploaded={uploadedFiles} load={loadFile}>
-    {preview && <div className="min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-8"><JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
+    {preview && <div className="min-h-0 flex-1"><JamGuestReview draft={{ ...draft, agent_name: agentName, excerpts: items }} selection={preview} back={() => {
       setPreview(null); requestAnimationFrame(() => returnTo.current?.focus());
     }} /></div>}
     <div className={preview ? 'hidden' : 'flex min-h-0 flex-1'} data-jam-setup-draft={wide ? 'wide' : 'narrow'}>

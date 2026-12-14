@@ -132,6 +132,8 @@ interface GuestThreadViewProps {
   pinStorageKey?: string;
   /** Guest page in the owner's preview: read only, nothing posts. */
   preview?: boolean;
+  /** The page's height. It fills the window, except inside another page (the setup page's preview). */
+  frameClassName?: string;
   /** Add or remove the jam's agents (owner: theirs; guest: their own, when allowed). */
   agentActions?: AgentActions;
   /** Owner page: `npx -y <launcher>`, to offer the command that starts an offline agent. */
@@ -181,7 +183,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
 /** Under a dollar left: the account row turns amber before a request is refused. */
 const LOW_CREDITS_MICROS = 1_000_000;
 
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -573,7 +575,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     <InlineImagesContext.Provider value={inlineImages}>
     <JamAvatarsContext.Provider value={avatars}>
     {/* The provider is only here for the lists' menu rows (they are the workspace sidebar's). */}
-    <SidebarProvider className="h-dvh min-h-0 flex-col bg-background" style={{ '--sidebar-width': '0px' } as React.CSSProperties} data-jam-type="">
+    <SidebarProvider className={cn(frameClassName, 'min-h-0 flex-col bg-background')} style={{ '--sidebar-width': '0px' } as React.CSSProperties} data-jam-type="">
       <header className="flex h-[54px] min-w-0 shrink-0 items-center gap-2.5 border-b px-3 pt-[env(safe-area-inset-top)] sm:gap-3.5 sm:px-4" data-jam-header="">
         <JamLogo size={28} />
         <span className="h-[18px] w-px shrink-0 bg-border" aria-hidden="true" />
