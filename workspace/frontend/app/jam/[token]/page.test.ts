@@ -1048,6 +1048,9 @@ it('tells a signed-out reader that answers run on the asker’s credits', async 
   expect(line.getAttribute('data-copy-credits')).toBe('signed-out');
   expect(line.textContent).toContain('jamCopy.creditsSignedOut');
   expect(line.querySelector('[data-copy-credits-sign-in]')).not.toBeNull();
+  // A thin box over the message box, not a line under it.
+  const box = host.querySelector('[data-jam-composer] textarea')!;
+  expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(urls().some((u) => u.endsWith('/v1/jam/credits'))).toBe(false);
 });
 

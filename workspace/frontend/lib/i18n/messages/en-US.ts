@@ -2465,7 +2465,7 @@ export const messages = {
     creditsVerifyDone: 'Your email is verified. Your trial credits are ready.',
     creditsOut: 'You’re out of credits, so {agent} can’t answer you.',
     creditsAdd: 'Add credits',
-    creditsSignedOut: 'Answers from {agent} run on the asker’s credits. New accounts get $20 in trial credits.',
+    creditsSignedOut: 'Answers run on the asker’s credits. New accounts get $20 in trial credits.',
     creditsSignIn: 'Sign in',
     creditsSignUp: 'Sign up free',
     runCost: '{amount}',

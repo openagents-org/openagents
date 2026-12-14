@@ -771,6 +771,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
+              {/* Signed out: what asking costs and the way in, as a thin box over the message box. */}
+              {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 people={pingable}
                 agents={info.agents}
@@ -782,7 +784,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                 approvalOwner={needsApproval && !isOwner ? info.owner.name : null}
                 askBlocked={guestAsksOff && statusAgent ? t('guestThread.askDisabled', { owner: info.owner.name, agent: agentDisplayName(statusAgent) }) : null}
               />
-              {askingCopy && loadCredits && statusAgent && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
+              {askingCopy && loadCredits && statusAgent && credits.kind !== 'signed_out' && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               </>
             ) : (
               <Alert role="note" className="bg-muted/40">
