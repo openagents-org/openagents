@@ -969,6 +969,11 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
                          metadata={"jam_run": {"id": locked.id, "status": status, "costMicros": locked.cost_micros,
                                                "paidBy": locked.payer_name, "seconds": result.get("seconds"),
                                                **({"live": True} if live else {})}})
+            if status == "done" and not live:   # a cloud copy's answers don't pass the events route
+                from app.models import Workspace as _JamWorkspace
+                from app.services import jam_analytics
+                jam_analytics.agent_replied(db.get(_JamWorkspace, copy.workspace_id), f"openagents:{copy.agent_name}",
+                                            {"content": text, "message_type": "chat"}, cloud=True)
     _advance(db, copy)
     try:
         refresh_stale(db, copy)   # the jam was updated while this ran: rebuild the pack now that the copy is free

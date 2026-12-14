@@ -301,14 +301,15 @@ def message_posted(db, workspace, authorization: Optional[str], *, role: str, to
 
 
 @_safe
-def agent_replied(workspace, source: Optional[str], payload: Optional[dict]) -> None:
+def agent_replied(workspace, source: Optional[str], payload: Optional[dict], *, cloud: bool = False) -> None:
     """The jam's agent answered in the conversation (status lines and tool steps don't count)."""
     if not is_jam(workspace) or not (source or "").startswith("openagents:"):
         return
     kind = (payload or {}).get("message_type") or "chat"
     if kind != "chat" or not ((payload or {}).get("content") or "").strip():
         return
-    emit("ja_" + workspace.slug, "jam_agent_replied", jam_props(workspace), role="agent", person=False)
+    emit("ja_" + workspace.slug, "jam_agent_replied", jam_props(workspace, agent_hosting="cloud" if cloud else "local"),
+         role="agent", person=False)
 
 
 @_safe
