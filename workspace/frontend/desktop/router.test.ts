@@ -117,3 +117,49 @@ it('hands another workspace to its own launcher tab instead of navigating there'
   await go('#/acme/settings/general');
   expect(openRoute).toHaveBeenCalledTimes(1);
 });
+
+it('opens Jam pages in the browser instead of reading them as a workspace', async () => {
+  const openRoute = vi.fn();
+  const open = vi.fn();
+  vi.stubGlobal('__oaHost__', { tab: () => ({ kind: 'workspace', aliases: ['acme'] }), openRoute });
+  vi.stubGlobal('__OA_WEB_URL__', 'https://workspace.example/');
+  vi.stubGlobal('open', open);
+  await act(async () => root.render(e(DesktopRouter, { routes: ROUTES, notFound: null })));
+
+  await go('#/jams');
+  expect(open).toHaveBeenCalledWith('https://workspace.example/jams', '_blank', 'noopener');
+  // No launcher tab for a workspace called "jams", and the page stays put.
+  expect(openRoute).not.toHaveBeenCalled();
+  expect(window.location.hash).toBe('#/acme');
+  expect(mounts).toEqual(['workspace']);
+
+  // A plain link to one does the same.
+  const link = document.createElement('a');
+  link.href = '/jam/own/demo?token=t';
+  link.setAttribute('href', '/jam/own/demo?token=t');
+  container.appendChild(link);
+  await act(async () => link.click());
+  expect(open).toHaveBeenLastCalledWith('https://workspace.example/jam/own/demo?token=t', '_blank', 'noopener');
+  expect(window.location.hash).toBe('#/acme');
+
+  // So does a Cmd-click on next/link's `#/…` anchor, or a link with a target.
+  const shimLink = document.createElement('a');
+  shimLink.setAttribute('href', '#/jams');
+  container.appendChild(shimLink);
+  await act(async () => { shimLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })); });
+  expect(open).toHaveBeenLastCalledWith('https://workspace.example/jams', '_blank', 'noopener');
+  link.target = '_blank';
+  link.setAttribute('href', '/jams/reports');
+  await act(async () => link.click());
+  expect(open).toHaveBeenLastCalledWith('https://workspace.example/jams/reports', '_blank', 'noopener');
+  expect(open).toHaveBeenCalledTimes(4);
+  expect(window.location.hash).toBe('#/acme');
+});
+
+it('starts on the list rather than a Jam route restored by an older bundle', async () => {
+  window.location.hash = '#/jams';
+  await act(async () => root.render(e(DesktopRouter, { routes: [{ pattern: '/', render: () => e(View, { name: 'home' }) }, ...ROUTES], notFound: null })));
+  expect(window.location.hash).toBe('#/');
+  expect(view('home')!.textContent).toBe('home#1:/');
+  expect(view('workspace')).toBeNull();
+});
