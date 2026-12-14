@@ -346,6 +346,13 @@ class TestFilesKnowledge:
         legacy = am.resource_for_file(_file(db, w["wid"], "legacy.png", owner="human:user", visibility=None,
                                             channel="dm:human:user,openagents:orphan-bot"))
         assert _ex(db, w["gus"], legacy).allowed is True
+        # An attachment from before files had owners (the web uploaded as
+        # `human:user`) can't be given back to either side, so it stays as
+        # readable as it was rather than disappearing for both of them.
+        old = am.resource_for_file(_file(db, w["wid"], "old.png", owner="human:user", visibility=None,
+                                         channel="dm:human:mia@acme.test,human:vic@acme.test"))
+        assert _ex(db, w["mia"], old).allowed is True
+        assert _ex(db, w["vic"], old).allowed is True
         # An explicit visibility still beats the DM.
         shown = am.resource_for_file(_file(db, w["wid"], "dm-pub.png", owner="human:mia@acme.test", visibility="public",
                                            channel="dm:human:mia@acme.test,human:vic@acme.test"))

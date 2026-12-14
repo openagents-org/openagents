@@ -630,10 +630,15 @@ def dm_file_parties(channel_name: Optional[str], owner: Optional[str]) -> Option
     names its side after the peer alone (`dm:<peer>`), the agent being the
     owner. Like DM messages (events._dm_privacy_clause), a DM with no
     signed-in person in it — agent to agent, or a legacy `human:user` one —
-    is not private."""
+    is not private. Nor is a file whose owner is a person nobody can be
+    matched to (`human:user`, what the web uploaded as before files had
+    owners): no rule could give it back to the two sides, so it keeps the
+    access it always had instead of vanishing for both."""
     name = (channel_name or "").lower()
     who = (owner or "").lower()
     if not name.startswith("dm:"):
+        return None
+    if who.startswith("human:") and "@" not in who[6:]:
         return None
     if not _DM_WITH_PERSON.match(name) and not (who.startswith("human:") and "@" in who[6:]):
         return None
@@ -658,8 +663,9 @@ def _dm_file_clause(addresses: Set[str]):
     for address in addresses:
         clauses += [
             # `dm:<a>,<b>`: the owner is one side and this address the other.
-            name == literal(f"dm:{address},", String) + owner,
-            name == literal("dm:", String) + owner + literal(f",{address}", String),
+            # (An owner holding a comma is no side of a pair: dm_file_parties.)
+            and_(name == literal(f"dm:{address},", String) + owner, ~owner.contains(",")),
+            and_(name == literal("dm:", String) + owner + literal(f",{address}", String), ~owner.contains(",")),
             # `dm:<peer>` (connector naming): the peer.
             name == f"dm:{address}",
             # The owner is always a party.
@@ -1190,7 +1196,8 @@ def file_read_clause(db: Session, workspace_id: str, principal: Principal):
     dm_name = func.lower(FileRecord.channel_name)
     dm_owner = func.lower(func.coalesce(func.nullif(FileRecord.owner, ""), FileRecord.uploaded_by, ""))
     # Twin of dm_file_parties(): only a DM with a signed-in person is private.
-    from_dm = and_(dm_name.like("dm:%"), or_(dm_name.like("dm:%human:%@%"), dm_owner.like("human:%@%")))
+    from_dm = and_(dm_name.like("dm:%"), or_(dm_name.like("dm:%human:%@%"), dm_owner.like("human:%@%")),
+                   ~and_(dm_owner.like("human:%"), ~dm_owner.like("human:%@%")))
     clauses = [
         visibility.in_(["public", "workspace", "team"]),
         and_(inherited, or_(FileRecord.channel_name.is_(None), FileRecord.channel_name == "",
