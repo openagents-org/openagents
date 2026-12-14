@@ -293,7 +293,8 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   // The workspace thread header's share button, opening the guest link controls.
   const headerActions = (
     <>
-      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} claimed={claimed} signedIn={signedIn} onClaim={() => void save()} />}
+      {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} claimed={claimed} signedIn={signedIn} onClaim={() => void save()}
+        artifacts={resourceSource} pinned={info?.pinnedArtifact ?? null} />}
       <Button variant="outline" size="sm" className="max-lg:hidden" onClick={() => openSettings(null)} data-owner-link-button="">{t('shareJam.guestLinkButton')}</Button>
       {user && (
         <Button variant="outline" size="sm" asChild className="max-lg:hidden" data-owner-my-jams="">
