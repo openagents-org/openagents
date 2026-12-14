@@ -11,6 +11,7 @@ import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPrevie
 import { OwnerCopyCard, ownerCopyClient } from './owner-copy';
 import { OwnerAgentPlace, agentPlaceClient } from './owner-agent-place';
 import { OwnerDetailsDialog } from './owner-details-dialog';
+import { OwnerAgentUpdateDialog } from './owner-agent-update-dialog';
 import { useGuestLinks } from '@/components/chat/guest-link-panel';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
 import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
@@ -22,7 +23,7 @@ import { useT } from '@/lib/i18n';
 import { forgetOwnerToken, recallOwnerToken } from '@/lib/owner-token';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
-import { claimShare, fetchJamCredits, fetchJamDetails, saveJamDetails, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath, requestAddCode } from '@/lib/jam-api';
+import { claimShare, fetchJamCredits, fetchJamDetails, fetchOwnerLink, saveJamDetails, pinJamArtifact, jamGuestLinksClient, jamToThreadInfo, threadPath, requestAddCode } from '@/lib/jam-api';
 import { isCloudCopy } from '@/lib/guest-thread';
 import { liveLink } from '@/lib/guest-links';
 import { jamResourceSource } from '@/lib/share-resources';
@@ -67,6 +68,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   const [linkFocus, setLinkFocus] = useState<GuestLinkSection | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
+  const [agentUpdateOpen, setAgentUpdateOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const openConnect = useCallback(() => setConnectOpen(true), []);
@@ -96,6 +98,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   const copyClient = useMemo(() => (hasCopy ? ownerCopyClient(jam.creds) : null), [hasCopy, jam.creds]);
   // Where the jam's one agent runs, with the switch between the owner's computer and the cloud.
   const loadDetails = useCallback(() => fetchJamDetails(jam.creds), [jam.creds]);
+  const loadOwnerLink = useCallback(() => fetchOwnerLink(jam.creds), [jam.creds]);
   const saveDetails = useCallback((changes: Parameters<typeof saveJamDetails>[1]) => saveJamDetails(jam.creds, changes), [jam.creds]);
   const placeClient = useMemo(() => (jam.status === 'ready' ? agentPlaceClient(jam.creds) : null), [jam.status, jam.creds]);
   // The owner pays for their own requests to the copy, from their signed-in account's credits.
@@ -326,6 +329,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
         launcherCommand={data.launcherCommand}
         onConnectAgent={openConnect}
         onInvite={() => openSettings('access')}
+        onUpdateWithAgent={kept ? undefined : () => setAgentUpdateOpen(true)}
         loadCredits={loadCredits}
         addFromAgent={kept ? null : addFromAgent}
         commentsClient={commentsClient}
@@ -346,6 +350,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
       <ConnectAgentDialog open={connectOpen} onOpenChange={setConnectOpen} viewer="owner" agentName={firstAgent?.name ?? null} mint={mintCode}
         note={hasCopy ? t('jamConnect.handBackNote', { agent: firstAgent ? agentDisplayName(firstAgent) : '' }) : undefined}
         onConnected={() => { void jam.refresh(); }} />
+      {!kept && <OwnerAgentUpdateDialog open={agentUpdateOpen} onOpenChange={setAgentUpdateOpen} load={loadOwnerLink} />}
       {!kept && (
         <OwnerDetailsDialog open={detailsOpen} onOpenChange={setDetailsOpen} load={loadDetails} save={saveDetails}
           // The opening message is one of the jam's messages: read them again when it changed.

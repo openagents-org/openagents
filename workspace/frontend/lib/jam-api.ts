@@ -395,6 +395,13 @@ export function fetchJamDetails(creds: JamCredentials, options: GuestApiOptions 
   return request<JamDetails>(url(`/v1/guest-links/jam/details?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
 }
 
+/** The jam's owner link, for its owner: what "Update with my agent" hands to the owner's agent. */
+export function fetchOwnerLink(creds: JamCredentials, options: GuestApiOptions = {}): Promise<{ ownerUrl: string; title: string }> {
+  const headers = jamHeaders({ idToken: creds.idToken });
+  if (creds.token) headers['X-Jam-Owner'] = creds.token;
+  return request<{ ownerUrl: string; title: string }>(url(`/v1/jam/own/${encodeURIComponent(creds.slug)}/link`, options), { method: 'GET', headers }, options);
+}
+
 /** Change the title, the agent's name or the opening message; only the fields sent change. */
 export function saveJamDetails(creds: JamCredentials, changes: { title?: string; agent_name?: string; intro?: string }, options: GuestApiOptions = {}): Promise<JamDetails> {
   return request<JamDetails>(url(`/v1/guest-links/jam/details?${q({ network: creds.slug })}`, options), {

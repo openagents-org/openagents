@@ -1460,6 +1460,19 @@ export const messages: Messages = {
     moveFailed: '切换失败，请重试。',
   },
 
+  jamAgentUpdate: {
+    open: '让我的智能体更新',
+    openHint: '由你的智能体替你修改话题和文件',
+    title: '让你的智能体更新这个 Jam',
+    lead: '把下面这段话粘贴给你自己的智能体（Claude Code、Codex、Cursor 等），再告诉它要改什么。它可以新增或改写话题、添加或替换文件、修改标题和开场白，不会新建 Jam。',
+    prompt: '更新我的 OpenAgents Jam。打开这个链接阅读操作方法，然后按我的要求修改。这个链接是私密的，不要发布到任何地方。{link}',
+    private: '复制的文字里包含你的所有者链接（此处已隐藏）。只交给你自己的智能体：持有它的人可以修改这个 Jam。',
+    copy: '复制给我的智能体',
+    copied: '已复制',
+    close: '关闭',
+    loadFailed: '无法加载你的所有者链接，请重试。',
+  },
+
   jamDetails: {
     open: '编辑信息',
     openHint: '标题、智能体名字、开场白',

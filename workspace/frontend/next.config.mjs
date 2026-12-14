@@ -1,3 +1,5 @@
+import { jamHostRedirects } from './jam-host-redirects.mjs';
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -24,6 +26,8 @@ const nextConfig = {
         destination: 'https://raw.githubusercontent.com/openagents-org/openagents/develop/scripts/install.ps1',
         permanent: false,
       },
+      // Jam pages opened on this app's address go to the Jam host (jam-host-redirects.mjs).
+      ...jamHostRedirects(),
     ];
   },
   async rewrites() {

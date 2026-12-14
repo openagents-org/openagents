@@ -102,7 +102,13 @@ Give **only the person who asked** the private setup link, in one short message:
 curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>"
 ```
 
-- **“Add this to my jam.”** They click "Add from my agent" in the jam and paste the sentence it gives. Files you could not upload to the draft go in the same way.
+- **“Update my jam” (new results, a corrected topic, a new version of a file).** Do not start a new jam. With the jam's owner link (`…/own/<slug>?token=<token>`: `data.jam.ownerUrl` above, or the person pastes it) you change the jam directly, with no review page: read the steps at the address below and follow them. Change only what the person asked for.
+
+```sh
+curl --fail-with-body -sS "{API}/v1/jam/own/<slug>/instructions" -H "X-Jam-Owner: <token>"
+```
+
+- **“Add this to my jam”, when you don't have the owner link.** They click "Add from my agent" in the jam and paste the sentence it gives; they review what you prepared before it appears. Files you could not upload to the draft go in the same way.
 - **Next time** they can paste "Start a jam with {START}", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
 
 ## If you can't reach OpenAgents: what to tell the person, by app

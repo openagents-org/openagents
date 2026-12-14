@@ -436,8 +436,24 @@ def _selected_file_bytes(db, copy, workspace, channel) -> list:
     return out
 
 
-def seal(db, copy: JamCopy) -> JamPack:
-    """Build the pack archive from what was handed over, store it, and start the readiness check."""
+def refresh_stale(db, copy: JamCopy) -> bool:
+    """A cloud copy whose jam was updated (services/jam_updates) is rebuilt from it once it is free:
+    not while it is being checked and not while it works on a request. The rebuild is quiet (the
+    copy does not introduce itself again). True when a rebuild started."""
+    if mode(copy) != CLOUD or not (copy.draft or {}).get("pack_stale") or not copy.pack_version or not enabled():
+        return False
+    if copy.status not in ("ready", "failed"):
+        return False   # off: rebuilt when switched on. checking: when the check ends (on_event).
+    busy = db.execute(select(JamCopyRun.id).where(JamCopyRun.copy_id == copy.id, JamCopyRun.state.in_(BUSY_STATES)).limit(1)).first()
+    if busy is not None:
+        return False   # when that run ends (on_event)
+    seal(db, copy, quiet=True)
+    return True
+
+
+def seal(db, copy: JamCopy, quiet: bool = False) -> JamPack:
+    """Build the pack archive from what was handed over, store it, and start the readiness check.
+    `quiet`: a rebuild after an update; the check's answer is not posted in the jam."""
     from app.services import guest_links as svc
     if not enabled():
         raise CopyError(503, "Cloud copies aren't available on this server.")
@@ -469,11 +485,14 @@ def seal(db, copy: JamCopy) -> JamPack:
     copy.pack_version = version
     if draft.get("pack_stale"):
         copy.draft = {k: v for k, v in draft.items() if k != "pack_stale"}
-    _set_status(db, copy, "checking")
+    if not (quiet and copy.status == "ready"):
+        _set_status(db, copy, "checking")
+    # (A quiet rebuild of a working copy keeps it "ready": a request that arrives during the check
+    # waits in the queue behind it instead of being turned away.)
     db.flush()
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="readiness",
                      trigger_event_id=f"readiness-v{version}", state="waiting",
-                     job={"text": READINESS_PROMPT, "sender": "", "thread": []})
+                     job={"text": READINESS_PROMPT, "sender": "", "thread": [], **({"quiet": True} if quiet else {})})
     db.add(run)
     db.commit()
     _advance(db, copy)
@@ -794,6 +813,10 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
     if run.kind == "request" and browser_tools.enabled():
         # Tool servers the sandbox connects for this run only: the jam's shared browser.
         payload["tools"] = {"browser": {"url": browser_tools.url_for(run.id), "token": browser_tools.run_pass(run.id)}}
+    from app.services.jam_cloud import jam_tools
+    if jam_tools.offered(db, workspace, run):
+        # The owner is asking: the copy may change the jam's topics and details (jam_tools).
+        payload.setdefault("tools", {})["jam"] = {"url": jam_tools.url_for(run.id), "token": jam_tools.run_pass(run.id)}
     try:
         answer = provider.start_run(payload)
     except provider.ProviderRefused as refused:
@@ -828,7 +851,7 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
         return False
     # Accepted. It counts as running once the provider reports the runner started on it ("started").
     run.state = "running" if answer.get("state") == "running" else "queued"
-    run.job = {k: v for k, v in job.items() if k in ("sender",)}   # the message itself is in the thread; links are never stored
+    run.job = {k: v for k, v in job.items() if k in ("sender", "quiet")}   # the message itself is in the thread; links are never stored
     db.commit()
     return True
 
@@ -914,13 +937,15 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
         if protected and protected.copied_in(output):
             blocked, output = True, guard.REFUSAL
     saved = _record_workspace(db, copy, locked, report)
+    quiet = bool((locked.job or {}).get("quiet"))   # read before _end clears the job
     _end(db, locked, status, BLOCKED if blocked else (result.get("error") or body.get("error")))
     db.commit()
     if locked.kind == "readiness":
         if status == "done" and output:
             _set_status(db, copy, "ready")
             db.commit()
-            await _reply(db, copy, output, status_kind="completed", metadata={"jam_run": {"id": locked.id, "kind": "readiness"}})
+            if not quiet:   # a rebuild after an update says nothing in the jam
+                await _reply(db, copy, output, status_kind="completed", metadata={"jam_run": {"id": locked.id, "kind": "readiness"}})
         else:
             _set_status(db, copy, "failed", (locked.error or "The copy didn't answer its readiness check.")[:300])
             db.commit()
@@ -941,6 +966,11 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
                                                "paidBy": locked.payer_name, "seconds": result.get("seconds"),
                                                **({"live": True} if live else {})}})
     _advance(db, copy)
+    try:
+        refresh_stale(db, copy)   # the jam was updated while this ran: rebuild the pack now that the copy is free
+    except Exception:
+        db.rollback()
+        logger.exception("jam cloud: the pack of copy %s was not rebuilt after an update", copy.id)
     return {"ok": True}
 
 

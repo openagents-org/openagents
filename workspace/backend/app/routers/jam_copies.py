@@ -438,14 +438,28 @@ def new_addition(body: Addition, x_jam_add: str = Header(""), db: Session = Depe
 
 # ── The shared browser for a cloud copy's run (services/jam_cloud/browser_tools) ──────────
 
+@router.post("/copy-runs/{run_id}/jam")
+async def copy_run_jam(run_id: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """The jam's own tools (topics, title, opening message) for a run its owner asked for (services/jam_cloud/jam_tools)."""
+    from app.services.jam_cloud import jam_tools
+    return await _run_tool_server(jam_tools, jam_tools.JamToolError, "This jam's tools hit an internal error. Try again shortly.",
+                                  run_id, request, db, authorization)
+
+
 @router.post("/copy-runs/{run_id}/browser")
 async def copy_run_browser(run_id: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """A small MCP tool server (stateless Streamable HTTP) the copy's sandbox reaches while this run is in progress."""
+    from app.services.jam_cloud import browser_tools
+    return await _run_tool_server(browser_tools, browser_tools.BrowserToolError, "The shared browser hit an internal error. Try again shortly.",
+                                  run_id, request, db, authorization)
+
+
+async def _run_tool_server(tools, tool_error, internal_error: str, run_id: str, request: Request, db, authorization: Optional[str]):
+    """One of a run's tool servers: stateless MCP over HTTP, authorized by that run's pass."""
     import json as _json
     from fastapi.responses import JSONResponse, Response
     from starlette.concurrency import run_in_threadpool
     from app.routers.mcp import SUPPORTED_VERSIONS, _rpc_error, _rpc_result, _tool_result
-    from app.services.jam_cloud import browser_tools as tools
     raw = await request.body()
 
     def run():
@@ -480,13 +494,13 @@ async def copy_run_browser(run_id: str, request: Request, db: Session = Depends(
             return JSONResponse(_rpc_error(msg_id, -32602, f"Unknown tool: {name}"))
         try:
             return JSONResponse(_rpc_result(msg_id, _tool_result(tools.call(db, copy, workspace, name, args))))
-        except tools.BrowserToolError as e:
+        except tool_error as e:
             db.rollback()
             return JSONResponse(_rpc_result(msg_id, _tool_result(str(e), is_error=True)))
         except Exception:
             db.rollback()
             import logging
-            logging.getLogger(__name__).exception("jam copy browser: tool %s failed", name)
-            return JSONResponse(_rpc_result(msg_id, _tool_result("The shared browser hit an internal error. Try again shortly.", is_error=True)))
+            logging.getLogger(__name__).exception("jam copy %s: tool %s failed", tools.SERVER_INFO["name"], name)
+            return JSONResponse(_rpc_result(msg_id, _tool_result(internal_error, is_error=True)))
 
     return await run_in_threadpool(run)
