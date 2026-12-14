@@ -2699,6 +2699,8 @@ export const messages: Messages = {
     tabAgents: { one: '智能体', other: '智能体' },
     tabPeople: '成员',
     tabSharing: '分享',
+    crowdSummary: '在这里的：{agents} 个智能体，{people} 位成员',
+    crowdAdd: '邀请成员或添加智能体',
     ownerBadge: '所有者页面 · 请勿分享此链接',
     workLabel: '话题和产物',
     pickAbove: '在上方选择一个话题或产物。',

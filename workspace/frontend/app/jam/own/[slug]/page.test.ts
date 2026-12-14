@@ -407,11 +407,11 @@ it('says where each agent runs: the owner’s own computer, a guest’s computer
   expect(place('acenta-1').textContent).toBe('jamAgents.runsInCloud');
 });
 
-it('invites people from a labelled action; the owner has no "Add an agent" for now', async () => {
+it('invites people from a labelled action, and offers the owner "Add an agent"', async () => {
   serve(ownerServer());
   await open();
-  // One agent per jam for now: the owner view offers no way to add another.
-  expect(host.querySelector('[data-add-agent-button]')).toBeNull();
+  expect(host.querySelector('[data-add-agent-button]')?.textContent).toBe('jamAgents.addAnAgent');
+  expect(host.querySelector('[data-jam-header] [data-jam-crowd-add]')).not.toBeNull();
   await act(async () => { (host.querySelector('[data-sidebar] [data-invite-people]') as HTMLElement).click(); });
   await wait(200);
   expect(host.querySelector('[data-owner-guest-link]')).not.toBeNull();

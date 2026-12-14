@@ -560,6 +560,17 @@ it('tells guests whose computer the agent runs on', async () => {
   expect(host.querySelector('[data-agent-row="claude-code"] [data-agent-place]')?.textContent).toBe('jamAgents.runsOnComputer:{"name":"Alex"}');
 });
 
+it('shows who is here in the header, with a way to bring someone in', async () => {
+  serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
+  await open();
+  const crowd = host.querySelector('[data-jam-header] [data-jam-crowd]')!;
+  expect(crowd.querySelector('[data-jam-crowd-faces]')!.children.length).toBeGreaterThan(0);
+  expect(crowd.querySelector('[data-jam-crowd-add]')).not.toBeNull();
+  // The pictures open the list of everyone here.
+  await act(async () => { (crowd.querySelector('[data-jam-crowd-faces]') as HTMLElement).click(); });
+  expect(host.querySelector('[data-jam-tab="people"]')?.getAttribute('aria-selected')).toBe('true');
+});
+
 it('lets a guest invite people by copying the link, but not on an invite-only jam', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
