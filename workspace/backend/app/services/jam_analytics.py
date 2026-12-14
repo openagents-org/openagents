@@ -102,8 +102,10 @@ _seen_lock = threading.Lock()
 
 
 def once(key: str, seconds: int) -> bool:
-    """True the first time ``key`` is seen in ``seconds`` (per process: a page that polls, or a
-    reload, is one visit; with several backend processes a visit may be counted once on each)."""
+    """True the first time ``key`` is seen in ``seconds``: a page that polls, or a reload, is
+    one visit. Asked of the shared cache, because a page's polls land on every backend process
+    in turn; each process remembers the answer, so it asks once per window. Without the cache
+    it is per process."""
     now = time.time()
     with _seen_lock:
         if len(_seen) > 50_000:
@@ -114,7 +116,15 @@ def once(key: str, seconds: int) -> bool:
         if _seen.get(key, 0) > now:
             return False
         _seen[key] = now + seconds
-        return True
+    try:
+        from app import cache
+        client = cache._lazy_client()
+        if client is not None:
+            name = "jam-analytics:once:" + hashlib.sha256(key.encode()).hexdigest()[:32]
+            return bool(client.set(name, b"1", nx=True, ex=max(1, int(seconds))))
+    except Exception:  # noqa: BLE001 — the cache is down: count it here
+        logger.debug("jam analytics: shared once skipped", exc_info=True)
+    return True
 
 
 def emit(distinct_id: Optional[str], event: str, props: Optional[Dict[str, Any]] = None, *, role: str,

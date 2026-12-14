@@ -122,8 +122,8 @@ tokens, addresses. The invented `seed-*@openagents.org` profiles are skipped.
 
 ### Limits
 
-- The 30-minute "once" for opens and views is kept per backend process, so one
-  visit can be counted once on each process that served it. Count unique users
+- The 30-minute "once" for opens and views is decided in the shared cache; if
+  the cache is down, each backend process counts a visit once. Count unique users
   or unique `jam_id`, not raw event totals, for opens and views.
 - Jams created before this was released carry no creator note: their
   owner-side events (`jam_agent_ready`, `jam_guest_arrived`, …) are sent only

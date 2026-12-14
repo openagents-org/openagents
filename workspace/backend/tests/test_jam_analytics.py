@@ -173,3 +173,31 @@ def test_a_copied_guest_link_is_reported_by_the_page(client, db, no_push, sent):
     assert client.post("/v1/jam/signal", json={"name": "guest_link_copied", "network": data["slug"]}, headers=BROWSER).status_code == 200
     assert client.post("/v1/jam/signal", json={"name": "guest_link_copied", "token": "nope"}, headers=BROWSER).status_code == 200
     assert sent == []
+
+
+def test_a_visit_is_counted_once_across_backend_processes(monkeypatch):
+    """A page's polls land on every process in turn: the shared cache decides who counts."""
+    from app import cache
+
+    class Shared:
+        def __init__(self): self.keys = {}
+        def set(self, name, value, nx=False, ex=None):
+            if nx and name in self.keys:
+                return None
+            self.keys[name] = ex
+            return True
+    shared = Shared()
+    monkeypatch.setattr(cache, "_lazy_client", lambda: shared)
+    jam_analytics._seen.clear()
+    assert jam_analytics.once("view:jam:visitor", 1800) is True
+    assert jam_analytics.once("view:jam:visitor", 1800) is False       # this process remembers
+    jam_analytics._seen.clear()                                         # another process, same cache
+    assert jam_analytics.once("view:jam:visitor", 1800) is False
+    assert jam_analytics.once("view:jam:someone-else", 1800) is True
+    assert all("visitor" not in name for name in shared.keys) and set(shared.keys.values()) == {1800}
+
+    def down():
+        raise RuntimeError("cache down")
+    monkeypatch.setattr(cache, "_lazy_client", down)
+    jam_analytics._seen.clear()
+    assert jam_analytics.once("view:jam:visitor", 1800) is True         # counted here instead
