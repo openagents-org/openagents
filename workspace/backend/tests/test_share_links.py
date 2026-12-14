@@ -1499,7 +1499,8 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert seen[-1][1]["x-oa-jam-host"] == "jam.example.test", "the web app is told the page is shown on the jam host"
     assert r.headers["cache-control"] == "no-store" and r.headers["x-robots-tag"] == "noindex" and r.headers["referrer-policy"] == "no-referrer"
     assert r.headers["x-frame-options"] == "SAMEORIGIN", "only the owner page's preview may frame it"
-    r = client.get(f"/own/{data['slug']}?token=abc", headers=h, follow_redirects=False)
+    # (A browser: a program fetching the owner link with its token reads how to update the jam, test_jam_updates.)
+    r = client.get(f"/own/{data['slug']}?token=abc", headers={**h, "user-agent": "Mozilla/5.0 Chrome/131", "sec-fetch-mode": "navigate"}, follow_redirects=False)
     assert r.status_code == 200 and seen[-1][0] == f"https://app.example.test/jam/own/{data['slug']}?token=abc"
     assert r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["cache-control"] == "no-store"
     assert client.post(f"/{token}", headers=h).status_code == 404 and client.post(f"/own/{data['slug']}", headers=h).status_code == 404
