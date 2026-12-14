@@ -48,6 +48,7 @@ env:
     workspace/frontend/lib/posthog-config.ts
     workspace/frontend/lib/auth-bridge.ts
     workspace/frontend/lib/auth-bridge-client.ts
+    workspace/frontend/lib/owner-token.ts
     workspace/frontend/app/auth/bridge/page.tsx
     workspace/backend/app/services/jam_cloud/copies.py
     .github/workflows/jam-tests.yml
