@@ -17,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { getApiBaseUrl } from '@/lib/api-base';
 import { goToCentralLogin } from '@/lib/auth-redirects';
+import { ownerPageHref } from '@/lib/jam-host';
 import { agentDisplayName } from '@/lib/guest-thread';
 import { useFormatters, useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
@@ -253,7 +254,7 @@ function JamRow({ jam, creds, navigate, onChanged, onDeleted }: {
   const title = jam.thread.title || jam.thread.name;
   const agent = jam.agents[0] ?? null;
   const status = linkStatus(jam, t, formatDateTime);
-  const ownerHref = `/jam/own/${encodeURIComponent(jam.workspace.slug)}`;
+  const ownerHref = ownerPageHref(jam.workspace.slug);
 
   const copyLink = async () => {
     if (!jam.liveLink) return;
