@@ -1,53 +1,92 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { ArrowLeft, Eye, MessageSquare, Paperclip } from 'lucide-react';
-import { HumanAvatarFace } from '@/components/chat/human-avatar-face';
-import { MarkdownContent } from '@/components/chat/markdown-content';
-import { AgentIcon } from '@/components/icons/agent-icons';
-import { JamFilePreview, JamFileThumbnail } from './jam-file-preview';
+import { useMemo } from 'react';
+import { ArrowLeft, Eye } from 'lucide-react';
+import { GuestThreadView } from '@/components/guest-thread/guest-thread-view';
 import { Button } from '@/components/ui/button';
+import { useJamFileReader } from './jam-file-preview';
 import type { Draft, JamSelection } from './jam-setup';
+import type { GuestThreadInfo } from '@/lib/guest-thread-api';
+import { EMPTY_RESOURCES, type ShareFile, type ShareResourceSource } from '@/lib/share-resources';
+import type { WorkspaceMessage } from '@/lib/types';
 import { useT } from '@/lib/i18n';
 
+const TYPES: Record<string, string> = {
+  html: 'text/html', htm: 'text/html', md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf',
+};
+const typeOf = (file: string) => TYPES[file.split('.').pop()?.toLowerCase() || ''] || 'application/octet-stream';
+
+/** The jam as the server will make it from this selection: what `describe` answers for a guest. */
+export function previewInfo(draft: Draft, selection: JamSelection): GuestThreadInfo {
+  const owner = (selection.owner_name || '').trim();
+  const cloud = selection.hosting === 'cloud';
+  return {
+    thread: { name: 'preview', title: selection.title || null, responseMode: 'proactive' },
+    workspace: { name: '' },
+    owner: { name: owner || 'Owner', named: !!owner },
+    agents: [{ name: selection.agent_name || draft.agent_name, displayName: null, type: draft.agent_type, online: true,
+      ...(cloud ? { cloud: true, copyStatus: 'ready' as const } : {}) }],
+    expiresAt: null,
+    canPost: selection.guests_can_post,
+    approvalMode: selection.guest_agent_access === 'approval' ? 'owner' : selection.guest_agent_access === 'off' ? 'off' : 'none',
+    access: selection.access,
+    allowGuestAgents: selection.guests_can_bring_agents,
+    guest: null,
+  };
+}
+
+/** The messages the jam starts with: the kept topics (or, in an older draft, excerpts), then the opening line. */
+export function previewMessages(draft: Draft, selection: JamSelection, at: string): WorkspaceMessage[] {
+  const agent = selection.agent_name || draft.agent_name;
+  const owner = (selection.owner_name || '').trim() || 'Owner';
+  const message = (id: string, byAgent: boolean, content: string, kind: string): WorkspaceMessage => ({
+    messageId: `preview-${id}`, sessionId: 'preview', senderType: byAgent ? 'agent' : 'human', senderName: byAgent ? agent : owner,
+    senderAddress: byAgent ? `openagents:${agent}` : 'human:owner', content, mentions: [], targetAgents: null, messageType: 'chat',
+    metadata: { share_seed: true, share_seed_kind: kind, ...(byAgent ? {} : { share_owner: true }) }, createdAt: at,
+  });
+  const out = selection.excerpts.map((i) => {
+    const item = draft.excerpts[i];
+    return message(String(i), item.author === 'agent', item.text, /^##\s/.test(item.text.trim()) ? 'topic' : 'excerpt');
+  });
+  if ((selection.intro || '').trim()) out.push(message('intro', true, selection.intro!.trim(), 'intro'));
+  return out;
+}
+
+/**
+ * "Preview as guest" on the setup page: the real guest page, read-only, fed from the draft
+ * (nothing exists on the server yet). `draft.excerpts` holds the topics as they are now edited.
+ */
 export function JamGuestReview({ draft, selection, back }: { draft: Draft; selection: JamSelection; back: () => void }) {
   const t = useT();
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); heading.current?.closest('main')?.scrollTo({ top: 0 }); }, []);
-  const { excerpts, files, title, intro, guests_can_post } = selection;
-  const gallery = files.map(i => draft.files[i]);
-  return <section className="mx-auto max-w-3xl space-y-4 pb-8">
-    <div className="flex items-center justify-between">
-      <Button type="button" variant="outline" size="sm" onClick={back}><ArrowLeft />{t('jamSetup.backToSelection')}</Button>
+  const read = useJamFileReader();
+  const at = useMemo(() => new Date().toISOString(), []);
+  const info = useMemo(() => previewInfo(draft, selection), [draft, selection]);
+  const messages = useMemo(() => previewMessages(draft, selection, at), [draft, selection, at]);
+  const names = selection.files.map((i) => draft.files[i]);
+  const filesKey = names.join('\n');
+  const source = useMemo<ShareResourceSource>(() => {
+    const files: ShareFile[] = names.map((name) => ({ id: name, name, path: name, contentType: typeOf(name), size: 0, createdAt: at,
+      uploadedBy: `openagents:${selection.agent_name || draft.agent_name}` }));
+    const bytes = async (id: string) => {
+      const blob = await read(id);
+      return new Response(blob, { headers: { 'Content-Type': blob.type || typeOf(id) } });
+    };
+    return {
+      key: `preview:${filesKey}`,
+      fetchResources: async () => ({ ...EMPTY_RESOURCES, files }),
+      fetchFile: bytes,
+      fetchScreenshot: async () => { throw new Error('no screenshot'); },
+    };
+  }, [filesKey, read, at]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <section className="flex h-full min-h-0 flex-col" data-jam-guest-review="">
+    <div className="flex shrink-0 items-center justify-between border-b bg-muted/40 px-3 py-2 sm:px-4">
+      <Button type="button" variant="outline" size="sm" onClick={back} autoFocus><ArrowLeft />{t('jamSetup.backToSelection')}</Button>
       <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Eye size={14} /> {t('jamSetup.guestPreview')}</span>
     </div>
-    <div className="overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <header className="space-y-3 bg-slate-800 bg-cover bg-center p-6 text-white sm:p-8"
-        style={{ backgroundImage: 'linear-gradient(100deg,rgba(16,29,37,.75),rgba(16,29,37,.38)),url(/images/onboarding/water-lilies.webp)' }}>
-        <h1 ref={heading} tabIndex={-1} className="break-words text-3xl font-semibold tracking-tight outline-none">{title || t('jamSetup.untitled')}</h1>
-        <p className="text-sm">{t('jamSetup.reviewMessages', { count: excerpts.length })} · {t('jamSetup.reviewArtifacts', { count: files.length })} · {guests_can_post ? t('jamSetup.guestsCanPost') : t('jamSetup.viewOnly')}</p>
-      </header>
-      <div className="divide-y px-5 sm:px-8">
-        {files.length > 0 && <section aria-label={t('jamSetup.artifactsSection')} className="space-y-2 py-4"><h2 className="text-xs font-medium text-muted-foreground">{t('jamSetup.artifactsHeading')}</h2>
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(min(100%,11rem),1fr))] sm:gap-3">
-            {files.map(i => <li key={i} className="min-w-0 overflow-hidden rounded-xl border bg-card">
-              <JamFilePreview file={draft.files[i]} gallery={gallery}>
-                <span className="flex aspect-[1.6] w-full items-center justify-center overflow-hidden bg-muted/60"><JamFileThumbnail file={draft.files[i]} /></span>
-                <span className="flex items-center gap-1.5 border-t px-2.5 py-2 text-xs font-medium"><Paperclip size={12} className="shrink-0 text-muted-foreground" /><span className="truncate" title={draft.files[i]}>{draft.files[i]}</span></span>
-              </JamFilePreview></li>)}
-          </ul></section>}
-        {excerpts.map(i => {
-          const message = draft.excerpts[i];
-          return <article key={i} className="flex items-start gap-3 py-4">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted">{message.author === 'agent' ? <AgentIcon name={draft.agent_type || 'default'} size={18} /> : <HumanAvatarFace seed={draft.owner_name || 'You'} className="size-8" />}</span>
-            <div className="min-w-0 text-sm"><strong>{message.author === 'agent' ? draft.agent_name : draft.owner_name || t('jamSetup.you')}</strong>
-              <div className="mt-1 break-words"><MarkdownContent content={message.text} agentNames={[draft.agent_name]} textOnlyImages /></div></div></article>;
-        })}
-        {intro && <article className="flex items-start gap-3 py-4">
-          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted"><AgentIcon name={draft.agent_type || 'default'} size={18} /></span>
-          <div className="min-w-0 text-sm"><strong>{draft.agent_name}</strong><div className="mt-1 break-words"><MarkdownContent content={intro} agentNames={[draft.agent_name]} textOnlyImages /></div></div></article>}
-        {!excerpts.length && !intro && <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><MessageSquare size={16} />{t('jamSetup.emptyConversation')}</p>}
-      </div>
+    <div className="min-h-0 flex-1">
+      <GuestThreadView preview info={info} messages={messages} hasOlder={false} sendTick={0}
+        send={() => 'sent'} retry={() => {}} resourceSource={source} frameClassName="h-full" />
     </div>
   </section>;
 }
