@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/sidebar';
 import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
+import { JamHeaderCrowd } from './jam-header-crowd';
 import { InlineImagesContext, isImageName, type InlineImages } from '@/components/chat/inline-images';
 import { isControlMessage } from '@/lib/control-messages';
 import { useFormatters, useT } from '@/lib/i18n';
@@ -604,6 +605,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               ? <a href={info.ownerProfileUrl} target="_blank" rel="noreferrer" className="hidden shrink-0 truncate text-[13px] text-violet-700 underline-offset-4 hover:underline md:inline dark:text-violet-300" data-jam-owner-profile="">{t('jamFork.byOwner', { owner: info.owner.name })}</a>
               // A jam nobody put a name on leads with its agent and title: no "by Owner".
               : info.owner.named !== false && <span className="hidden shrink-0 truncate text-[13px] text-muted-foreground md:inline" data-jam-owner-byline="">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
+          {/* Who is here, and a way to bring someone in. (Not in the read-only preview.) */}
+          {!preview && <JamHeaderCrowd agents={info.agents} people={people} onOpen={() => setTab('people')}
+            invite={invite ? { label: t('jamAgents.invitePeople'), hint: invite.hint, onClick: invite.onClick } : null}
+            addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null} />}
         </div>
         {headerActions && (
           <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">
@@ -641,7 +646,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         )}
 
         <aside ref={panelRef} aria-label={title} data-jam-panel=""
-          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,460px)]')}
+          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,540px)]')}
           style={twoSides && panelWidth !== null ? { width: panelWidth } : undefined}>
           {/* Drag the edge to give the conversation more or less room; double-click goes back to the usual width. */}
           {twoSides && (

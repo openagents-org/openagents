@@ -82,6 +82,10 @@ def card(db, token: str, avatar: bool = False) -> dict:
     out = {"title": (channel.title or "").strip() or "Jam", "owner": svc.owner_name_for(db, workspace, channel),
            "agent": first.get("displayName") or first.get("display_name") or first.get("name") or "",
            "forks": len(_share(workspace).get("forks") or [])}
+    from app.services import jam_cover
+    cover = jam_cover.url(workspace, token)
+    if cover:
+        out["cover"] = cover   # the owner's own picture replaces the drawn card
     if avatar:
         picture = svc.jam_avatars(db, workspace, []).get("owner")
         # Only a picture the person uploaded: other addresses can be private or expire.
@@ -100,10 +104,19 @@ def owner_view(db, workspace, channel) -> dict:
             "sealed": bool(copy is not None and (copy.draft or {}).get("sealed")),
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
             "forks": len(share.get("forks") or []),
+            # The picture on the jam's link preview and cards, when the owner set one (services/jam_cover).
+            "cover": _cover(db, workspace, channel),
             # Scheduled posts as the owner set them (services/jam_live); None when never set.
             "live": _live(db, workspace, channel),
             # While published: {"publicUrl", "publicName", "ownerKey", "hasHandle"} (services/jam_public).
             **_public_state(db, workspace, channel)}
+
+
+def _cover(db, workspace, channel) -> Optional[str]:
+    from app.services import jam_cover, jam_public
+    if not _share(workspace).get("cover"):
+        return None
+    return jam_cover.url(workspace, jam_public._live_token(db, workspace, channel))
 
 
 def _live(db, workspace, channel, public: bool = False) -> Optional[dict]:

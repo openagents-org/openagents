@@ -32,10 +32,10 @@ import { ConnectAgentDialog } from '@/components/guest-thread/connect-agent-dial
 import { mintOwnerAgentCode } from '@/lib/jam-pairing';
 
 /**
- * A jam has one agent of the owner's for now: "Add an agent" is hidden in the owner view to keep the
- * page simple. The dialog and the API stay, so turning this on brings it back.
+ * The owner can connect another of their agents to the jam: from the "+" beside who is here in
+ * the header, and from the Agents tab.
  */
-const OWNER_CAN_ADD_AGENTS = false;
+const OWNER_CAN_ADD_AGENTS = true;
 import { KeepConversationDialog, takeKeepIntent } from './keep-conversation-dialog';
 
 /**
