@@ -153,6 +153,19 @@ def test_an_agent_reading_the_owner_link_gets_the_steps_and_a_browser_gets_the_p
     assert "/v1/jam/own/<slug>/instructions" in client.get("/skill.md", headers=h).text
 
 
+def test_the_owner_page_gets_the_owner_link_for_its_owner_only(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    api, key = _own(data)
+    r = client.get(api + "/link", headers=key)
+    assert r.status_code == 200 and r.json()["data"] == {"ownerUrl": data["jam"]["ownerUrl"], "title": "Site helper"}
+    assert r.headers["cache-control"].startswith("no-store") or "private" in r.headers["cache-control"]
+    assert client.get(api + "/link").status_code == 404 and client.get(api + "/link", headers={"X-Jam-Owner": "x"}).status_code == 404
+    # The account the jam belongs to gets it without the token; another account does not.
+    _claimed(client, owner, network, name="Pat Owner")
+    assert client.get(api + "/link", headers={"Authorization": f"Bearer {_account('Pat Owner')}"}).json()["data"]["ownerUrl"] == data["jam"]["ownerUrl"]
+    assert client.get(api + "/link", headers={"Authorization": f"Bearer {_account('Somebody Else')}"}).status_code == 404
+
+
 def _rpc(client, payload, method, params=None, server="jam"):
     return client.post(f"/v1/jam/copy-runs/{payload['run_id']}/{server}", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
                        headers={"Authorization": f"Bearer {payload['tools'][server]['token']}"})

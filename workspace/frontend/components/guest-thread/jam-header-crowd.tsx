@@ -1,6 +1,6 @@
 'use client';
 
-import { Bot, Plus, UserPlus } from 'lucide-react';
+import { Bot, Plus, RefreshCw, UserPlus } from 'lucide-react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useT } from '@/lib/i18n';
@@ -21,17 +21,19 @@ const later = (run: () => void) => { setTimeout(run, 0); };
 
 export interface CrowdAction { label: string; hint?: string; onClick: () => void }
 
-export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
+export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent, update }: {
   agents: GuestThreadAgent[];
   people: ThreadPerson[];
   /** Opens the list of everyone here. */
   onOpen: () => void;
   invite?: CrowdAction | null;
   addAgent?: CrowdAction | null;
+  /** Owner only: hand the jam to the owner's own agent to keep it current. */
+  update?: CrowdAction | null;
 }) {
   const t = useT();
   const total = agents.length + people.length;
-  if (total === 0 && !invite && !addAgent) return null;
+  if (total === 0 && !invite && !addAgent && !update) return null;
   const faces = [
     ...agents.map((agent) => ({ key: `agent:${agent.name}`, face: <AgentAvatar name={agent.name} size={24} className={`${FACE} bg-background [&_svg]:size-full!`} /> })),
     ...people.map((person) => ({ key: `person:${person.key}`, face: <PersonAvatar seed={person.avatarSeed} name={person.name} className={`${FACE} size-6 text-[0.6rem]`} /> })),
@@ -48,7 +50,7 @@ export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
         </button>
       )}
       {/* Not modal, and the action waits for the menu to close: an item may open a dialog, which must not inherit the menu's lock on the page. */}
-      {(invite || addAgent) && (
+      {(invite || addAgent || update) && (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <button type="button" title={t('jamPage.crowdAdd')} aria-label={t('jamPage.crowdAdd')}
@@ -67,6 +69,12 @@ export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
               <DropdownMenuItem onSelect={() => later(addAgent.onClick)} data-jam-crowd-add-agent="">
                 <Bot aria-hidden="true" />
                 <span>{addAgent.label}</span>
+              </DropdownMenuItem>
+            )}
+            {update && (
+              <DropdownMenuItem onSelect={() => later(update.onClick)} data-jam-crowd-update="">
+                <RefreshCw aria-hidden="true" />
+                <span className="grid leading-tight"><span>{update.label}</span>{update.hint && <span className="text-xs text-muted-foreground">{update.hint}</span>}</span>
               </DropdownMenuItem>
             )}
           </DropdownMenuContent>
