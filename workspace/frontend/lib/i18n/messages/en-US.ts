@@ -2730,7 +2730,6 @@ export const messages = {
     made: 'What it made',
     topicN: 'topic {n}',
     file: 'file',
-    moreFiles: { one: 'and {count} more in Artifacts', other: 'and {count} more in Artifacts' },
     topicByline: 'Learned in {owner}’s session',
     askAbout: 'Ask {agent} about this',
     askAboutDraft: 'About “{topic}”: ',
