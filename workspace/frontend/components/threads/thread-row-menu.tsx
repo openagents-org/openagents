@@ -11,12 +11,14 @@ import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useConfirm, usePrompt } from '@/components/ui/dialogs-provider';
+import { useConfirm, usePrompt, usePromptWithChoice } from '@/components/ui/dialogs-provider';
+import { FORK_HISTORY_ALL, forkHistoryOptions, readForkHistoryChoice, saveForkHistoryChoice } from './fork-history';
 
 /** The ⋮ menu on a thread row: rename, fork, channel/pin/star/archive, delete. */
 export function ThreadRowMenu({ session, projectActions }: { session: WorkspaceSession; projectActions?: ReactNode }) {
   const { updateSession, renameSession, forkSession } = useWorkspace();
   const prompt = usePrompt();
+  const promptWithChoice = usePromptWithChoice();
   const confirm = useConfirm();
   const t = useT();
 
@@ -32,19 +34,27 @@ export function ThreadRowMenu({ session, projectActions }: { session: WorkspaceS
   };
 
   const fork = async () => {
-    const title = (await prompt({
+    const answer = await promptWithChoice({
       title: t('threads.forkTitle'),
       description: t('threads.forkDescription'),
       placeholder: t('threads.renamePlaceholder'),
       defaultValue: `${session.title || t('threads.untitled')} (fork)`,
       confirmText: t('threads.fork'),
-    }))?.trim();
-    if (!title) return;
+      choice: {
+        label: t('threads.forkHistory'),
+        options: forkHistoryOptions(t),
+        defaultValue: readForkHistoryChoice(),
+      },
+    });
+    const title = answer?.value.trim();
+    if (!answer || !title) return;
+    saveForkHistoryChoice(answer.choice);
+    const maxMessages = answer.choice === FORK_HISTORY_ALL ? undefined : Number(answer.choice);
     // The dialog is already closed and copying a long history takes seconds:
     // without this the click looks like it did nothing.
     const progress = toast.loading(t('threads.forking', { title }));
     try {
-      await forkSession(session.sessionId, title);
+      await forkSession(session.sessionId, title, maxMessages);
       toast.success(t('threads.forked', { title }), { id: progress });
     } catch {
       toast.error(t('chat.forkThreadFailed'), { id: progress });
