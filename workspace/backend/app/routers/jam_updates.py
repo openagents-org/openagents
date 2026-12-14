@@ -62,6 +62,18 @@ def read_jam(slug: str, db: Session = Depends(get_db), x_jam_owner: Optional[str
         return _fail(e)
 
 
+@router.get("/{slug}/link")
+def read_owner_link(slug: str, db: Session = Depends(get_db), x_jam_owner: Optional[str] = Header(None),
+                    token: Optional[str] = Query(None), authorization: Optional[str] = Header(None)):
+    """The owner link, for its owner (the owner page shows it in "Update with my agent"; an owner who
+    opened the page from their account has no token in the browser)."""
+    try:
+        workspace, channel = _owner(db, slug, x_jam_owner, token, authorization)
+        return _ok({"ownerUrl": svc.owner_url(workspace, channel.name), "title": channel.title or ""})
+    except svc.LinkError as e:
+        return _fail(e)
+
+
 @router.get("/{slug}/instructions")
 def read_instructions(slug: str, db: Session = Depends(get_db), x_jam_owner: Optional[str] = Header(None),
                       token: Optional[str] = Query(None), authorization: Optional[str] = Header(None)):

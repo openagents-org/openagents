@@ -146,6 +146,8 @@ interface GuestThreadViewProps {
   onConnectAgent?: () => void;
   /** Owner page: "Invite people" (opens the link settings at who can open the jam). */
   onInvite?: () => void;
+  /** Owner only: opens "Update with my agent" (the sentence that hands the jam to the owner's agent). */
+  onUpdateWithAgent?: () => void;
   /** The viewer's credits for a cloud copy (null result: signed out). Without it no credits line shows. */
   loadCredits?: LoadCredits | null;
   /** Guest page of a published jam, for someone who isn't in it: shown where the message box would be ("read-only, fork it"). */
@@ -187,7 +189,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
 /** Under a dollar left: the account row turns amber before a request is refused. */
 const LOW_CREDITS_MICROS = 1_000_000;
 
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, onEditDetails, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onUpdateWithAgent, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, onEditDetails, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -608,7 +610,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           {/* Who is here, and a way to bring someone in. (Not in the read-only preview.) */}
           {!preview && <JamHeaderCrowd agents={info.agents} people={people} onOpen={() => setTab('people')}
             invite={invite ? { label: t('jamAgents.invitePeople'), hint: invite.hint, onClick: invite.onClick } : null}
-            addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null} />}
+            addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null}
+            update={isOwner && onUpdateWithAgent ? { label: t('jamAgentUpdate.open'), hint: t('jamAgentUpdate.openHint'), onClick: onUpdateWithAgent } : null} />}
         </div>
         {headerActions && (
           <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">

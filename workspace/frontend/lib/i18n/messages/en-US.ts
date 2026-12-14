@@ -1475,6 +1475,19 @@ export const messages = {
     moveFailed: 'Couldn’t switch. Try again.',
   },
 
+  jamAgentUpdate: {
+    open: 'Update with my agent',
+    openHint: 'Your agent changes topics and files for you',
+    title: 'Update this jam with your agent',
+    lead: 'Paste this to your own agent (Claude Code, Codex, Cursor…), then tell it what to change. It can add or rewrite topics, add or replace files, and change the title and opening message. No new jam is made.',
+    prompt: 'Update my OpenAgents jam. Open this link to read how, then make the changes I ask for. The link is private: don’t post it anywhere. {link}',
+    private: 'The copied text contains your owner link (hidden here). Give it only to your own agent: whoever has it can change this jam.',
+    copy: 'Copy for my agent',
+    copied: 'Copied',
+    close: 'Close',
+    loadFailed: 'Couldn’t load your owner link. Try again.',
+  },
+
   jamDetails: {
     open: 'Edit details',
     openHint: 'Title, agent name, opening message',
