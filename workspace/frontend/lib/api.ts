@@ -973,6 +973,7 @@ class WorkspaceApi {
     source = 'human:user',
     replyTo?: string,
     metadata?: Record<string, unknown>,
+    attachments?: { fileId: string; filename: string; contentType: string; url: string }[],
     /** See sendMessage. */
     idempotencyKey?: string,
   ): Promise<ONMEvent> {
@@ -984,6 +985,7 @@ class WorkspaceApi {
       target: counterpart,
       payload: {
         content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         sender_type: 'human',
         ...(senderId ? { sender_id: senderId } : {}),
