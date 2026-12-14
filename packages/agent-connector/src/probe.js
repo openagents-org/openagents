@@ -150,7 +150,7 @@ function classifyOutputText(text) {
   // program it expects next to the package ("…\node_modules\.bin\..\
   // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
   // that program was never put there (2026-12-14, Claude).
-  if (/node_modules[\\/]+\.bin[\\/]+[^\n]*\.exe"?'? is not recognized as an internal or external command/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  if (/node_modules[\\/]+\.bin[\\/]+[^\n]*\.exe"?'? ?(?:is not recognized as an internal or external command|不是内部或外部命令)/.test(text)) return CODE.INSTALL_INCOMPLETE;
   // Gemini CLI signed in with a personal Google account: Google ended that
   // free Code Assist tier, and the CLI says "IneligibleTierError: This client
   // is no longer supported for Gemini Code Assist for individuals". Read as a

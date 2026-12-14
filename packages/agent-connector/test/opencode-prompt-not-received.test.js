@@ -77,6 +77,23 @@ describe('OpenCode — an empty message on stdin', () => {
     assert.equal(adapter.posted.errors[0].category, 'prompt_not_received');
   });
 
+  it("a routine's rerun still starts a new session", async () => {
+    const adapter = makeAdapter();
+    adapter._channelSessions.thread = 'ses_last_fire';
+    const fresh = [];
+    adapter._runOpencode = async (_content, channel) => {
+      // What the real _runOpencode does with the flag.
+      fresh.push(adapter._freshChannels.delete(channel));
+      if (fresh.length === 1) throw failureFrom(adapter, EMPTY);
+      return 'done';
+    };
+
+    await adapter._handleMessage({ content: 'daily report', sessionId: 'thread', senderName: 'system:routine' });
+
+    assert.deepEqual(fresh, [true, true]);
+    assert.deepEqual(adapter.posted.response, ['done']);
+  });
+
   it('every OpenCode-based adapter has words for it', () => {
     for (const Adapter of [OpenCodeAdapter, MiMoCodeAdapter, CodeArtsAdapter]) {
       assert.match(Adapter.prototype._failureMessages().prompt_not_received || '', /empty message/, Adapter.name);

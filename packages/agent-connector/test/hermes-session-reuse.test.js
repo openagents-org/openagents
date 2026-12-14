@@ -513,36 +513,66 @@ describe('Hermes: what a run reports', () => {
 describe('Hermes: a message too long for the command line', () => {
   const HermesAdapter = require('../src/adapters/hermes');
 
-  it('knows the limit of each platform', () => {
+  it('knows the limit of each platform, quoting included on Windows', () => {
     assert.equal(HermesAdapter.queryTooLong('x'.repeat(24000), 'win32'), false);
     assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'win32'), true);
+    assert.equal(HermesAdapter.queryTooLong('"'.repeat(12001), 'win32'), true, 'each quote may be escaped');
     assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'linux'), false);
     assert.equal(HermesAdapter.queryTooLong('字'.repeat(40000), 'darwin'), true, 'counted in bytes');
   });
 
-  it('goes to Hermes in an owner-only file that -q points at, removed after the run', async () => {
+  it('is read by Hermes from an owner-only file with --query-file, removed after the run', async () => {
     const long = 'please summarise: ' + 'x'.repeat(200 * 1024);
-    let file = null;
-    let saved = null;
     const { a, seen } = makeHermes({ script: [ran({ text: 'summary', sessionId: 's1' })] });
+    a._supportsQueryFile = async () => true;
+    let saved = null;
     const run = a._runHermes;
-    a._runHermes = async (prompt, ...rest) => {
-      file = /Read the whole file first: (\S+)/.exec(prompt)[1];
-      saved = fs.readFileSync(file, 'utf-8');
-      if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-      return run(prompt, ...rest);
+    a._runHermes = async (prompt, channel, resumeId, prefillFile, queryFile) => {
+      saved = { queryFile, text: fs.readFileSync(queryFile, 'utf-8'), mode: fs.statSync(queryFile).mode & 0o777 };
+      return run(prompt, channel, resumeId, prefillFile, queryFile);
     };
     await say(a, long);
-    assert.ok(seen.runs[0].prompt.length < 1000);
-    assert.ok(saved.includes(long));
-    assert.equal(fs.existsSync(file), false);
+    assert.ok(saved.text.includes(long));
+    if (process.platform !== 'win32') assert.equal(saved.mode, 0o600);
+    assert.equal(fs.existsSync(saved.queryFile), false);
     assert.deepEqual(seen.responses, ['summary']);
+    const args = a._buildHermesCmd('ignored', null, saved.queryFile);
+    assert.deepEqual(args.slice(0, 3), ['chat', '--query-file', saved.queryFile]);
+    assert.ok(!args.includes('-q'));
   });
 
-  it('a message that fits still goes as it is', async () => {
+  it('a Hermes without --query-file is told to update, and nothing runs', async () => {
+    const { a, seen } = makeHermes({ script: [] });
+    a._supportsQueryFile = async () => false;
+    await say(a, 'x'.repeat(200 * 1024));
+    assert.equal(seen.runs.length, 0);
+    assert.match(seen.errors.join('\n'), /too old to read it from a file \(`--query-file`\)\. Update Hermes/);
+  });
+
+  it('a message that fits still goes with -q', async () => {
     const { a, seen } = makeHermes({ script: [ran({ text: 'ok', sessionId: 's1' })] });
+    let queryFile = 'unset';
+    const run = a._runHermes;
+    a._runHermes = async (prompt, channel, resumeId, prefillFile, qf) => { queryFile = qf; return run(prompt, channel, resumeId, prefillFile, qf); };
     await say(a, 'hello there');
-    assert.doesNotMatch(seen.runs[0].prompt, /Read the whole file first/);
+    assert.equal(queryFile, null);
     assert.match(seen.runs[0].prompt, /hello there/);
+    assert.deepEqual(a._buildHermesCmd('hello', null).slice(0, 3), ['chat', '-q', 'hello']);
+  });
+
+  it('reads --query-file support from the help of the hermes it runs', async () => {
+    const { a } = makeHermes();
+    const dir = fs.mkdtempSync(path.join(tmp, 'hermes-bin-'));
+    const bin = path.join(dir, 'hermes');
+    fs.writeFileSync(bin, '#!/bin/sh\necho "usage: hermes chat [-h] [-q QUERY | --query-file PATH]"\n', { mode: 0o755 });
+    if (process.platform === 'win32') return;
+    a._hermesBin = bin;
+    assert.equal(await a._supportsQueryFile(), true);
+    fs.writeFileSync(bin, '#!/bin/sh\necho "usage: hermes chat [-h] [-q QUERY]"\n', { mode: 0o755 });
+    assert.equal(await a._supportsQueryFile(), true, 'cached for the same binary');
+    a._hermesBin = bin + '2';
+    fs.copyFileSync(bin, a._hermesBin);
+    fs.chmodSync(a._hermesBin, 0o755);
+    assert.equal(await a._supportsQueryFile(), false);
   });
 });

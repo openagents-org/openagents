@@ -186,5 +186,7 @@ describe('connection test: Node notices, a slow local service, a missing native 
     const out = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' is not recognized as an internal or external command,\noperable program or batch file.`;
     assert.equal(classifyFailure(out), CODE.INSTALL_INCOMPLETE);
     assert.notEqual(classifyFailure("'F:\\Program' is not recognized as an internal or external command,"), CODE.INSTALL_INCOMPLETE);
+    const zh = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' 不是内部或外部命令，也不是可运行的程序\n或批处理文件。`;
+    assert.equal(classifyFailure(zh), CODE.INSTALL_INCOMPLETE);
   });
 });

@@ -1140,10 +1140,13 @@ class OpenCodeAdapter extends BaseAdapter {
           if (e && e.category === 'prompt_not_received' && !promptRetried) {
             promptRetried = true;
             this._log(`OpenCode read an empty message in ${msgChannel} — running the turn again`, 'warn');
+            // The failed run used up the routine's "start fresh"; the rerun must not resume the last fire's session.
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
             continue;
           }
           if (e && e.category === 'shared_db_migrated' && !movedDatabase && this._moveToOwnDatabase(ownBefore)) {
             movedDatabase = true;
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
             await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
               + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
             continue;
