@@ -860,7 +860,7 @@ def _refusal_text(copy, run, refused, payer: Optional[dict] = None) -> str:
     who = run.payer_name or "You"
     if refused.code == "no_credits" and payer and payer.get("verified") is False:
         return (f"{who}: verify your email address to get $20 in trial credits, then ask {copy.agent_name} again. The link is in the "
-                "email OpenAgents sent when you signed up; the line above the message box sends it again. Or add credits to "
+                "email OpenAgents sent when you signed up; the line under the message box sends it again. Or add credits to "
                 f"continue now: {refused.data.get('topup_url') or 'https://acenta.ai/dashboard#balance'}")
     if refused.code == "no_credits":
         return (f"{who}: you're out of credits, so {copy.agent_name} wasn't asked. Add credits to continue: "

@@ -135,6 +135,16 @@ export function formatMicros(
   return format(Math.max(0, micros) / 1_000_000, { style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+/** A credit balance: like formatMicros, but cut to the cent below instead of rounded, so
+ * "$20.00 left" never shows once something was spent ($19.9959 reads "$19.99"). */
+export function formatBalance(
+  micros: number,
+  format?: (value: number, options?: Intl.NumberFormatOptions) => string,
+): string {
+  const whole = micros >= 10_000 ? Math.floor(micros / 10_000) * 10_000 : micros;
+  return formatMicros(whole, format);
+}
+
 // ── Event → message ──
 
 /**

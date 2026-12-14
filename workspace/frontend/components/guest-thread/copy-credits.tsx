@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { MailCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useFormatters, useT } from '@/lib/i18n';
-import { formatMicros } from '@/lib/guest-thread';
+import { formatBalance } from '@/lib/guest-thread';
 import type { JamCredits } from '@/lib/jam-api';
 
 /** Loads the signed-in person's credits; null when nobody is signed in. */
@@ -14,6 +14,9 @@ export type CreditsState =
   | { kind: 'unknown' }      // not loaded yet, or the call failed: the line shows without an amount
   | { kind: 'signed_out' }
   | { kind: 'ready'; credits: JamCredits };
+
+/** How often an open page asks again while the person's address is unconfirmed. */
+export const VERIFY_RECHECK_MS = 8000;
 
 /**
  * A person's credits for the jam's cloud copy. Read when the line first shows,
@@ -26,17 +29,26 @@ export function useJamCredits(load: LoadCredits | null | undefined, enabled: boo
   useEffect(() => {
     if (!enabled || !load) return;
     let active = true;
+    let waiting = false;   // the address is not confirmed yet
     const read = () => {
       load()
-        .then((credits) => { if (active) setState(credits ? { kind: 'ready', credits } : { kind: 'signed_out' }); })
+        .then((credits) => {
+          if (!active) return;
+          waiting = !!credits?.needsVerification;
+          setState(credits ? { kind: 'ready', credits } : { kind: 'signed_out' });
+        })
         .catch(() => { /* the line stays, with what it last knew */ });
     };
     read();
     const onVisible = () => { if (document.visibilityState === 'visible') read(); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
+    // The link may be opened on another device, or in a window that never takes the focus
+    // from this one: while the address is unconfirmed, look again every few seconds.
+    const again = window.setInterval(() => { if (waiting && document.visibilityState === 'visible') read(); }, VERIFY_RECHECK_MS);
     return () => {
       active = false;
+      window.clearInterval(again);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
@@ -110,7 +122,7 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   return (
     <p className={className} data-copy-credits={left === null ? 'unknown' : 'amount'}>
       <span>{t('jamCopy.creditsLine', { agent })}</span>
-      {left !== null && <><span aria-hidden="true">·</span><span className="tabular-nums" data-copy-credits-left="">{t('jamCopy.creditsLeft', { amount: formatMicros(left, formatNumber) })}</span></>}
+      {left !== null && <><span aria-hidden="true">·</span><span className="tabular-nums" data-copy-credits-left="">{t('jamCopy.creditsLeft', { amount: formatBalance(left, formatNumber) })}</span></>}
     </p>
   );
 }

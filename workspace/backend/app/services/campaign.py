@@ -271,7 +271,7 @@ def mailbox_taken(db: Session, user: User) -> bool:
 
 _IDENTITY_SIGN_IN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken"
 _account_asks: dict = {}          # user id -> time of the last server-made ask (monotonic)
-_ACCOUNT_ASK_EVERY_S = 15.0
+_ACCOUNT_ASK_EVERY_S = 4.0    # short: someone back from their inbox must not wait for it
 
 
 def _account_id_token(user: User) -> Optional[str]:

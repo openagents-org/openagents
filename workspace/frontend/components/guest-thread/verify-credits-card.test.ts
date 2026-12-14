@@ -8,7 +8,7 @@ vi.mock('@/lib/i18n', () => ({
   useFormatters: () => ({ formatNumber: (n: number) => String(n) }),
 }));
 
-import { VerifyCreditsCard } from './copy-credits';
+import { useJamCredits, VerifyCreditsCard, VERIFY_RECHECK_MS } from './copy-credits';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -40,5 +40,33 @@ describe('VerifyCreditsCard', () => {
     await act(async () => { root.render(React.createElement(VerifyCreditsCard, { email: 'maya@example.com', onResend })); });
     await act(async () => { (host.querySelector('[data-verify-credits-resend]') as HTMLButtonElement).click(); });
     expect(host.textContent).toContain('jamCopy.creditsVerifyDone');
+  });
+});
+
+describe('useJamCredits', () => {
+  it('keeps asking while the address is unconfirmed, and stops once it is', async () => {
+    vi.useFakeTimers();
+    try {
+      const credits = (needsVerification: boolean) => ({ available: true, trialMicros: needsVerification ? 0 : 20_000_000, balanceMicros: 0, trialGranted: false, free: false, topUpUrl: null, needsVerification });
+      // The link is opened elsewhere (a phone, another window): this page never gets the focus back.
+      const load = vi.fn().mockResolvedValueOnce(credits(true)).mockResolvedValueOnce(credits(true)).mockResolvedValue(credits(false));
+      const seen: string[] = [];
+      function Probe() {
+        const state = useJamCredits(load as never, true, 0);
+        seen.push(state.kind === 'ready' ? (state.credits.needsVerification ? 'verify' : 'ready') : state.kind);
+        return null;
+      }
+      await act(async () => { root.render(React.createElement(Probe)); });
+      expect(load).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(VERIFY_RECHECK_MS); });
+      expect(load).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(VERIFY_RECHECK_MS); });
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(seen[seen.length - 1]).toBe('ready');
+      await act(async () => { await vi.advanceTimersByTimeAsync(VERIFY_RECHECK_MS * 5); });
+      expect(load).toHaveBeenCalledTimes(3);   // confirmed: no more asking
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

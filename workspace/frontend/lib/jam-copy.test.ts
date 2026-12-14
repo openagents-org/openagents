@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GuestThreadError } from '@/lib/guest-thread-api';
-import { agentTypeLabel, copyState, costDecimals, formatMicros, isCloudCopy, jamRunOf } from './guest-thread';
+import { agentTypeLabel, copyState, costDecimals, formatBalance, formatMicros, isCloudCopy, jamRunOf } from './guest-thread';
 import { CLOUD_COPY_TYPE, GUEST_CAPABLE_TYPES } from './jam-agents';
 import { fetchJamCopy, fetchJamCredits, retryJamCopy, setJamCopyPower, type JamCopy } from './jam-api';
 
@@ -103,5 +103,15 @@ describe('cloud copy API', () => {
     expect((await fetchJamCredits('id-tok', opts(unverified as unknown as typeof fetch))).needsVerification).toBe(true);
     const signedOut = vi.fn(async (_url: string, _init?: RequestInit) => fail(401, 'Sign in to see your credits.'));
     await expect(fetchJamCredits('bad', opts(signedOut as unknown as typeof fetch))).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe('formatBalance', () => {
+  it('cuts a balance to the cent below, so a spent trial never still reads $20.00', () => {
+    expect(formatBalance(20_000_000)).toBe('$20.00');
+    expect(formatBalance(19_995_908)).toBe('$19.99');
+    expect(formatBalance(19_990_000)).toBe('$19.99');
+    expect(formatBalance(0)).toBe('$0.00');
+    expect(formatBalance(4_200)).toBe('$0.004');   // under a cent: shown as it is
   });
 });
