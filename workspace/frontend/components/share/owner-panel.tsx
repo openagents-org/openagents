@@ -1,5 +1,6 @@
 'use client';
 
+import { jamSignal } from '@/lib/jam-signal';
 import { useEffect, useState } from 'react';
 import { BookmarkPlus, Bot, Check, ChevronRight, Clock, Copy, ExternalLink, Eye, Globe, Lock, LogIn, MessageSquare, Plus, ShieldAlert, Users, X } from 'lucide-react';
 import { WithTooltip } from '@/components/ui/with-tooltip';
@@ -66,6 +67,7 @@ export function OwnerPanel({ link, guestCount, onOpenSettings, onPreview, saveCa
     try {
       await navigator.clipboard.writeText(link.url);
       setCopied(true);
+      jamSignal('guest_link_copied');
     } catch { /* clipboard blocked: the link settings show the URL to copy by hand */ }
   };
 

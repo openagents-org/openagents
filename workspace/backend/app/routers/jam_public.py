@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.routers.guest_links import _fail, _ok
 from app.services import guest_links as svc
+from app.services import jam_analytics
 from app.services import jam_public as public
 
-router = APIRouter(prefix="/v1/jam/public", tags=["share"])
+router = APIRouter(prefix="/v1/jam/public", tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 
 
 def _run(db, work, cache: Optional[Response] = None):
@@ -119,7 +120,11 @@ def count_view(token: str, request: Request, db: Session = Depends(get_db), auth
 def set_like(token: str, body: Like, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """The signed-in person likes the published jam, or takes the like back."""
     from app.services import jam_social
-    return _run(db, lambda: jam_social.like(db, token, authorization, body.on))
+    def work():
+        result = jam_social.like(db, token, authorization, body.on)
+        jam_analytics.liked(db, jam_social._published(db, token)[0], authorization, body.on)
+        return result
+    return _run(db, work)
 
 
 class Name(BaseModel):

@@ -166,6 +166,9 @@ async def _handle_agent_join(event: Event, ctx: PipelineContext) -> Optional[Eve
         # must stop being handed what only the newer one can do.
         existing.capabilities = capabilities
         existing.status = "online"
+        if existing.last_heartbeat is None and (workspace.settings or {}).get("openagents_share"):
+            from app.services import jam_analytics   # hosted layer: a jam's agent connected for the first time
+            jam_analytics.agent_online(workspace, hosting="local", agent_type=existing.agent_type)
         existing.last_heartbeat = now
         existing.session_id = new_session_id
         existing.session_started_at = now

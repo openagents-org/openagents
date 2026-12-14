@@ -944,6 +944,10 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
         if status == "done" and output:
             _set_status(db, copy, "ready")
             db.commit()
+            if not quiet:
+                from app.models import Workspace as _JamWorkspace
+                from app.services import jam_analytics
+                jam_analytics.agent_online(db.get(_JamWorkspace, copy.workspace_id), hosting="cloud")
             if not quiet:   # a rebuild after an update says nothing in the jam
                 await _reply(db, copy, output, status_kind="completed", metadata={"jam_run": {"id": locked.id, "kind": "readiness"}})
         else:

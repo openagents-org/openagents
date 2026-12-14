@@ -7,6 +7,7 @@
  * The only credential is the guest session secret returned when the guest
  * picks a display name, sent as `X-Guest-Session`.
  */
+import { rememberJamForSignals } from './jam-signal';
 import { getApiBaseUrl } from '@/lib/api-base';
 import type { ONMEvent } from '@/lib/types';
 
@@ -219,6 +220,7 @@ export async function request<T>(url: string, init: RequestInit, options: GuestA
 }
 
 export function fetchThreadLink(token: string, session: string | null, options: GuestApiOptions = {}): Promise<GuestThreadInfo> {
+  rememberJamForSignals({ token, headers: guestHeaders(token) ?? {} });
   return request<GuestThreadInfo>(linkUrl(token, '', options.baseUrl), {
     method: 'GET',
     headers: guestHeaders(token, session ? { 'X-Guest-Session': session } : {}),

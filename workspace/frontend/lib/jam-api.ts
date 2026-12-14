@@ -5,6 +5,7 @@
  * token as `X-Workspace-Token`; keeping it also sends the signed-in account's
  * bearer.
  */
+import { rememberJamForSignals } from './jam-signal';
 import { getApiBaseUrl } from '@/lib/api-base';
 import type { ONMEvent } from '@/lib/types';
 import type { GuestLink, GuestLinksClient, ThreadGuestRecord } from '@/lib/guest-links';
@@ -120,6 +121,7 @@ function q(params: Record<string, string>): string {
 // ── Jam ──
 
 export function fetchJam(creds: JamCredentials, options: GuestApiOptions = {}): Promise<ShareJam> {
+  rememberJamForSignals({ network: creds.slug, headers: jamHeaders(creds) });
   return request<ShareJam>(url(`/v1/guest-links/jam?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
 }
 

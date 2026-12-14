@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.routers.guest_links import _fail, _ok
 from app.services import guest_links as svc
+from app.services import jam_analytics
 from app.services import jam_comments as comments
 
-router = APIRouter(prefix="/v1/guest-links", tags=["share"])
+router = APIRouter(prefix="/v1/guest-links", tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 
 
 class NewComment(BaseModel):
@@ -165,7 +166,10 @@ def fork_jam(token: str, db: Session = Depends(get_db), authorization: Optional[
     def work():
         user = resolve_current_user(db, authorization) if authorization else None
         try:
-            return jam_fork.fork(db, token, user, authorization)
+            result = jam_fork.fork(db, token, user, authorization)
+            from app.services import jam_analytics
+            jam_analytics.forked(db, svc.live_link(db, token, authorization)[1], authorization, kind="agent")
+            return result
         except cloud.CopyError as e:
             raise svc.LinkError(e.status, e.message)
     return _run(db, work)

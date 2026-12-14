@@ -627,6 +627,8 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         WorkspaceMember.workspace_id == str(workspace.id), WorkspaceMember.status != "removed",
         WorkspaceMember.owner_email == guest_address(guest.id))).scalars()) if guest else set()
     avatars = jam_avatars(db, workspace, [l.id for l in links_for(db, str(workspace.id), channel.name)])
+    from app.services import jam_analytics
+    jam_analytics.viewed(db, workspace, authorization, joined=bool(guest))
     return {
         "thread": {"name": channel.name, "title": channel.title, "responseMode": channel.response_mode or "proactive"},
         "workspace": {"name": workspace.name if is_share_ws else f"Shared by {link.owner_name or 'the owner'}"},

@@ -254,8 +254,12 @@ def redeem(db: Session, code: str, name: Optional[str], agent_type: Optional[str
             member.agent_type = agent_type
         if member.last_heartbeat is None:
             member.joined_at = _now()   # "connecting", not "offline", while the commands run
+        first = row.redeemed_at is None
         row.redeemed_at = row.redeemed_at or _now()   # a repeat keeps the first time: the window doesn't slide
         db.commit()
+        if first:
+            from app.services import jam_analytics
+            jam_analytics.agent_connect_started(workspace, kind="owner", agent_type=agent_type)
         return {"agent": {"name": member.agent_name, "type": agent_type}, "commands": commands}
     if not (name or "").strip():
         raise LinkError(400, "Send a name for the agent: letters, digits, '-' or '_', no spaces (up to 48)")
@@ -263,6 +267,8 @@ def redeem(db: Session, code: str, name: Optional[str], agent_type: Optional[str
     row = _row(db, code)
     row.redeemed_at, row.node_id = _now(), out.pop("nodeId", None)
     db.commit()
+    from app.services import jam_analytics
+    jam_analytics.agent_connect_started(workspace, kind="guest", agent_type=agent_type)
     out.pop("token", None)
     return out
 

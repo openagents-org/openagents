@@ -15,9 +15,10 @@ from app.access import resolve_current_user
 from app.database import get_db
 from app.routers.guest_links import _fail, _ok
 from app.services import guest_links as svc
+from app.services import jam_analytics
 from app.services.jam_cloud import copies, provider
 
-router = APIRouter(prefix="/v1/jam", tags=["share"])
+router = APIRouter(prefix="/v1/jam", tags=["share"], dependencies=[Depends(jam_analytics.remember)])
 
 
 class PackParts(BaseModel):
@@ -146,6 +147,7 @@ def move(body: Move, network: str = Query(...), db: Session = Depends(get_db), x
     """The owner switches where the jam's one agent runs: as a cloud copy, or on their computer."""
     try:
         workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        jam_analytics.owner_did(db, workspace, authorization, "agent_moved", to=body.to)
         copy = copies.for_jam(db, workspace.id, channel.name)
         if body.to == "cloud":
             person = resolve_current_user(db, authorization) if authorization else None
@@ -263,7 +265,9 @@ def publish_jam(body: Toggle, network: str = Query(...), db: Session = Depends(g
     from app.services import jam_fork
     try:
         workspace, channel = _owned_jam(db, network, x_workspace_token, authorization)
-        return _ok(jam_fork.set_published(db, workspace, channel, body.on, ignore=body.ignore))
+        result = jam_fork.set_published(db, workspace, channel, body.on, ignore=body.ignore)
+        jam_analytics.published(db, workspace, authorization, body.on)
+        return _ok(result)
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)
@@ -504,3 +508,28 @@ async def _run_tool_server(tools, tool_error, internal_error: str, run_id: str, 
             return JSONResponse(_rpc_result(msg_id, _tool_result(internal_error, is_error=True)))
 
     return await run_in_threadpool(run)
+
+
+# ── What a Jam page tells us about its use (services/jam_analytics) ────────
+
+class Signal(BaseModel):
+    name: str = Field(max_length=40)
+    network: Optional[str] = Field(default=None, max_length=80)   # the owner page: the jam, with its owner credential
+    token: Optional[str] = Field(default=None, max_length=200)    # a guest page: its guest link
+
+
+@router.post("/signal")
+def signal(body: Signal, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+           authorization: Optional[str] = Header(None)):
+    """A Jam page reports one of a fixed list of things its person did (the guest link was
+    copied). Never an error to the page: an unknown name or a dead link is simply not counted."""
+    try:
+        if body.network:
+            workspace, _channel = svc.owner_room(db, body.network, x_workspace_token, authorization)
+            jam_analytics.page_signal(db, workspace, authorization, body.name, role="owner")
+        elif body.token:
+            _link, workspace, _channel = svc.live_link(db, body.token, authorization)
+            jam_analytics.page_signal(db, workspace, authorization, body.name, role="guest")
+    except svc.LinkError:
+        db.rollback()
+    return _ok({})
