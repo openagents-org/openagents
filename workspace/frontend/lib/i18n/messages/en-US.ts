@@ -1834,6 +1834,8 @@ export const messages = {
     forkTitle: 'Fork thread',
     forkDescription: 'Creates a new private thread with the same agents, settings and history. The original thread is not changed.',
     fork: 'Fork',
+    forking: 'Forking “{title}”… A long thread can take a few seconds.',
+    forked: 'Opened “{title}”',
     untitled: 'Untitled',
     noMessages: 'No messages yet',
 

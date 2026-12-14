@@ -1808,6 +1808,8 @@ export const messages: Messages = {
     forkTitle: '复制线程',
     forkDescription: '创建一个包含相同智能体、设置和历史的私有新线程，原线程保持不变。',
     fork: '复制',
+    forking: '正在复制“{title}”…较长的线程可能需要几秒钟。',
+    forked: '已打开“{title}”',
     untitled: '未命名',
     noMessages: '还没有消息',
 

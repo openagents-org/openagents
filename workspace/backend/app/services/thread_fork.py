@@ -12,7 +12,7 @@ import time
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -48,6 +48,33 @@ def _remap_reply(metadata: dict, id_map: dict) -> dict:
     if isinstance(reply, dict) and reply.get("message_id") in id_map:
         metadata["reply_to"] = {**reply, "message_id": id_map[reply["message_id"]]}
     return metadata
+
+
+def _source_messages(db: Session, source: Channel) -> list:
+    """Every message row of `source`, oldest first.
+
+    A long thread's rows are spread over thousands of table pages, and most
+    are not in memory for a thread nobody has open. PostgreSQL's default plan
+    here (an ordered index scan; it expects a handful of rows) fetches those
+    pages one at a time: 7–18 s for 2,000–8,000 rows in production, and past
+    the 30 s statement limit for the longest threads, so the fork failed.
+    With index scans off for this one statement it collects the pages first
+    and reads them ahead in bulk, which measured 0.7–2.6 s on threads of the
+    same size.
+    """
+    stmt = select(EventRecord).where(
+        EventRecord.network_id == source.workspace_id,
+        EventRecord.target == f"channel/{source.name}",
+        EventRecord.type == "workspace.message.posted",
+    ).order_by(EventRecord.timestamp, EventRecord.id)
+    if db.get_bind().dialect.name != "postgresql":
+        return db.execute(stmt).scalars().all()
+    # SET LOCAL lasts until the transaction ends; put the planner back for the
+    # statements that follow in this request.
+    db.execute(text("SET LOCAL enable_indexscan = off"))
+    records = db.execute(stmt).scalars().all()
+    db.execute(text("SET LOCAL enable_indexscan = on"))
+    return records
 
 
 def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optional[str] = None) -> Channel:
@@ -94,13 +121,7 @@ def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optio
             updated_by=brief.updated_by,
         ))
 
-    records = db.execute(
-        select(EventRecord).where(
-            EventRecord.network_id == source.workspace_id,
-            EventRecord.target == f"channel/{source.name}",
-            EventRecord.type == "workspace.message.posted",
-        ).order_by(EventRecord.timestamp, EventRecord.id)
-    ).scalars().all()
+    records = _source_messages(db, source)
     records = [r for r in records if _forkable(r)]
     id_map = {r.id: str(uuid.uuid4()) for r in records}
     for record in records:
