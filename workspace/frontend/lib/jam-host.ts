@@ -5,7 +5,7 @@
 // lives on the web app's address (lib/auth-bridge), and so do the workspace and "My jams".
 // These helpers give the right address for where the page is being shown.
 
-import { bridgeAppOrigin } from './auth-bridge';
+import { bridgeAppOrigin, bridgeClientOrigins } from './auth-bridge';
 
 /** The web app's origin when this page is shown on the Jam host; null on the web app itself. */
 export function appOriginHere(): string | null {
@@ -22,4 +22,17 @@ export function jamPath(appPath: string, onJamHost: boolean = !!appOriginHere())
   if (!onJamHost) return appPath;
   const short = appPath.replace(/^\/jam(?=\/)/, '');
   return short || '/';
+}
+
+/** The Jam host's origin when this page is on the web app that has one; null otherwise (and on the Jam host itself). */
+export function jamOriginHere(): string | null {
+  if (typeof window === 'undefined') return null;
+  try { return bridgeClientOrigins(window.location.hostname)[0] ?? null; } catch { return null; }
+}
+
+/** The owner page of a jam, at the jam's own address when there is a Jam host. */
+export function ownerPageHref(slug: string): string {
+  const jamOrigin = jamOriginHere();
+  const path = `/own/${encodeURIComponent(slug)}`;
+  return jamOrigin ? jamOrigin + path : jamPath(`/jam${path}`);
 }
