@@ -8,6 +8,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { goToCentralLogin } from '@/lib/auth-redirects';
+import { appHref } from '@/lib/jam-host';
 import { forkSharedThread, GuestThreadError } from '@/lib/guest-thread-api';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
@@ -35,7 +36,8 @@ export function takeForkIntent(token: string): boolean {
 const NEW = '__new__';
 
 function defaultNavigate(href: string) {
-  window.location.assign(href);
+  // A workspace thread is in the web app, also when this page is shown on the Jam host.
+  window.location.assign(appHref(href));
 }
 
 /**

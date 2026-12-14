@@ -13,12 +13,13 @@ import { Switch } from '@/components/ui/switch';
 import { EXPIRY_CHOICES, expiryForChoice, upsertLink, type ApprovalMode, type ExpiryChoice, type GuestLink, type GuestLinksClient, type LinkAccess } from '@/lib/guest-links';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { jamPath } from '@/lib/jam-host';
 import type { GuestLinkSection } from './guest-link-dialog';
 import { refusalMessage } from '@/components/chat/guest-link-panel';
 
 /**
  * The guest page as guests see it, for the owner's preview: `/jam/<token>` on this
- * app (so it renders this build), with `?preview=1` (read only, no posting). The guest
+ * app (`/<token>` when the page is on the Jam host), with `?preview=1` (read only, no posting). The guest
  * link is either this app's own (`…/jam/<token>`) or the short Jam host's (`…/<token>`),
  * so the token is taken from the end of its path, never the path as it stands.
  */
@@ -26,7 +27,7 @@ export function guestPreviewUrl(linkUrl: string, origin = typeof window !== 'und
   let path = linkUrl;
   try { path = new URL(linkUrl).pathname; } catch { /* already a path */ }
   const token = path.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
-  return `${origin}/jam/${encodeURIComponent(token)}?preview=1`;
+  return `${origin}${jamPath(`/jam/${encodeURIComponent(token)}`)}?preview=1`;
 }
 
 const EXPIRY_KEY: Record<Exclude<ExpiryChoice, 'never'>, MessageKey> = { '1d': 'share.expiry1d', '7d': 'share.expiry7d', '30d': 'share.expiry30d' };

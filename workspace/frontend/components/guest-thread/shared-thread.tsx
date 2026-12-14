@@ -9,6 +9,7 @@ import { JamSocialBar } from '@/components/share/jam-social';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useT } from '@/lib/i18n';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
+import { appOriginHere } from '@/lib/jam-host';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { guestResourceSource } from '@/lib/share-resources';
 import { fetchJamCredits } from '@/lib/jam-api';
@@ -74,9 +75,10 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
   const canSave = !preview && !!user && !thread.guest && !thread.removed && info.canPost && info.access !== 'invited' && !info.published;
   // A published jam is read-only for someone who isn't in it already: they fork it to ask the agent.
   const readOnly = !preview && !!info.published && !thread.guest;
-  // On another host than the web app nobody is signed in: the web app's page takes it from there.
+  // On another host than the web app nobody is signed in, and the web app's page takes it from
+  // there; unless that host learns the sign-in from the web app (the Jam host, lib/auth-bridge).
   const elsewhere = (() => {
-    try { return !!appUrl && typeof window !== 'undefined' && new URL(appUrl).origin !== window.location.origin; } catch { return false; }
+    try { return !!appUrl && typeof window !== 'undefined' && new URL(appUrl).origin !== window.location.origin && !appOriginHere(); } catch { return false; }
   })();
   // What a visitor typed goes along in the fragment, which is never sent to a server.
   const toApp = (fork: boolean, ask?: string) => { window.location.assign(fork ? `${appUrl}?fork=1${ask ? `#ask=${encodeURIComponent(ask)}` : ''}` : appUrl!); };

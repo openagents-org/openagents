@@ -57,7 +57,7 @@ it('can bypass inline login even on localhost', () => {
 });
 
 
-it('on the Jam host, sign-in opens in a new tab that ends on the web app, and the page stays', () => {
+it('on the Jam host, the setup page signs in in a new tab that ends on the web app, and the page stays', () => {
   const href = 'https://jam.openagents.org/setup#draft-secret';
   const location = { hostname: 'jam.openagents.org', href };
   const open = vi.fn();
@@ -68,4 +68,22 @@ it('on the Jam host, sign-in opens in a new tab that ends on the web app, and th
   expect(JSON.stringify(open.mock.calls)).not.toContain('draft-secret');
   goToCentralLogin(undefined, { signUp: true });
   expect(open).toHaveBeenLastCalledWith('https://openagents.org/signup?returnTo=https%3A%2F%2Fworkspace.openagents.org%2Fauth%2Freturn', '_blank', 'noopener');
+});
+
+it('on the Jam host, a jam\'s page signs in in the same tab and comes back, an owner page without its token', () => {
+  const store = new Map<string, string>();
+  const localStorage = { setItem: (k: string, v: string) => { store.set(k, v); }, getItem: (k: string) => store.get(k) ?? null, removeItem: (k: string) => { store.delete(k); } };
+  const guest = { hostname: 'jam.openagents.org', href: 'https://jam.openagents.org/AbCdEf1234?fork=1#ask=hello' };
+  const open = vi.fn();
+  vi.stubGlobal('window', { location: guest, open, localStorage });
+  goToCentralLogin(undefined, { signUp: true });
+  expect(open).not.toHaveBeenCalled();
+  const back = 'https://workspace.openagents.org/auth/return?next=' + encodeURIComponent('https://jam.openagents.org/AbCdEf1234?fork=1');
+  expect(guest.href).toBe('https://openagents.org/signup?returnTo=' + encodeURIComponent(back));
+  const owner = { hostname: 'jam.openagents.org', href: 'https://jam.openagents.org/own/abc123?token=private-token#claim' };
+  vi.stubGlobal('window', { location: owner, open, localStorage });
+  goToCentralLogin();
+  expect(owner.href).not.toContain('private-token');
+  expect(decodeURIComponent(decodeURIComponent(owner.href))).toContain('next=https://jam.openagents.org/own/abc123');
+  expect(store.get('oa-owner-token:abc123')).toBe('private-token');
 });

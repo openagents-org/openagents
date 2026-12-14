@@ -3,7 +3,8 @@
 // token stays out of it: it is kept in this browser for the trip and read again on return.
 
 const KEY = 'oa-owner-token:';
-const OWNER_PATH = /^\/jam\/own\/([^/]+)\/?$/;
+// The owner page: /jam/own/<slug> in the web app, /own/<slug> on the Jam host.
+const OWNER_PATH = /^(?:\/jam)?\/own\/([^/]+)\/?$/;
 
 /** The address to return to after signing in. On an owner page: without its token, which is kept here. */
 export function loginReturnUrl(href: string): string {
