@@ -2274,3 +2274,85 @@ def test_a_server_without_the_social_tables_shows_zeros(client, db, cloud, no_pu
     finally:
         from app.services.jam_cloud import models
         models.Base.metadata.create_all(bind=db.get_bind(), tables=models.TABLES, checkfirst=True)
+
+
+# ── Moving a cloud-copy jam into one of the owner's workspaces ─────────────
+
+def _team_of(client, db, email):
+    from app.models import WorkspaceMembership
+    ws = client.post("/v1/workspaces", json={"name": "Team"}).json()["data"]
+    user = db.query(User).filter_by(email=email).one()
+    db.add(WorkspaceMembership(workspace_id=ws["workspaceId"], user_id=user.id, role="owner"))
+    db.commit()
+    return ws
+
+
+def test_a_cloud_copy_jam_moves_into_a_workspace_and_keeps_answering(client, db, cloud, no_push):
+    from app.models import Channel, CloudAgentConfig, FileRecord, WorkspaceMember
+    from app.services.jam_cloud.models import JamCopy
+    bearer = _account("Alex", "alex@acme.test")
+    signed = {"Authorization": f"Bearer {bearer}"}
+    data, owner, network = _ready(client, cloud, headers=signed)
+    token = _token(data["jam"])
+    old_channel = data["jam"]["channel"]["name"]
+    team = _team_of(client, db, "alex@acme.test")
+    move = lambda: client.post("/v1/guest-links/import", json={"network": network, "target": team["workspaceId"]}, headers={**owner, **signed})
+
+    # Not while it is answering: the answer would have nowhere to land.
+    url = f"/v1/guest-links/jam/messages?network={network}"
+    assert client.post(url, headers={**owner, **signed}, json={"content": "@site-helper hi"}).status_code == 200
+    r = move()
+    assert r.status_code == 409 and "answering right now" in r.json()["message"], r.text
+    _finish(client, cloud.started[-1])
+
+    r = move()
+    assert r.status_code == 200, r.text   # no launcher is asked for: a copy runs on no computer
+    new_channel = r.json()["data"]["channel"]["name"]
+    db.expire_all()
+
+    # The copy, its runs and the routing point at the new thread; it is still ready, nothing was rebuilt.
+    copy = db.query(JamCopy).one()
+    assert (copy.workspace_id, copy.channel_name, copy.status) == (team["workspaceId"], new_channel, "ready")
+    assert {(x.workspace_id, x.channel_name) for x in db.query(JamCopyRun).filter_by(copy_id=copy.id)} == {(team["workspaceId"], new_channel)}
+    member = db.get(WorkspaceMember, (team["workspaceId"], "site-helper"))
+    assert member.agent_type == "cloud:jam-copy" and member.status == "online" and member.capabilities == ["guest_turns"]
+    assert db.query(CloudAgentConfig).filter_by(workspace_id=team["workspaceId"], agent_name="site-helper").count() == 1
+    ch = db.query(Channel).filter_by(name=new_channel).one()
+    assert [p.agent_name for p in ch.participants] == ["site-helper"]
+
+    # The jam's files came along, so guests still see the artifact.
+    files = db.query(FileRecord).filter_by(workspace_id=team["workspaceId"], channel_name=new_channel).all()
+    assert len(files) == 1 and files[0].filename.endswith("index.html")
+    assert db.query(FileRecord).filter_by(channel_name=old_channel).count() == 0
+    shown = client.get(f"/v1/guest-links/public/{token}/resources").json()["data"]
+    assert len(shown["files"]) == 1 and "index.html" in str(shown["files"][0])
+
+    # A guest asks through the same link: the copy answers in the new thread, on the guest's credits.
+    before = len(cloud.started)
+    guest = _guest(client, token, "Maya")
+    _verified(db, "maya@guest-acct.test")
+    assert _post(client, token, guest["session"], "@site-helper what changed?").status_code == 200
+    assert len(cloud.started) == before + 1 and cloud.started[-1]["payer"]["email"] == "maya@guest-acct.test"
+    assert _finish(client, cloud.started[-1], output="The title is shorter now.").status_code == 200
+    replies = db.query(EventRecord).filter(EventRecord.target == f"channel/{new_channel}", EventRecord.source == "openagents:site-helper").all()
+    assert any("The title is shorter now." in (e.payload or {}).get("content", "") for e in replies)
+
+    # In the workspace itself, a member asks with their sign-in and pays from their own account.
+    r = client.post("/v1/events", headers={"X-Workspace-Token": team["token"], **signed},
+                    json={"type": "workspace.message.posted", "source": "human:alex@acme.test", "network": team["workspaceId"],
+                          "target": f"channel/{new_channel}", "payload": {"content": "@site-helper hi from the workspace", "sender_type": "human"}})
+    assert r.status_code == 200, r.text
+    assert len(cloud.started) == before + 2 and cloud.started[-1]["payer"]["email"] == "alex@acme.test"
+
+
+def test_a_public_cloud_copy_jam_is_made_private_before_it_moves(client, db, cloud, no_push):
+    bearer = _account("Alex", "alex@acme.test")
+    signed = {"Authorization": f"Bearer {bearer}"}
+    data, owner, network = _ready(client, cloud, headers=signed)
+    team = _team_of(client, db, "alex@acme.test")
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers={**owner, **signed}).status_code == 200
+    r = client.post("/v1/guest-links/import", json={"network": network, "target": team["workspaceId"]}, headers={**owner, **signed})
+    assert r.status_code == 409 and "public" in r.json()["message"], r.text
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers={**owner, **signed}).status_code == 200
+    r = client.post("/v1/guest-links/import", json={"network": network, "target": team["workspaceId"]}, headers={**owner, **signed})
+    assert r.status_code == 200, r.text

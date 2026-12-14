@@ -1204,10 +1204,17 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
         WorkspaceMember.workspace_id == str(workspace.id), WorkspaceMember.status != "removed",
     )).scalars().all() if any(p.agent_name == m.agent_name for p in (channel.participants or []))
         and not is_guest_email(m.owner_email)]   # guests' own agents don't move with it
+    # A cloud copy (hosted) runs on no computer: it has no launcher to tell, it just follows the jam.
+    cloud_copy = _movable_cloud_copy(db, workspace, channel)
+    copied = {cloud_copy.agent_name} if cloud_copy is not None else set()
     for m in agents:
+        if m.agent_name in copied:
+            continue
         # An offline agent can move too: it learns where it lives the next
         # time its launcher joins (pending_relocation, in the join reply).
         if RELOCATE_CAPABILITY not in (m.capabilities or []):
+            if not m.session_id and not m.capabilities:
+                raise LinkError(409, f"{m.agent_name} was never connected. Connect it from the owner page first, then move the jam.")
             raise LinkError(409, "Update the OpenAgents launcher on your computer first, then try again.")
         clash = db.get(WorkspaceMember, (str(target.id), m.agent_name))
         if clash is not None and clash.status != "removed":
@@ -1218,6 +1225,7 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
         workspace_id=str(target.id), name=now_name, title=channel.title, created_by=email,
         master_agent=channel.master_agent, response_mode=channel.response_mode or "passive", visibility="private",
         owner_email=email, status="active", last_event_at=channel.last_event_at,
+        pinned_artifact=channel.pinned_artifact,   # its files come along (below), so the open artifact stays open
     )
     db.add(new_channel)
     db.flush()
@@ -1227,8 +1235,11 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
         db.add(WorkspaceMember(
             workspace_id=str(target.id), agent_name=m.agent_name, display_name=m.display_name,
             owner_email=email, role="member", agent_type=m.agent_type, status="offline",
+            description=m.description,
         ))
         db.add(ChannelMember(channel_id=new_channel.id, agent_name=m.agent_name))
+        if m.agent_name in copied:
+            continue   # nothing to tell: the copy is pointed at its new thread below
         node = Node(workspace_id=str(target.id), node_key=f"share-relocate-{secrets.token_hex(8)}",
                     owner_email=email, name=f"{m.display_name or m.agent_name} (shared)",
                     token=secrets.token_urlsafe(32))
@@ -1250,6 +1261,15 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
                            source=f"human:{email}" if (meta.get("share_owner") or r.source == "human:owner") else r.source,
                            target=f"channel/{now_name}", payload=dict(r.payload or {}), metadata_=meta,
                            timestamp=r.timestamp, visibility=r.visibility))
+
+    # The thread's files (the jam's artifacts) and what hangs on them: same records, so the
+    # attachments in the history and the links to a file keep working.
+    from app.models import FileRecord
+    for f in db.execute(select(FileRecord).where(FileRecord.workspace_id == str(workspace.id),
+                                                 FileRecord.channel_name == channel.name)).scalars():
+        f.workspace_id, f.channel_name = str(target.id), now_name
+    db.flush()
+    _move_hosted_parts(db, workspace, channel, target, now_name, cloud_copy)
 
     # The guest link follows the conversation: same URL, same guests.
     for link in links_for(db, str(workspace.id), channel.name):
@@ -1274,6 +1294,31 @@ def import_into(db: Session, source: Workspace, token: Optional[str], user, targ
     logger.info("share: conversation moved from %s to %s (%d agents)", workspace.id, target.id, len(relocations))
     return {"workspace": {"id": str(target.id), "slug": target.slug, "name": target.name},
             "channel": {"name": now_name, "title": new_channel.title}}
+
+
+def _movable_cloud_copy(db: Session, workspace: Workspace, channel: Channel):
+    """The jam's cloud copy when it has one (hosted layer), after checking it can move now."""
+    try:
+        from app.services.jam_cloud import copies
+    except ImportError:
+        return None
+    copy = copies.cloud_copy_for(db, str(workspace.id), channel.name)
+    if copy is None:
+        return None
+    try:
+        copies.check_movable(db, workspace, copy)
+    except copies.CopyError as e:
+        raise LinkError(e.status, e.message)
+    return copy
+
+
+def _move_hosted_parts(db: Session, workspace: Workspace, channel: Channel, target: Workspace, new_name: str, cloud_copy) -> None:
+    """What the hosted layer keeps per jam (the cloud copy, comments on artifacts) follows the thread."""
+    try:
+        from app.services.jam_cloud import copies
+    except ImportError:
+        return
+    copies.follow_jam(db, workspace, channel.name, target, new_name)
 
 
 def pending_relocation(db: Session, workspace: Workspace, agent_name: str, session_id: Optional[str]) -> Optional[dict]:
