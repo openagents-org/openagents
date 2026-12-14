@@ -109,7 +109,7 @@ function CopyField({ id, label, value, hint, primary = false }: { id: string; la
     <label htmlFor={id}>{label}</label>
     {/* On a phone the link gets the whole width (it was cut off beside the button), the button its own line. */}
     <div className="flex flex-col gap-2 sm:flex-row">
-      <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()} className="min-w-0" />
+      <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()} className="min-w-0 text-[13px] md:text-sm" />
       <Button type="button" variant={primary ? 'default' : 'outline'} onClick={copyLink} aria-live="polite" data-jam-copy={primary ? 'main' : ''}>
         {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t(primary ? 'jamSetup.copyLink' : 'jamSetup.copy')}</Button>
     </div>
