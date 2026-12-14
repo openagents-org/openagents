@@ -3,7 +3,7 @@
 import { JamLogo } from '@/components/jam/jam-logo';
 import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, ArrowRight, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
@@ -678,9 +678,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           <GuestMessageList
             topics={topics}
-            files={resources.files}
             onOpenTopic={hasWork ? openTopic : undefined}
-            onOpenFile={resourceSource ? (file) => openArtifact(fileSelection(file)) : undefined}
             attachmentSource={attachmentSource}
             fileRefs={fileRefs}
             humanNames={humanNames}
@@ -1187,20 +1185,14 @@ function isJamNotice(message: WorkspaceMessage): boolean {
 }
 
 const NO_TOPIC_LIST: JamTopicSummary[] = [];
-const NO_FILE_LIST: ShareFile[] = [];
-/** The cover names this many files; the rest are in the Artifacts row. */
-const COVER_FILES = 5;
 /** An opening message with no Markdown in it (no code, emphasis, links, headings, lists or mentions). */
 const PLAIN_OPENING = /^[^`*_#\[\]<>|@]*$/;
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, files = NO_FILE_LIST, onOpenTopic, onOpenFile }: {
-  /** The session's topics: listed in the cover that opens the conversation; each one is a page of its own. */
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, onOpenTopic }: {
+  /** The session's topics. Each one is a page of its own beside the conversation; only without that are they read here, in the cover. */
   topics?: JamTopicSummary[];
-  /** What the agent made, listed in the cover too. */
-  files?: ShareFile[];
-  /** Open a topic's page (absent: the topics' text stays here, in the cover). */
+  /** Opens a topic's page: its presence says the topics have pages (absent: their text stays in the cover). */
   onOpenTopic?: (id: string) => void;
-  onOpenFile?: (file: ShareFile) => void;
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -1400,47 +1392,24 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
                   : <MarkdownContent content={openingText} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />}
               </blockquote>
             )}
-            {topics.length > 0 && (
+            {/* With the work area beside the conversation, the Topics and Artifacts rows already list
+                these: the cover doesn't repeat them. Without it, the topics are read here. */}
+            {topics.length > 0 && !onOpenTopic && (
               <div className="mt-5" data-jam-topic-blocks="">
                 <JamKicker className="flex items-center gap-3 text-violet-700 after:h-px after:flex-1 after:bg-border dark:text-violet-300">{t('jamPage.knows')}</JamKicker>
                 <ol className="divide-y">
-                  {topics.map((topic, index) => (
+                  {topics.map((topic) => (
                     <li key={topic.id} id={`jam-topic-${topic.id}`} data-jam-topic-block={topic.id}>
-                      {onOpenTopic ? (
-                        <button type="button" onClick={() => onOpenTopic(topic.id)} className="group flex w-full items-center gap-3 py-2 text-left outline-none" data-jam-cover-topic={topic.id}>
-                          <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-violet-800 group-focus-visible:text-violet-800 dark:group-hover:text-violet-200">{topic.title}</span>
-                          <span className="shrink-0 font-mono text-xs text-muted-foreground">{t('jamPage.topicN', { n: index + 1 })}</span>
-                          <ArrowRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <article className="py-3">
-                          <h3 className="break-words text-[15px] font-semibold leading-6 tracking-tight">{topic.title}</h3>
-                          {topic.addedBy && <p className="text-xs text-muted-foreground" data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</p>}
-                          <Clamped lines={5} className="mt-1 break-words text-sm leading-relaxed text-foreground/80">
-                            <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
-                          </Clamped>
-                        </article>
-                      )}
+                      <article className="py-3">
+                        <h3 className="break-words text-[15px] font-semibold leading-6 tracking-tight">{topic.title}</h3>
+                        {topic.addedBy && <p className="text-xs text-muted-foreground" data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</p>}
+                        <Clamped lines={5} className="mt-1 break-words text-sm leading-relaxed text-foreground/80">
+                          <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
+                        </Clamped>
+                      </article>
                     </li>
                   ))}
                 </ol>
-              </div>
-            )}
-            {files.length > 0 && onOpenFile && (
-              <div className="mt-4" data-jam-cover-files="">
-                <JamKicker className="flex items-center gap-3 text-violet-700 after:h-px after:flex-1 after:bg-border dark:text-violet-300">{t('jamPage.made')}</JamKicker>
-                <ul className="divide-y">
-                  {files.slice(0, COVER_FILES).map((file) => (
-                    <li key={file.id}>
-                      <button type="button" onClick={() => onOpenFile(file)} className="group flex w-full items-center gap-3 py-2 text-left outline-none" data-jam-cover-file={file.id}>
-                        <span className="min-w-0 flex-1 truncate font-mono text-[13px] group-hover:text-violet-800 group-focus-visible:text-violet-800 dark:group-hover:text-violet-200">{file.name}</span>
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground">{t('jamPage.file')}</span>
-                        <ArrowRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                {files.length > COVER_FILES && <p className="pt-1.5 text-xs text-muted-foreground">{t('jamPage.moreFiles', { count: files.length - COVER_FILES })}</p>}
               </div>
             )}
             {(history.length > 0 || groups.length > 0) && (

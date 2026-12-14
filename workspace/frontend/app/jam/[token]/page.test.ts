@@ -1181,8 +1181,9 @@ it('opens the conversation with what the session covered: each topic with its ti
   expect(host.querySelector('[data-guest-message="t1"]')).toBeNull();
   const cover = host.querySelector('[data-jam-cover]')!;
   expect(cover.querySelector('[data-jam-cover-opening]')?.textContent).toContain('Ask me about the page.');
-  const blocks = [...cover.querySelectorAll('[data-jam-topic-block]')];
-  expect(blocks.map((el) => el.querySelector('[data-jam-cover-topic]')?.textContent)).toEqual(['Winter hoursjamPage.topicN:{"n":1}', 'PricesjamPage.topicN:{"n":2}']);
+  // The cover doesn't list the topics again: they are the Topics row beside it.
+  expect(cover.querySelector('[data-jam-topic-block]')).toBeNull();
+  expect(cover.textContent).not.toContain('jamPage.knows');
   // Each topic is a page on the left, in the Topics row; the first one is open.
   const pills = [...host.querySelectorAll('[data-jam-work] [data-share-topic]')];
   expect(pills.map((el) => el.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
@@ -1190,8 +1191,8 @@ it('opens the conversation with what the session covered: each topic with its ti
   expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
   expect(page().textContent).toContain('8am to 2pm');
   expect(page().textContent).toContain('jamWork.topicPosition:{"index":1,"total":2}');
-  // From the cover, or with "next", the other topic opens.
-  await act(async () => { (cover.querySelector('[data-jam-cover-topic="t2"]') as HTMLElement).click(); });
+  // From the Topics row, the other topic opens.
+  await act(async () => { (pills[1] as HTMLElement).click(); });
   expect(page().querySelector('h2')?.textContent).toBe('Prices');
   await act(async () => { (page().querySelector('[data-jam-topic-previous]') as HTMLElement).click(); });
   expect(page().querySelector('h2')?.textContent).toBe('Winter hours');

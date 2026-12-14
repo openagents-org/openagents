@@ -2701,7 +2701,6 @@ export const messages: Messages = {
     made: '它做出的',
     topicN: '话题 {n}',
     file: '文件',
-    moreFiles: { one: '产物中还有 {count} 个', other: '产物中还有 {count} 个' },
     topicByline: '来自 {owner} 的会话',
     askAbout: '就此询问 {agent}',
     askAboutDraft: '关于“{topic}”：',
