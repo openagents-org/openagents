@@ -103,11 +103,14 @@ const SEMVER_RE = /\bv(\d+)\.(\d+)\.(\d+)\b/;
 const PREFILL_FILE_RE = /^openagents-hermes-[0-9a-f]+\.(?:json|txt)$/;
 // The longest message that goes to Hermes as the value of `-q`. Windows caps
 // a whole command line at 32,767 characters and refuses a longer one with
-// "spawn ENAMETOOLONG"; every `"` and `\` in it may be escaped, so they count
-// twice. Linux caps one argument at 128 KiB. A longer message is written to a
+// "spawn ENAMETOOLONG"; the message is measured as Node (libuv) quotes it, and
+// the rest of the command line (binary, flags, ids) stays well under the
+// remaining ~1,700. The workspace instructions alone are ~23,000 characters
+// for a Hermes that takes them in the message. Linux caps one argument at
+// 128 KiB. A longer message is written to a
 // file (PREFILL_FILE_RE, swept the same way) that Hermes reads as the message
 // itself with `--query-file` (Hermes 2026.8.18 and later).
-const MAX_QUERY_CHARS_WINDOWS = 24000;
+const MAX_QUERY_CHARS_WINDOWS = 31000;
 const MAX_QUERY_BYTES = 100 * 1024;
 const TOO_LONG_FOR_OLD_HERMES = 'This message is too long to pass to Hermes on the command line, and this Hermes '
   + 'is too old to read it from a file (`--query-file`). Update Hermes (run `hermes update` on the device), '
@@ -559,14 +562,19 @@ class HermesAdapter extends BaseAdapter {
 
   /**
    * Whether `prompt` is too long to pass as the value of `-q` on a command
-   * line of `platform`'s kind. On Windows each `"` and `\` counts twice, the
-   * most Node's quoting can make of it.
+   * line of `platform`'s kind. On Windows it is measured quoted the way libuv
+   * quotes an argument: wrapped in quotes, each `"` escaped, and a run of
+   * backslashes doubled where it ends at a `"` or at the end.
    */
   static queryTooLong(prompt, platform = process.platform) {
     const text = String(prompt || '');
     if (platform !== 'win32') return Buffer.byteLength(text, 'utf-8') > MAX_QUERY_BYTES;
-    const escaped = (text.match(/["\\]/g) || []).length;
-    return text.length + escaped > MAX_QUERY_CHARS_WINDOWS;
+    let extra = 2;
+    for (const m of text.matchAll(/(\\*)("|$)/g)) {
+      if (!m[1] && !m[2]) continue;
+      extra += m[1].length + (m[2] ? 1 : 0);
+    }
+    return text.length + extra > MAX_QUERY_CHARS_WINDOWS;
   }
 
   /**

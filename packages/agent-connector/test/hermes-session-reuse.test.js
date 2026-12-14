@@ -514,10 +514,12 @@ describe('Hermes: a message too long for the command line', () => {
   const HermesAdapter = require('../src/adapters/hermes');
 
   it('knows the limit of each platform, quoting included on Windows', () => {
-    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24000), 'win32'), false);
-    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'win32'), true);
-    assert.equal(HermesAdapter.queryTooLong('"'.repeat(12001), 'win32'), true, 'each quote may be escaped');
-    assert.equal(HermesAdapter.queryTooLong('x'.repeat(24001), 'linux'), false);
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(30998), 'win32'), false);
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(30999), 'win32'), true, 'the quotes around it count');
+    assert.equal(HermesAdapter.queryTooLong('"'.repeat(15500), 'win32'), true, 'each quote is escaped');
+    assert.equal(HermesAdapter.queryTooLong('\\'.repeat(30000), 'win32'), true, 'trailing backslashes are doubled');
+    assert.equal(HermesAdapter.queryTooLong('C:\\a\\b '.repeat(3000), 'win32'), false, 'other backslashes are not');
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(31001), 'linux'), false);
     assert.equal(HermesAdapter.queryTooLong('字'.repeat(40000), 'darwin'), true, 'counted in bytes');
   });
 
