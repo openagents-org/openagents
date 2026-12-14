@@ -1,7 +1,5 @@
 """A longer description and links to social accounts on profile pages."""
-import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects.postgresql import JSONB
 
 # Two nullable columns without defaults; old application versions ignore them.
 deployment_backward_compatible = True
@@ -12,10 +10,12 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column("profile_links", sa.Column("about", sa.Text(), nullable=True))
-    op.add_column("profile_links", sa.Column("links", JSONB(), nullable=True))
+    # IF NOT EXISTS: hosted production got these two columns by hand, ahead of
+    # the promotion that carries this migration, so there this is a no-op.
+    op.execute("ALTER TABLE profile_links ADD COLUMN IF NOT EXISTS about TEXT")
+    op.execute("ALTER TABLE profile_links ADD COLUMN IF NOT EXISTS links JSONB")
 
 
 def downgrade():
-    op.drop_column("profile_links", "links")
-    op.drop_column("profile_links", "about")
+    op.execute("ALTER TABLE profile_links DROP COLUMN IF EXISTS links")
+    op.execute("ALTER TABLE profile_links DROP COLUMN IF EXISTS about")
