@@ -40,6 +40,16 @@ export function hasSignedInBefore(): boolean {
   try { return typeof window !== 'undefined' && window.localStorage.getItem(SIGNED_IN_BEFORE) === '1'; } catch { return false; }
 }
 
+/** The address to come back to: without a fragment, which the trip would not keep anyway. */
+function bridgeReturnUrl(href: string): string {
+  try { const url = new URL(href); url.hash = ''; return url.toString(); } catch { return href; }
+}
+
+/** The private setup page: its address carries the draft's secret after the #, and must not leave the tab. */
+function isSetupPage(href: string): boolean {
+  try { return /^\/(jam\/)?setup\/?$/.test(new URL(href).pathname); } catch { return true; }
+}
+
 export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceCentral?: boolean; signUp?: boolean }): void {
   if (typeof window === 'undefined') return;
   const host = desktopHost();
@@ -52,11 +62,19 @@ export function goToCentralLogin(fallbackSignIn?: () => void, options?: { forceC
   // One of our pages on another address (the Jam host): the sign-in is kept on the web app's
   // address, and the central site hands a sign-in only to that one. So the person signs in in
   // a new tab that ends on the web app, and this page, left open, picks the sign-in up when
-  // they come back (lib/auth-bridge). This page's own address never leaves it: on the setup
-  // page it carries the draft's secret.
+  // they come back (lib/auth-bridge). The setup page's own address never leaves it: it carries
+  // the draft's secret.
   const appOrigin = bridgeAppOrigin(window.location.hostname);
   if (appOrigin) {
-    window.open(`${CENTRAL}/${page}?returnTo=${encodeURIComponent(appOrigin + BRIDGE_RETURN_PATH)}`, '_blank', 'noopener');
+    if (isSetupPage(window.location.href)) {
+      window.open(`${CENTRAL}/${page}?returnTo=${encodeURIComponent(appOrigin + BRIDGE_RETURN_PATH)}`, '_blank', 'noopener');
+      return;
+    }
+    // A jam's own page has nothing to lose by leaving: the sign-in ends on the web app, which
+    // sends the person back here (app/auth/return), where the page asks the web app who they are.
+    // An owner page's address returns without its private token (lib/owner-token).
+    const next = bridgeReturnUrl(loginReturnUrl(window.location.href));
+    window.location.href = `${CENTRAL}/${page}?returnTo=${encodeURIComponent(`${appOrigin}${BRIDGE_RETURN_PATH}?next=${encodeURIComponent(next)}`)}`;
     return;
   }
   // An owner page's address holds the jam's private token: it returns without it (lib/owner-token).

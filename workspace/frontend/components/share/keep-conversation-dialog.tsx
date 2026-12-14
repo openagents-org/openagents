@@ -8,6 +8,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
 import { goToCentralLogin } from '@/lib/auth-redirects';
+import { appHref } from '@/lib/jam-host';
 import { useT } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { claimShare, importShare, keepAsWorkspace, listMyWorkspaces, threadPath, type MyWorkspace } from '@/lib/jam-api';
@@ -67,7 +68,8 @@ interface KeepConversationDialogProps {
 }
 
 function defaultNavigate(href: string) {
-  window.location.assign(href);
+  // A workspace thread is in the web app, also when this page is shown on the Jam host.
+  window.location.assign(appHref(href));
 }
 
 export function KeepConversationDialog({ open, onOpenChange, network, token, threadName, saved = false, onSaved, onClaimed, navigate = defaultNavigate }: KeepConversationDialogProps) {

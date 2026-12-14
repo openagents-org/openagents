@@ -1,5 +1,6 @@
 /** Forking and publishing a jam: the guest page's Fork and Report, the owner page's Publish, fork setting and list of forks. */
 import { getApiBaseUrl } from './api-base';
+import { jamPath } from './jam-host';
 import { request, type GuestApiOptions } from './guest-thread-api';
 import { jamHeaders, type JamCredentials } from './jam-api';
 import type { JamLive } from './jam-live';
@@ -136,6 +137,7 @@ export function ownerPathOf(ownerUrl: string): string {
   try {
     const url = new URL(ownerUrl);
     const path = url.pathname.startsWith('/jam/') ? url.pathname : `/jam${url.pathname}`;
-    return `${path}${url.search}`;
+    // On the Jam host the owner page is at /own/<slug>.
+    return `${jamPath(path)}${url.search}`;
   } catch { return ownerUrl; }
 }

@@ -752,8 +752,8 @@ class JamHostMiddleware:
       /<owner>/<name>   -> a published jam, shown here (the web app's /jam/p/<owner>/<name>);
                            <owner> is a profile handle or ~<public id>
       /<owner>          -> 302 to that person's profile on the website
-      /<token>          -> 302 to the guest page in the web app
-      /own/<slug>?token -> 302 to the owner page in the web app
+      /<token>          -> the guest page, shown here (the web app's /jam/<token>)
+      /own/<slug>?token -> the owner page, shown here (the web app's /jam/own/<slug>)
       /mcp              -> the Jam MCP server (/jam/mcp), with its OAuth discovery:
       /.well-known/oauth-protected-resource[/mcp] and /.well-known/oauth-authorization-server
     """
@@ -829,9 +829,10 @@ class JamHostMiddleware:
         except Exception:
             return False
 
-    async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False):
+    async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False, own_frames: bool = False):
         """Pass one GET through to the web app and stream its answer back. `framed`: a public
-        page, which other sites may embed; the setup page never is."""
+        page, which other sites may embed; the setup page never is. `own_frames`: only this
+        host's own pages may embed it (the owner page previews the guest page in a frame)."""
         import httpx
         from app.services.guest_links import frontend_base
         base = frontend_base()
@@ -844,6 +845,9 @@ class JamHostMiddleware:
         query = scope.get("query_string", b"").decode("latin-1")
         headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope.get("headers", [])
                    if k.lower() in self._WEB_REQUEST_HEADERS}
+        # Tells the web app the page is being shown on the Jam host, so it doesn't send the
+        # reader back there (it forwards its own /jam/… addresses to this host).
+        headers["x-oa-jam-host"] = config.JAM_HOST
         started = False
         try:
             async with cls._web_client.stream("GET", base + path + (f"?{query}" if query else ""), headers=headers) as r:
@@ -855,7 +859,7 @@ class JamHostMiddleware:
                 if page:  # the page carries a secret in its address: never cached, never framed
                     out = [h for h in out if h[0] != b"cache-control"] + [
                         (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"),
-                        *([] if framed else [(b"x-frame-options", b"DENY")])]
+                        *([] if framed else [(b"x-frame-options", b"SAMEORIGIN" if own_frames else b"DENY")])]
                 await send({"type": "http.response.start", "status": r.status_code,
                             "headers": [(b"referrer-policy", b"no-referrer"), *out]})
                 started = True
@@ -928,11 +932,13 @@ class JamHostMiddleware:
                         return
                     owner, guest = self._OWNER.match(path), self._TOKEN.match(path)
                     if owner or guest:
-                        query = scope.get("query_string", b"").decode("latin-1")
-                        target = (f"{frontend_base()}/jam/own/{owner.group(1)}" if owner
-                                  else f"{frontend_base()}/jam/{guest.group(1)}") + (f"?{query}" if query else "")
-                        await self._respond(send, 302, [(b"location", target.encode("latin-1")),
-                                                        (b"cache-control", b"no-store")])
+                        # Shown here, so a jam's address is this host's from the link to the page.
+                        if scope.get("method") in ("GET", "HEAD"):
+                            await self._from_web_app(
+                                scope, send, f"/jam/own/{owner.group(1)}" if owner else f"/jam/{guest.group(1)}",
+                                page=True, own_frames=True)
+                        else:
+                            await self._respond(send, 404, [(b"content-type", b"text/plain")], b"Not found")
                     else:
                         await self._respond(send, 404, [(b"content-type", b"text/plain")], b"Not found")
                     return

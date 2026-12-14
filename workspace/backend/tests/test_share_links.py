@@ -1484,10 +1484,26 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert data["ownerUrl"].startswith(f"https://jam.example.test/own/{data['slug']}?token=")
     token = _token(data)
     h = {"host": "jam.example.test"}
-    r = client.get(f"/{token}", headers=h, follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == f"https://app.example.test/jam/{token}"
+    # The guest page and the owner page are shown on the jam host: the address stays there.
+    import httpx
+    import app.main as app_main
+    seen = []
+
+    def web_app(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), dict(request.headers)))
+        return httpx.Response(200, text="<html>jam</html>", headers={"content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60"})
+
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
+    r = client.get(f"/{token}?fork=1", headers=h, follow_redirects=False)
+    assert r.status_code == 200 and r.text == "<html>jam</html>" and seen[-1][0] == f"https://app.example.test/jam/{token}?fork=1"
+    assert seen[-1][1]["x-oa-jam-host"] == "jam.example.test", "the web app is told the page is shown on the jam host"
+    assert r.headers["cache-control"] == "no-store" and r.headers["x-robots-tag"] == "noindex" and r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["x-frame-options"] == "SAMEORIGIN", "only the owner page's preview may frame it"
     r = client.get(f"/own/{data['slug']}?token=abc", headers=h, follow_redirects=False)
-    assert r.headers["location"] == f"https://app.example.test/jam/own/{data['slug']}?token=abc"
+    assert r.status_code == 200 and seen[-1][0] == f"https://app.example.test/jam/own/{data['slug']}?token=abc"
+    assert r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["cache-control"] == "no-store"
+    assert client.post(f"/{token}", headers=h).status_code == 404 and client.post(f"/own/{data['slug']}", headers=h).status_code == 404
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", None)
     start = client.get("/", headers=h)
     assert start.status_code == 200 and "Share this agent" in start.text
     # "Start a jam with https://<jam host>/skill.md": one file with the skill's header and

@@ -1995,9 +1995,8 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     assert r.status_code == 307 and r.headers["location"] == "https://jam.example.test/maya-chen/bakery"
     r = client.get("/maya-chen", headers=h, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "https://site.example.test/u/maya-chen"
-    r = client.get(f"/{token}", headers=h, follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == f"https://app.example.test/jam/{token}"      # a guest link still is one
-    assert client.get("/own/abc", headers=h, follow_redirects=False).headers["location"].startswith("https://app.example.test/jam/own/abc")
+    assert client.get(f"/{token}", headers=h, follow_redirects=False).status_code == 200 and seen[-1] == f"/jam/{token}"      # a guest link still is one
+    assert client.get("/own/abc", headers=h, follow_redirects=False).status_code == 200 and seen[-1] == "/jam/own/abc"
 
     # Unpublished: gone from the address, the profile and the feed; the name stays the owner's.
     client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers=owner)

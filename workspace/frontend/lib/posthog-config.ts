@@ -1,3 +1,5 @@
+import { bridgedHosts } from './auth-bridge';
+
 // Keep routine product measurements, without collecting every UI interaction.
 // Replay sampling and minimum duration are managed in the project's settings.
 export const WORKSPACE_ANALYTICS_CONFIG = {
@@ -11,6 +13,8 @@ export const WORKSPACE_ANALYTICS_CONFIG = {
   enable_recording_console_log: false,
 } as const;
 
+const JAM_HOSTS = JSON.stringify(bridgedHosts());
+
 // Jam pages carry credentials in the address (the owner link's ?token=, the
 // setup link's #fragment) and show things not shared yet (draft excerpts,
 // local file previews). Nothing from them is sent, replays included. Elsewhere
@@ -21,7 +25,8 @@ export const JAM_PRIVACY_FILTER = `function (event) {
   if (!event) return event;
   // The sign-in bridge is a hidden frame on our Jam pages, not a page anybody opened.
   if (window.location.pathname === '/auth/bridge') return null;
-  function isJam(path) { return path === '/jam' || path.indexOf('/jam/') === 0; }
+  // Every page on the Jam host is a Jam page (its addresses are /<token>, /own/<slug>, /setup).
+  function isJam(path) { return path === '/jam' || path.indexOf('/jam/') === 0 || ${JAM_HOSTS}.indexOf(window.location.hostname) !== -1; }
   if (isJam(window.location.pathname)) {
     if (typeof window.__oaJamRecordingSync === 'function') window.__oaJamRecordingSync();
     return null;
@@ -86,7 +91,7 @@ export const JAM_RECORDING_GUARD = `(function () {
     var ph = instance && typeof instance === 'object' && instance.stopSessionRecording ? instance : window.posthog;
     if (!ph || typeof ph.stopSessionRecording !== 'function') return;
     var path = window.location.pathname;
-    var onJam = path === '/jam' || path.indexOf('/jam/') === 0;
+    var onJam = path === '/jam' || path.indexOf('/jam/') === 0 || ${JAM_HOSTS}.indexOf(window.location.hostname) !== -1;
     if (onJam && !paused && ph.sessionRecordingStarted && ph.sessionRecordingStarted()) {
       ph.stopSessionRecording(); paused = true;
     } else if (!onJam && paused) {

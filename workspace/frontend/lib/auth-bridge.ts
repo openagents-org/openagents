@@ -38,6 +38,11 @@ export function parseBridges(value: string | undefined): Record<string, string> 
   return out;
 }
 
+/** The hosts that ask the web app for the sign-in (the Jam host). */
+export function bridgedHosts(bridges: Record<string, string> = BRIDGED): string[] {
+  return Object.keys(bridges);
+}
+
 /** The web app origin a page on `hostname` asks for the sign-in, or null when this host has its own. */
 export function bridgeAppOrigin(hostname: string, bridges: Record<string, string> = BRIDGED): string | null {
   return bridges[hostname.toLowerCase()] ?? null;

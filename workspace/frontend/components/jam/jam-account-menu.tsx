@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { Coins, LayoutGrid, LogOut, Monitor, Moon, Music2, Plus, Sun } from 'lucide-react';
+import { appHref } from '@/lib/jam-host';
 import { useTheme } from 'next-themes';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal,
@@ -52,8 +53,8 @@ export function JamAccountMenu({ account, credits, ownerNote, onSignOut, childre
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem asChild><a href="/jams" data-jam-account-jams=""><Music2 />{t('jams.myJams')}</a></DropdownMenuItem>
-          <DropdownMenuItem asChild><a href="/" data-jam-account-workspaces=""><LayoutGrid />{t('jamAccount.myWorkspaces')}</a></DropdownMenuItem>
+          <DropdownMenuItem asChild><a href={appHref('/jams')} data-jam-account-jams=""><Music2 />{t('jams.myJams')}</a></DropdownMenuItem>
+          <DropdownMenuItem asChild><a href={appHref('/')} data-jam-account-workspaces=""><LayoutGrid />{t('jamAccount.myWorkspaces')}</a></DropdownMenuItem>
         </DropdownMenuGroup>
         {credits && <>
           <DropdownMenuSeparator />
