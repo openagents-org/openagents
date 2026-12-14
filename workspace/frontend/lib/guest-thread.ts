@@ -19,8 +19,8 @@ export const OPTIMISTIC_PREFIX = 'optimistic-';
 export function toWorkspaceAgents(agents: GuestThreadAgent[]): WorkspaceAgent[] {
   return agents.map((agent) => ({
     agentName: agent.name,
-    // Agents go by their handle on the share pages (`pr-reviewer`), everywhere.
-    displayName: agent.name,
+    // Agents go by one handle-shaped name on the share pages (`pr-reviewer`), everywhere.
+    displayName: agentDisplayName(agent),
     role: 'member',
     agentType: agent.type || null,
     serverHost: null,
@@ -34,9 +34,16 @@ export function toWorkspaceAgents(agents: GuestThreadAgent[]): WorkspaceAgent[] 
   }));
 }
 
-/** An agent's name on the share pages: its handle (`pr-reviewer`), the same in every surface. */
+const HANDLE_SHAPED = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+
+/**
+ * An agent's name on the share pages, the same in every surface: the handle it was created
+ * with (`pr-reviewer`), or the name its owner gave it since. That name is handle-shaped too,
+ * so "@name" reads and works the same; a free-form label is never shown here.
+ */
 export function agentDisplayName(agent: Pick<GuestThreadAgent, 'name' | 'displayName'>): string {
-  return agent.name || agent.displayName?.trim() || '';
+  const given = agent.displayName?.trim();
+  return (given && HANDLE_SHAPED.test(given) ? given : agent.name) || given || '';
 }
 
 const AGENT_TYPE_LABELS: Record<string, string> = {

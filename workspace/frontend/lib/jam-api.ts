@@ -379,6 +379,29 @@ export async function fetchJamCredits(idToken: string, options: GuestApiOptions 
   };
 }
 
+// ── What the owner can change after the jam exists ──
+
+export interface JamDetails {
+  title: string;
+  /** The name the agent goes by. */
+  agentName: string;
+  /** The handle it was created with: its launcher and cloud copy stay connected under it. */
+  agentHandle: string;
+  /** The opening message ('' when there is none). */
+  intro: string;
+}
+
+export function fetchJamDetails(creds: JamCredentials, options: GuestApiOptions = {}): Promise<JamDetails> {
+  return request<JamDetails>(url(`/v1/guest-links/jam/details?${q({ network: creds.slug })}`, options), { method: 'GET', headers: jamHeaders(creds) }, options);
+}
+
+/** Change the title, the agent's name or the opening message; only the fields sent change. */
+export function saveJamDetails(creds: JamCredentials, changes: { title?: string; agent_name?: string; intro?: string }, options: GuestApiOptions = {}): Promise<JamDetails> {
+  return request<JamDetails>(url(`/v1/guest-links/jam/details?${q({ network: creds.slug })}`, options), {
+    method: 'PATCH', headers: jamHeaders(creds, null, true), body: JSON.stringify(changes),
+  }, options);
+}
+
 // ── The artifact open for guests ──
 
 /** Open an artifact for guests (or close it: null). */

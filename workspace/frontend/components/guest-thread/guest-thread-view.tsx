@@ -3,7 +3,7 @@
 import { JamLogo } from '@/components/jam/jam-logo';
 import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X, Pencil } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
@@ -101,6 +101,8 @@ interface GuestThreadViewProps {
   account?: JamAccount | null;
   /** "Add from my agent": the sentence that lets this person's own agent add topics and files (owner, invited guests). */
   addFromAgent?: AddFromAgent | null;
+  /** The owner changes the title, the agent's name or the opening message (opens the dialog). */
+  onEditDetails?: () => void;
   onSignOut?: () => void;
   /** Start a sign-in; `signup` sends a new visitor to create an account first. */
   onSignIn?: (mode?: 'signup' | 'signin') => void;
@@ -185,7 +187,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
 /** Under a dollar left: the account row turns amber before a request is refused. */
 const LOW_CREDITS_MICROS = 1_000_000;
 
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, onEditDetails, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -590,6 +592,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         <span className="h-[18px] w-px shrink-0 bg-border" aria-hidden="true" />
         <div className="flex w-0 flex-1 items-center gap-3">
           <h1 className="font-heading min-w-0 truncate text-[14.5px] font-semibold text-foreground" title={title}>{title}</h1>
+          {isOwner && onEditDetails && (
+            <Button variant="ghost" size="icon-xs" className="-ml-2 shrink-0 text-muted-foreground hover:text-foreground" onClick={onEditDetails}
+              aria-label={t('jamDetails.title')} title={t('jamDetails.title')} data-jam-edit-details="header"><Pencil /></Button>
+          )}
           {info.published && <JamTag className="hidden border-violet-700/45 text-violet-700 sm:inline-flex dark:border-violet-400/45 dark:text-violet-300" data-jam-public-badge="">{t('jamFork.public')}</JamTag>}
           {info.published && info.live && <LiveBadge live={info.live} />}
           {info.access === 'invited' && <JamTag className="hidden sm:inline-flex" data-invite-only-badge="">{t('guestThread.inviteOnlyBadge')}</JamTag>}
@@ -690,6 +696,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           {!twoSides && rows}
 
           <GuestMessageList
+            onEditDetails={isOwner ? onEditDetails : undefined}
             topics={topics}
             onOpenTopic={hasWork ? openTopic : undefined}
             attachmentSource={attachmentSource}
@@ -1201,11 +1208,12 @@ const NO_TOPIC_LIST: JamTopicSummary[] = [];
 /** An opening message with no Markdown in it (no code, emphasis, links, headings, lists or mentions). */
 const PLAIN_OPENING = /^[^`*_#\[\]<>|@]*$/;
 
-function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, onOpenTopic }: {
+function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, agents, agentNames, agentLabels, viewer, sendTick, onRetry, decisions, onDecide, attachmentSource, fileRefs, humanNames, selfName, topics = NO_TOPIC_LIST, onOpenTopic, onEditDetails }: {
   /** The session's topics. Each one is a page of its own beside the conversation; only without that are they read here, in the cover. */
   topics?: JamTopicSummary[];
   /** Opens a topic's page: its presence says the topics have pages (absent: their text stays in the cover). */
   onOpenTopic?: (id: string) => void;
+  onEditDetails?: () => void;
   info: GuestThreadInfo;
   messages: WorkspaceMessage[];
   hasOlder: boolean;
@@ -1389,13 +1397,19 @@ function GuestMessageList({ info, messages, hasOlder, olderState, onLoadOlder, a
           <section aria-label={agentDisplayName(seedAgent)} className="mb-2 pt-1" data-jam-cover="">
             <div className="flex items-center gap-3">
               <AgentAvatar name={seedAgent.name} size={40} className="shrink-0 [&_svg]:size-full!" />
-              <div className="min-w-0 leading-tight">
-                <p className="truncate text-[17px] font-semibold tracking-[-0.01em]">{agentDisplayName(seedAgent) === seedAgent.name ? `@${seedAgent.name}` : agentDisplayName(seedAgent)}</p>
+              <div className="min-w-0 flex-1 leading-tight">
+                {/* A name that works as a handle is shown as one; a free-form label (a guest's agent) as written. */}
+                <p className="truncate text-[17px] font-semibold tracking-[-0.01em]">{/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(agentDisplayName(seedAgent)) ? `@${agentDisplayName(seedAgent)}` : agentDisplayName(seedAgent)}</p>
                 <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
                   <span className={cn('size-1.5 shrink-0 rounded-full', seedAgent.online ? 'bg-emerald-600' : 'bg-muted-foreground/50')} aria-hidden="true" />
                   <span className="truncate">{info.owner.named === false ? t(viewer.isOwner ? 'jamPage.agentOfYou' : 'jamPage.agentOfUnnamed') : t('jamPage.agentOf', { owner: info.owner.name })} · {placeOf(seedAgent, info.owner.name, !!viewer.isOwner).label}</span>
                 </p>
               </div>
+              {viewer.isOwner && onEditDetails && (
+                <Button variant="ghost" size="xs" className="shrink-0 self-start text-muted-foreground hover:text-foreground" onClick={onEditDetails} data-jam-edit-details="cover">
+                  <Pencil data-icon="inline-start" />{t('common.edit')}
+                </Button>
+              )}
             </div>
             {coverOpening.length > 0 && (
               <blockquote className="mt-3.5 font-serif text-[23px] leading-[1.27] break-words text-foreground [&_.markdown-content]:text-[inherit] [&_.markdown-content]:leading-[inherit] [&_.markdown-content>*:last-child]:mb-0 [&_p]:leading-[inherit]" data-jam-cover-opening="" data-guest-message={coverOpening[0].messageId}>

@@ -1123,6 +1123,33 @@ def test_a_signed_in_owner_can_merge_a_room_without_the_private_link(client, db,
     assert r.status_code == 200, r.text
 
 
+def test_the_owner_changes_the_title_agent_name_and_opening_message(client, db, no_push):
+    data = _published(client)
+    h = {"X-Workspace-Token": data["token"]}
+    token = _token(data)
+    url = f"/v1/guest-links/jam/details?network={data['slug']}"
+    before = client.get(url, headers=h).json()["data"]
+    assert before == {"title": "PR reviewer", "agentName": "pr-reviewer", "agentHandle": "pr-reviewer",
+                      "intro": "Paste a public GitHub pull request and mention me; I'll review it."}
+    assert client.patch(url, json={"title": "x"}, headers={"X-Workspace-Token": token}).status_code == 404, "guests can't"
+    assert client.patch(url, json={"title": "  "}, headers=h).status_code == 400
+    assert client.patch(url, json={"agent_name": "has space"}, headers=h).status_code == 400
+    r = client.patch(url, json={"title": "Code reviews", "agent_name": "review-buddy", "intro": "Ask @review-buddy about any pull request."}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == {"title": "Code reviews", "agentName": "review-buddy", "agentHandle": "pr-reviewer", "intro": "Ask @review-buddy about any pull request."}
+    seen = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert seen["thread"]["title"] == "Code reviews"
+    assert [(a["name"], a["displayName"]) for a in seen["agents"]] == [("pr-reviewer", "review-buddy")]
+    texts = client.get(f"/v1/guest-links/jam/messages?network={data['slug']}&limit=50", headers=h).text
+    assert "Ask @pr-reviewer about any pull request." in texts and "mention me" not in texts, "saved with the handle, which routes"
+    # Only what was sent changes; an empty opening message removes it, and it can be written again.
+    assert client.patch(url, json={"intro": ""}, headers=h).json()["data"] == {"title": "Code reviews", "agentName": "review-buddy", "agentHandle": "pr-reviewer", "intro": ""}
+    assert client.patch(url, json={"intro": "Back again."}, headers=h).json()["data"]["intro"] == "Back again."
+    # Back to the handle it was created with: no separate shown name is kept.
+    assert client.patch(url, json={"agent_name": "pr-reviewer"}, headers=h).json()["data"]["agentName"] == "pr-reviewer"
+    assert db.get(WorkspaceMember, (data["workspaceId"], "pr-reviewer")).display_name is None
+
+
 def test_the_artifact_the_owner_has_open_opens_for_guests(client, db, no_push):
     data = _published(client)
     h = {"X-Workspace-Token": data["token"]}

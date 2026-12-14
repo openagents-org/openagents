@@ -963,6 +963,33 @@ def room_pin(network: str, body: PinBody, db: Session = Depends(get_db),
 
 
 
+class DetailsBody(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=400)
+    agent_name: Optional[str] = Field(default=None, max_length=100)
+    intro: Optional[str] = Field(default=None, max_length=400_000)
+
+
+@router.get("/guest-links/jam/details")
+def room_details(network: str, db: Session = Depends(get_db),
+                 x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        return _ok(svc.jam_details(db, workspace, channel))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
+@router.patch("/guest-links/jam/details")
+def room_edit_details(network: str, body: DetailsBody, db: Session = Depends(get_db),
+                      x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
+    """The owner changes the jam's title, its agent's name or the opening message."""
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        return _ok(svc.edit_details(db, workspace, channel, title=body.title, agent_name=body.agent_name, intro=body.intro))
+    except svc.LinkError as e:
+        return _fail(e)
+
+
 class InviteBody(BaseModel):
     emails: List[str]
 
