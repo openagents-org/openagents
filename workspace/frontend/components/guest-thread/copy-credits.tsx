@@ -64,12 +64,17 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   const [resend, setResend] = useState<'idle' | 'busy' | 'sent' | 'verified' | 'failed'>('idle');
   const className = 'mt-[7px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-muted-foreground';
   if (state.kind === 'signed_out') {
+    // A thin box over the message box (the page places it there): what asking costs, and the way in.
     return (
-      <p className={className} data-copy-credits="signed-out">
-        <span>{t('jamCopy.creditsSignedOut', { agent })}</span>
-        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] text-violet-700 dark:text-violet-400" onClick={() => onSignIn('signup')} data-copy-credits-sign-up="">{t('jamCopy.creditsSignUp')}</Button>}
-        {onSignIn && <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] text-muted-foreground" onClick={() => onSignIn('signin')} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>}
-      </p>
+      <div className="mb-2 flex items-center gap-x-3 rounded-lg border border-violet-600/20 bg-violet-600/[0.06] px-2.5 py-1 text-[12.5px] leading-snug text-muted-foreground dark:border-violet-400/25 dark:bg-violet-400/10" data-copy-credits="signed-out">
+        <span className="min-w-0 flex-1">{t('jamCopy.creditsSignedOut', { agent })}</span>
+        {onSignIn && (
+          <span className="flex shrink-0 items-center gap-x-2.5">
+            <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] font-medium text-violet-700 dark:text-violet-300" onClick={() => onSignIn('signup')} data-copy-credits-sign-up="">{t('jamCopy.creditsSignUp')}</Button>
+            <Button type="button" variant="link" size="xs" className="h-auto p-0 text-[12.5px] text-muted-foreground" onClick={() => onSignIn('signin')} data-copy-credits-sign-in="">{t('jamCopy.creditsSignIn')}</Button>
+          </span>
+        )}
+      </div>
     );
   }
   const credits = state.kind === 'ready' && state.credits.available ? state.credits : null;

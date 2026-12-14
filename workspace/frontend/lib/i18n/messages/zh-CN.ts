@@ -2436,7 +2436,7 @@ export const messages: Messages = {
     creditsVerifyDone: '邮箱已验证，试用额度已到账。',
     creditsOut: '你的额度已用完，{agent} 无法回答你。',
     creditsAdd: '充值',
-    creditsSignedOut: '{agent} 的回答使用提问者的额度。新账户可获得 20 美元试用额度。',
+    creditsSignedOut: '提问使用你的额度。新账户赠送 20 美元。',
     creditsSignIn: '登录',
     creditsSignUp: '免费注册',
     runCost: '{amount}',
