@@ -40,10 +40,14 @@ export function ThreadRowMenu({ session, projectActions }: { session: WorkspaceS
       confirmText: t('threads.fork'),
     }))?.trim();
     if (!title) return;
+    // The dialog is already closed and copying a long history takes seconds:
+    // without this the click looks like it did nothing.
+    const progress = toast.loading(t('threads.forking', { title }));
     try {
       await forkSession(session.sessionId, title);
+      toast.success(t('threads.forked', { title }), { id: progress });
     } catch {
-      toast.error(t('chat.forkThreadFailed'));
+      toast.error(t('chat.forkThreadFailed'), { id: progress });
     }
   };
 
