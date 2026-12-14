@@ -207,7 +207,8 @@ export function GuestComposer({ agents, people, askAgent, onAskAgentChange, draf
               }
             }}
             onBlur={() => setMention(null)}
-            placeholder={placeholder}
+            // The chip beside the box already names the agent: a short hint fits a narrow box whole.
+            placeholder={target && !askBlocked ? t('guestThread.placeholderAskShort') : placeholder}
             aria-label={placeholder}
             aria-autocomplete="list"
             rows={1}
