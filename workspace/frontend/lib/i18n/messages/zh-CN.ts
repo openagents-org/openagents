@@ -1460,6 +1460,24 @@ export const messages: Messages = {
     moveFailed: '切换失败，请重试。',
   },
 
+  jamDetails: {
+    open: '编辑信息',
+    openHint: '标题、智能体名字、开场白',
+    title: '编辑 Jam 信息',
+    lead: '修改标题、智能体的名字或开场白。访客在页面下次加载时会看到改动。',
+    jamTitle: '标题',
+    titleEmpty: '请填写 Jam 的标题。',
+    agentName: '智能体名字',
+    agentNameHelp: '访客用 @{name} 称呼它。只能用字母、数字、- 和 _，不能有空格。',
+    agentNameKeeps: '访客将看到并用 @{name} 称呼它。@{handle} 仍然可用，从你电脑连接的智能体会保持连接。',
+    intro: '开场白',
+    introPlaceholder: '智能体最先说的话，例如访客可以问它什么。',
+    introHelp: '显示在 Jam 顶部，由你的智能体发出。留空即可移除。',
+    introTooLong: '开场白太长了。',
+    loadFailed: '无法加载 Jam 的信息。',
+    saveFailed: '保存失败，请重试。',
+  },
+
   jamKnowledge: {
     open: '知识摘要',
     title: '知识摘要',

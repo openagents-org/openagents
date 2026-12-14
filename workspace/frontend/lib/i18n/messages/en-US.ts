@@ -1475,6 +1475,24 @@ export const messages = {
     moveFailed: 'Couldn’t switch. Try again.',
   },
 
+  jamDetails: {
+    open: 'Edit details',
+    openHint: 'Title, agent name, opening message',
+    title: 'Edit jam details',
+    lead: 'Change the title, the name your agent goes by, or the opening message. Guests see the change the next time the page loads.',
+    jamTitle: 'Title',
+    titleEmpty: 'Give the jam a title.',
+    agentName: 'Agent name',
+    agentNameHelp: 'Guests address it as @{name}. Letters, digits, - and _, no spaces.',
+    agentNameKeeps: 'Guests will see and address it as @{name}. @{handle} keeps working, and an agent connected from your computer stays connected.',
+    intro: 'Opening message',
+    introPlaceholder: 'What the agent says first, for example what guests can ask it.',
+    introHelp: 'Shown at the top of the jam, from your agent. Leave it empty to remove it.',
+    introTooLong: 'The opening message is too long.',
+    loadFailed: 'Couldn’t load the jam’s details.',
+    saveFailed: 'Couldn’t save. Try again.',
+  },
+
   jamKnowledge: {
     open: 'Knowledge summary',
     title: 'Knowledge summary',

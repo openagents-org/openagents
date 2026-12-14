@@ -1146,6 +1146,82 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
     }
 
 
+def _intro_row(db: Session, workspace: Workspace, channel: Channel):
+    rows = db.execute(select(EventRecord).where(
+        EventRecord.network_id == workspace.id, EventRecord.target == f"channel/{channel.name}",
+        EventRecord.type == "workspace.message.posted").order_by(EventRecord.timestamp).limit(400)).scalars().all()
+    seeds = [r for r in rows if (r.metadata_ or {}).get("share_seed")]
+    intro = next((r for r in seeds if (r.metadata_ or {}).get("share_seed_kind") == "intro"), None)
+    return intro, seeds
+
+
+def jam_details(db: Session, workspace: Workspace, channel: Channel) -> dict:
+    """What the owner can change after the jam exists: its title, its agent's name and the opening message."""
+    member = db.get(WorkspaceMember, (str(workspace.id), channel.master_agent))
+    intro, _ = _intro_row(db, workspace, channel)
+    handle = channel.master_agent or ""
+    shown = (member.display_name if member is not None and member.display_name else handle) or ""
+    text = ((intro.payload or {}).get("content") or "") if intro is not None else ""
+    if shown != handle and handle:
+        # Saved with the handle (which is what routes); the owner reads and edits the name it goes by.
+        text = re.sub(r"(?<![\w@.])@" + re.escape(handle) + r"(?![\w-])", "@" + shown, text)
+    return {"title": channel.title or "", "agentName": shown, "agentHandle": handle, "intro": text}
+
+
+def edit_details(db: Session, workspace: Workspace, channel: Channel, *, title: Optional[str] = None,
+                 agent_name: Optional[str] = None, intro: Optional[str] = None) -> dict:
+    """The owner changes the jam's title, the name its agent goes by, or the opening message.
+
+    The agent keeps the handle it was created with (its launcher, its cloud copy and its earlier
+    messages are tied to it); the new name is what people see and type, and "@new-name" reaches it.
+    """
+    if title is not None:
+        cleaned = clean_name(title, 120)
+        if not cleaned:
+            raise LinkError(400, "Give the jam a title.")
+        channel.title = cleaned
+    if agent_name is not None:
+        shown = agent_name.strip()
+        if not AGENT_NAME_RE.match(shown):
+            raise LinkError(400, "The agent's name is 1-48 letters, digits, '-' or '_', with no spaces.")
+        member = db.get(WorkspaceMember, (str(workspace.id), channel.master_agent))
+        if member is None:
+            raise LinkError(404, "This jam's agent wasn't found.")
+        for other in db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace.id,
+                                                              WorkspaceMember.status != "removed")).scalars():
+            if other.agent_name != member.agent_name and shown.lower() in ((other.agent_name or "").lower(), (other.display_name or "").lower()):
+                raise LinkError(409, "Another agent in this jam already has that name.")
+        member.display_name = None if shown == member.agent_name else shown
+    if intro is not None:
+        text = intro.strip()
+        if len(text) > MAX_EXCERPT_CHARS:
+            raise LinkError(400, "The opening message is too long.")
+        db.flush()
+        # "@new-name" is saved as the handle, so the message follows the agent through any later rename.
+        text = address_agents_by_name(db, workspace, channel, text)
+        row, seeds = _intro_row(db, workspace, channel)
+        if row is not None and not text:
+            db.delete(row)
+        elif row is not None:
+            row.payload = {**(row.payload or {}), "content": text}
+        elif text:
+            # After what the jam was shared with, before anything said since.
+            ts = (max(r.timestamp for r in seeds) + 1) if seeds else int(time.time() * 1000)
+            _seed(db, str(workspace.id), channel.name, f"openagents:{channel.master_agent}", channel.master_agent, text, ts, "intro")
+    db.flush()
+    try:   # the public listing shows the title and the agent's name
+        from app.services import jam_public
+        from app.services.jam_public import JamPublished
+        published = ((workspace.settings or {}).get("openagents_share") or {}).get("published_at")
+        listed = db.get(JamPublished, str(workspace.id)) if published and jam_public.ensure_tables(db) else None
+        if listed is not None:
+            listed.title, listed.agent = (channel.title or "Jam")[:200], jam_public._agent_name(db, workspace, channel)[:120]
+    except Exception:
+        logger.exception("jam: public listing not updated for %s", workspace.id)
+    db.commit()
+    return jam_details(db, workspace, channel)
+
+
 def _guest_may_add(db: Session, workspace: Workspace, link) -> bool:
     try:
         from app.services import jam_additions

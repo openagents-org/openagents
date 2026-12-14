@@ -22,6 +22,7 @@ import {
   splitSeed,
   threadPeople,
   toWorkspaceAgents,
+  agentDisplayName,
   upsertMessage,
   willRunAgent,
   mentionsAgent,
@@ -277,5 +278,16 @@ describe('people', () => {
       ['Sam', 'guest', false],
       ['Maya', 'guest', true],
     ]);
+  });
+});
+
+describe('agent name', () => {
+  it('is the handle until the owner gives the agent another name', () => {
+    expect(agentDisplayName({ name: 'page-helper', displayName: null })).toBe('page-helper');
+    expect(agentDisplayName({ name: 'page-helper', displayName: 'bread-buddy' })).toBe('bread-buddy');
+  });
+
+  it('never shows a free-form label, which "@name" could not address', () => {
+    expect(agentDisplayName({ name: 'page-helper', displayName: 'Page Helper (Claude)' })).toBe('page-helper');
   });
 });
