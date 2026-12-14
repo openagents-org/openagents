@@ -46,6 +46,11 @@ const SESSION_MISSING_RE = /^\s*(?:Error:\s*)?Session not found\.?\s*$/im;
 // Any event but an error on stdout: the turn had started, so a "Session not
 // found" after it is not the resume being refused.
 const TURN_STARTED_RE = /"type"\s*:\s*"(?!error")[^"]+"/;
+// `opencode run` read no message: the prompt goes in on stdin, and stdin came
+// up empty. Five agents on one Mac failed this way at once, twice in an hour,
+// and the next message worked (daily errors dashboard, 2026-12-14). It fails
+// before any model call, so the turn is run once more.
+const PROMPT_NOT_RECEIVED_RE = /^\s*(?:Error:\s*)?You must provide a message or a command\.?\s*$/im;
 
 // The launcher's own CLI, whose `mcp-server` command serves the workspace tools.
 const WORKSPACE_MCP_BIN = path.resolve(__dirname, '..', '..', 'bin', 'agent-connector.js');
@@ -211,6 +216,7 @@ const FAILURE_MESSAGES = {
   malformed_tool_call: "The model sent back a tool call OpenCode could not read (it named no tool), so the run stopped. This comes from the model or the endpoint serving it, not from this agent's settings: retry, and if it keeps happening, switch this agent to another model or provider.",
   config_invalid: 'OpenCode would not start because one of its config files is invalid — the file and what is wrong with it are below. OpenCode reads it on every run, so every message fails until it is fixed: correct or remove that entry, then retry.',
   session_missing: "OpenCode no longer has this conversation's session. Send the message again to start a new one; if it keeps happening, open diagnostics.",
+  prompt_not_received: 'OpenCode started but received an empty message, twice: the message is passed to it on standard input, and nothing arrived. Send the message again; if it keeps happening, restart the agent and open diagnostics.',
   disk_full: DISK_FULL_GUIDANCE,
   unknown_error: 'OpenCode failed for an undetermined reason. Open diagnostics or retry.',
 };
@@ -1113,6 +1119,7 @@ class OpenCodeAdapter extends BaseAdapter {
       // — one event can cause both.
       let sessionRetried = false;
       let movedDatabase = false;
+      let promptRetried = false;
       for (;;) {
         try {
           responseText = await this._runOpencode(content, msgChannel);
@@ -1130,8 +1137,16 @@ class OpenCodeAdapter extends BaseAdapter {
               + 'new one. Earlier context in this thread is not carried over.');
             continue;
           }
+          if (e && e.category === 'prompt_not_received' && !promptRetried) {
+            promptRetried = true;
+            this._log(`OpenCode read an empty message in ${msgChannel} — running the turn again`, 'warn');
+            // The failed run used up the routine's "start fresh"; the rerun must not resume the last fire's session.
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
+            continue;
+          }
           if (e && e.category === 'shared_db_migrated' && !movedDatabase && this._moveToOwnDatabase(ownBefore)) {
             movedDatabase = true;
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
             await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
               + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
             continue;
@@ -2411,6 +2426,8 @@ class OpenCodeAdapter extends BaseAdapter {
       // agent moved machines. _handleMessage drops the binding and runs the
       // turn once more in a new session (daily errors dashboard, 2026-12-09).
       category = 'session_missing';
+    } else if (PROMPT_NOT_RECEIVED_RE.test(`${msg}\n${stderr || ''}`) && !TURN_STARTED_RE.test(stdout || '')) {
+      category = 'prompt_not_received';
     } else if (has(/or newer is required to use the free tier/)) {
       // OpenCode's service turning an old CLI away from its free models
       // (daily errors dashboard, 2026-12-07). Read before the provider
