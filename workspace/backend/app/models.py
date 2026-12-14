@@ -452,6 +452,11 @@ class ProfileLink(Base):
     public_id = Column(String(16), nullable=False)
     hidden = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+    # A longer description than the bio, and addresses of the person's other
+    # accounts ({"github": "https://github.com/…"}; see services/profile_links.py).
+    # Here, not on public_profiles, so a page without a handle can carry them.
+    about = Column(Text, nullable=True)
+    links = Column(JSONB, nullable=True)
 
     __table_args__ = (UniqueConstraint("public_id", name="uq_profile_links_public_id"),)
 
