@@ -147,7 +147,7 @@ function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy, signedIn = 
     <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} primary />
     {!signedIn && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm" role="note" data-jam-claim="">
       <p><span className="font-medium">{t('jamSetup.claimTitle')}</span>{' '}<span className="text-muted-foreground">{t('jamSetup.claimBody')}</span></p>
-      <Button asChild variant="outline" size="sm"><a href={jam.ownerUrl}>{t('jamSetup.claimAction')} <ArrowRight /></a></Button>
+      <Button asChild variant="outline" size="sm"><a href={jam.ownerUrl + '#claim'}>{t('jamSetup.claimAction')} <ArrowRight /></a></Button>
     </div>}
     <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')} />
     <Button asChild variant="outline"><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>

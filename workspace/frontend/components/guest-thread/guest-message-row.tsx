@@ -39,7 +39,7 @@ export function PersonAvatar({ seed, name, className }: { seed: string; name?: s
   const initials = shown ? '' : initialsOf(name);
   if (!initials) return <HumanAvatarFace seed={seed} url={shown} onError={() => setFailed(url ?? null)} className={className} />;
   return (
-    <span className={cn('flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full text-[0.68rem] font-semibold leading-none text-foreground select-none', className)}
+    <span className={cn('flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full text-[0.68rem] font-semibold leading-none text-neutral-900 select-none', className)}
       style={{ backgroundColor: humanColor(seed) }} aria-hidden="true" data-person-initials={initials}>
       {initials}
     </span>

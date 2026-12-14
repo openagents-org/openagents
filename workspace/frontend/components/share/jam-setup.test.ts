@@ -423,7 +423,7 @@ describe('a created jam with a cloud copy', () => {
     expect(host.querySelector('[data-jam-copy="main"]')?.textContent).toContain('jamSetup.copyLink');
     const claim = host.querySelector('[data-jam-claim]')!;
     expect(claim.textContent).toContain('jamSetup.claimTitle');
-    expect(claim.querySelector('a')?.getAttribute('href')).toBe(jam.ownerUrl);
+    expect(claim.querySelector('a')?.getAttribute('href')).toBe(jam.ownerUrl + '#claim');   // the owner page goes straight to the sign-in
     expect(host.querySelector('#jam-guest-link')!.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(claim.compareDocumentPosition(host.querySelector('#jam-owner-link')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
