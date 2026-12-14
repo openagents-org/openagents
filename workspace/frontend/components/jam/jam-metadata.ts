@@ -5,7 +5,8 @@ import type { Metadata } from 'next';
 const SITE = process.env.VERCEL_PROJECT_PRODUCTION_URL ? new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) : undefined;
 
 const DESCRIPTION = 'Share your agent with a link. Your team reads what it did and asks it for more.';
-const IMAGE = { url: '/jam-og.png', width: 1200, height: 630, alt: 'OpenAgents Jam' };
+// `?v`: chat apps keep a link's image by its address, so a redrawn image needs a new one.
+const IMAGE = { url: '/jam-og.png?v=2', width: 1200, height: 630, alt: 'OpenAgents Jam' };
 
 /**
  * What a pasted Jam link looks like in a chat or a post. The same for every jam: a guest link's
