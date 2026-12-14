@@ -8,7 +8,7 @@ import { fetchJamCard } from '@/components/jam/jam-metadata';
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const card = await fetchJamCard(token, { avatar: true });
-  if (!card) return Response.redirect(new URL('/jam-og.png', request.url), 302);
+  if (!card) return Response.redirect(new URL('/jam-og.png?v=2', request.url), 302);
   const title = card.title.length > 90 ? `${card.title.slice(0, 88)}…` : card.title;
   const initial = Array.from(card.owner.trim())[0]?.toUpperCase() ?? '?';
   const logo = new URL('/jam-logo-icon.png', request.url).toString();
