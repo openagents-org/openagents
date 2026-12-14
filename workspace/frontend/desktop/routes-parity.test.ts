@@ -20,6 +20,9 @@ const WEB_ONLY = new Set([
   '/jams', // the signed-in owner's shared jams (web; jams open in the browser)
   '/jams/reports', // the OpenAgents team's list of reported jams (web)
   '/jam/setup', // the setup page an agent's link opens in the browser
+  '/jam/p/:key/:name', // a published jam's public address
+  '/auth/bridge', // hidden frame on the Jam pages that shares the web sign-in
+  '/auth/return', // where a sign-in started on the Jam host ends, in the browser
   '/design-preview/jam-session', // a design preview, opened by address
 ]);
 

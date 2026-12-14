@@ -15,6 +15,7 @@ import { PortalContainerContext } from '@/components/ui/portal-container';
 import { loadWorkspaceSession } from '@/lib/workspace-session';
 import { restorableRoute } from './navigation-state';
 import { handOffRoute, onHostNavigate } from './tabs';
+import { isBrowserRoute, openInBrowser } from './browser-routes';
 
 /**
  * The desktop build's router.
@@ -105,6 +106,8 @@ function routeOf(location: { pathname: string; search: URLSearchParams }): strin
  */
 function startLocation(): { pathname: string; search: URLSearchParams } {
   const location = readLocation();
+  // A browser route here is a stale restore from an older bundle: start on the list.
+  if (isBrowserRoute(location.pathname)) return { pathname: '/', search: new URLSearchParams() };
   return handOffRoute(routeOf(location)) ? { pathname: '/', search: new URLSearchParams() } : location;
 }
 
@@ -151,15 +154,16 @@ export function DesktopRouter({
   useEffect(() => {
     const sync = (): void => {
       const next = readLocation();
-      if (handOffRoute(routeOf(next))) {
+      if (openInBrowser(routeOf(next)) || handOffRoute(routeOf(next))) {
         window.location.replace(`#${accepted.current}`);
         return;
       }
       setLocation(next);
     };
     window.addEventListener('hashchange', sync);
-    // A hash-less first load (file:///…/index.html) is the root route.
-    if (!window.location.hash || window.location.hash === '#/?desktop_resume=1') {
+    // A hash-less first load (file:///…/index.html) is the root route; so is a
+    // start on a browser route, which startLocation turned away.
+    if (!window.location.hash || window.location.hash === '#/?desktop_resume=1' || isBrowserRoute(window.location.hash)) {
       window.location.replace(`#${accepted.current}`);
     }
     return () => window.removeEventListener('hashchange', sync);
@@ -178,10 +182,17 @@ export function DesktopRouter({
   // next/link. This keeps home/error links inside the embedded application.
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (event.defaultPrevented || event.button !== 0) return;
       const anchor = (event.target as Element).closest?.('a[href]');
-      if (!(anchor instanceof HTMLAnchorElement) || anchor.target || anchor.hasAttribute('download')) return;
+      if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('download')) return;
       const href = anchor.getAttribute('href') || '';
+      // Jam pages go to the browser however they are clicked (a new-window
+      // click, `target`, next/link's `#/…`): in here there is no page to open.
+      if (/^#?\/(?!\/)/.test(href) && openInBrowser(href)) {
+        event.preventDefault();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || anchor.target) return;
       if (!href.startsWith('/') || href.startsWith('//')) return;
       event.preventDefault();
       if (!handOffRoute(href)) window.location.hash = href;
@@ -193,8 +204,8 @@ export function DesktopRouter({
   const navigate = useCallback((href: string, replace: boolean) => {
     // Absolute URLs are not ours to route — the shell opens those externally.
     const target = href.startsWith('#') ? href : `#${href.startsWith('/') ? href : `/${href}`}`;
-    // Another workspace, or the list, lives in its own launcher tab.
-    if (handOffRoute(target.slice(1))) return;
+    // Jam pages live on the web; another workspace, or the list, in its own launcher tab.
+    if (openInBrowser(target.slice(1)) || handOffRoute(target.slice(1))) return;
     if (replace) window.location.replace(target);
     else window.location.hash = target.slice(1);
   }, []);
