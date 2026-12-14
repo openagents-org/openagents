@@ -20,7 +20,8 @@ export const JAM_PREVIEW: Metadata = {
 };
 
 /** What a published jam's link preview shows (`/v1/guest-links/public/<token>/card`). */
-export interface JamCard { title: string; owner: string; agent: string; forks: number; ownerAvatar?: string }
+/** `cover`: the owner's own picture, which replaces the card drawn from the title. */
+export interface JamCard { title: string; owner: string; agent: string; forks: number; ownerAvatar?: string; cover?: string }
 
 /**
  * The public card of a published jam, or null for any other jam (and when the API doesn't
@@ -55,7 +56,7 @@ export async function jamPagePreview(token: string, imagePath: string): Promise<
   if (!card) return JAM_PREVIEW;
   const title = `${card.title} · ${card.owner} on OpenAgents Jam`;
   const description = jamCardDescription(card);
-  const image = { url: imagePath, width: 1200, height: 630, alt: title };
+  const image = { url: card.cover || imagePath, width: 1200, height: 630, alt: title };
   return {
     ...(SITE ? { metadataBase: SITE } : {}),
     title,

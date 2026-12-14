@@ -2356,3 +2356,42 @@ def test_a_public_cloud_copy_jam_is_made_private_before_it_moves(client, db, clo
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": False}, headers={**owner, **signed}).status_code == 200
     r = client.post("/v1/guest-links/import", json={"network": network, "target": team["workspaceId"]}, headers={**owner, **signed})
     assert r.status_code == 200, r.text
+
+
+def _picture(size=(900, 900), kind="PNG") -> str:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", size, "#6d28d9").save(out, kind)
+    import base64
+    return f"data:image/{kind.lower()};base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def test_the_owner_sets_replaces_and_removes_a_cover_image(client, db, cloud, no_push):
+    from PIL import Image
+    data, owner, network = _ready(client, cloud, draft={"agent_name": "cover-helper", "title": "With a cover"})
+    token = _token(data["jam"])
+    assert client.get(f"/v1/jam/public/cover/{token}").status_code == 404                                   # none yet
+    assert client.put(f"/v1/jam/public/cover?network={network}", json={"image": _picture()}).json()["code"] == 404   # the owner alone
+    bad = client.put(f"/v1/jam/public/cover?network={network}", json={"image": "data:image/png;base64,aGVsbG8="}, headers=owner)
+    assert bad.status_code == 400 and "picture" in bad.json()["message"]
+    assert client.put(f"/v1/jam/public/cover?network={network}", json={"image": "data:text/html;base64,aGk="}, headers=owner).status_code == 400
+    # Set before publishing: redrawn in the card's shape, served under an address with its version.
+    view = client.put(f"/v1/jam/public/cover?network={network}", json={"image": _picture()}, headers=owner).json()["data"]
+    assert view["cover"].startswith(f"https://api.test/v1/jam/public/cover/{token}?v=") and view["published"] is False
+    served = client.get(f"/v1/jam/public/cover/{token}")
+    assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
+    assert Image.open(io.BytesIO(served.content)).size == (1200, 630)
+    # Published: the cover is on the link preview's card and on the jam's card in the feed.
+    _claimed(client, owner, network)
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]["cover"] == view["cover"]
+    assert client.get(f"/v1/guest-links/public/{token}/card").json()["data"]["cover"] == view["cover"]
+    feed = client.get("/v1/jam/public/explore").json()["data"]["jams"]
+    listed = next(j for j in feed if j.get("cover"))
+    assert listed["cover"] == view["cover"]
+    # Replaced after publishing, then removed.
+    again = client.put(f"/v1/jam/public/cover?network={network}", json={"image": _picture((400, 1000), "JPEG")}, headers=owner).json()["data"]
+    assert again["cover"] and Image.open(io.BytesIO(client.get(f"/v1/jam/public/cover/{token}").content)).size == (1200, 630)
+    gone = client.delete(f"/v1/jam/public/cover?network={network}", headers=owner).json()["data"]
+    assert gone["cover"] is None and client.get(f"/v1/jam/public/cover/{token}").status_code == 404
+    assert "cover" not in client.get(f"/v1/guest-links/public/{token}/card").json()["data"]
+    assert not [k for k in cloud.bucket.objects if k.startswith("covers/")]

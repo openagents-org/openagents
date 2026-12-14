@@ -51,6 +51,46 @@ def avatar(key: str, db: Session = Depends(get_db)):
     return Response(content=found[1], media_type=found[0], headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
 
+# ── Cover image (services/jam_cover) ───────────────────────────────────────
+class Cover(BaseModel):
+    image: str = Field(max_length=12_000_000)   # a data URL; the service checks the picture's own size
+
+
+@router.get("/cover/{token}")
+def cover(token: str, db: Session = Depends(get_db)):
+    """The jam's cover image (for its link preview and its cards)."""
+    from app.services import jam_cover
+    found = jam_cover.read(db, token)
+    if found is None:
+        return Response(status_code=404, headers={"Cache-Control": "public, max-age=60"})
+    # The address carries the cover's version, so one address always means one picture.
+    return Response(content=found, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/cover")
+def set_cover(body: Cover, network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+              authorization: Optional[str] = Header(None)):
+    """The owner sets or replaces the jam's cover image, before or after publishing."""
+    def work():
+        from app.services import jam_cover, jam_fork
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        jam_cover.set_cover(db, workspace, body.image)
+        return jam_fork.owner_view(db, workspace, channel)
+    return _run(db, work)
+
+
+@router.delete("/cover")
+def remove_cover(network: str = Query(...), db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+                 authorization: Optional[str] = Header(None)):
+    """The owner removes the cover: the jam goes back to the card drawn for it."""
+    def work():
+        from app.services import jam_cover, jam_fork
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+        jam_cover.clear_cover(db, workspace)
+        return jam_fork.owner_view(db, workspace, channel)
+    return _run(db, work)
+
+
 # ── Views and likes (services/jam_social) ──────────────────────────────────
 class Like(BaseModel):
     on: bool

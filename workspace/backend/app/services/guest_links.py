@@ -1851,6 +1851,8 @@ def _forget_cloud_copies(db: Session, workspace: Workspace) -> None:
         if published is not None:
             db.delete(published)
             db.commit()
+        from app.services import jam_cover
+        jam_cover.forget(workspace.id)
     except Exception:
         logger.exception("share: could not clean up cloud copies of %s", workspace.id)
         db.rollback()
