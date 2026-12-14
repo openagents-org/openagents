@@ -175,18 +175,18 @@ export function getCampaignModels(idToken: string): Promise<{ models: string[] }
 }
 
 /**
- * Ask openagents.org to send the verification email again. The workspace's
- * Firebase ID token carries the account email as a claim, which is what the
- * site's backend keys the account on. Returns whether a mail was queued.
+ * Send the verification email again. Asked through the workspace backend: the
+ * browser holds a workspace session, which openagents.org cannot read, so the
+ * backend asks on the account's behalf. Returns whether a mail was queued.
  */
 export async function resendVerificationEmail(idToken: string): Promise<{ sent: boolean; alreadyVerified: boolean }> {
-  const base = process.env.NEXT_PUBLIC_OPENAGENTS_API_URL || 'https://endpoint.openagents.org';
-  const res = await fetch(`${base}/v1/auth/resend-verification`, {
+  const res = await fetch(`${getApiBaseUrl()}/v1/campaign/resend-verification`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (!res.ok) throw new Error(`resend failed (${res.status})`);
   const body = await res.json();
+  if (typeof body?.code === 'number' && body.code !== 0) throw new Error(`resend failed (${body.code})`);
   const data = body?.data ?? body;
   return { sent: !!data?.sent, alreadyVerified: !!data?.email_verified };
 }

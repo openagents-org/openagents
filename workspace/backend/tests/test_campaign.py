@@ -422,6 +422,118 @@ def test_unverified_user_is_synced_from_the_account_api(db, campaign_on, gateway
     assert other.email_verified_at is None
 
 
+def _session_bearer(email):
+    from app import firebase_auth
+    if not config.WORKSPACE_SESSION_SECRET:
+        config.WORKSPACE_SESSION_SECRET = "test-session-secret-at-least-32-bytes"   # conftest restores it
+    token, _ = firebase_auth.mint_workspace_session(
+        {"email": email, "firebase_uid": "oaweb:abc", "display_name": None, "email_verified": False})
+    return token
+
+
+def test_verification_done_after_sign_in_is_picked_up_on_a_workspace_session(db, monkeypatch):
+    """Someone signs up, signs in, THEN clicks the link in their inbox. Their
+    browser holds a workspace session, which openagents.org cannot read: the
+    backend asks with a token it makes for that account."""
+    user = _mk_user(db, "late-click@example.com", verified=False)
+    user.firebase_uid = "oaweb:abc"
+    db.commit()
+    bearer = _session_bearer(user.email)
+    asked = []
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        asked.append(headers.get("Authorization"))
+        resp = MagicMock()
+        ok = headers.get("Authorization") == "Bearer made-here"
+        resp.status_code = 200 if ok else 401
+        resp.json = lambda: {"data": {"email": "late-click@example.com", "email_verified": True}}
+        return resp
+
+    monkeypatch.setattr(campaign.httpx, "get", fake_get)
+    made = []
+    monkeypatch.setattr(campaign, "_account_id_token", lambda u: made.append(u.id) or "made-here")
+    campaign._account_asks.clear()
+    assert campaign.sync_email_verification(db, user, bearer) is True
+    assert user.email_verified_at is not None
+    assert asked == ["Bearer made-here"] and made == [user.id]   # the session itself is never sent out
+
+
+def test_a_polling_page_makes_one_account_token_per_window(db, monkeypatch):
+    user = _mk_user(db, "not-yet@example.com", verified=False)
+    bearer = _session_bearer(user.email)
+    made = []
+    monkeypatch.setattr(campaign, "_account_id_token", lambda u: made.append(u.id) or "made-here")
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        resp = MagicMock(); resp.status_code = 200
+        resp.json = lambda: {"data": {"email": "not-yet@example.com", "email_verified": False}}
+        return resp
+
+    monkeypatch.setattr(campaign.httpx, "get", fake_get)
+    campaign._account_asks.clear()
+    for _ in range(3):
+        assert campaign.sync_email_verification(db, user, bearer) is False
+    assert len(made) == 1
+    # No way to make a token here (self-hosted, Apple sign-in): nothing is asked, nothing breaks.
+    campaign._account_asks.clear()
+    monkeypatch.setattr(campaign, "_account_id_token", lambda u: None)
+    assert campaign.sync_email_verification(db, user, bearer) is False
+
+
+def test_account_token_names_the_address_for_an_email_password_account(db, monkeypatch):
+    from app import firebase_auth
+    import firebase_admin.auth as fb_auth
+
+    user = _mk_user(db, "pw@example.com", verified=False)
+    assert campaign._account_id_token(user) is None            # no uid: nothing to sign for
+    user.firebase_uid = "oaweb:abc"
+    monkeypatch.setattr(campaign.config, "FIREBASE_CREDENTIALS_JSON", "{}")
+    monkeypatch.setattr(campaign.config, "FIREBASE_WEB_API_KEY", "web-key")
+    monkeypatch.setattr(firebase_auth, "_init_firebase", lambda: True)
+    signed = []
+    monkeypatch.setattr(fb_auth, "create_custom_token", lambda uid, claims=None: signed.append((uid, claims)) or b"custom")
+
+    def fake_post(url, params=None, json=None, headers=None, timeout=None):
+        assert json["token"] == "custom" and params == {"key": "web-key"}
+        resp = MagicMock(); resp.status_code = 200; resp.json = lambda: {"idToken": "id-1"}
+        return resp
+
+    monkeypatch.setattr(campaign.httpx, "post", fake_post)
+    assert campaign._account_id_token(user) == "id-1"
+    user.firebase_uid = "google-uid-1"                           # a Firebase record carries its own address
+    assert campaign._account_id_token(user) == "id-1"
+    assert signed == [("oaweb:abc", {"email": "pw@example.com"}), ("google-uid-1", None)]
+
+
+def test_resend_goes_through_the_backend(client, db, monkeypatch):
+    user = _mk_user(db, "resend@example.com", verified=False)
+    bearer = _session_bearer(user.email)
+    monkeypatch.setattr(campaign, "_account_id_token", lambda u: "made-here")
+    answers = {"status": 200, "data": {"email": "resend@example.com", "email_verified": False, "sent": True}}
+    calls = []
+
+    def fake_post(url, params=None, json=None, headers=None, timeout=None):
+        calls.append((url.rsplit("/v1/", 1)[-1], headers.get("Authorization")))
+        resp = MagicMock(); resp.status_code = answers["status"]; resp.json = lambda: {"data": dict(answers["data"])}
+        return resp
+
+    monkeypatch.setattr(campaign.httpx, "post", fake_post)
+    auth = {"Authorization": f"Bearer {bearer}"}
+    r = client.post("/v1/campaign/resend-verification", headers=auth)
+    assert r.status_code == 200 and r.json()["data"] == {"sent": True, "email_verified": False}
+    assert calls == [("auth/resend-verification", "Bearer made-here")]
+    answers["status"] = 429                                       # one went out a moment ago
+    assert client.post("/v1/campaign/resend-verification", headers=auth).json()["data"]["sent"] is True
+    answers["status"] = 500
+    assert client.post("/v1/campaign/resend-verification", headers=auth).status_code == 500
+    # Already confirmed over there: say so and stamp the user.
+    answers.update(status=200, data={"email": "resend@example.com", "email_verified": True, "sent": False})
+    assert client.post("/v1/campaign/resend-verification", headers=auth).json()["data"] == {"sent": False, "email_verified": True}
+    db.refresh(user)
+    assert user.email_verified_at is not None
+    assert client.post("/v1/campaign/resend-verification").status_code == 401
+
+
 def test_email_blocked_catches_hyphenated_tempmail_and_dedyn():
     from app.services.campaign import email_blocked
     assert email_blocked("ahanson317@temp-mail-free.dedyn.io")   # 2026-09-21 farm: regex missed "temp-mail-<suffix>"
