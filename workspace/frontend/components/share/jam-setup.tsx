@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, Copy, LoaderCircle, Eye, Pencil } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check, Copy, LoaderCircle, Eye, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AGENT_NAME_MAX, GUEST_CAPABLE_TYPES, agentNameProblem, suggestAgentName } from '@/lib/jam-agents';
 import dynamic from 'next/dynamic';
@@ -97,21 +97,31 @@ const inputStyle = 'h-10 w-full rounded-lg border bg-background px-3 text-sm';
 const setupApi = () => getApiBaseUrl() + '/v1/jam/setup';
 const errorText = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 
-function CopyField({ id, label, value, hint, primary = false }: { id: string; label: string; value: string; hint: string;
-  /** The page's main action: a filled button that says what it copies. */
-  primary?: boolean }) {
+/** The small mono label of the Jam pages ("WHAT IT KNOWS"). */
+const kicker = 'font-mono text-[11px] font-normal tracking-[0.14em] uppercase';
+
+function CopyField({ id, label, value, hint, primary = false, action }: { id: string; label: string; value: string; hint: string;
+  /** The page's main action: a taller field and a filled button that says what it copies. */
+  primary?: boolean;
+  /** A second button beside Copy (open the link). */
+  action?: React.ReactNode }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   async function copyLink() {
     try { await navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {}
   }
   return <div className="space-y-2 text-sm font-medium">
-    <label htmlFor={id}>{label}</label>
-    {/* On a phone the link gets the whole width (it was cut off beside the button), the button its own line. */}
+    <label htmlFor={id} className={primary ? cn(kicker, 'block text-violet-700') : undefined}>{label}</label>
+    {/* On a phone the link gets the whole width (it was cut off beside the button), the buttons their own line. */}
     <div className="flex flex-col gap-2 sm:flex-row">
-      <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()} className="min-w-0 text-[13px] md:text-sm" />
-      <Button type="button" variant={primary ? 'default' : 'outline'} onClick={copyLink} aria-live="polite" data-jam-copy={primary ? 'main' : ''}>
-        {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t(primary ? 'jamSetup.copyLink' : 'jamSetup.copy')}</Button>
+      <Input id={id} readOnly value={value} onFocus={e => e.currentTarget.select()}
+        className={cn('min-w-0 text-[13px] md:text-sm', primary && 'h-11 border-violet-300 bg-violet-50/40 font-mono')} />
+      <div className="flex gap-2">
+        <Button type="button" variant={primary ? 'default' : 'outline'} onClick={copyLink} aria-live="polite" data-jam-copy={primary ? 'main' : ''}
+          className={cn('flex-1 sm:flex-none', primary && 'h-11 bg-violet-700 px-4 font-semibold text-white hover:bg-violet-800')}>
+          {copied ? <Check /> : <Copy />}{copied ? t('jamSetup.copied') : t(primary ? 'jamSetup.copyLink' : 'jamSetup.copy')}</Button>
+        {action}
+      </div>
     </div>
     <p className="text-xs font-normal text-muted-foreground">{hint}</p>
   </div>;
@@ -121,6 +131,9 @@ function CopyField({ id, label, value, hint, primary = false }: { id: string; la
  * "Your jam is created": everything the person needs from here on, because the agent that
  * prepared the draft stopped when it handed over the setup link. A cloud copy needs nothing
  * more. A live agent is connected in a second step: one sentence, shown here, to paste into it.
+ *
+ * In reading order: what happened, the link to send (the one thing most people came for), the
+ * offer to claim, and, set apart at the bottom, what is only for the owner.
  */
 function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy, signedIn = false, mintCode }: {
   jam: Published; draft: Draft; fromApp?: boolean; copy?: CopyView | null; loadCopy?: () => Promise<CopyView | null>;
@@ -131,27 +144,36 @@ function PublishedJam({ jam, draft, fromApp = false, copy, loadCopy, signedIn = 
   const t = useT();
   const cloud = draft.hosting === 'cloud';
   const mint = useCallback(() => (mintCode ?? (() => mintOwnerAgentCode({ slug: jam.slug, token: jam.token })))(), [mintCode, jam.slug, jam.token]);
-  return <section className={section} data-jam-created={cloud ? 'cloud' : 'local'}>
-    <CheckCircle2 className="size-6 text-primary" />
-    <h1 className="text-2xl font-semibold">{t('jamSetup.createdTitle')}</h1>
-    <p className="text-muted-foreground">{draft.title}</p>
+  return <section className={cn(section, 'space-y-6 sm:p-8')} data-jam-created={cloud ? 'cloud' : 'local'}>
+    <header className="flex items-center gap-3.5">
+      <span className="grid size-11 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-700" aria-hidden="true"><Check className="size-5" strokeWidth={2.5} /></span>
+      <div className="min-w-0">
+        <h1 className="font-serif text-[28px] leading-tight font-medium tracking-tight">{t('jamSetup.createdTitle')}</h1>
+        <p className="truncate text-sm text-muted-foreground" data-jam-created-title="">{draft.title}</p>
+      </div>
+    </header>
     {cloud ? <>
-      <CloudCopyStatus agentName={jam.agentName} initial={copy ?? null} load={loadCopy ?? (async () => copy ?? null)} jam={jam} />
-      <p className="text-sm">{t(fromApp ? 'jamSetup.createdBodyCloudApp' : 'jamSetup.createdBodyCloud')}</p>
+      <CloudCopyStatus agentName={jam.agentName} initial={copy ?? null} load={loadCopy ?? (async () => copy ?? null)} jam={jam} quiet />
+      {fromApp && <p className="text-sm">{t('jamSetup.createdBodyCloudApp')}</p>}
     </> : <div className="space-y-3 rounded-xl border p-4" data-jam-connect-step="">
       <h2 className="text-base font-semibold">{t('jamSetup.connectStepTitle', { agent: jam.agentName })}</h2>
       <p className="text-sm text-muted-foreground">{t('jamSetup.connectStepBody', { agent: jam.agentName })}</p>
       <ConnectAgentPanel viewer="owner" agentName={jam.agentName} mint={mint} />
     </div>}
     {/* The link to send comes first: the jam works as it is. Claiming it is offered, never required. */}
-    <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} primary />
-    {!signedIn && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm" role="note" data-jam-claim="">
-      <p><span className="font-medium">{t('jamSetup.claimTitle')}</span>{' '}<span className="text-muted-foreground">{t('jamSetup.claimBody')}</span></p>
-      <Button asChild variant="outline" size="sm"><a href={jam.ownerUrl + '#claim'}>{t('jamSetup.claimAction')} <ArrowRight /></a></Button>
+    <CopyField id="jam-guest-link" label={t('jamSetup.guestLink')} value={jam.guestUrl} hint={t('jamSetup.guestLinkHint')} primary
+      action={<Button asChild variant="outline" className="h-11" data-jam-open-guest="">
+        <a href={jam.guestUrl} target="_blank" rel="noreferrer">{t('jamSetup.openJam')} <ArrowUpRight /></a></Button>} />
+    {!signedIn && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-violet-200 bg-violet-50/60 px-4 py-3 text-sm" role="note" data-jam-claim="">
+      <p className="min-w-0 flex-1 basis-64"><span className="font-medium">{t('jamSetup.claimTitle')}</span>{' '}<span className="text-muted-foreground">{t('jamSetup.claimBody')}</span></p>
+      <Button asChild variant="outline" size="sm" className="bg-background"><a href={jam.ownerUrl + '#claim'}>{t('jamSetup.claimAction')} <ArrowRight /></a></Button>
     </div>}
-    <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')} />
-    <Button asChild variant="outline"><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>
-    <p className="text-xs text-muted-foreground">{t('jamSetup.createdLater')}</p>
+    <div className="space-y-3 border-t pt-6" data-jam-created-owner="">
+      <p className={cn(kicker, 'text-muted-foreground')}>{t('jamSetup.forYouOnly')}</p>
+      <CopyField id="jam-owner-link" label={t('jamSetup.ownerLink')} value={jam.ownerUrl} hint={t('jamSetup.ownerLinkHint')}
+        action={<Button asChild variant="outline"><a href={jam.ownerUrl}>{t('jamSetup.openOwnerView')} <ArrowRight /></a></Button>} />
+      <p className="text-xs text-muted-foreground">{t('jamSetup.createdLater')}</p>
+    </div>
   </section>;
 }
 

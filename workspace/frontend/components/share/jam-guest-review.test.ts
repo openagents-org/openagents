@@ -53,8 +53,8 @@ describe('the guest preview on the setup page', () => {
     const root = createRoot(host);
     const back = vi.fn();
     await act(async () => {
-      root.render(React.createElement(JamFileSource, { uploaded: new Set(['cafe.html']), load: async () => new Blob(['<h1>Bean</h1>'], { type: 'text/html' }) },
-        React.createElement(JamGuestReview, { draft, selection, back })));
+      root.render(React.createElement(JamFileSource, { uploaded: new Set(['cafe.html']), load: async () => new Blob(['<h1>Bean</h1>'], { type: 'text/html' }),
+        children: React.createElement(JamGuestReview, { draft, selection, back }) }));
     });
     expect(host.querySelector('[data-jam-header]')).not.toBeNull();          // the guest page's own header
     expect(host.querySelector('[data-guest-preview]')).not.toBeNull();       // where the message box would be
