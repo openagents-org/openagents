@@ -2722,6 +2722,8 @@ export const messages = {
     tabAgents: { one: 'Agent', other: 'Agents' },
     tabPeople: 'People',
     tabSharing: 'Sharing',
+    crowdSummary: 'Who is here: {agents} agents, {people} people',
+    crowdAdd: 'Invite people or add an agent',
     ownerBadge: 'Owner page · don’t share this link',
     workLabel: 'Topics and artifacts',
     pickAbove: 'Pick a topic or an artifact above.',
