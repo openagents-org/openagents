@@ -635,7 +635,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         )}
 
         <aside ref={panelRef} aria-label={title} data-jam-panel=""
-          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,460px)]')}
+          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,540px)]')}
           style={twoSides && panelWidth !== null ? { width: panelWidth } : undefined}>
           {/* Drag the edge to give the conversation more or less room; double-click goes back to the usual width. */}
           {twoSides && (
