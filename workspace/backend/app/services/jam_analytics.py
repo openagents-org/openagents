@@ -223,10 +223,9 @@ def setup_opened(db, row, authorization: Optional[str], *, addition: bool = Fals
     """The person opened the setup page their agent gave them."""
     if _client.get() != "browser" or getattr(row, "published_workspace", None):
         return
-    who = actor(db, authorization)
     flow = flow_of_draft(row.key_hash)
-    if who and once(f"setup:{flow}:{who}", 3600):
-        emit(who, "jam_addition_opened" if addition else "jam_setup_opened", {"jam_flow": flow}, role="owner")
+    if visitor() and once(f"setup:{flow}:{visitor()}", 3600):
+        emit(actor(db, authorization), "jam_addition_opened" if addition else "jam_setup_opened", {"jam_flow": flow}, role="owner")
 
 
 @_safe
@@ -249,9 +248,10 @@ def created(db, workspace, authorization: Optional[str], *, draft_key: Optional[
 
 @_safe
 def owner_opened(db, workspace, authorization: Optional[str]) -> None:
-    who = actor(db, authorization)
-    if _client.get() == "browser" and who and once(f"own:{workspace.slug}:{who}", 1800):
-        emit(who, "jam_owner_opened", jam_props(workspace), role="owner")
+    # The page polls this route: decide by the browser first, and only then look up the account.
+    if _client.get() != "browser" or not visitor() or not once(f"own:{workspace.slug}:{visitor()}", 1800):
+        return
+    emit(actor(db, authorization), "jam_owner_opened", jam_props(workspace), role="owner")
 
 
 @_safe
@@ -259,9 +259,10 @@ def viewed(db, workspace, authorization: Optional[str], *, joined: bool = False)
     """Someone opened the jam's guest page (the owner looking at it as a guest included)."""
     if not is_jam(workspace):
         return
-    who = actor(db, authorization)
-    if _client.get() != "browser" or not who or not once(f"view:{workspace.slug}:{who}", 1800):
+    # The page polls this route: decide by the browser first, and only then look up the account.
+    if _client.get() != "browser" or not visitor() or not once(f"view:{workspace.slug}:{visitor()}", 1800):
         return
+    who = actor(db, authorization)
     role = "owner" if who == owner_actor(workspace) else "guest"
     emit(who, "jam_viewed", jam_props(workspace, joined=joined), role=role)
 
