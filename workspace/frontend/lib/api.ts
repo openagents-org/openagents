@@ -3026,10 +3026,15 @@ class WorkspaceApi {
   }
 
   /** Copy a thread's settings, agents and history into a new private thread. */
-  async forkChannel(channel: string, title?: string): Promise<{ name: string; title: string | null }> {
+  async forkChannel(channel: string, title?: string, maxMessages?: number): Promise<{ name: string; title: string | null }> {
     return this.request(`/v1/channels/${encodeURIComponent(channel)}/fork`, {
       method: 'POST',
-      body: JSON.stringify({ network: this.requireWorkspace(), ...(title ? { title } : {}) }),
+      body: JSON.stringify({
+        network: this.requireWorkspace(),
+        ...(title ? { title } : {}),
+        // Omitted copies the whole history; a number copies only the newest messages.
+        ...(maxMessages !== undefined ? { max_messages: maxMessages } : {}),
+      }),
     });
   }
 
