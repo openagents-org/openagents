@@ -17,6 +17,8 @@ import { PersonAvatar } from './guest-message-row';
 const SHOWN = 5;
 const FACE = 'size-6 shrink-0 rounded-full ring-2 ring-background';
 
+const later = (run: () => void) => { setTimeout(run, 0); };
+
 export interface CrowdAction { label: string; hint?: string; onClick: () => void }
 
 export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
@@ -45,8 +47,9 @@ export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
           {more > 0 && <span className={`${FACE} -ml-2 grid place-items-center bg-muted font-mono text-[10px] text-muted-foreground`} data-jam-crowd-more="">+{more}</span>}
         </button>
       )}
+      {/* Not modal, and the action waits for the menu to close: an item may open a dialog, which must not inherit the menu's lock on the page. */}
       {(invite || addAgent) && (
-        <DropdownMenu>
+        <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <button type="button" title={t('jamPage.crowdAdd')} aria-label={t('jamPage.crowdAdd')}
               className="grid size-6 shrink-0 place-items-center rounded-full border border-dashed text-muted-foreground outline-none hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/40 data-[state=open]:border-foreground data-[state=open]:text-foreground" data-jam-crowd-add="">
@@ -55,13 +58,13 @@ export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent }: {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="min-w-52">
             {invite && (
-              <DropdownMenuItem onSelect={invite.onClick} data-jam-crowd-invite="">
+              <DropdownMenuItem onSelect={() => later(invite.onClick)} data-jam-crowd-invite="">
                 <UserPlus aria-hidden="true" />
                 <span className="grid leading-tight"><span>{invite.label}</span>{invite.hint && <span className="text-xs text-muted-foreground">{invite.hint}</span>}</span>
               </DropdownMenuItem>
             )}
             {addAgent && (
-              <DropdownMenuItem onSelect={addAgent.onClick} data-jam-crowd-add-agent="">
+              <DropdownMenuItem onSelect={() => later(addAgent.onClick)} data-jam-crowd-add-agent="">
                 <Bot aria-hidden="true" />
                 <span>{addAgent.label}</span>
               </DropdownMenuItem>
