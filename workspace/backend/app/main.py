@@ -24,7 +24,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 # Registers the commit hooks that invalidate cached permission results; it must
 # load before any request can write permission rows.
 import app.services.permission_cache  # noqa: E402,F401
-from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, public_profiles
+from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, jam_updates, public_profiles
 from app.routers import guest_links, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
 
 logging.basicConfig(level=logging.INFO)
@@ -753,7 +753,8 @@ class JamHostMiddleware:
                            <owner> is a profile handle or ~<public id>
       /<owner>          -> 302 to that person's profile on the website
       /<token>          -> the guest page, shown here (the web app's /jam/<token>)
-      /own/<slug>?token -> the owner page, shown here (the web app's /jam/own/<slug>)
+      /own/<slug>?token -> the owner page, shown here (the web app's /jam/own/<slug>); an agent
+                           reading it gets how to update the jam instead (services/jam_updates)
       /mcp              -> the Jam MCP server (/jam/mcp), with its OAuth discovery:
       /.well-known/oauth-protected-resource[/mcp] and /.well-known/oauth-authorization-server
     """
@@ -785,6 +786,25 @@ class JamHostMiddleware:
         tools don't, so "read jam.openagents.org" keeps getting the instructions."""
         h = {k.lower(): v.decode("latin-1").lower() for k, v in scope.get("headers", [])}
         return h.get(b"sec-fetch-mode", "") == "navigate" and h.get(b"sec-fetch-dest", "") == "document"
+
+    @staticmethod
+    def _agent_read(scope) -> bool:
+        """An agent fetching an address, not a browser showing a page: it asks for markdown, or it
+        sends neither a browser's Sec-Fetch-Mode nor a browser's name. (A page's own requests for
+        its data come from a browser, so they are never taken for an agent.)"""
+        h = {k.lower(): v.decode("latin-1").lower() for k, v in scope.get("headers", [])}
+        if b"token=" not in (scope.get("query_string") or b"") and b"x-jam-owner" not in h:
+            return False   # no owner token with it: there is nothing to hand out, so it gets the page like anyone
+        if "text/markdown" in h.get(b"accept", ""):
+            return True
+        if b"sec-fetch-mode" in h or b"rsc" in h:
+            return False
+        agent = h.get(b"user-agent", "")
+        # Fetch tools of AI apps often carry a browser's name next to their own.
+        return "mozilla" not in agent or any(mark in agent for mark in JamHostMiddleware._AGENT_MARKS)
+
+    _AGENT_MARKS = ("claude", "anthropic", "chatgpt", "openai", "gptbot", "perplexity", "gemini", "google-extended",
+                    "grok", "mistral", "cohere", "meta-externalagent", "bytespider", "headlesschrome", "python", "curl", "node", "axios")
 
     # Web app pages shown on this host, and what those pages load from their own origin.
     _WEB_PAGES = {"/setup": "/jam/setup"}
@@ -931,6 +951,12 @@ class JamHostMiddleware:
                                                         (b"cache-control", b"no-store")])
                         return
                     owner, guest = self._OWNER.match(path), self._TOKEN.match(path)
+                    if owner and scope.get("method") == "GET" and self._agent_read(scope):
+                        # An agent that was given the owner link reads how to update the jam (services/jam_updates).
+                        path = f"/v1/jam/own/{owner.group(1)}/instructions"
+                        scope = {**scope, "path": path, "raw_path": path.encode()}
+                        await self.app(scope, receive, send)
+                        return
                     if owner or guest:
                         # Shown here, so a jam's address is this host's from the link to the page.
                         if scope.get("method") in ("GET", "HEAD"):
@@ -1011,6 +1037,7 @@ app.include_router(guest_links.root_router)
 app.include_router(jam_setup.router)
 app.include_router(jam_mcp.router)
 app.include_router(jam_copies.router)
+app.include_router(jam_updates.router)
 app.include_router(jam_comments.router)
 app.include_router(jam_public.router)
 app.include_router(personal_settings.router)
