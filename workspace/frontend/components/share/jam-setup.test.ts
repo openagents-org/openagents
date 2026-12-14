@@ -412,19 +412,21 @@ describe('a created jam with a cloud copy', () => {
     expect(calls.some(c => c.url.includes('/guest-links/'))).toBe(false);   // no launcher connection check
   });
 
-  it('a cloud copy asks for no second step, and the page carries the links the agent used to report', async () => {
+  it('a cloud copy asks for no second step, and the page carries the owner link, the only link it shows', async () => {
     await open(copy({ status: 'checking' }));
     expect(host.querySelector('[data-jam-created]')?.getAttribute('data-jam-created')).toBe('cloud');
     expect(host.querySelector('[data-jam-connect-step]')).toBeNull();
-    expect((host.querySelector('#jam-guest-link') as HTMLInputElement).value).toBe(jam.guestUrl);
+    // Only the owner link is here: with the guest link beside it, people opened the wrong one.
     expect((host.querySelector('#jam-owner-link') as HTMLInputElement).value).toBe(jam.ownerUrl);
-    // Created without an account: the link to send is the main action; claiming is offered after it.
+    expect(host.querySelector('#jam-guest-link')).toBeNull();
+    expect(host.innerHTML).not.toContain(jam.guestUrl);
+    expect(host.querySelector('a[data-jam-open-owner]')?.getAttribute('href')).toBe(jam.ownerUrl);
     expect(host.querySelector('[data-jam-copy="main"]')?.textContent).toContain('jamSetup.copyLink');
+    // Created without an account: claiming is offered after the link.
     const claim = host.querySelector('[data-jam-claim]')!;
     expect(claim.textContent).toContain('jamSetup.claimTitle');
     expect(claim.querySelector('a')?.getAttribute('href')).toBe(jam.ownerUrl + '#claim');   // the owner page goes straight to the sign-in
-    expect(host.querySelector('#jam-guest-link')!.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(claim.compareDocumentPosition(host.querySelector('#jam-owner-link')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(host.querySelector('#jam-owner-link')!.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('a live agent is a second step: the page shows the sentence with a pairing code and waits for it', async () => {
