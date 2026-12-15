@@ -1,4 +1,5 @@
 import { normalizePolicyRequirements } from './approvals';
+import { currentCatalogEntry } from './agent-catalog-renames';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
 import type { LivePreview, LivePreviewStatus } from './live-previews';
@@ -1636,7 +1637,8 @@ class WorkspaceApi {
   async getAgentCatalog(): Promise<AgentCatalogEntry[]> {
     // Bounded, so a slow backend fails the attempt (and the caller retries)
     // instead of leaving the add-agent gallery waiting indefinitely.
-    return this.request<AgentCatalogEntry[]>('/v1/agent-catalog', { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
+    const entries = await this.request<AgentCatalogEntry[]>('/v1/agent-catalog', { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
+    return Array.isArray(entries) ? entries.map(currentCatalogEntry) : entries;
   }
 
   /** Fetch full detail for one agent type (install/uninstall + supported models). */
@@ -1645,7 +1647,7 @@ class WorkspaceApi {
     if (cached && cached.expiresAt > Date.now()) return cached.promise;
     const promise = this.request<AgentCatalogDetail>(`/v1/agent-catalog/${encodeURIComponent(agentType)}`, {
       signal: AbortSignal.timeout(8_000),
-    });
+    }).then(currentCatalogEntry);
     this.agentDetailCache.set(agentType, { expiresAt: Date.now() + 60_000, promise });
     try { return await promise; }
     catch (error) {

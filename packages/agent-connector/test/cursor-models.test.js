@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * Testing a Cursor key and listing its models through the Cursor CLI
- * (src/cursor-models.js). The key belongs to Cursor's service; sent to a model
- * API it was always "HTTP 401 … platform.openai.com".
+ * Testing a Grok Build (formerly Cursor) key and listing its models through
+ * its CLI — grok, or the legacy cursor-agent (src/cursor-models.js). The key
+ * belongs to Grok Build's service; sent to a model API it was always
+ * "HTTP 401 … platform.openai.com".
  */
 
 const { describe, it } = require('node:test');
@@ -45,6 +46,17 @@ describe('parseCursorModels', () => {
     assert.deepEqual(parseCursorModels(out), [{ id: 'auto', label: 'Auto' }]);
   });
 
+  it("reads grok's bulleted list, default starred (grok 2.0.21)", () => {
+    const out = 'You are logged in with cursor.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n'
+      + '  - default\n  * grok-4.7 (default)\n  - claude-opus-5-5\n  - gpt-6.2-sol\n  - grok-4.7\n';
+    assert.deepEqual(parseCursorModels(out), [
+      { id: 'default', label: 'default' },
+      { id: 'grok-4.7', label: 'grok-4.7' },
+      { id: 'claude-opus-5-5', label: 'claude-opus-5-5' },
+      { id: 'gpt-6.2-sol', label: 'gpt-6.2-sol' },
+    ]);
+  });
+
   it('finds nothing in output that lists no models', () => {
     assert.deepEqual(parseCursorModels('No models available for this account.'), []);
     assert.deepEqual(parseCursorModels(''), []);
@@ -67,19 +79,38 @@ describe('listCursorModels', () => {
     assert.equal(calls[0].opts.env.CURSOR_AUTH_TOKEN, undefined);
   });
 
-  it('says Cursor rejected the key, and that other providers\' keys do not work', async () => {
+  it('says Grok Build rejected the key, and that other providers\' keys do not work', async () => {
     const { run } = fakeRun({ code: 1, stdout: '\u001b[33m⚠ Warning: The provided API key is invalid.\u001b[0m\nPlease check you have the right key, create a new one, or authenticate without it.' });
     const res = await listCursorModels({ binary: 'cursor-agent', apiKey: 'sk-openai-xyz', run });
     assert.deepEqual(res.models, []);
-    assert.match(res.error, /Cursor rejected this API key/);
-    assert.match(res.error, /do not work with Cursor/);
+    assert.match(res.error, /Grok Build rejected this API key/);
+    assert.match(res.error, /do not work with Grok Build/);
     assert.ok(!res.error.includes('platform.openai.com'));
   });
 
   it('with a key, a sign-in refusal is the key\'s too', async () => {
     const { run } = fakeRun({ code: 1, stderr: "Error: Authentication required. Run 'agent login', pass --api-key/--auth-token, or set CURSOR_API_KEY/CURSOR_AUTH_TOKEN." });
     const res = await listCursorModels({ binary: 'cursor-agent', apiKey: 'crsr_expired', run });
-    assert.match(res.error, /Cursor rejected this API key/);
+    assert.match(res.error, /Grok Build rejected this API key/);
+  });
+
+  // grok exits 0 and lists a placeholder `default` both signed out and for a
+  // key it refused (grok 2.0.21) — that is not a model list.
+  const GROK_SIGNED_OUT = 'You are not authenticated.\n\nDefault model: default\n\nAvailable models:\n  * default (default)\n';
+
+  it('grok: a refused key is not a one-model list', async () => {
+    const { run } = fakeRun({ code: 0, stdout: GROK_SIGNED_OUT });
+    const res = await listCursorModels({ binary: '/home/u/.grok/bin/grok', apiKey: 'key_bad', run });
+    assert.deepEqual(res.models, []);
+    assert.match(res.error, /Grok Build rejected this API key/);
+  });
+
+  it('grok: signed out, without a key, says so', async () => {
+    const { run } = fakeRun({ code: 0, stdout: GROK_SIGNED_OUT });
+    const res = await listCursorModels({ binary: '/home/u/.grok/bin/grok', run });
+    assert.deepEqual(res.models, []);
+    assert.match(res.error, /not signed in/);
+    assert.match(res.error, /grok login/);
   });
 
   it('without a key, uses the CLI\'s sign-in and says when there is none', async () => {

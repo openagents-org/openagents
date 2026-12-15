@@ -1148,10 +1148,11 @@ class Daemon {
   }
 
   /**
-   * The models a Cursor key (or, without one, the CLI's own sign-in) can use.
-   * `agentEnv` is the env an existing agent runs on. For a key typed in the
-   * form there is none, and a Cursor key or token in the daemon's own
-   * environment is left out: the test is of the key typed.
+   * The models a Grok Build key (or, without one, the CLI's own sign-in) can
+   * use. `agentEnv` is the env an existing agent runs on. For a key typed in
+   * the form there is none, and a Grok Build key or token in the daemon's own
+   * environment is left out — an xAI key too, when one was typed: the test is
+   * of the key typed.
    */
   async _listCursorModels({ apiKey = '', agentEnv = {} } = {}) {
     const { Installer } = require('./installer');
@@ -1161,8 +1162,12 @@ class Daemon {
     const binary = new Installer(this.registry, this.config.configDir).which('cursor');
     const env = getEnhancedEnv();
     delete env.CURSOR_API_KEY;
+    delete env.GROK_BUILD_API_KEY;
     delete env.CURSOR_AUTH_TOKEN;
+    if (apiKey) delete env.XAI_API_KEY;
     Object.assign(env, agentEnv);
+    // The CLI reads CURSOR_API_KEY only; listCursorModels sets it from apiKey.
+    delete env.GROK_BUILD_API_KEY;
     return listCursorModels({
       binary,
       apiKey,
@@ -1698,15 +1703,17 @@ async _runNodeCommand(n, cmd) {
         }
         if (!name && !args.type) throw new Error('Missing agent name');
         if ((agent ? agent.type : args.type) === 'cursor') {
-          // A Cursor key is for Cursor's service, not a model API: its CLI
+          // A Grok Build (formerly Cursor) key is for its own service, not a model API: its CLI
           // tests it and lists the account's models (src/cursor-models.js).
           // An existing agent is tested on the env it runs on (_buildAgentEnv:
           // its settings over the daemon's, a signed-in agent's keys dropped);
           // before it exists, on the key the form typed. A typed endpoint is
-          // not used: the Cursor agent has nowhere to keep one.
+          // not used: the Grok Build agent has nowhere to keep one.
           const agentEnv = agent ? this._buildAgentEnv(agent) : {};
           listed = await this._listCursorModels({
-            apiKey: String((agent ? agentEnv.CURSOR_API_KEY : args.apiKey) || '').trim(),
+            // GROK_BUILD_API_KEY is the agent's own; CURSOR_API_KEY (the name
+            // grok reads) can still come from the daemon's environment.
+            apiKey: String((agent ? (agentEnv.GROK_BUILD_API_KEY || agentEnv.CURSOR_API_KEY) : args.apiKey) || '').trim(),
             agentEnv,
           });
         } else {

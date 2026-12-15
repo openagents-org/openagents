@@ -83,7 +83,7 @@ export const messages: Messages = {
     "manualTip": {
       "claude": "授权后 Claude 会显示一个授权码，将它粘贴到终端并按回车。",
       "codex": "在服务器或 SSH 上请保留 --device-auth：它会给出一个授权码，可在任意电脑上打开 auth.openai.com/codex/device 输入，而不需要设备本身有浏览器。",
-      "cursor": "这与登录 Cursor 编辑器是分开的。也可以使用 cursor.com/dashboard → Integrations 中的 Cursor API 密钥。",
+      "cursor": "这与登录 Grok Build 桌面应用是分开的。也可以使用 cursor.com/dashboard → Integrations 中的 Grok Build API 密钥。",
       "opencode": "ChatGPT 套餐请选择 OpenAI →“ChatGPT Pro/Plus (headless)”，Copilot 套餐请选择 GitHub Copilot，然后打开链接并输入授权码。",
       "hermes": "选择 Nous Portal 可使用 Nous 账号登录；也可以选择其他服务商，并在提示时粘贴其密钥。",
       "codebuddy": "国际站（codebuddy.ai / workbuddy.ai）和国内站（codebuddy.cn / workbuddy.cn）是两套独立账号。国内站账号要先在「此电脑」里把这个智能体的「站点」设为国内站，再登录，否则登录后的会话用不了。"

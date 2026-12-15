@@ -38,7 +38,7 @@ function WelcomeScrollContent({ onContinue, embedded }: {
         { name: 'Codex', icon: 'openai', note: t("noteCodex") },
         { name: 'OpenCode', icon: 'opencode', note: t("noteOpenCode") },
         { name: 'Hermes', icon: 'hermes', note: t("noteHermes") },
-        { name: 'Cursor', icon: 'cursor', note: t("noteCursor") },
+        { name: 'Grok Build', icon: 'cursor', note: t("noteCursor") },
         { name: 'DeepSeek', icon: 'deepseek', note: t("noteDeepSeek") },
     ];
     const chapters = [

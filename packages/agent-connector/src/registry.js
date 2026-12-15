@@ -15,6 +15,21 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
  */
 const DEFAULT_SUPPORT = { install: true, workspace: false, collaboration: false };
 
+// What the agent is called and who makes it. These describe the adapter
+// shipping in THIS core, so the bundled copy wins over a remote one that may
+// be a release behind — the rule install and check_ready already follow.
+// Cursor's rename to Grok Build is what proved it: the bundled entry already
+// installed and ran `grok`, while a server still on the old registry kept the
+// marketplace, detail page and setup form saying "Cursor" with a cursor.com
+// homepage.
+const IDENTITY_FIELDS = ['label', 'description', 'homepage', 'vendor', 'tagline'];
+
+function _applyBundledIdentity(entry, bundled) {
+  for (const field of IDENTITY_FIELDS) {
+    if (bundled[field]) entry[field] = bundled[field];
+  }
+}
+
 /**
  * Sort catalog: featured entries first (by order), then the rest alphabetically.
  * Also ensures every entry has a support field.
@@ -95,7 +110,11 @@ class Registry {
     for (const entry of catalog) {
       const b = bundled.find(x => x.name === entry.name);
       if (b) {
-        if ((!entry.env_config || entry.env_config.length === 0) && b.env_config && b.env_config.length > 0) entry.env_config = b.env_config;
+        // env_config names the variables the adapter in THIS core reads, so the
+        // bundled fields win, like install and resolve_env. Filling them only
+        // when absent kept a server's CURSOR_API_KEY / CURSOR_MODEL fields on
+        // the Grok Build form after the core had renamed them.
+        if (b.env_config && b.env_config.length > 0) entry.env_config = b.env_config;
         // resolve_env is behavior-critical env mapping tied to the adapter
         // version shipping WITH this launcher — bundled wins over a (possibly
         // day-old) cached remote copy, same as install.
@@ -113,6 +132,7 @@ class Registry {
           entry.check_ready = { ...(entry.check_ready || {}), ...b.check_ready };
         if (!entry.launch && b.launch) entry.launch = b.launch;
         if (!entry.probe && b.probe) entry.probe = b.probe;
+        _applyBundledIdentity(entry, b);
         // Always take featured/order/support from bundled (source of truth for ordering)
         if (b.featured !== undefined) entry.featured = b.featured;
         if (b.order !== undefined) entry.order = b.order;
@@ -161,7 +181,8 @@ class Registry {
         entry.check_ready = { ...(entry.check_ready || {}), ...b.check_ready };
       if (!entry.launch && b.launch) entry.launch = b.launch;
       if (!entry.probe && b.probe) entry.probe = b.probe;
-      if ((!entry.env_config || !entry.env_config.length) && b.env_config?.length) entry.env_config = b.env_config;
+      if (b.env_config?.length) entry.env_config = b.env_config;
+      _applyBundledIdentity(entry, b);
     }
     return entry;
   }

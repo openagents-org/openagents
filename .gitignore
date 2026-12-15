@@ -180,6 +180,7 @@ cython_debug/
 .DS_Store
 
 .cursor/
+.grok/
 .claude/
 tmp/
 

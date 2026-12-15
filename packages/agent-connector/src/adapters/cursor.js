@@ -1,9 +1,14 @@
 /**
- * Cursor CLI adapter for OpenAgents workspace.
+ * Grok Build adapter for OpenAgents workspace (agent type `cursor`: Cursor was
+ * renamed Grok Build on 2026-11-30, and the type id stays so existing agents
+ * keep working).
  *
- * Bridges the Cursor Agent CLI to an OpenAgents workspace via:
+ * Bridges the Grok Build CLI (`grok`), or the legacy Cursor Agent CLI
+ * (`cursor-agent`) on a device that has only that, to an OpenAgents workspace via:
  * - Polling loop for incoming messages
- * - Cursor CLI subprocess (stream-json) for task execution
+ * - CLI subprocess (stream-json) for task execution. `grok --output-format
+ *   stream-json` emits the same events cursor-agent did (system/init,
+ *   assistant, tool_call started/completed, result), so one parser reads both.
  * - SKILL.md file for workspace tool access
  */
 
@@ -22,29 +27,67 @@ const BaseAdapter = require('./base');
 const { classifyRunFailure } = require('./run-failure');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildCursorSkillMd, workspaceSkillName } = require('./workspace-prompt');
-const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
+const { defaultAgentWorkdir, whichBinary, whereBinary, grokHome } = require('../paths');
 const { resolveCursorNodeEntry } = require('./cursor-node-entry');
 
 const IS_WINDOWS = process.platform === 'win32';
-// How long cursor-agent gets to exit by itself after emitting its `result`.
+// How long the CLI gets to exit by itself after emitting its `result`.
 const RESULT_EXIT_GRACE_MS = 3000;
 
-// What a failed `cursor-agent` run should tell the channel, per cause. The
-// classifier appends the CLI's own words, redacted; see run-failure.js.
+// The Grok Build CLI's names. Its installer also adds a bare `agent` (and
+// links `cursor-agent` to it on macOS/Linux); those take the legacy flags,
+// which grok accepts too, so only these names get grok's own flags.
+const GROK_NAMES = ['grok', 'gork'];
+// The legacy Cursor Agent CLI's names.
+const LEGACY_NAMES = ['cursor-agent', 'agent'];
+
+const INSTALL_HINT = IS_WINDOWS
+  ? 'irm https://x.ai/cli/unified/install.ps1 | iex'
+  : 'curl -fsSL https://x.ai/cli/unified/install.sh | bash';
+
+// What a failed run should tell the channel, per cause. The classifier
+// appends the CLI's own words, redacted; see run-failure.js.
 const CURSOR_GUIDANCE = {
   auth:
-    'Cursor CLI could not authenticate. Set CURSOR_API_KEY for this agent, or ' +
-    'run `cursor-agent login` on the device.',
+    'Grok Build could not authenticate. Set a Grok Build API key (GROK_BUILD_API_KEY) ' +
+    'for this agent, or run `grok login` on the device.',
   quota:
-    'Cursor is rate-limiting this agent, or the plan is out of requests. Wait ' +
-    'and try again, or check the usage on the Cursor account.',
+    'Grok Build is rate-limiting this agent, or the plan is out of requests. Wait ' +
+    'and try again, or check the usage on the Grok Build account.',
   network:
-    "Cursor CLI could not reach Cursor's API from this device. Check the " +
+    "Grok Build could not reach its API from this device. Check the " +
     "device's network, or its proxy.",
   model:
-    'Cursor rejected the requested model. Check CURSOR_MODEL for this agent, or ' +
+    'Grok Build rejected the requested model. Check GROK_BUILD_MODEL for this agent, or ' +
     'clear it to use the CLI default.',
 };
+
+/**
+ * The model the agent is set to: GROK_BUILD_MODEL, or CURSOR_MODEL from an env
+ * that has not been through the rename (env-renames.js) — a bare process env.
+ */
+function agentModel(env) {
+  return (env && (env.GROK_BUILD_MODEL || env.CURSOR_MODEL)) || '';
+}
+
+/**
+ * The environment the CLI runs in. Both grok and the legacy cursor-agent read
+ * the account key from CURSOR_API_KEY only, so the agent's GROK_BUILD_API_KEY
+ * goes to them under that name, over any CURSOR_API_KEY the device carries.
+ */
+function cliEnv(env) {
+  const out = { ...(env || {}) };
+  if (out.GROK_BUILD_API_KEY) out.CURSOR_API_KEY = out.GROK_BUILD_API_KEY;
+  delete out.GROK_BUILD_API_KEY;
+  delete out.GROK_BUILD_MODEL;
+  return out;
+}
+
+/** Whether a resolved CLI path is the Grok Build CLI itself (not a legacy name). */
+function isGrokBinary(binPath) {
+  const base = path.basename(String(binPath || '')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
+  return GROK_NAMES.includes(base);
+}
 
 class CursorAdapter extends BaseAdapter {
   constructor(opts) {
@@ -187,9 +230,36 @@ class CursorAdapter extends BaseAdapter {
   // ── Binary resolution ──
 
   _findCursorBinary() {
+    return this._findGrokBinary() || this._findLegacyCursorBinary();
+  }
+
+  /**
+   * The Grok Build CLI, wherever its installer or the user put it. Looked for
+   * before any legacy name: once Grok Build is installed, a cursor-agent left
+   * on PATH is the older program.
+   */
+  _findGrokBinary() {
+    const home = os.homedir();
+    const exe = IS_WINDOWS ? '.exe' : '';
+    // Where the installers put it: $GROK_HOME/bin, and ~/.local/bin on macOS/Linux.
+    const candidates = [
+      path.join(grokHome(this.agentEnv || process.env), 'bin', `grok${exe}`),
+      path.join(home, '.grok', 'bin', `grok${exe}`),
+      ...(IS_WINDOWS ? [] : [path.join(home, '.local', 'bin', 'grok')]),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+    // PATH (enriched — the installer edits the *registry* PATH, which an
+    // already-running daemon does not see), then every known bin dir.
+    return whereBinary(['grok']) || whichBinary('grok') || null;
+  }
+
+  /** The legacy Cursor Agent CLI, for a device that has not moved to Grok Build. */
+  _findLegacyCursorBinary() {
     const home = os.homedir();
     const ext = IS_WINDOWS ? '.cmd' : '';
-    const names = ['cursor-agent', 'agent'];
+    const names = LEGACY_NAMES;
 
     // Tier 0: Isolated runtime prefix
     for (const name of names) {
@@ -331,18 +401,29 @@ class CursorAdapter extends BaseAdapter {
 
   // ── Skill file writing ──
 
-  _writeSkillFile(channelName) {
+  _writeSkillFile(channelName, { grok = false } = {}) {
     // Never fall back to process.cwd() (C:\WINDOWS\system32 on a packaged
     // Windows daemon → EPERM); use a writable per-agent dir under ~/.openagents.
     const workDir = this.workingDir || defaultAgentWorkdir(this.agentName);
-    const skillDir = path.join(workDir, '.cursor', 'skills');
-    fs.mkdirSync(skillDir, { recursive: true });
-    // Per-agent filename: agents sharing a working directory used to clobber
-    // one shared openagents-workspace.md, so uploads carried the identity of
-    // whichever agent wrote the file last. Drop that legacy file so a stale
-    // copy (with another agent's embedded identity) can never be read again.
-    const skillFile = path.join(skillDir, `${workspaceSkillName(this.agentName)}.md`);
-    try { fs.unlinkSync(path.join(skillDir, 'openagents-workspace.md')); } catch {}
+    const name = workspaceSkillName(this.agentName);
+    let skillFile;
+    if (grok) {
+      // Grok Build only discovers a skill as <skills>/<name>/SKILL.md — a flat
+      // .cursor/skills/<name>.md, what cursor-agent read, is never listed, so
+      // the agent had no workspace tools. .grok/skills needs no project trust.
+      const skillDir = path.join(workDir, '.grok', 'skills', name);
+      fs.mkdirSync(skillDir, { recursive: true });
+      skillFile = path.join(skillDir, 'SKILL.md');
+    } else {
+      const skillDir = path.join(workDir, '.cursor', 'skills');
+      fs.mkdirSync(skillDir, { recursive: true });
+      // Per-agent filename: agents sharing a working directory used to clobber
+      // one shared openagents-workspace.md, so uploads carried the identity of
+      // whichever agent wrote the file last. Drop that legacy file so a stale
+      // copy (with another agent's embedded identity) can never be read again.
+      skillFile = path.join(skillDir, `${name}.md`);
+      try { fs.unlinkSync(path.join(skillDir, 'openagents-workspace.md')); } catch {}
+    }
 
     const skillContent = buildCursorSkillMd({
       endpoint: this.endpoint,
@@ -358,13 +439,13 @@ class CursorAdapter extends BaseAdapter {
 
   // ── Command building ──
 
-  _buildCursorCmd(prompt, channelName, { skipResume = false } = {}) {
-    const agentBin = this._findCursorBinary();
+  _buildCursorCmd(prompt, channelName, { skipResume = false, agentBin = this._findCursorBinary() } = {}) {
     if (!agentBin) {
-      throw new Error('Cursor CLI not found. Install with: curl https://cursor.com/install -fsSL | bash');
+      throw new Error(`Grok Build CLI not found. Install with: ${INSTALL_HINT}`);
     }
+    const grok = isGrokBinary(agentBin);
 
-    // Cursor has no system-prompt flag, so the CLI would otherwise learn its
+    // The CLI gets no system prompt from us, so it would otherwise learn its
     // identity ONLY from whichever workspace skill it happens to open. With a
     // shared working directory several agents' skills coexist (same
     // description, different embedded identity), so every spawn must pin who
@@ -377,17 +458,22 @@ class CursorAdapter extends BaseAdapter {
       `openagents-workspace-* skills belong to OTHER agents and carry the ` +
       `wrong identity — never use them.\n\n`;
 
-    const cmd = [agentBin, '-p', identityHeader + prompt, '--output-format', 'stream-json', '--trust', '--force'];
+    // grok's own flags: --always-approve, --cwd. cursor-agent's: --trust,
+    // --force, --workspace (grok accepts those too, as hidden aliases, which is
+    // what keeps a bare `agent` or a linked `cursor-agent` working).
+    const cmd = grok
+      ? [agentBin, '-p', identityHeader + prompt, '--output-format', 'stream-json', '--always-approve']
+      : [agentBin, '-p', identityHeader + prompt, '--output-format', 'stream-json', '--trust', '--force'];
 
     // Model selection
-    const model = (this.agentEnv || process.env).CURSOR_MODEL;
+    const model = agentModel(this.agentEnv || process.env);
     if (model) {
       cmd.push('--model', model);
     }
 
     // Working directory
     if (this.workingDir) {
-      cmd.push('--workspace', this.workingDir);
+      cmd.push(grok ? '--cwd' : '--workspace', this.workingDir);
     }
 
     // Resume existing conversation
@@ -443,9 +529,12 @@ class CursorAdapter extends BaseAdapter {
 
     await this.sendStatus(msgChannel, 'thinking...');
 
+    // Which CLI runs this turn decides where its skill goes and which flags it takes.
+    const agentBin = this._findCursorBinary();
+
     // Write workspace skill file before each spawn
     try {
-      this._writeSkillFile(msgChannel);
+      this._writeSkillFile(msgChannel, { grok: isGrokBinary(agentBin) });
     } catch (e) {
       this._log(`Warning: could not write skill file: ${e.message}`);
     }
@@ -463,7 +552,7 @@ class CursorAdapter extends BaseAdapter {
       }
 
       try {
-        cmd = this._buildCursorCmd(effectiveContent, msgChannel, { skipResume: attempt > 0 });
+        cmd = this._buildCursorCmd(effectiveContent, msgChannel, { skipResume: attempt > 0, agentBin });
       } catch (e) {
         await this.sendError(msgChannel, e.message);
         return;
@@ -480,7 +569,7 @@ class CursorAdapter extends BaseAdapter {
       } else if (IS_WINDOWS && cmd[0].toLowerCase().endsWith('.cmd')) {
         if (cmd.some((a) => typeof a === 'string' && a.includes('\n'))) {
           this._log(
-            `Could not find Cursor's node.exe for ${launcher}; starting it through cmd.exe, `
+            `Could not find the Cursor CLI's node.exe for ${launcher}; starting it through cmd.exe, `
             + 'which stops reading at the first newline, so the prompt and the flags after it may be truncated',
             'warn',
           );
@@ -488,7 +577,7 @@ class CursorAdapter extends BaseAdapter {
         cmd = ['cmd.exe', '/c', ...cmd];
       }
 
-      const cleanEnv = { ...(this.agentEnv || process.env) };
+      const cleanEnv = cliEnv(this.agentEnv || process.env);
       // Starting node directly skips Cursor's launcher script, so set what the
       // script would have: its own name, and node's compile cache.
       if (IS_WINDOWS && resolved) {
@@ -595,11 +684,13 @@ class CursorAdapter extends BaseAdapter {
             }
             if (event.is_error) {
               // Kept for the exit handler: an errored result is the only place
-              // Cursor says WHY, and it used to be logged and dropped.
-              resultError = String(event.result || '') || 'Cursor reported an error';
-              this._log(`Cursor error: ${resultError.slice(0, 200)}`);
+              // the CLI says WHY, and it used to be logged and dropped.
+              // grok puts the reason in `errors[]` rather than `result`.
+              const errors = Array.isArray(event.errors) ? event.errors.filter(Boolean).join('\n') : '';
+              resultError = String(event.result || '') || errors || 'Grok Build reported an error';
+              this._log(`Grok Build error: ${resultError.slice(0, 200)}`);
             }
-            // `result` ends the turn, but cursor-agent -p does not always exit
+            // `result` ends the turn, but the CLI's -p does not always exit
             // after it. The reply is sent from the exit handler, so a CLI left
             // hanging held it back until the 300s idle kill — the minutes-long
             // first message. Give it a moment to exit on its own, then end it.
@@ -677,7 +768,7 @@ class CursorAdapter extends BaseAdapter {
               code,
               stderr: stderrBuf,
               error: resultError,
-              cli: 'Cursor CLI',
+              cli: 'Grok Build CLI',
               guidance: CURSOR_GUIDANCE,
               skip: ['session'],
               secrets: this._knownSecrets(),
@@ -746,18 +837,27 @@ class CursorAdapter extends BaseAdapter {
   }
 }
 
+// grok reports some tools as a plain `function` call with its own tool id
+// (grok 2.0.21: glob, grep, list_dir …); these read as the labels above.
+const FUNCTION_LABELS = {
+  glob: 'Glob', grep: 'Grep', list_dir: 'List', read_file: 'Read', write: 'Write',
+  search_replace: 'Edit', run_terminal_command: 'Bash', web_search: 'WebSearch', web_fetch: 'WebFetch',
+};
+
 /**
- * Extract human-readable tool name from a Cursor stream-json tool_call object.
- * Cursor uses nested keys like readToolCall, writeToolCall, etc.
+ * Extract human-readable tool name from a stream-json tool_call object.
+ * Both CLIs use nested keys like readToolCall, writeToolCall; grok names its
+ * shell tool shellToolCall where cursor-agent said bashToolCall, and reports
+ * others as a `function` call.
  */
 function _extractToolName(tc) {
   if (tc.readToolCall) return 'Read';
   if (tc.writeToolCall) return 'Write';
   if (tc.editToolCall) return 'Edit';
-  if (tc.bashToolCall || tc.terminalToolCall) return 'Bash';
+  if (tc.bashToolCall || tc.terminalToolCall || tc.shellToolCall) return 'Bash';
   if (tc.globToolCall) return 'Glob';
   if (tc.grepToolCall) return 'Grep';
-  if (tc.function) return tc.function.name || 'tool';
+  if (tc.function) return FUNCTION_LABELS[tc.function.name] || tc.function.name || 'tool';
   const keys = Object.keys(tc).filter((k) => k.endsWith('ToolCall'));
   if (keys.length > 0) return keys[0].replace('ToolCall', '');
   return 'tool';
@@ -765,11 +865,22 @@ function _extractToolName(tc) {
 
 function _extractToolDetail(tc) {
   const call = tc.readToolCall || tc.writeToolCall || tc.editToolCall
-    || tc.bashToolCall || tc.terminalToolCall || tc.globToolCall || tc.grepToolCall;
-  if (!call || !call.args) return '';
-  const args = call.args;
-  return args.command || args.path || args.file_path || args.pattern || args.query || '';
+    || tc.bashToolCall || tc.terminalToolCall || tc.shellToolCall || tc.globToolCall || tc.grepToolCall;
+  let args = call && call.args;
+  // A `function` call carries its arguments as a JSON string.
+  if (!args && tc.function && typeof tc.function.arguments === 'string') {
+    try { args = JSON.parse(tc.function.arguments); } catch { args = null; }
+  }
+  if (!args || typeof args !== 'object') return '';
+  const detail = args.command || args.path || args.file_path || args.target_file || args.pattern
+    || args.query || args.target_directory || '';
+  return typeof detail === 'string' ? detail : '';
 }
 
 module.exports = CursorAdapter;
 module.exports.resolveCursorNodeEntry = resolveCursorNodeEntry;
+module.exports.isGrokBinary = isGrokBinary;
+module.exports.cliEnv = cliEnv;
+module.exports.agentModel = agentModel;
+module.exports._extractToolName = _extractToolName;
+module.exports._extractToolDetail = _extractToolDetail;
