@@ -78,7 +78,7 @@ import {
 } from "./notifications"
 import { PORTABLE_NODE_DIR } from "./agents/paths"
 import { stopLeftoverDaemon } from "./agents/daemon-process"
-import { bundledCoreDir, readCoreVersion } from "./agents/runtime"
+import { bundledCoreDir, coreTiers, readCoreVersion } from "./agents/runtime"
 import {
   markUiReached,
   reportStartupError,
@@ -579,8 +579,12 @@ async function checkCoreUpdate(): Promise<void> {
     // `latest` when it trailed the core packaged with the app — a downgrade the
     // loader would not even run (see coreTiers).
     const had = _coreUpdateOffer
+    // A dev checkout runs the repo's own core, which loads ahead of any
+    // installed one whatever its version (see coreTiers): an update would
+    // install and then not load, and report that as a failure.
+    const devCore = coreTiers()[0]?.source === "local"
     _coreUpdateOffer =
-      current && latestVersion && isUpgradeAvailable(current, latestVersion)
+      !devCore && current && latestVersion && isUpgradeAvailable(current, latestVersion)
         ? { current, latest: latestVersion }
         : null
     // A withdrawn offer is sent too, so the banner does not outlive it.
@@ -2295,7 +2299,7 @@ function setupIPC(): void {
     }
   })
 
-  // Drop a stale/invalid API key (e.g. CURSOR_API_KEY) so a hosted-login agent
+  // Drop a stale/invalid API key (e.g. GROK_BUILD_API_KEY) so a hosted-login agent
   // uses its browser-login session instead. See clearHostedLoginApiKey.
   ipcMain.handle("agents:login-clear-key", (_e, type, agentName) => {
     if (!agentManager) return { success: false }
@@ -2368,6 +2372,9 @@ function setupIPC(): void {
           success: false,
           version: coreVersion,
           error: `v${_coreUpdateOffer.latest} was installed, but v${coreVersion || "?"} is still the one that loads`,
+          // The renderer words it in the user's language from these.
+          errorCode: "still_loading_old",
+          installed: _coreUpdateOffer.latest,
           pending: _coreUpdateOffer,
         }
       }
@@ -2397,8 +2404,8 @@ function setupIPC(): void {
   ): void => {
     const { spawn } = require("child_process")
     // Resolve the CLI to an ABSOLUTE binary path so the terminal never depends
-    // on PATH. A CLI's own installer only edits the *registry* PATH (Cursor
-    // drops itself under %LOCALAPPDATA%\cursor-agent) or lands in a per-agent
+    // on PATH. A CLI's own installer only edits the *registry* PATH (Grok Build
+    // drops itself under ~\.grok\bin) or lands in a per-agent
     // runtime prefix — either way a freshly-spawned terminal inherits a PATH
     // that can't see it, and a bare command dies with "'x' is not recognized as
     // an internal or external command". An absolute path sidesteps it entirely.
@@ -2442,8 +2449,11 @@ function setupIPC(): void {
       const localAppData =
         process.env.LOCALAPPDATA || path.join(home, "AppData", "Local")
       const cliBins = [
-        // Cursor: native win32 installer → %LOCALAPPDATA%\cursor-agent (the
-        // executables are copied to the root, not the versions\ subdir). The
+        // Grok Build (formerly Cursor): its installer keeps grok.exe in
+        // %GROK_HOME%\bin, by default ~\.grok\bin.
+        path.join(process.env.GROK_HOME || path.join(home, ".grok"), "bin"),
+        // Legacy Cursor CLI: native win32 installer → %LOCALAPPDATA%\cursor-agent
+        // (the executables are copied to the root, not the versions\ subdir). The
         // curl|bash layout uses ~/.local\bin or ~/.cursor\bin.
         path.join(localAppData, "cursor-agent"),
         path.join(home, ".local", "bin"),

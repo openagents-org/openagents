@@ -7,17 +7,23 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-import { cn } from "@renderer/lib/utils"
 import { useThemeStore } from "@renderer/store/theme"
 
-// Sonner sets `background` as a shorthand, so both layers need `!`.
-const OPAQUE_TINT = "bg-card! bg-linear-to-b!"
+// Sonner sets `background` as a shorthand, so the surface needs `!`.
+const NEUTRAL = "bg-popover! text-popover-foreground! border-border!"
 
 /**
  * Deviates from the stock shadcn file in one way: the theme comes from the
  * launcher's own store rather than `next-themes` — this is Electron, not
  * Next, and the store already resolves `system` down to a concrete
- * light/dark value. Status toasts keep their soft tint.
+ * light/dark value.
+ *
+ * Every type sits on the same neutral surface and only its icon carries the
+ * status colour, as the Workspace's toasts do. Main repeats launcher toasts
+ * inside the Workspace (see useToast), where they are drawn by the
+ * Workspace's own Toaster: two looks for one message read as two different
+ * apps. A tinted surface also coloured a long error's text red, which made
+ * it the hardest toast to read.
  */
 const Toaster = ({ ...props }: ToasterProps): React.JSX.Element => {
   const resolved = useThemeStore((s) => s.resolved)
@@ -25,7 +31,6 @@ const Toaster = ({ ...props }: ToasterProps): React.JSX.Element => {
   return (
     <Sonner
       theme={resolved}
-      className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,
@@ -33,41 +38,16 @@ const Toaster = ({ ...props }: ToasterProps): React.JSX.Element => {
         error: <OctagonXIcon className="size-4" />,
         loading: <Loader2Icon className="size-4 animate-spin" />,
       }}
-      // Sonner ships one neutral surface for every type and only varies the
-      // icon, which made success/warning/error read identically. Each type gets
-      // the tint it already has elsewhere in the app; `!` is needed because
-      // Sonner's own `[data-sonner-toast]` rule sets the background.
-      //
-      // The frame reads `--*-border` rather than a 25% cut of the text colour.
-      // Those two are the same colour in the default skin — the tokens were
-      // authored at 0.24–0.30 alpha of exactly these hues — so nothing moves
-      // here; what it buys is a border a skin can restate, which is how the
-      // openagents skin gets an inked frame on a toast without a second
-      // `!important` fighting this one.
-      //
-      // The `--*-bg` tints are 6–12% alpha, so on their own the toast let the
-      // page show through — a button underneath read straight through an
-      // error. They are laid as a flat gradient over the opaque card colour
-      // instead: same tint, solid surface.
+      className="toaster group [&_[data-type=success]_[data-icon]]:text-success [&_[data-type=info]_[data-icon]]:text-info [&_[data-type=warning]_[data-icon]]:text-warning [&_[data-type=error]_[data-icon]]:text-destructive"
       toastOptions={{
         classNames: {
-          success: cn(
-            OPAQUE_TINT,
-            "from-success/10 to-success/10 text-success-foreground! border-success/30!",
-          ),
-          error: cn(
-            OPAQUE_TINT,
-            "from-destructive/10 to-destructive/10 text-destructive! border-destructive/30!",
-          ),
-          warning: cn(
-            OPAQUE_TINT,
-            "from-warning/10 to-warning/10 text-warning-foreground! border-warning/30!",
-          ),
-          info: "bg-card! text-foreground! border-border!",
-          // Sonner colours the title itself, which would keep it neutral on
-          // top of a tinted surface — inherit so it follows the type.
+          toast: NEUTRAL,
+          success: NEUTRAL,
+          error: NEUTRAL,
+          warning: NEUTRAL,
+          info: NEUTRAL,
           title: "text-inherit!",
-          description: "text-inherit! opacity-80",
+          description: "text-muted-foreground!",
         },
       }}
       style={

@@ -5,6 +5,7 @@ import { workspaceApi } from '@/lib/api';
 import { eventToMessage } from '@/lib/types';
 import { compareMessages, mergeMessages } from '@/lib/message-merge';
 import { useLiveStream } from '@/lib/live-stream-context';
+import { belongsToDM, parseDMSession } from '@/components/chat/chat-message-cache';
 import type { ONMEvent, WorkspaceMessage } from '@/lib/types';
 
 interface UsePollingOptions {
@@ -14,29 +15,12 @@ interface UsePollingOptions {
   initialMessages?: WorkspaceMessage[];
 }
 
-/** Parse a DM session ID like "dm:agentA,agentB" into agent addresses. */
-function parseDMSession(sessionId: string | null): [string, string] | null {
-  if (!sessionId?.startsWith('dm:')) return null;
-  const parts = sessionId.slice(3).split(',', 2);
-  if (parts.length === 2) return [parts[0], parts[1]];
-  return null;
-}
-
-function normalizeAgentAddress(address: string): string {
-  return address.replace(/^openagents:/, '');
-}
-
 function messageBelongsToSession(
   msg: WorkspaceMessage,
   sessionId: string,
   dmPair: [string, string] | null,
 ): boolean {
-  if (!dmPair) return msg.sessionId === sessionId;
-  return (
-    msg.sessionId === sessionId ||
-    dmPair.includes(msg.sessionId) ||
-    dmPair.map(normalizeAgentAddress).includes(normalizeAgentAddress(msg.sessionId))
-  );
+  return dmPair ? belongsToDM(msg, sessionId, dmPair) : msg.sessionId === sessionId;
 }
 
 function scopeMessageToSession(

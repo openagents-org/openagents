@@ -130,3 +130,26 @@ it('keeps only the newest task snapshot for each author across interleaving agen
   expect(host.textContent).not.toContain('Old plan');
   expect(host.textContent).toContain('Current plan');
 });
+
+it('stops showing a run as working once its agent reports no run in the thread', () => {
+  // The run died (its process was killed, the agent's service restarted) and
+  // nothing followed the last update. The agent's own presence report is the
+  // evidence: a while later it does not list this thread as busy.
+  const longAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const stuck = { ...msg('status', 'Still processing...'), createdAt: longAgo };
+  const steps = [{ ...msg('status', '**Running:** `ls`'), createdAt: longAgo }, stuck];
+  const withPresence = (busyChannels: string[]) =>
+    [{ agentName: 'kimi', status: 'online', presenceState: busyChannels.length ? 'working' : 'idle', busyChannels }] as WorkspaceAgent[];
+  const show = (list: WorkspaceAgent[]) => act(() => root.render(React.createElement(IntermediateSteps, { steps, agents: list, isActive: true })));
+
+  show(withPresence(['s']));
+  expect(host.querySelector('.working-bubble')).not.toBeNull();
+
+  show(withPresence([]));
+  expect(host.querySelector('.working-bubble')).toBeNull();
+  expect(summaries()[0]).toContain('chat.activity');
+
+  // An agent that reports no presence at all is still believed.
+  show([{ agentName: 'kimi', status: 'online', presenceState: null }] as WorkspaceAgent[]);
+  expect(host.querySelector('.working-bubble')).not.toBeNull();
+});

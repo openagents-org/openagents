@@ -74,3 +74,119 @@ describe('connection test: the reason, not the notice before it', () => {
     assert.equal(msg({ code: 3 }, CODE.CLI_ERROR), 'Exited with code 3');
   });
 });
+
+// Daily errors dashboard, 2026-12-10.
+describe('connection test: local services, web pages, the Codex banner', () => {
+  const { buildGuidance, localRefusal, htmlPageSummary, pageGuidance } = require('../src/probe');
+  const entry = { name: 'claude', label: 'Claude Code', env_config: [] };
+
+  const BASE = { LLM_BASE_URL: 'http://127.0.0.1:8400/v1' };
+
+  it('a refused connection where the base URL points names that local service, not the network', () => {
+    assert.deepEqual(localRefusal('connect ECONNREFUSED 127.0.0.1:8400', [BASE]),
+      { where: '127.0.0.1:8400', key: 'LLM_BASE_URL', proxy: false });
+    assert.equal(localRefusal('connect ECONNREFUSED ::1:11434; connect ECONNREFUSED 127.0.0.1:11434', [{ OLLAMA_HOST: 'localhost:11434' }]).where, '[::1]:11434');
+    const g = buildGuidance(CODE.NETWORK, entry, BASE, { detail: 'connect ECONNREFUSED 127.0.0.1:8400' }).join(' ');
+    assert.match(g, /Nothing is answering at 127\.0\.0\.1:8400 on this device, where the agent's base URL \(LLM_BASE_URL\) points/);
+    const proxied = buildGuidance(CODE.NETWORK, entry, { HTTPS_PROXY: 'http://127.0.0.1:7890' }, { detail: 'connect ECONNREFUSED 127.0.0.1:7890' }).join(' ');
+    assert.match(proxied, /proxy setting \(HTTPS_PROXY\)/);
+  });
+
+  it('a refusal no setting of the agent names keeps the network advice', () => {
+    // A local MCP server that is down, on an agent that calls api.openai.com.
+    assert.equal(localRefusal('mcp client failed: connect ECONNREFUSED 127.0.0.1:3000', [{ OPENAI_BASE_URL: 'https://api.openai.com/v1' }]), null);
+    assert.equal(localRefusal('connect ECONNREFUSED 128.121.146.109:443', [BASE]), null);
+    // A relay quoting its own upstream: that machine's localhost.
+    assert.equal(localRefusal('HTTP 502: {"error":{"message":"proxy: upstream unavailable: connect ECONNREFUSED 127.0.0.1:8400"}}', [BASE]), null);
+    // The agent's own setting wins over a stale one in the daemon's env.
+    assert.equal(localRefusal('connect ECONNREFUSED 127.0.0.1:3000',
+      [{ OPENAI_BASE_URL: 'https://api.openai.com/v1' }, { OPENAI_BASE_URL: 'http://localhost:3000/v1' }]), null);
+    // NO_PROXY lists hosts to bypass, not a proxy.
+    assert.equal(localRefusal('connect ECONNREFUSED 127.0.0.1:80', [{ NO_PROXY: 'localhost', no_proxy: 'localhost' }]), null);
+    const g = buildGuidance(CODE.NETWORK, entry, {}, { detail: 'connect ECONNREFUSED 127.0.0.1:3000' }).join(' ');
+    assert.match(g, /could not reach the model provider/);
+    assert.match(buildGuidance(CODE.NETWORK, entry, {}).join(' '), /could not reach the model provider/);
+  });
+
+  it('a web page in place of an API answer is said in words, not quoted as markup', () => {
+    const cut = '…3h_ctkfaeun7f.js" async=""></script><meta name="robots" content="noindex"/><title>OpenAI</title><link rel="icon" href="/favicon.ico">';
+    const s = htmlPageSummary(cut);
+    assert.match(s, /^The endpoint answered with a web page \("OpenAI"\) instead of an API response/);
+    assert.doesNotMatch(s, /<|script/);
+    assert.match(htmlPageSummary('ERROR: unexpected status 502 Bad Gateway: <html>'),
+      /^ERROR: unexpected status 502 Bad Gateway: The endpoint answered with a web page \(HTTP 502\)/);
+    assert.equal(htmlPageSummary('ERROR: You\'ve hit your usage limit.'), '');
+    const m = msg({ stderr: `ERROR: unexpected status 403 Forbidden: <!DOCTYPE html><html><head><title>Just a moment...</title></head></html>` }, CODE.CLI_ERROR);
+    assert.match(m, /HTTP 403, "Just a moment\.\.\."/);
+    // The reason ahead of the page stays, quotes and all.
+    assert.match(htmlPageSummary('ERROR: unexpected status 403 Forbidden: {"detail":"Your key is suspended"} <html><title>x</title></html>'),
+      /^ERROR: unexpected status 403 Forbidden: \{"detail":"Your key is suspended"\}: The endpoint answered/);
+    // Markup elsewhere in the output (an MCP side service's login page) does
+    // not replace the reason.
+    const side = msg({ stderr: 'Error: 401 {"error":"Invalid API key provided"}\nmcp: rmcp::transport returned <html><title>Login</title></html>' }, CODE.INVALID_API_KEY);
+    assert.match(side, /Invalid API key/);
+    assert.doesNotMatch(side, /web page/);
+    // The status on one line and the page below it.
+    const split = msg({ stderr: 'ERROR: unexpected status 403 Forbidden:\n<!DOCTYPE html>\n<html><head><title>Just a moment...</title></head></html>' }, CODE.INVALID_API_KEY);
+    assert.match(split, /^ERROR: unexpected status 403 Forbidden: The endpoint answered with a web page \(HTTP 403, "Just a moment\.\.\."\)/);
+  });
+
+  it('a page gets page guidance, not "replace your key"', () => {
+    const g = buildGuidance(CODE.INVALID_API_KEY, entry, {}, { page: true }).join(' ');
+    assert.deepEqual(buildGuidance(CODE.INVALID_API_KEY, entry, {}, { page: true }), pageGuidance('Claude Code'));
+    assert.doesNotMatch(g, /rejected|Replace it/);
+    // The provider's own busy status still reads as busy.
+    assert.match(buildGuidance(CODE.SERVICE_UNAVAILABLE, entry, {}, { page: true }).join(' '), /temporarily unavailable/);
+  });
+
+  it('a timed-out Codex probe does not quote its sandbox or a spaced workdir as the reason', () => {
+    const stderr = [
+      'OpenAI Codex v0.170.0', '--------',
+      'workdir: C:\\Users\\Jay Dee\\AppData\\Local\\Temp\\probe',
+      'model: gpt-5.5', 'provider: openai', 'approval: never',
+      'sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)',
+      'session id: 01a25d2b-10a4-77f2-9e6d-1630cc7d0000', '--------', 'user', 'hi',
+    ].join('\n');
+    assert.equal(msg({ stderr, timedOut: true }, CODE.TIMEOUT), 'Timed out after 120s');
+    // A sandbox line that is an error is still the reason.
+    assert.match(msg({ stderr: 'sandbox: Landlock failed: permission denied' }, CODE.CLI_ERROR), /Landlock failed/);
+  });
+});
+
+// Daily errors dashboard, 2026-12-14.
+describe('connection test: Node notices, a slow local service, a missing native program', () => {
+  const { buildGuidance, localRefusal } = require('../src/probe');
+  const entry = { name: 'codex', label: 'Codex', env_config: [] };
+  const BASE = { OPENAI_BASE_URL: 'http://127.0.0.1:4000/v1' };
+
+  it("Node's own deprecation notice is not the reason", () => {
+    const stderr = [
+      '(node:68748) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.',
+      '(Use `node --trace-deprecation ...` to show where the warning was created)',
+      'ERROR: unexpected status 401 Unauthorized: Incorrect API key provided',
+    ].join('\n');
+    assert.match(msg({ stderr }, classifyFailure(stderr)), /^ERROR: unexpected status 401/);
+    assert.equal(classifyFailure(stderr), CODE.INVALID_API_KEY);
+  });
+
+  it('a local service that timed out is named, with what to check', () => {
+    const detail = 'Request to 127.0.0.1:4000 timed out after 30s';
+    assert.deepEqual(localRefusal(detail, [BASE]),
+      { where: '127.0.0.1:4000', key: 'OPENAI_BASE_URL', proxy: false, timedOutAfter: 30 });
+    const g = buildGuidance(classifyFailure(detail), entry, BASE, { detail }).join(' ');
+    assert.match(g, /The local service at 127\.0\.0\.1:4000 on this device, where the agent's base URL \(OPENAI_BASE_URL\) points, took the connection but did not answer within 30s/);
+    // Another port, a proxy on that port, or a remote host: the network advice.
+    assert.equal(localRefusal('Request to 127.0.0.1:8787 timed out after 30s', [BASE]), null);
+    assert.equal(localRefusal('Request to 127.0.0.1:7890 timed out after 30s', [{ HTTPS_PROXY: 'http://127.0.0.1:7890' }]), null);
+    assert.equal(localRefusal('Request to api.example.com timed out after 30s', [BASE]), null);
+    assert.equal(localRefusal('Request to localhost timed out after 30s', [{ LLM_BASE_URL: 'http://localhost/v1' }]).where, 'localhost');
+  });
+
+  it("npm's .cmd shim pointing at a native program that is not there is an incomplete install", () => {
+    const out = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' is not recognized as an internal or external command,\noperable program or batch file.`;
+    assert.equal(classifyFailure(out), CODE.INSTALL_INCOMPLETE);
+    assert.notEqual(classifyFailure("'F:\\Program' is not recognized as an internal or external command,"), CODE.INSTALL_INCOMPLETE);
+    const zh = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' 不是内部或外部命令，也不是可运行的程序\n或批处理文件。`;
+    assert.equal(classifyFailure(zh), CODE.INSTALL_INCOMPLETE);
+  });
+});

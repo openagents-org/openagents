@@ -1,6 +1,6 @@
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import { useUiStore } from "@renderer/store/ui"
 import type { UpdaterState } from "../types"
@@ -21,15 +21,19 @@ const BASE: UpdaterState = {
   autoDownload: true,
 }
 
-function mount(state: UpdaterState): void {
-  ;(window as unknown as { api: Record<string, ReturnType<typeof vi.fn>> }).api = {
+function mount(state: UpdaterState): Record<string, ReturnType<typeof vi.fn>> {
+  const api = {
     getUpdaterState: vi.fn().mockResolvedValue(state),
     onUpdaterEvent: vi.fn().mockReturnValue(() => {}),
     downloadLauncherUpdate: vi.fn().mockResolvedValue(state),
     installLauncherUpdate: vi.fn().mockResolvedValue(true),
   }
+  ;(window as unknown as { api: Record<string, ReturnType<typeof vi.fn>> }).api = api
   render(<LauncherUpdateBanner />)
+  return api
 }
+
+const pill = (): HTMLElement | null => screen.queryByTestId("launcher-update-pill")
 
 async function settle(): Promise<void> {
   await act(async () => {
@@ -45,19 +49,40 @@ describe("LauncherUpdateBanner", () => {
   it("reports a download that automatic updates started", async () => {
     mount(BASE)
     await settle()
-    expect(screen.getByText(/1\.1\.0/)).toBeTruthy()
+    // Two or three words in the bar; the version and the rest in the dialog.
+    expect(pill()?.textContent).toMatch(/40%/)
+    fireEvent.click(pill()!)
+    expect(screen.getByRole("dialog").textContent).toMatch(/1\.1\.0/)
+  })
+
+  it("restarts into a downloaded version from the dialog", async () => {
+    const api = mount({ ...BASE, status: "downloaded" })
+    await settle()
+    fireEvent.click(pill()!)
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /restart/i }))
+    })
+    expect(api.installLauncherUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it("puts Later off for that version and stage", async () => {
+    mount(BASE)
+    await settle()
+    fireEvent.click(pill()!)
+    fireEvent.click(screen.getByRole("button", { name: /later/i }))
+    expect(pill()).toBeNull()
   })
 
   it("stays away entirely when automatic downloads are off — the prompt does the asking", async () => {
     mount({ ...BASE, status: "available", autoDownload: false })
     await settle()
-    expect(screen.queryByText(/1\.1\.0/)).toBeNull()
+    expect(pill()).toBeNull()
   })
 
   it("keeps quiet behind the prompt", async () => {
     useUiStore.setState({ updatePromptOpen: true })
     mount(BASE)
     await settle()
-    expect(screen.queryByText(/1\.1\.0/)).toBeNull()
+    expect(pill()).toBeNull()
   })
 })

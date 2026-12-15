@@ -77,10 +77,14 @@ export function MarkdownEditStage({
   draft,
   onChange,
   onSave,
+  split = true,
 }: {
   draft: string;
   onChange: (value: string) => void;
   onSave: () => void;
+  /** Show the rendered result beside the source on wide screens. Off in
+   *  narrow panes, where the viewport is wide but the pane is not. */
+  split?: boolean;
 }) {
   const t = useT();
   return (
@@ -99,12 +103,12 @@ export function MarkdownEditStage({
         aria-label={t('files.editMarkdown')}
         className="h-full min-w-0 flex-1 resize-none bg-transparent p-5 font-mono text-sm leading-6 text-foreground outline-none"
       />
-      <div className="hidden h-full min-w-0 flex-1 overflow-auto border-l lg:block">
+      {split && <div className="hidden h-full min-w-0 flex-1 overflow-auto border-l lg:block">
         <p className="px-5 pt-4 text-xs font-medium text-muted-foreground">{t('files.editPreview')}</p>
         <div className="p-5 pt-2 text-sm">
           <MarkdownContent content={draft} agentNames={[]} />
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
