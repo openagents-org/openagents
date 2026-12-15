@@ -787,7 +787,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             ) : info.canPost ? (
               <>
               {/* Signed out: what asking costs and the way in, as a thin box over the message box. */}
-              {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
+              {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && !(!isOwner && (info.freeQuestions?.left ?? 0) > 0) && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 people={pingable}
                 agents={info.agents}
