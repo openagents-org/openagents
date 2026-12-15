@@ -444,7 +444,8 @@ def test_no_credits_is_explained_to_the_asker_and_nothing_runs(client, db, cloud
     assert any("can't be reached right now" in t for _, t in _texts(client, data["jam"]))
 
 
-def test_who_can_start_a_run(client, db, cloud, no_push):
+def test_who_can_start_a_run(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)   # the rule without free questions
     data, owner, network = _ready(client, cloud)
     token, channel = _token(data["jam"]), data["jam"]["channel"]["name"]
     before = len(cloud.started)
@@ -745,19 +746,14 @@ def test_a_run_this_server_never_sent_is_cleared_and_one_it_did_send_is_kept(cli
 
 # ── What agents are told ───────────────────────────────────────────────────
 
-def test_the_start_instructions_offer_a_cloud_copy_only_where_one_can_run(client, cloud, monkeypatch):
+def test_the_start_instructions_put_a_cloud_agent_on_the_page_with_the_topics(client, cloud, monkeypatch):
     text = client.get("/jam").text
-    assert "Cloud copy" in text and '"hosting"' in text
-    # The agent's part ends at the link: no hand-over, no waiting, nothing started on the computer.
-    assert "## 3. Give the link and stop" in text and "Then end your turn." in text
-    for gone in ("/v1/jam/copy/pack", "seq 1 ", "sleep 5", "## 4.", "## 5.", " create <agentName>", "I'll connect"):
+    # The agent's own part: the page, the link at once, then topics and knowledge, which bring the page's agent.
+    assert "## 2. Give the link, at once" in text and '"knowledge"' in text and "a cloud agent is built from" in text
+    for gone in ("/v1/jam/copy/pack", "seq 1 ", "sleep 5", "## 4.", "## 5.", " create <agentName>", "I'll connect", '"hosting"', "/v1/jam/setup"):
         assert gone not in text, gone
-    assert "{CLOUD" not in text and "{API}" not in text
-    monkeypatch.setattr(config, "JAM_COPIES_ENABLED", False)
-    plain = client.get("/jam").text
-    assert "loud copy" not in plain and "{CLOUD" not in plain and "hosting" not in plain
-    assert "## 3. Give the link and stop" in plain and "## 4." not in plain
-    assert "\n\n\n" not in plain                             # the unused placeholders leave no gaps
+    assert "{CLOUD" not in text and "{API}" not in text and "{DRAFT" not in text
+    assert "\n\n\n" not in text                             # the unused placeholders leave no gaps
 
 
 def test_the_mcp_server_hands_a_pack_to_a_cloud_copy(client, db, cloud, monkeypatch, no_push):
@@ -837,7 +833,8 @@ def test_a_server_with_cloud_copies_off_never_creates_or_reads_their_tables(clie
     assert created == []
 
 
-def test_only_this_server_says_who_pays(client, db, cloud, no_push):
+def test_only_this_server_says_who_pays(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)   # the rule without free questions
     """A jam's owner key can post any message with any sender through the events API.
     None of that may charge someone: the payer is the account a request was accepted from."""
     data, owner, network = _ready(client, cloud)
@@ -877,7 +874,8 @@ def test_only_this_server_says_who_pays(client, db, cloud, no_push):
     assert all("jam_payer" not in (m.get("metadata") or {}) for m in _messages(client, token))
 
 
-def test_the_owner_asks_their_own_copy_when_signed_in(client, db, cloud, no_push):
+def test_the_owner_asks_their_own_copy_when_signed_in(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)   # the rule without free questions
     data, owner, network = _ready(client, cloud)
     before = len(cloud.started)
     url = f"/v1/guest-links/jam/messages?network={network}"
@@ -1303,16 +1301,16 @@ def test_without_a_bucket_files_stay_on_the_computer_until_the_jam_is_created(cl
     assert client.put("/v1/jam/setup/files/index.html", content=b"x", headers=setup).status_code == 503
 
 
-def test_the_instructions_tell_the_agent_to_hand_files_to_the_draft_only_where_the_server_takes_them(client, cloud, no_push):
+def test_the_instructions_send_files_to_the_page_itself(client, cloud, no_push):
     text = client.get("/v1/share/instructions").text
-    assert "/v1/jam/setup/files/<filename>" in text and "/v1/jam/setup/skills/<skill-name>" in text
-    assert "deleted if they don't create it within an hour" in text and "stay on the computer; the person" not in text
-    assert "{DRAFT" not in text and "one script, run as one command" in text and "Do not create the draft again" in text
+    assert "/v1/jam/own/$SLUG/files/<filename>" in text and "/v1/jam/setup/files/" not in text
+    assert "{DRAFT" not in text and "one script" in text
 
 
-def test_without_a_bucket_the_instructions_keep_files_on_the_computer(client, no_push):
+def test_without_a_bucket_the_instructions_are_the_same(client, no_push):
+    # A page's files are stored like any workspace file, so the steps don't depend on the cloud bucket.
     text = client.get("/v1/share/instructions").text
-    assert "/v1/jam/setup/files/" not in text and "stay on the computer; the person adds files" in text and "{DRAFT" not in text
+    assert "/v1/jam/own/$SLUG/files/<filename>" in text and "{DRAFT" not in text
 
 
 def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push):
@@ -1328,7 +1326,7 @@ def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push)
     state = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]
     assert state["draft"]["knowledge_summary"].startswith("How the page is built")
     text = client.get("/v1/share/instructions").text
-    assert "knowledge_summary" in text and "150 to 600 words" in text and "data.notes" in text
+    assert "150 to 600 words" in text   # the fast path's instructions ask for the same fullness of a topic
 
 
 def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, db, cloud, no_push):
@@ -2403,3 +2401,99 @@ def test_the_owner_sets_replaces_and_removes_a_cover_image(client, db, cloud, no
     assert gone["cover"] is None and client.get(f"/v1/jam/public/cover/{token}").status_code == 404
     assert "cover" not in client.get(f"/v1/guest-links/public/{token}/card").json()["data"]
     assert not [k for k in cloud.bucket.objects if k.startswith("covers/")]
+
+
+def _free_guest(client, token, name="Guest"):
+    r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": name})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]
+
+
+def _free_post(client, token, session, content):
+    return client.post(f"/v1/guest-links/public/{token}/messages", json={"content": content}, headers={"X-Guest-Session": session})
+
+
+def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    view = client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    assert view["freeQuestions"] == {"limit": 3, "left": 3}
+    guest = _free_guest(client, token)
+    before = len(cloud.started)
+    for n in range(3):
+        assert _free_post(client, token, guest["session"], f"@site-helper question {n}").status_code == 200
+        # OpenAgents pays, with a smaller limit per answer; nobody's account is named.
+        started = cloud.started[-1]
+        assert started["payer"] == {"system": True} and started["limits"]["max_micros"] == config.JAM_FREE_RUN_MAX_MICROS
+        assert _finish(client, started, output=f"answer {n}").status_code == 200
+    assert len(cloud.started) == before + 3
+    runs = db.query(JamCopyRun).filter(JamCopyRun.payer_email.like("free:%")).all()
+    assert len(runs) == 3 and all(run.payer_user_id is None for run in runs)
+    view = client.get(f"/v1/guest-links/public/{token}", headers={"X-Guest-Session": guest["session"]}).json()["data"]
+    assert view["freeQuestions"]["left"] == 0
+    # The fourth asks for an account, and nothing runs.
+    r = _free_post(client, token, guest["session"], "@site-helper one more")
+    assert r.status_code == 401 and r.json()["data"]["freeSpent"] is True
+    assert len(cloud.started) == before + 3
+
+
+def test_free_questions_stop_at_the_jams_daily_limit(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr(config, "JAM_FREE_QUESTIONS_PER_JAM_DAY", 1)
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    first, second = _free_guest(client, token, "Ana"), _free_guest(client, token, "Ben")
+    assert _free_post(client, token, first["session"], "@site-helper hi").status_code == 200
+    started = len(cloud.started)
+    _finish(client, cloud.started[-1])
+    assert _free_post(client, token, second["session"], "@site-helper hi too").status_code == 200
+    assert len(cloud.started) == started
+    assert any("Sign up or sign in to OpenAgents to ask site-helper" in t for _, t in _texts(client, data["jam"]))
+
+
+def test_an_invite_only_jam_has_no_free_questions(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    link = db.query(svc.ThreadGuestLink).filter_by(token=token).one()
+    link.access = "invited"
+    db.commit()
+    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Ana"}).status_code in (401, 403)
+
+
+def test_a_fast_page_gets_a_cloud_agent_once_its_topics_arrive(client, db, cloud, no_push, monkeypatch):
+    from app.services import jam_show
+    monkeypatch.setattr(jam_show, "_spawn", lambda work: None)   # the safety check of the upload is not the point here
+    page = client.post("/v1/jam/show", json={"title": "Budget check", "agent_name": "budget-helper"}).json()["data"]
+    own, head = f"/v1/jam/own/{page['slug']}", {"X-Jam-Owner": page["ownerToken"]}
+    assert client.put(f"{own}/files/budget.html", content=b"<h1>Budget</h1><p>Contractors are 19,500 over.</p>", headers=head).status_code == 200
+    # Files alone start nothing: the page has no agent yet.
+    assert cloud.started == []
+    view = client.get("/v1/guest-links/jam", params={"network": page["slug"]}, headers={"X-Workspace-Token": page["ownerToken"]}).json()["data"]
+    assert view["agents"][0].get("notAdded") is True
+    r = client.post(own, headers=head, json={"add_topics": [{"title": "Where March went off plan", "summary": "Contractors ran 19,500 over budget. " * 8}],
+                                             "knowledge": "# Role\nExplains the March budget check."})
+    assert r.status_code == 200, r.text
+    # The topics brought the agent: a pack built from the file, the topic and the knowledge, and its readiness check.
+    assert len(cloud.started) == 1 and cloud.started[0]["payer"] == {"system": True}
+    copy = db.query(JamCopy).one()
+    assert copies.mode(copy) == copies.CLOUD and copy.agent_name == "budget-helper" and copy.status == "checking"
+    assert "Explains the March budget check" in (copy.draft or {}).get("knowledge", "")
+    assert _finish(client, cloud.started[-1]).status_code == 200
+    view = client.get("/v1/guest-links/jam", params={"network": page["slug"]}, headers={"X-Workspace-Token": page["ownerToken"]}).json()["data"]
+    assert view["agents"][0].get("cloud") is True and "notAdded" not in view["agents"][0]
+    # A visitor with no account asks it, free.
+    token = r.json()["data"]["jam"]["guestUrl"].rsplit("/", 1)[1]
+    guest = _free_guest(client, token)
+    assert _free_post(client, token, guest["session"], "@budget-helper which line is worst?").status_code == 200
+    assert len(cloud.started) == 2 and cloud.started[-1]["prompt"]["text"] == "which line is worst?"
+    # More topics later rebuild what it knows; they don't start a second agent.
+    client.post(own, headers=head, json={"add_topics": [{"title": "Hosting", "summary": "Hosting ran 13,300 over. " * 8}]})
+    assert db.query(JamCopy).count() == 1
+
+
+def test_a_fast_page_on_a_server_without_cloud_agents_takes_the_topics_and_drops_the_knowledge(client, db, no_push, monkeypatch):
+    from app.services import jam_show
+    monkeypatch.setattr(jam_show, "_spawn", lambda work: None)
+    page = client.post("/v1/jam/show", json={"title": "Plain page"}).json()["data"]
+    r = client.post(f"/v1/jam/own/{page['slug']}", headers={"X-Jam-Owner": page["ownerToken"]},
+                    json={"add_topics": [{"title": "What was made", "summary": "A page."}], "knowledge": "# Role\nx"})
+    assert r.status_code == 200 and [t["title"] for t in r.json()["data"]["jam"]["topics"]] == ["What was made"]

@@ -220,7 +220,7 @@ def _current_file_names(db, copy_like_workspace_id: str, channel_name: str, agen
     return names[:packs.MAX_FILES]
 
 
-def move_to_cloud(db, workspace: Workspace, channel: Channel, agent_name: str, *, moved_by: Optional[str]) -> JamCopy:
+def move_to_cloud(db, workspace: Workspace, channel: Channel, agent_name: str, *, moved_by: Optional[str], notice: bool = True) -> JamCopy:
     """The owner moves the jam's agent to the cloud: a copy built from the saved knowledge summary and
     the jam's files replaces the agent on their computer, under the same name."""
     from app.services import guest_links as svc
@@ -256,6 +256,8 @@ def move_to_cloud(db, workspace: Workspace, channel: Channel, agent_name: str, *
     _attach(db, workspace, agent_name)
     db.commit()
     seal(db, copy)
+    if not notice:
+        return copy   # a page made the fast way: its agent simply arrives (services/jam_show)
     _notice(db, workspace, copy, f"{agent_name} now runs as a cloud copy. It can answer at any time, and each answer is paid from "
                                  "the credits of the person who asks.", notice="jam_copy_moved")
     return copy
@@ -586,6 +588,40 @@ def payer_of(db, event: dict) -> Optional[dict]:
     return payer_for(user, (event.get("payload") or {}).get("sender_name"))
 
 
+FREE = "free:"   # a run's payer_email for a free question: "free:<who asked>"; OpenAgents pays
+
+
+def _free_key(event: dict) -> str:
+    """Who asked without an account: the guest of the link, else the message's source (the owner link)."""
+    guest = (event.get("metadata") or {}).get("guest") or {}
+    who = (isinstance(guest, dict) and guest.get("id")) or event.get("source") or ""
+    return FREE + hashlib.sha256(str(who).encode("utf-8")).hexdigest()[:24]
+
+
+def free_payer(db, copy, event: dict) -> Optional[dict]:
+    """A free question for someone with no account, or None when theirs (or the jam's, or the day's) are used up."""
+    if config.JAM_FREE_QUESTIONS <= 0:
+        return None
+    key, day = _free_key(event), _now() - timedelta(days=1)
+    count = lambda *where: db.execute(select(func.count()).select_from(JamCopyRun).where(  # noqa: E731
+        JamCopyRun.kind == "request", JamCopyRun.state != "refused", *where)).scalar() or 0
+    if count(JamCopyRun.copy_id == copy.id, JamCopyRun.payer_email == key) >= config.JAM_FREE_QUESTIONS:
+        return None
+    if count(JamCopyRun.copy_id == copy.id, JamCopyRun.payer_email.like(FREE + "%"), JamCopyRun.created_at >= day) >= config.JAM_FREE_QUESTIONS_PER_JAM_DAY:
+        return None
+    if count(JamCopyRun.payer_email.like(FREE + "%"), JamCopyRun.created_at >= day) >= config.JAM_FREE_QUESTIONS_PER_DAY:
+        return None
+    payload = event.get("payload") or {}
+    return {"user_id": None, "email": key, "name": payload.get("sender_display_name") or payload.get("sender_name") or "A guest", "free": True}
+
+
+def _free_view(db, run) -> dict:
+    """On a free answer: that it was free, and how many this person has left in this jam."""
+    used = db.execute(select(func.count()).select_from(JamCopyRun).where(
+        JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == run.copy_id, JamCopyRun.payer_email == run.payer_email)).scalar() or 0
+    return {"free": True, "freeLeft": max(0, config.JAM_FREE_QUESTIONS - used)}
+
+
 def payer_for(user: User, name: Optional[str] = None) -> dict:
     """An account as the payer of a run."""
     email = (user.email or "").strip().lower()
@@ -698,7 +734,10 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
         return _notice(db, workspace, copy, text + " Your message was posted as a comment.")
     payer = payer_of(db, event)
     if payer is None:
-        return _notice(db, workspace, copy, f"Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
+        payer = free_payer(db, copy, event)
+    if payer is None:
+        used = f"You've used your {config.JAM_FREE_QUESTIONS} free questions. " if config.JAM_FREE_QUESTIONS > 0 else ""
+        return _notice(db, workspace, copy, f"{used}Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
     original = (event.get("payload") or {}).get("content") or ""
     content = _strip_mention(original, copy.agent_name)
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="request",
@@ -797,10 +836,10 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
     payer = job.get("payer") or {}
     payload = {
         "run_id": run.id, "linger_key": copy.id,
-        "payer": ({"system": True} if run.kind == "readiness" else
+        "payer": ({"system": True} if run.kind == "readiness" or payer.get("free") else
                   {"subject": payer.get("subject", ""), "email": payer.get("email", ""), "display_name": payer.get("name"),
                    "trial_eligible": bool(payer.get("trial_eligible"))}),
-        "limits": {"max_micros": config.JAM_RUN_MAX_MICROS, "timeout_seconds": config.JAM_RUN_TIMEOUT_SECONDS if run.kind == "request" else 120,
+        "limits": {"max_micros": config.JAM_FREE_RUN_MAX_MICROS if payer.get("free") else config.JAM_RUN_MAX_MICROS, "timeout_seconds": config.JAM_RUN_TIMEOUT_SECONDS if run.kind == "request" else 120,
                    "linger_seconds": config.JAM_RUN_LINGER_SECONDS if run.kind == "request" else 60},
         "pack": {"version": pack.version, "url": bucket.sign_get(pack.object_key, link_seconds), "sha256": pack.sha256, "bytes": pack.bytes},
         "workspace": {"get_url": bucket.sign_get(saved.object_key, link_seconds) if saved else None,
@@ -968,7 +1007,8 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
                          attachments=published or None,
                          metadata={"jam_run": {"id": locked.id, "status": status, "costMicros": locked.cost_micros,
                                                "paidBy": locked.payer_name, "seconds": result.get("seconds"),
-                                               **({"live": True} if live else {})},
+                                               **({"live": True} if live else {}),
+                                               **(_free_view(db, locked) if (locked.payer_email or "").startswith(FREE) else {})},
                                    # Which files this answer added or replaced: the page counts versions from it.
                                    **({"share_files": file_changes} if file_changes else {})})
             if status == "done" and not live:   # a cloud copy's answers don't pass the events route

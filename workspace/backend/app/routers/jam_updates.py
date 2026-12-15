@@ -95,7 +95,15 @@ def update_jam(slug: str, body: Changes, db: Session = Depends(get_db), x_jam_ow
         changes = body.model_dump(exclude_unset=True)
         if not any(v is not None and v != [] for v in changes.values()):
             raise svc.LinkError(400, "Send at least one change: title, intro, add_topics, update_topics, remove_topics or knowledge.")
-        return _ok(jam_updates.apply(db, workspace, channel, changes, by=_by(db, workspace, channel)))
+        from app.services import jam_show
+        if jam_show.is_page(workspace) and changes.get("knowledge") is not None and not jam_updates._knowledge_open(jam_updates._copy(db, workspace, channel)):
+            changes.pop("knowledge")   # this server runs no cloud agents: there is nothing to keep it for
+            if not any(v is not None and v != [] for v in changes.values()):
+                return _ok({"changed": [], "jam": jam_updates.view(db, workspace, channel)})
+        result = jam_updates.apply(db, workspace, channel, changes, by=_by(db, workspace, channel))
+        if (changes.get("add_topics") or changes.get("knowledge")) and jam_show.start_agent(db, workspace, channel):
+            result = {**result, "jam": jam_updates.view(db, workspace, channel)}
+        return _ok(result)
     except svc.LinkError as e:
         db.rollback()
         return _fail(e)

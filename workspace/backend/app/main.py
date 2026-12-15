@@ -24,7 +24,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 # Registers the commit hooks that invalidate cached permission results; it must
 # load before any request can write permission rows.
 import app.services.permission_cache  # noqa: E402,F401
-from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, jam_updates, public_profiles
+from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, jam_show, jam_updates, public_profiles
 from app.routers import guest_links, external_agents, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
 
 logging.basicConfig(level=logging.INFO)
@@ -1039,6 +1039,7 @@ app.include_router(jam_setup.router)
 app.include_router(jam_mcp.router)
 app.include_router(jam_copies.router)
 app.include_router(jam_updates.router)
+app.include_router(jam_show.router)
 app.include_router(jam_comments.router)
 app.include_router(jam_public.router)
 app.include_router(personal_settings.router)

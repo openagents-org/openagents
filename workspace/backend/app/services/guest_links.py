@@ -404,12 +404,40 @@ def account_name(db: Session, authorization: Optional[str]) -> Optional[str]:
     return (getattr(user, "display_name", None) or None) if user else None
 
 
+def free_guests(link: ThreadGuestLink) -> bool:
+    """Someone with no account may ask a few questions in this jam (config.JAM_FREE_QUESTIONS):
+    any jam open to everyone with the link. Invite-only jams still ask for the account."""
+    from app.config import config
+    return (link.access or "link") == "link" and config.JAM_FREE_QUESTIONS > 0
+
+
+def _free_limit() -> int:
+    from app.config import config
+    return config.JAM_FREE_QUESTIONS
+
+
+def free_posts_left(db: Session, link: ThreadGuestLink, guest: Optional[ThreadGuest]) -> int:
+    """How many more messages a guest with no account may post here."""
+    from app.config import config
+    if guest is None:
+        return max(0, config.JAM_FREE_QUESTIONS)
+    posted = db.execute(select(func.count()).select_from(EventRecord).where(
+        EventRecord.network_id == link.workspace_id, EventRecord.type == "workspace.message.posted",
+        EventRecord.source == f"human:{guest_address(guest.id)}")).scalar() or 0
+    return max(0, config.JAM_FREE_QUESTIONS - posted)
+
+
+def _needs_account(link: ThreadGuestLink, guest: Optional[ThreadGuest]) -> bool:
+    """A guest who only gave a name doesn't count where posting needs the account."""
+    return guest is not None and guest.email is None and (link.access or "link") in ACCOUNT_ACCESS and not free_guests(link)
+
+
 def account_guest(db: Session, link: ThreadGuestLink, session: Optional[str], authorization: Optional[str]):
     """The viewer's guest: by session, or (invite-only / signed-in jams) by their account.
     On those jams a name-only session guest doesn't count: posting needs the account."""
     guest = guest_for_session(db, link, session)
     account = (link.access or "link") in ACCOUNT_ACCESS
-    if guest is not None and account and guest.email is None:
+    if _needs_account(link, guest):
         guest = None
     if guest is None and account:
         email = viewer_email(db, authorization)
@@ -454,6 +482,12 @@ def live_link(db: Session, token: str, authorization: Optional[str] = None) -> T
     if channel is None or (channel.status or "active") == "deleted":
         raise LinkError(404, "This link doesn't exist or was turned off")
     check_invited(db, link, workspace, authorization)
+    from app.services import jam_show
+    if jam_show.expired(workspace):
+        raise LinkError(410, "This page has expired")
+    if jam_show.held(workspace):
+        # A page made the fast way with a secret found in a file: closed to guests until its owner takes it out.
+        raise LinkError(423, "The owner is fixing something on this page. Try again in a little while.")
     return link, workspace, channel
 
 
@@ -481,6 +515,8 @@ def channel_agents(db: Session, workspace: Workspace, channel: Channel) -> List[
     now = _now()
     out = []
     copy_status = _cloud_copy_status(db, workspace, [m for m in members if (m.agent_type or "") == "cloud:jam-copy"])
+    from app.services import jam_show
+    page = jam_show.is_page(workspace)
     for m in members:
         online = effective_agent_status(m, now) == "online"
         out.append({
@@ -497,6 +533,9 @@ def channel_agents(db: Session, workspace: Workspace, channel: Channel) -> List[
         if m.agent_name in copy_status:
             # A cloud copy (hosted) runs at a provider, not on a computer: no launcher, and its own states.
             out[-1].update(cloud=True, copyStatus=copy_status[m.agent_name])
+        elif page and m.agent_name == channel.master_agent and m.last_heartbeat is None:
+            # A page made the fast way: its agent is a name until the owner adds one. Not "offline".
+            out[-1]["notAdded"] = True
         elif not online and _still_connecting(m, now):
             # Just created and never seen yet: its computer is connecting it, which isn't "offline".
             out[-1]["connecting"] = True
@@ -645,6 +684,9 @@ def describe(db: Session, token: str, session: Optional[str], authorization: Opt
         "pinnedArtifact": pinned_for_share(db, workspace, channel),
         "leadOff": lead_off(workspace),
         "guest": {"id": guest.id, "name": guest.display_name} if guest else None,
+        # Questions someone with no account may still ask here (none for a signed-in guest: they ask as their account).
+        **({"freeQuestions": {"limit": _free_limit(), "left": free_posts_left(db, link, guest)}}
+           if free_guests(link) and link.can_post and (guest is None or guest.email is None) else {}),
         # An invited guest may add topics and files from their own agent's session (services/jam_additions).
         "canAdd": bool(guest) and _guest_may_add(db, workspace, link),
         **_fork_view(db, workspace, channel),
@@ -655,7 +697,7 @@ def create_guest(db: Session, token: str, name: Optional[str], authorization: Op
     link, _workspace, _channel = live_link(db, token, authorization)
     if not link.can_post:
         raise LinkError(403, "This link is read-only")
-    if (link.access or "link") in ACCOUNT_ACCESS:
+    if (link.access or "link") in ACCOUNT_ACCESS and not (free_guests(link) and not viewer_email(db, authorization)):
         # The signed-in account (an invitee, or anyone signed in): the same guest on every
         # device; a session for this browser. A signed-in jam asks for the sign-in here,
         # at the first post: reading never needed one.
@@ -671,7 +713,8 @@ def create_guest(db: Session, token: str, name: Optional[str], authorization: Op
         guest.session_hash = _sha(session)
         db.commit()
         return {"guest": {"id": guest.id, "name": guest.display_name}, "session": session}
-    display = clean_name(name, 40)
+    # Nobody signed in, on a jam with free questions: a guest by name only, for those few questions.
+    display = clean_name(name, 40) or ("Guest" if free_guests(link) else "")
     if not display or has_unsafe_chars(display):
         raise LinkError(400, "Choose a name of 1-40 characters")
     count = db.query(ThreadGuest).filter(ThreadGuest.link_id == link.id).count()
@@ -849,8 +892,16 @@ def prepare_guest_post(db: Session, token: str, session: Optional[str], content:
     if not link.can_post:
         raise LinkError(403, "This link is read-only")
     guest = guest_for_session(db, link, session)
-    if guest is not None and guest.email is None and (link.access or "link") in ACCOUNT_ACCESS:
+    if _needs_account(link, guest):
         guest = None   # a name-only guest from before the owner asked for sign-in
+    if guest is not None and guest.email is None and (link.access or "link") in ACCOUNT_ACCESS:
+        # A guest with no account: a few free questions. Signed in meanwhile? Then they post as the account.
+        if viewer_email(db, authorization):
+            guest = None
+        elif free_posts_left(db, link, guest) <= 0:
+            from app.config import config
+            raise LinkError(401, f"You've used your {config.JAM_FREE_QUESTIONS} free questions. Sign up or sign in to keep asking.",
+                            data={"access": link.access, "freeSpent": True})
     if guest is None and (link.access or "link") in ACCOUNT_ACCESS:
         email = viewer_email(db, authorization)
         if not email:
@@ -877,7 +928,7 @@ def prepare_guest_post(db: Session, token: str, session: Optional[str], content:
 def posting_guest(db: Session, link: ThreadGuestLink, session: Optional[str], authorization: Optional[str]) -> ThreadGuest:
     """The guest behind a request that acts on their own earlier post. Never creates one."""
     guest = guest_for_session(db, link, session)
-    if guest is not None and guest.email is None and (link.access or "link") in ACCOUNT_ACCESS:
+    if _needs_account(link, guest):
         guest = None
     if guest is None and (link.access or "link") in ACCOUNT_ACCESS:
         email = viewer_email(db, authorization)
@@ -1116,6 +1167,10 @@ def owner_room(db: Session, network: str, token: Optional[str], authorization: O
         raise err
     if workspace.status == "deleted":
         raise LinkError(404, "This owner link isn't valid")
+    from app.services import jam_show
+    if jam_show.expired(workspace):
+        from app.config import config
+        raise LinkError(410, f"This page expired: nobody signed in to keep it within {config.JAM_PAGE_DAYS} days of making it.")
     channel = share_thread(db, workspace)
     if channel is None:
         raise LinkError(404, "This owner link isn't valid")
@@ -1125,6 +1180,16 @@ def owner_room(db: Session, network: str, token: Optional[str], authorization: O
 def _launcher_command() -> str:
     from app.services.room_agents import _launcher
     return f"npx -y {_launcher()}"
+
+
+def _page_view(workspace: Workspace) -> dict:
+    """For the owner of a page made the fast way: that it is one, and what the safety check found in its files."""
+    from app.services import jam_show
+    if not jam_show.is_page(workspace):
+        return {}
+    when = jam_show.expires_at(workspace)
+    return {"page": {"safety": jam_show.findings(workspace), "held": jam_show.held(workspace),
+                     "expiresAt": when.isoformat() if when else None}}
 
 
 def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
@@ -1142,6 +1207,7 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         "leadOff": lead_off(workspace),
         # For the owner's "How to start": the launcher to run (`up`, then `start <agent>`).
         "launcherCommand": _launcher_command(),
+        **_page_view(workspace),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
                   "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace")),
                   **_fork_view(db, workspace, channel, owner=True)},

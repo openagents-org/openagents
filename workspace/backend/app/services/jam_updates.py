@@ -299,7 +299,11 @@ def put_file(db: Session, workspace: Workspace, channel: Channel, name: str, dat
     record = existing.get(name)
     if record is None and len(existing) >= MAX_FILES:
         raise LinkError(400, f"A jam holds at most {MAX_FILES} files. Remove one first.")
-    if len(data) <= safety.MAX_TEXT_FILE_BYTES:
+    # A page made the fast way has no review step and only its owner has its link so far: the file is
+    # stored at once and read afterwards, and what is found is shown to the owner (services/jam_show).
+    from app.services import jam_show
+    page = jam_show.is_page(workspace)
+    if not page and len(data) <= safety.MAX_TEXT_FILE_BYTES:
         _check([(f"file:{name}", f"File {name}", safety.text_of_file(data, kind))])
     store = get_file_store()
     replaced = record is not None
@@ -333,6 +337,8 @@ def put_file(db: Session, workspace: Workspace, channel: Channel, name: str, dat
     svc._notice(db, workspace, channel, f"{by} {'updated' if replaced else 'added'} the file {name}.",
                 {"share_addition": True, "share_update": True, "share_file": {"name": name, "replaced": replaced}})
     db.commit()
+    if page:
+        jam_show.check_later(str(workspace.id), name, data, kind)
     return {"name": name, "bytes": len(data), "type": kind, "replaced": replaced}
 
 
@@ -355,6 +361,8 @@ def remove_file(db: Session, workspace: Workspace, channel: Channel, name: str, 
     if copy is not None:
         _sync_copy(db, workspace, channel, copy)
     svc._notice(db, workspace, channel, f"{by} removed the file {name}.", {"share_addition": True, "share_update": True})
+    from app.services import jam_show
+    jam_show.clear_check(db, workspace, name)
     db.commit()
     return {"name": name, "removed": True}
 

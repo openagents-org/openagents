@@ -333,7 +333,8 @@ def test_guest_posting_is_rate_limited(client, monkeypatch, no_push):
     assert _post(client, token, g["session"], "3").status_code == 429
 
 
-def test_guests_sign_in_to_post_and_their_name_is_cleaned(client, no_push):
+def test_guests_sign_in_to_post_and_their_name_is_cleaned(client, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)   # the rule without free questions
     token = _token(_published(client))
     assert client.get(f"/v1/guest-links/public/{token}/messages").status_code == 200, "anyone with the link reads"
     j = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Anon"})
@@ -355,13 +356,13 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     r = client.get("/v1/share/instructions")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/markdown")
-    assert "https://api.example.test/v1/jam/setup" in r.text
+    assert "https://api.example.test/v1/jam/show" in r.text and "https://api.example.test/v1/jam/own/$SLUG" in r.text
     assert "/v1/share/publish" not in r.text
     assert "{API}" not in r.text and "{APP}" not in r.text
-    # The agent hands over the link and ends its turn: no waiting, no checking, nothing started here.
-    assert "## 3. Give the link and stop" in r.text and "Then end your turn." in r.text
+    # No setup page: the agent makes the page, hands over its link at once, then adds the topics.
+    assert "## 2. Give the link, at once" in r.text and "## 3. Then add what the session covered" in r.text
+    assert "/v1/jam/setup" not in r.text
     assert "seq 1 108" not in r.text and "sleep 5" not in r.text and " up --endpoint" not in r.text
-    assert "You don't need to come back here" in r.text
     assert "come back here so I can connect" not in r.text
     assert "openagents.org" not in r.text.replace("@openagents-org/", ""), "self-hosters get their own URLs"
 
@@ -1506,7 +1507,7 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert client.post(f"/{token}", headers=h).status_code == 404 and client.post(f"/own/{data['slug']}", headers=h).status_code == 404
     monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", None)
     start = client.get("/", headers=h)
-    assert start.status_code == 200 and "Share this agent" in start.text
+    assert start.status_code == 200 and "Put your work on a page" in start.text
     # "Start a jam with https://<jam host>/skill.md": one file with the skill's header and
     # every step, so an agent needs one request. / and /agents keep giving the same steps.
     skill = client.get("/skill.md", headers=h)
@@ -1757,7 +1758,7 @@ def test_the_agent_instructions_never_ask_for_the_name():
     from pathlib import Path
     import app.services as services
     text = (Path(services.__file__).parent / "share_instructions.md").read_text()
-    assert "Do not ask the person anything before you give them the setup link" in text
+    assert "**Do not ask the person anything first**" in text
     assert "ask them if you don't know it" not in text
 
 

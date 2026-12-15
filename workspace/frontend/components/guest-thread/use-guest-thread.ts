@@ -186,7 +186,10 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   infoRef.current = info;
   const byAccount = () => !preview && !!authRef.current?.signedIn && isAccountAccess(infoRef.current?.access);
   /** Signed out: the first post asks for a sign-in (guests post as their account). */
-  const needsSignIn = () => !preview && !authRef.current?.signedIn && isAccountAccess(infoRef.current?.access);
+  /** Free questions: a visitor with no account asks a few times before any sign-in (the server counts them). */
+  const freeSpentRef = useRef(false);
+  const hasFree = () => !freeSpentRef.current && (infoRef.current?.freeQuestions?.left ?? 0) > 0;
+  const needsSignIn = () => !preview && !authRef.current?.signedIn && isAccountAccess(infoRef.current?.access) && !hasFree();
   const askIdentity = () => setNameRequest({ reason: needsSignIn() ? 'sign-in' : 'first-post' });
 
   const deliver = useCallback(async (pending: PendingSend) => {
@@ -203,10 +206,21 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
       // The server names the invitee on their first post: that's who "You" is from now on.
       const named = (event.metadata as { guest?: GuestIdentity } | undefined)?.guest;
       if (!guestRef.current && named?.id) setIdentity(named, sessionRef.current);
+      if (!accountMode) setInfo((prev) => (prev?.freeQuestions ? { ...prev, freeQuestions: { ...prev.freeQuestions, left: Math.max(0, prev.freeQuestions.left - 1) } } : prev));
       return event;
     }));
     if (outcome.ok || outcome.terminal) return;
     const { error } = outcome;
+    if (error instanceof GuestThreadError && error.kind === 'unauthorized' && !accountMode && (error.data as { freeSpent?: boolean } | null)?.freeSpent) {
+      // The free questions are used up: keep the guest (a new one would start the count again) and ask for a sign-in.
+      freeSpentRef.current = true;
+      setInfo((prev) => (prev?.freeQuestions ? { ...prev, freeQuestions: { ...prev.freeQuestions, left: 0 } } : prev));
+      failedRef.current.set(pending.localId, pending);
+      markFailed(optimisticMessage(pending, currentGuest, 'failed', 'session'));
+      queuedRef.current = pending;
+      setNameRequest({ reason: 'sign-in' });
+      return;
+    }
     if (error instanceof GuestThreadError && error.kind === 'unauthorized' && !accountMode) {
       // Keep the row (failed, retryable) so cancelling the name prompt
       // doesn't lose the text; re-joining resends it with the same key.
@@ -230,11 +244,17 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     markFailed(optimisticMessage(pending, currentGuest, 'failed', reason));
   }, [token, setIdentity, deliverFeed, markFailed]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const joinRef = useRef<((name: string) => Promise<unknown>) | null>(null);
   /** Queue a send; asks for a name first when the guest hasn't picked one. */
   const send = useCallback((pending: PendingSend): SendResult => {
     if (preview) return 'sent';
     if ((!guestRef.current || !sessionRef.current) && !byAccount()) {
       queuedRef.current = pending;
+      if (!authRef.current?.signedIn && hasFree()) {
+        // A free question: no name prompt, no sign-in. They join as "Guest" and the question goes out.
+        void joinRef.current?.('Guest').catch(() => askIdentity());
+        return 'sent';
+      }
       askIdentity();
       return 'needs-name';
     }
@@ -295,6 +315,8 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
     if (queued) await deliver(queued);
     return queued;
   }, [token, deliver, setIdentity]);
+
+  joinRef.current = join;
 
   const cancelName = useCallback(() => {
     queuedRef.current = null;

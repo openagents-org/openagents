@@ -266,6 +266,13 @@ class Config:
     JAM_SPACES_SECRET: str = os.environ.get("JAM_SPACES_SECRET", "")
     JAM_RUN_MAX_MICROS: int = int(os.environ.get("JAM_RUN_MAX_MICROS", "500000"))       # most one request may cost ($0.50)
     JAM_RUN_TIMEOUT_SECONDS: int = int(os.environ.get("JAM_RUN_TIMEOUT_SECONDS", "600"))
+    JAM_PAGE_DAYS: int = int(os.environ.get("JAM_PAGE_DAYS", "7"))   # a page nobody signed in to keep is closed after this many days (0: never)
+    # Free questions: someone with no account may ask a cloud copy a few times, and OpenAgents pays.
+    # 0 for JAM_FREE_QUESTIONS switches them off. The jam and day limits bound what one link can cost.
+    JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "3"))                     # per person, per jam
+    JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "30"))
+    JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "500"))   # all jams together
+    JAM_FREE_RUN_MAX_MICROS: int = int(os.environ.get("JAM_FREE_RUN_MAX_MICROS", "50000"))       # most one free answer may cost ($0.05, also the provider's limit for runs it bills to us)
     JAM_RUN_LINGER_SECONDS: int = int(os.environ.get("JAM_RUN_LINGER_SECONDS", "300"))
     JAM_PACK_MAX_BYTES: int = int(os.environ.get("JAM_PACK_MAX_BYTES", str(50 * 1024 * 1024)))
     JAM_WORKSPACE_MAX_BYTES: int = int(os.environ.get("JAM_WORKSPACE_MAX_BYTES", str(200 * 1024 * 1024)))
