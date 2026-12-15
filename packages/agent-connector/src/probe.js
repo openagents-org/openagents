@@ -173,7 +173,13 @@ function classifyOutputText(text) {
   // OpenCode's used-up free tier, "Free usage limit reached. Connect a
   // provider or subscribe to OpenCode", comes with a 429 but is the same kind
   // of cap (daily errors dashboard, 2026-12-08).
-  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|free usage limit reached|额度|余额/.test(text)
+  // Also caps that come behind a 429 or 500 (daily errors dashboard,
+  // 2026-12-15): a token plan's "1-month quota has been exhausted", Kiro's
+  // "credits used up", Claude Code's per-model "You've hit your Fable limit",
+  // Ollama Cloud's "Add usage credits or subscribe" and a relay's "已达到 Token
+  // 用量上限：请升级套餐或购买积分". Waiting a minute fixes none of them.
+  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|free usage limit reached|额度|余额|用量上限.{0,20}(?:套餐|积分)|购买积分/.test(text)
+    || /\badd usage credits\b|hit your (?:opus|sonnet|haiku|fable)(?: [\d.]+)? limit\b/.test(text)
     || /\bspend(?:ing)? limit\b|hit your (?:(?:weekly|daily|monthly|session|5-hour|plan) )?(?:usage |spend(?:ing)? )?limits?\b|subscription (?:has )?expired|(?:does not|doesn't) have an? (?:valid|active) [\w -]{0,24}subscription/.test(text)) return CODE.OUT_OF_CREDIT;
   if (/rate[- ]?limit|too many requests|\b429\b|overloaded|\b529\b/.test(text)) return CODE.RATE_LIMITED;
   // Ahead of the 403 rule below (see REGION_BLOCKED).
@@ -189,7 +195,10 @@ function classifyOutputText(text) {
   // as a CLI waiting for a login prompt. With no route at all it prints
   // "Reconnecting... waiting for network" until the clock runs out.
   if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
-  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)/.test(text)) return CODE.MISSING_API_KEY;
+  // Codex with a custom provider whose env_key is unset says "Missing
+  // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
+  // 2026-12-15).
+  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)|missing environment variable:? \W?\w*(?:_key|apikey|token|_secret)\b/.test(text)) return CODE.MISSING_API_KEY;
   // Codex with no sign-in at all sends no credential: "401 Unauthorized:
   // Missing bearer … authentication", or for a ChatGPT workspace "workspace
   // routing discovery unauthorized (401)". Nothing to re-enter, a sign-in.
@@ -215,8 +224,10 @@ function classifyOutputText(text) {
   // Relays also retire a model: "模型 gpt-5.6-sol 已下线，请改用 …", "该模型已下线",
   // "The model gpt-5.6-sol has been retired", behind a 404. The English form
   // wants an id with a digit in it, so "the model provider has been removed"
-  // stays a provider error.
-  if (/模型.{0,40}已下线|the model [\w.:/-]*\d[\w.:/-]* has been (?:retired|discontinued|removed)|unrecognized_model|model_not_found|invalid model|no such model|model must be a (?:valid )?model id|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
+  // stays a provider error. OpenAI says "The model `gpt-5-nano` has been
+  // deprecated", in backticks; NVIDIA NIM answers a retired model with "410
+  // … 'title': 'Gone'" (daily errors dashboard, 2026-12-15).
+  if (/模型.{0,40}已下线|the model [`'"]?[\w.:/-]*\d[\w.:/-]*[`'"]? has been (?:retired|discontinued|removed|deprecated)|(?:_nim|\bmodel\b)[^\n]{0,120}\b410\b[^\n]{0,80}\bgone\b|unrecognized_model|model_not_found|invalid model|no such model|model must be a (?:valid )?model id|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
   if (/\b50[234]\b|service (is )?(temporarily )?unavailable|temporarily unavailable|bad gateway|gateway time-?out/.test(text)) return CODE.SERVICE_UNAVAILABLE;
   return null;
 }

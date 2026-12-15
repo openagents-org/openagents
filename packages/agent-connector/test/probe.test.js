@@ -1386,3 +1386,49 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
     );
   });
 });
+
+// Daily errors dashboard, 2026-12-15: each was reported under the wrong reason.
+describe('connection-test failures read the right way (2026-12-15)', () => {
+  it('reads a plan cap behind a 429 or 500 as out of credit, not a rate limit', () => {
+    for (const out of [
+      'API Error: Request rejected (429) · Your token-plan 1-month quota has been exhausted. The quota will reset at 12-22 16:00:00 UTC.',
+      'API Error: Request rejected (429) · Kiro: Kiro credits used up in us-east-1; eu-central-1 not enabled',
+      "API Error: Request rejected (429) · You've hit your Fable limit · resets Dec 16 at 9am (Australia/Melbourne) (429: you can retry your request)",
+      'ERROR: stream disconnected before completion: Add usage credits or subscribe and save up to 66%: https://ollama.com/plans',
+      'HTTP 500: {"error":{"message":"已达到 Token 用量上限：请升级 Token 套餐或购买积分补充用量。 (2056)","code":"server_error"}}',
+    ]) assert.equal(classifyFailure(out), CODE.OUT_OF_CREDIT, out);
+    assert.equal(classifyFailure('ERROR: exceeded retry limit, last status: 429 Too Many Requests'), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure("You've hit your rate limit, slow down"), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure('429: requests-per-minute quota has been exhausted, retry shortly'), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure("You've hit your Opus rate limit, slow down"), CODE.RATE_LIMITED);
+    assert.notEqual(classifyFailure('请求过于频繁，已达到每分钟用量上限'), CODE.OUT_OF_CREDIT);
+  });
+
+  it('reads a deprecated or gone model as a bad model', () => {
+    assert.equal(classifyFailure('HTTP 404: {"error":{"message":"The model `gpt-5-nano` has been deprecated, learn more here"}}'), CODE.BAD_MODEL);
+    assert.equal(
+      classifyFailure("HTTP 410: {\"error\":{\"message\":\"litellm.APIError: Nvidia_nimException - Error code: 410 - {'type': 'about:blank', 'title': 'Gone', 'status': 410"),
+      CODE.BAD_MODEL,
+    );
+    // A retired route, not a model.
+    assert.notEqual(classifyFailure('HTTP 410: Gone — /v1/chat/completions was retired'), CODE.BAD_MODEL);
+  });
+
+  it('reads Codex missing its provider key as a missing key', () => {
+    assert.equal(classifyFailure('ERROR: Missing environment variable: `OPENAI_API_KEY`.'), CODE.MISSING_API_KEY);
+    assert.equal(classifyFailure('Missing environment variable: `OPENROUTER_KEY`.'), CODE.MISSING_API_KEY);
+    assert.notEqual(classifyFailure('Missing environment variable: HOME'), CODE.MISSING_API_KEY);
+  });
+
+  it('never quotes CodeBuddy\'s key notice as the reason', () => {
+    const res = {
+      code: 1,
+      stdout: '',
+      stderr: 'Note: Environment variable CODEBUDDY_API_KEY (sk-…) set. If the key is invalid, unset it or set CODEBUDDY_API_KEY_DISABLED=1 to use /login instead. (proxy: http://127.0.0.1:7890)\nHTTP 403: {"error":{"message":"Insufficient quota","type":"gateway_error"}}',
+    };
+    const code = classifyFailure(res.stderr);
+    assert.equal(code, CODE.OUT_OF_CREDIT);
+    assert.match(failureMessage(res, code, 120000), /Insufficient quota/);
+    assert.doesNotMatch(failureMessage(res, code, 120000), /CODEBUDDY_API_KEY/);
+  });
+});
