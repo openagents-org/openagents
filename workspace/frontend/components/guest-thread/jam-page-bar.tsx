@@ -82,7 +82,7 @@ export function JamPageActions({ comments, onComment, onShare, url, onContinue, 
         <span className="max-sm:hidden">{copied ? t('jamPage.linkCopied') : t('jamPage.share')}</span>
       </Button>
       {onContinue && (
-        <Button size="sm" className="h-8 rounded-md bg-violet-700 px-[11px] text-white hover:bg-violet-800 max-md:hidden" onClick={onContinue} title={t('jamAgentUpdate.openHint')} data-jam-page-continue="">
+        <Button size="sm" className="h-8 rounded-md bg-violet-700 px-[11px] text-white hover:bg-violet-800 max-md:hidden dark:bg-violet-400 dark:text-violet-950 dark:hover:bg-violet-300" onClick={onContinue} title={t('jamAgentUpdate.openHint')} data-jam-page-continue="">
           {t('jamPage.continue')}
         </Button>
       )}
