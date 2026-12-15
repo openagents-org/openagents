@@ -85,7 +85,8 @@ function cliEnv(env) {
 
 /** Whether a resolved CLI path is the Grok Build CLI itself (not a legacy name). */
 function isGrokBinary(binPath) {
-  const base = path.basename(String(binPath || '')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
+  // Either separator: a Windows path must read the same wherever this runs (WSL, tests).
+  const base = String(binPath || '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
   return GROK_NAMES.includes(base);
 }
 

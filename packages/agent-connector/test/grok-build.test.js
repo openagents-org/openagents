@@ -150,7 +150,8 @@ describe('an errored result', { skip: process.platform === 'win32' }, () => {
     const bin = path.join(root, 'grok');
     const result = { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: '',
       errors: ['Not signed in. To authenticate without a browser, run:\n  grok login --device-code'] };
-    fs.writeFileSync(bin, `#!/bin/sh\necho '${JSON.stringify(result)}'\nexit 1\n`, { mode: 0o755 });
+    // printf, not echo: dash's echo turns the "\n" inside the JSON into a newline.
+    fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(result)}'\nexit 1\n`, { mode: 0o755 });
     const a = makeAdapter();
     a._findCursorBinary = () => bin;
     a._writeSkillFile = () => {};
