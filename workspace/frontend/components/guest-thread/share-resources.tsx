@@ -244,7 +244,7 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
             </WithTooltip>
           )}
           {commentsOn && (
-            <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
+            <Button variant={commentsOpen ? 'secondary' : 'ghost'} size="sm" className="shrink-0 gap-1.5" aria-expanded={commentsOpen} aria-label={openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')} onClick={() => setCommentsOpen((v) => !v)} data-artifact-comments-toggle="">
               <MessageSquare data-icon="inline-start" />
               <span className="hidden sm:inline">{openCount > 0 ? t('jamComments.open', { count: openCount }) : t('jamComments.openEmpty')}</span>
               {openCount > 0 && <span className="tabular-nums sm:hidden">{openCount}</span>}
