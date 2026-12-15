@@ -5,6 +5,7 @@ import { askKeptFor, dropAskFor, type JamPublicState, type JamResponseMode } fro
 import { ownerCommentsClient } from '@/lib/jam-comments';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { BookmarkPlus, ChevronRight, ExternalLink, Pencil, ShieldAlert } from 'lucide-react';
 import type { PinnedArtifact } from '@/lib/guest-thread-api';
 import { DismissibleStrip, GuestPreviewDialog, OwnerPanel, SaveCard, guestPreviewUrl, useDismissed } from './owner-panel';
@@ -71,6 +72,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   const [agentUpdateOpen, setAgentUpdateOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [expiryNoted, setExpiryNoted] = useState(false);
   const openConnect = useCallback(() => setConnectOpen(true), []);
   const mintCode = useCallback(() => mintOwnerAgentCode(jam.creds), [jam.creds]);
   const commentsClient = useMemo(() => ownerCommentsClient(jam.creds), [jam.creds]);
@@ -252,8 +254,26 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   );
   // Phone: a one-time warning that this is the owner's link; then the save nudge. Desktop has the
   // save card in the sidebar (and Keep in the header), so a third save prompt up top is only noise.
+  // A page made the fast way: what the safety check found in its files. Only the owner sees the page so far.
+  const unsafe = (data?.page?.safety ?? []).filter((entry) => entry.findings.length > 0);
   const topBanner = (
     <>
+      {unsafe.length > 0 && (
+        <Alert role="status" className="rounded-none border-x-0 border-t-0 border-warning/40 bg-warning/10 text-[13px]" data-page-safety="">
+          <ShieldAlert className="text-warning" />
+          <AlertDescription className="text-foreground">
+            <span className="font-medium">{t('jamPage.safetyTitle', { files: unsafe.map((entry) => entry.file).join(', ') })}</span>{' '}
+            {unsafe.flatMap((entry) => entry.findings).slice(0, 3).map((f) => [f.type, f.masked].filter(Boolean).join(' ')).filter(Boolean).join(' · ')}
+            {'. '}{t(data?.page?.held ? 'jamPage.safetyHeld' : 'jamPage.safetyBody')}
+          </AlertDescription>
+        </Alert>
+      )}
+      {data?.page?.expiresAt && !claimed && !expiryNoted && (
+        <DismissibleStrip icon={<BookmarkPlus />} onDismiss={() => setExpiryNoted(true)} data-page-expiry=""
+          action={<Button size="xs" variant="outline" className="bg-background" onClick={() => void save()}>{signedIn ? t('shareJam.saveToJamsShort') : t('shareJam.signInToSave')}</Button>}>
+          {t('jamPage.expires', { date: new Date(data.page.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) })}
+        </DismissibleStrip>
+      )}
       {pendingAsk && (
         <DismissibleStrip tone={pendingAsk.failed ? 'warning' : 'muted'} icon={pendingAsk.failed ? <ShieldAlert /> : <Spinner />}
           onDismiss={() => { dropAskFor(slug); setPendingAsk(null); }} data-owner-pending-ask={pendingAsk.failed ? 'failed' : 'waiting'}>

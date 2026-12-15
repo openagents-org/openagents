@@ -29,6 +29,8 @@ export interface ShareJam {
   share: { claimed: boolean; movedTo: MovedTo | null; keptAsWorkspace?: boolean } & import('./jam-fork').JamPublicState;
   pinnedArtifact?: PinnedArtifact | null;
   leadOff?: boolean;
+  /** A page made the fast way, and what the safety check found in its files so far. */
+  page?: { safety: PageSafetyEntry[]; held?: boolean; expiresAt?: string | null };
   /** `npx -y <launcher>`: the owner's "How to start" runs `up` then `start <agent>` with it. */
   launcherCommand?: string;
 }
@@ -61,6 +63,11 @@ export interface ImportResult {
   channel: { name: string; title: string | null };
 }
 
+export interface PageSafetyEntry {
+  file: string;
+  findings: { type?: string | null; kind?: string | null; masked?: string | null; secret: boolean }[];
+}
+
 /** The jam in the shape the shared thread view renders. */
 export function jamToThreadInfo(jam: ShareJam): GuestThreadInfo {
   return {
@@ -75,6 +82,7 @@ export function jamToThreadInfo(jam: ShareJam): GuestThreadInfo {
     guestsCanPost: jam.link?.canPost ?? true,
     pinnedArtifact: jam.pinnedArtifact ?? null,
     leadOff: !!jam.leadOff,
+    ...(jam.page ? { page: true } : {}),
     allowGuestAgents: jam.link?.allowGuestAgents ?? false,
     guest: null,
   };

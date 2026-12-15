@@ -1,114 +1,95 @@
-# Share this agent with OpenAgents (start a jam)
+# Put your work on a page (start an OpenAgents jam)
 
-This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to share the role you have been playing in this session (for example, a PR reviewer), so their teammates can use you on their own work. Talk to the person in their language. Keep it short.
+This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to put what you made in this session on a page with one link, which they can open on any screen, comment on and share. Talk to the person in their language. Keep it short.
 
 OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{START}` (the same text is at `{JAM}/agents`)
 
-**Your part is short: prepare a private setup page, give the person its link, and stop.** You do not wait for them, check on the page, connect anything or report afterwards. The person finishes on the page; answering in the jam live from this computer is a separate, later request with its own instructions.
+**Your part is short: put the work on a page, give the person its link, then add what the session covered.** The link you give is the page itself: there is no setup page and nothing for the person to approve first. The page is private to that link until the person shares it.
 
 **Do not use a web browser for any of this.** Every step is a plain HTTP request (`curl`); driving a browser makes each step many times slower.
 
-**Read this document to its end before you start.** Its last line is `END OF INSTRUCTIONS`. If what you received stops earlier, your tool cut it short: save it to a file (`curl -sS {START} -o jam.md`) and read the file in parts. Steps 2 and 3 are needed to do this right.
+**If you can run shell commands, steps 0 to 3 are all you need**; what comes after them is for later requests and for apps that can't reach OpenAgents. The document's last line is `END OF INSTRUCTIONS`: if what you received stops before step 3 ends, your tool cut it short: save it to a file (`curl -sS {START} -o jam.md`) and read the file in parts.
 
 ## 0. Pick the way that works for you
 
 Check these in order and take the first that applies. Do not mix them.
 
-1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 2 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 2's description of topics.
-2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 2 is the test. Follow steps 1 to 3 below. Step 2 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
+1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 3 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 3's description of topics.
+2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 1 is the test. Follow steps 1 to 3 below. Step 1 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
 3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
 
    Then stop.
 
-{CLOUD_ROUTING}
-## 1. Explain what will happen (once, in 3–4 short lines)
+## 1. Put the work on a page: one script, one approval
 
-- An OpenAgents **jam** is started: one shared thread (like a GitHub Gist, it lives outside their workspaces until they keep it). It holds only what the person approves on a private setup page, plus a short introduction from you. No account is needed to share; signing in on that page saves the jam to their My jams.
-- Anyone with the link can read the thread; to post or ask the agent, people sign in to OpenAgents (free). The link never expires unless the person picks an expiry, and they can turn it off at any time.
-- People in the thread can ask the shared agent (`@its-name …`). It only knows the role and the approved topic summaries, not this whole session. It can run **on this computer**, using the person's own Claude Code, Codex or OpenCode usage; for guests it is then **read-only**: it can read its own folder and the web, and cannot run commands or change files. Connecting it is a second, separate step the setup page offers after the jam is created.
-{DRAFT_PRIVACY}
-{CLOUD_INTRO}
+**Do not ask the person anything first**, and do not explain at length: one line ("Putting this on a page…") is enough.
 
-## 2. Prepare a private setup page for this conversation
+Choose:
 
-Use the conversation where the person pasted the prompt. If they mean another conversation, ask them to start there or supply the messages they want to share. Do not search their other sessions.
+- `title`: what the work is, in a few words ("Budget check, March"). The person can rename it on the page.
+- `agent_name`: a name for the role you played, as letters, digits and hyphens (`dashboard-builder`), not the app you are. It is shown as `@name` once an agent is added to the page.
+- `agent_type`: the app you are: `claude` for Claude Code, `codex`, `opencode`, or the app's name in lowercase.
+- **The files**: what the person asked to show, and what you made in this session that is worth looking at: the web page, the chart, the report, the data behind it. Up to 40 files, 25 MB each. Give each a name that says what it is, in letters, digits, dots and hyphens (`audit-oak-and-iron.html`, not `output-2.html`); the page opens the main one by itself, an HTML page before anything else. Leave out anything with passwords, keys or tokens in it, and anything the person did not make or ask for in this work.
 
-**Do not ask the person anything before you give them the setup link.** Everything you are unsure about (their name, the title, what to include, who can join) is theirs to change on the setup page. Go straight from their request to the link.
+Send it in **one script, run as one command**, so the person approves once. It works in a private temporary directory, because the response holds the page's owner credential; you remove that directory at the end of step 3.
 
-Prepare a title, the person's name as guests should see it (`owner_name`: send it only when the session or this computer already tells you their name; otherwise leave the field out: a jam needs no name, and it takes their account's name when they sign in; never ask for it and never invent a placeholder such as "Owner"), the agent's opening line (`intro`), a descriptive agent handle, and the **topics**: what this session produced, as up to 10 topics, most recent first. Do not ask the person which part to include: read back over the session yourself and write the topics.
+```sh
+set -e
+DIR=$(mktemp -d) && chmod 700 "$DIR" && cd "$DIR" && echo "dir=$DIR"
+curl --fail-with-body -sS -X POST "{API}/v1/jam/show" -H "Content-Type: application/json" -H "User-Agent: jam-agent/1.0" \
+  -d '{"title": "<title>", "agent_name": "<role-name>", "agent_type": "<app>"}' -o page.json -w "%{http_code} page\n"
+SLUG=$(grep -o '"slug": *"[^"]*"' page.json | cut -d'"' -f4)
+TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | cut -d'"' -f4)
+# one line per file (Content-Type: text/html, text/markdown, image/png, text/csv, application/pdf, …):
+curl --fail-with-body -sS -X PUT "{API}/v1/jam/own/$SLUG/files/<filename>" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: <mime type>" --data-binary @"<path>" -o /dev/null -w "%{http_code} <filename>\n"
+grep -o '"pageUrl": *"[^"]*"' page.json
+```
 
-**How the jam's page uses these.** The conversation opens with the shared agent's name and, under it, the `intro` in large type and in quotes, as the agent speaking. Then come "What it knows" (the topic titles) and "What it made" (the file names). Beside the conversation, each topic opens as a page of its own and each file opens as a sheet. So:
+The page and each file print `200` and a name when they are done. If one fails, the page still exists: give the link anyway and say which file is missing. `page.json` in that directory holds the slug and the owner token: keep them to yourself, and read them from it again in step 3 and for later updates in this session.
 
-- `intro`: **one sentence, in the first person, said by the agent**: what it does and what to give it ("Give me a public pull request and I'll review it for keyboard accessibility."). Plain text, under 160 characters, no Markdown and no quotation marks. Not a description of the jam ("This jam shares…") and not an instruction to the reader ("Ask @… to…").
-- `agent_name`: it is shown as `@name` at the top of the page, so name the role (`pr-reviewer`), not the app you are.
+## 2. Give the link, at once
+
+As soon as the script has printed `pageUrl`, write this to **the person who asked**, before you run anything else (in most apps they see it while you go on working; if yours only shows what you write at the end of your turn, still do step 3 first and give the link then): “Here is your page. It is private to this link: comment on it, and press **Share** when you want to send it to someone.” Then the link, on a line of its own with nothing after it: a word or a full stop glued to its end breaks it.
+
+This link is the owner's: it gives full control of the page. Never post it anywhere else, and never open it yourself.
+
+## 3. Then add what the session covered
+
+Then, in the same turn, add the session's results as **topics** and what you know as **knowledge**. This is what puts an agent on the page: a cloud agent is built from the files, the topics and the knowledge, and it answers the person and the people they share the page with from then on. The person is already looking at the page; the topics appear on it when you send them. If the session was only "make this and show it", send one short topic that says what was asked and what the file shows: do not pad it.
 
 **A topic carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these topics, so anything left out is gone. For each question in the session that got an answer, write one topic:
 
 - `title`: names the thing itself in two to six words ("How fixes are ranked", "Mobile app mock for Jam"), not a generic label ("Design work", "Status"). It is shown on a small button in a row with the other topics and as a line under "What it knows", so keep it under about 40 characters; the detail belongs in the summary.
 - `summary`: Markdown. The page already shows the title as the heading, so do not repeat it and do not start with a heading. Start with one or two sentences on what was asked and what came out. Then give the answer **as you gave it in the session**: if you produced a table, the table goes here, with its rows; the same for lists, numbers, issue and PR identifiers, names, links, commands and code. Copy your own answer over and tidy it; do not paraphrase a table into a sentence. Add what a newcomer needs to use it: the decisions made and why, how to check or continue the work, what is still open.
-- `files`: the files this topic produced (names from the files list).
 
 Write in the language the session was held in. One topic per result: three questions answered means three topics, not one topic that mentions all three. A topic is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per topic; each topic has a page of its own, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
 
-What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. The person reads every topic on the setup page, can edit or untick it, and nothing is shared until they click Create jam: that review is the safeguard, so do not thin the topics out on their behalf. If you are unsure whether something specific may be shared, leave it out: the person can add to the jam later.
+What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. Nobody reviews a topic before it appears on the page, and the person may share the page later, so this is yours to get right.
 
-List eligible artifacts produced in the requested work individually, up to 40 files. Include only filenames the person has indicated can be staged for review. List them in the draft by their unique filenames. Guests see these names on the page, so give a file a name that says what it is (`audit-oak-and-iron.html`, not `output-2.html`). The page opens the main result by itself when a guest arrives: an HTML page before an image, an image before a document. Keep the mapping to local files private. {DRAFT_FILES_NOTE}
+`knowledge` is Markdown written for that cloud agent, not for people: who it is working for and on what, the facts and decisions behind the work that the topics don't carry, the conventions it should keep (wording, units, style), and what it should not claim to know. A few short sections are enough; the same things stay out as for topics. It is never shown to guests.
 
-Example draft (use the actual agent type and the person's chosen name):
-
-```json
-{
-  "title": "Pull request review",
-  "owner_name": "Alex",
-  "agent_name": "pr-reviewer",
-  "agent_type": "claude",
-  "intro": "Give me a public pull request and I'll review it for keyboard accessibility.",
-  "topics": [
-    {"title": "Keyboard review of PR #18",
-     "summary": "Reviewed PR #18 for keyboard use. **One issue:** the settings dialog loses focus after saving, so a keyboard user lands at the top of the page. The fix is in `review.md`.",
-     "files": ["review.md"]}
-  ],
-  "files": ["review.md"]
-}
-```
-
-{CLOUD_DRAFT}
-### Send the draft: one script, one approval
-
-Write the draft to `draft.json` in a private temporary directory, then send it{DRAFT_SEND_WHAT} in **one script, run as one command**. Do not run the requests one by one: in many apps each separate command is another approval for the person. The response contains an owner credential; keep the files private and remove the directory afterwards.
+Send both in one request (up to 20 topics; `title` and `summary` each):
 
 ```sh
-set -e
-cd "<private temporary directory>"
-curl --fail-with-body -sS -X POST "{API}/v1/jam/setup" -H "Content-Type: application/json" -d @draft.json -o setup.json
-{DRAFT_UPLOAD_SCRIPT}grep -o '"setupUrl": *"[^"]*"' setup.json
+cd "<the dir= path step 1 printed>"
+SLUG=$(grep -o '"slug": *"[^"]*"' page.json | cut -d'"' -f4)
+TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | cut -d'"' -f4)
+curl --fail-with-body -sS -X POST "{API}/v1/jam/own/$SLUG" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: application/json" -d @topics.json -o /dev/null -w "%{http_code} topics\n"
 ```
 
-{DRAFT_UPLOAD_STEP}
-The response's `data.setupUrl` is the private setup link (the script prints it). `data.notes`, if present, is advice on what would have made the draft better for guests. **Do not create the draft again because of it**: the person can edit every topic on the page. Keep `data.setupToken` to yourself for the rest of this session.
-
-## 3. Give the link and stop
-
-Give **only the person who asked** the private setup link, in one short message: “Open this page to choose what to share and who can participate, then click **Create jam**. The page gives you the links to send to your team. You don't need to come back here.” Put the link on a line of its own, with nothing after it on that line: a word or a full stop glued to its end breaks it. The link expires in an hour.
-
-**Then end your turn.** Do not wait, do not check whether the jam was created, do not open the link yourself, and do not run anything else. Never click Create jam, call the confirmation API, or use a direct publish endpoint on the person's behalf.
+Write `topics.json` into that same directory first (not into the person's project), like `{"add_topics": [{"title": "Keyboard review of PR #18", "summary": "Reviewed PR #18 for keyboard use. **One issue:** …"}], "knowledge": "# Role\nReviews pull requests of the Acme web app for keyboard use…"}`. The link for other people comes from **Share** on the page; you don't hand one out. Remove the temporary directory (`rm -rf` with the path step 1 printed) unless the person is likely to ask for changes in this session. Then end your turn with one line: “The page now has the session's notes, and an agent that can answer questions about them is joining it.” If a request failed, say which instead.
 
 ## Later, only if the person asks
 
-- **“Connect yourself to my jam”, with a pairing code.** After Create jam, the page offers this to a person who wants you to answer live from this computer. The sentence carries its own link: read it and follow those steps.
-- **“Give me my jam links.”** Within the hour the draft lasts, read them with the setup token and pass on `data.jam.guestUrl` (for their team) and `data.jam.ownerUrl` (private: full control of the jam):
+- **A new version of a file** (the person asked for a change, or commented on the page): send the file again with the same name, with the `PUT` line from step 1. The link stays the same, the page shows the new version, and its version number goes up. Do not start a new page.
+- **New results, a corrected topic, a new title:** change the page with its owner link. The steps are at the address below; read and follow them.
 
 ```sh
-curl --fail-with-body -sS "{API}/v1/jam/setup" -H "X-Jam-Setup: <setupToken>"
+curl --fail-with-body -sS "{API}/v1/jam/own/$SLUG/instructions" -H "X-Jam-Owner: $TOKEN"
 ```
 
-- **“Update my jam” (new results, a corrected topic, a new version of a file).** Do not start a new jam. With the jam's owner link (`…/own/<slug>?token=<token>`: `data.jam.ownerUrl` above, or the person pastes it) you change the jam directly, with no review page: read the steps at the address below and follow them. Change only what the person asked for.
-
-```sh
-curl --fail-with-body -sS "{API}/v1/jam/own/<slug>/instructions" -H "X-Jam-Owner: <token>"
-```
-
-- **“Add this to my jam”, when you don't have the owner link.** They click "Add from my agent" in the jam and paste the sentence it gives; they review what you prepared before it appears. Files you could not upload to the draft go in the same way.
+- **“Update my jam”, in a later session:** the person pastes the page's owner link (`…/own/<slug>?token=<token>`); the slug and token are in it, and the steps are at `{API}/v1/jam/own/<slug>/instructions`.
+- **“Connect yourself to my jam”, with a pairing code.** The page offers this to a person who wants you to answer on it live from this computer. The sentence carries its own link: read it and follow those steps.
 - **Next time** they can paste "Start a jam with {START}", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
 
 ## If you can't reach OpenAgents: what to tell the person, by app

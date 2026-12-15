@@ -454,7 +454,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       seenLead.current = leadKey;
       // An owner's page stays as they left it (what they open is what guests are shown),
       // except in a fork: its owner came for the artifact they were just looking at.
-      if (isOwner && !info.forkedFrom) return;
+      // And on a page made the fast way: its owner came to look at what the agent just made.
+      if (isOwner && !info.forkedFrom && !info.page) return;
       if (!firstSight) { setTopicOpen(null); setSelection(pinnedSelection); }   // the agent made a newer one
       else if (isOwner || !pinClosed(pinStorageKey)) setSelection((prev) => prev ?? pinnedSelection);
       return;
@@ -737,7 +738,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           <div className="w-full shrink-0 border-t px-3.5 pt-[9px] pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-jam-composer="">
             {/* Where the agent runs and what a message does, right over the message box. */}
-            {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('mb-[7px]', statusFolds && 'max-sm:hidden')} />}
+            {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} free={!isOwner ? info.freeQuestions : undefined} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('mb-[7px]', statusFolds && 'max-sm:hidden')} />}
             {queuedMessages.length > 0 && (
               <section className="mb-2 rounded-xl border bg-muted/30 px-3 py-2" aria-label={t('guestThread.queueTitle', { count: queuedMessages.length })} data-jam-queue="">
                 <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -883,6 +884,8 @@ function useAgentPlace() {
   return (agent: GuestThreadAgent, ownerName: string, viewerIsOwner = false) => {
     const name = agent.broughtBy || ownerName;
     const at = (kind: AgentPlaceKind, cloud: boolean, label: string, title: string) => ({ kind, cloud, label, title, name });
+    // A page made the fast way: the name is only a placeholder until an agent is added.
+    if (agent.notAdded && !agent.online) return at('owner_computer', false, t('jamPage.noAgentPlace'), t('jamPage.noAgentOwner'));
     if (isCloudCopy(agent)) return at('copy', true, t('jamCopy.label'), t('jamCopy.labelTitle'));
     if (isCloudAgent(agent)) return at('cloud', true, t('jamAgents.runsInCloud'), t('jamAgents.runsInCloudTitle'));
     // The viewer's own agent: the owner's (not brought by a guest), or the one this guest brought.
@@ -1124,32 +1127,36 @@ function SharePanelList({ part, ownerName, unnamedOwner = false, viewerIsOwner, 
  * Where the agent runs and what this viewer can do, as a workspace thread
  * banner: a quiet strip while all is well, a warning when the agent can't answer.
  */
-function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly = false, guestsCanPost, needsApproval, asksOff, launcherCommand, onConnectAgent, className }: { onConnectAgent?: () => void; /** A published jam, for someone who isn't in it: they read, and fork to ask. */ publicReadOnly?: boolean; agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
+function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly = false, guestsCanPost, needsApproval, asksOff, free, launcherCommand, onConnectAgent, className }: { onConnectAgent?: () => void; /** Questions this visitor may ask with no account. */ free?: { limit: number; left: number }; /** A published jam, for someone who isn't in it: they read, and fork to ask. */ publicReadOnly?: boolean; agent: GuestThreadAgent; ownerName: string; isOwner: boolean; canPost: boolean; guestsCanPost: boolean; needsApproval: boolean; asksOff: boolean; launcherCommand?: string; className?: string }) {
   const t = useT();
   const params = { agent: agentDisplayName(agent), owner: ownerName };
   // A cloud copy has no computer or launcher: it is ready, being set up, failed or switched off.
   const copy = isCloudCopy(agent) ? copyState(agent) : null;
   // Right after the jam is created the agent hasn't arrived yet: that is "connecting", not a problem.
   const connecting = !copy && !agent.online && !!agent.connecting;
-  const warning = copy ? copy !== 'ready' : !connecting && (!agent.online || agent.acceptsGuests === false);
+  // A page made the fast way has no agent on it yet: a plain fact, with the way to add one.
+  const none = !copy && !agent.online && !!agent.notAdded;
+  const warning = copy ? copy !== 'ready' : !connecting && !none && (!agent.online || agent.acceptsGuests === false);
   const status = copy
     ? copy === 'ready' ? t('jamCopy.bannerReady', params)
       : copy === 'setting_up' ? t('jamCopy.bannerSettingUp', params)
       : copy === 'failed' ? t(isOwner ? 'jamCopy.bannerFailedOwner' : 'jamCopy.bannerFailedGuest', params)
       : t(isOwner ? 'jamCopy.bannerOffOwner' : 'jamCopy.bannerOffGuest', params)
+    : none ? t(isOwner ? 'jamPage.noAgentOwner' : 'jamPage.noAgentGuest')
     : connecting ? t(isOwner ? 'shareJam.connectingNotice' : 'guestThread.connectingNotice', params)
     : isOwner
     ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t(agent.type === 'opencode' ? 'shareJam.noGuestRunsOpenCode' : 'shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
-  const notice = isOwner
+  const notice = none ? null : isOwner
     ? (!guestsCanPost ? t('shareJam.ownerReadOnlyNotice') : asksOff ? t('shareJam.ownerAgentOffNotice', params) : needsApproval ? t('shareJam.ownerApprovalNotice') : t('shareJam.ownerNotice'))
-    : publicReadOnly ? t('jamFork.publicNotice') : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params) : t('guestThread.guestNotice');
+    : publicReadOnly ? t('jamFork.publicNotice') : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params)
+    : free ? (free.left > 0 ? t(free.left === 1 ? 'jamPage.freeOne' : 'jamPage.freeLeft', { count: free.left }) : t('jamPage.freeSpent')) : t('guestThread.guestNotice');
   // On a phone the rule for guests' requests (it changes what a message does) wins the one line.
   const approvalFirst = (needsApproval || asksOff || (isOwner && !guestsCanPost)) && !warning && !!notice;
   return (
     <div
       role="status"
-      data-agent-status={warning ? 'warning' : connecting ? 'connecting' : 'ok'}
+      data-agent-status={warning ? 'warning' : connecting ? 'connecting' : none ? 'none' : 'ok'}
       data-copy-state={copy ?? undefined}
       className={cn('flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]', warning ? 'text-warning' : 'text-muted-foreground', className)}
     >
@@ -1157,14 +1164,15 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly 
           request does), else the agent's state; the People tab repeats the notice. */}
       <span className={cn('flex items-center gap-2', approvalFirst && 'max-sm:hidden')}>
         {warning ? <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /> : connecting ? <Spinner className="size-3.5" />
+          : none ? <span className="size-[7px] shrink-0 rounded-full bg-muted-foreground/50" aria-hidden="true" />
           : <span className="size-[7px] shrink-0 rounded-full bg-emerald-600" aria-hidden="true" />}
         {status}
       </span>
       {notice && <span className={approvalFirst ? undefined : 'hidden basis-full sm:inline'}>{notice}</span>}
       {onConnectAgent && !agent.online && !connecting && !isCloudAgent(agent) && (
-        <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" onClick={onConnectAgent} data-connect-agent-open="">{t('jamConnect.connectAgent')}</Button>
+        <Button variant="link" size="xs" className="h-auto px-0 text-xs font-medium text-current underline underline-offset-2" onClick={onConnectAgent} data-connect-agent-open="">{t(none ? 'jamPage.addAgent' : 'jamConnect.connectAgent')}</Button>
       )}
-      {launcherCommand && !agent.online && !connecting && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
+      {launcherCommand && !agent.online && !connecting && !none && !isCloudAgent(agent) && <StartAgentHelp command={startAgentCommand(launcherCommand, agent.name)} />}
     </div>
   );
 }

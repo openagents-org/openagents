@@ -18,6 +18,8 @@ export interface GuestThreadAgent {
   online: boolean;
   /** Not online yet because it was only just created: its computer is still connecting it. */
   connecting?: boolean;
+  /** A page made the fast way: this is the agent's name only, until the owner adds one. */
+  notAdded?: boolean;
   /** False when the owner's launcher is too old to run a guest's turn read-only. */
   acceptsGuests?: boolean;
   /** Set for an agent a guest brought: that guest's display name. */
@@ -46,6 +48,8 @@ export interface PinnedArtifact {
 export interface JamAvatars { owner?: string; guests?: Record<string, string> }
 
 export interface GuestThreadInfo {
+  /** Questions a visitor with no account may still ask here (absent: posting needs a sign-in). */
+  freeQuestions?: { limit: number; left: number };
   /** Public: read-only for people who weren't already in it; they fork it to ask the agent. */
   published?: boolean;
   /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
@@ -77,6 +81,8 @@ export interface GuestThreadInfo {
   pinnedArtifact?: PinnedArtifact | null;
   /** The owner chose "don't show to guests": the jam's main artifact doesn't open by itself. */
   leadOff?: boolean;
+  /** Owner page: made the fast way (files first; topics and the agent come later). */
+  page?: boolean;
   /** `invited`: only invited, signed-in people get in (Google Docs' "Restricted"). */
   access?: 'link' | 'signed_in' | 'invited';
   /** Guests may bring their own agents into the jam. */
