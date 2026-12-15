@@ -20,8 +20,8 @@
  * Arguments a CLI's login needs when the browser is not on this machine.
  * `codex login` waits for its browser on 127.0.0.1:1455, which a browser on
  * another computer can never reach; `--device-auth` prints a URL and a one-time
- * code that work from any browser. Claude (paste the code back) and Cursor (the
- * CLI polls its own server) need nothing extra.
+ * code that work from any browser. Claude (paste the code back) and Grok Build
+ * (formerly Cursor; the CLI polls its own server) need nothing extra.
  */
 const HEADLESS_LOGIN_ARGS = {
   codex: ['--device-auth'],

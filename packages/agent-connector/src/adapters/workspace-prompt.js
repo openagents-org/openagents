@@ -1282,10 +1282,11 @@ function buildClaudeSkillMd({ endpoint, workspaceId, token, agentName, disabledM
 }
 
 /**
- * Build a SKILL.md file for Cursor CLI's skill auto-discovery.
+ * Build a SKILL.md file for Grok Build's (formerly Cursor) skill auto-discovery.
  *
- * Written to .cursor/skills/<workspaceSkillName>.md before each CLI spawn.
- * Cursor discovers skills from the .cursor/skills/ directory automatically.
+ * Written before each CLI spawn to .grok/skills/<workspaceSkillName>/SKILL.md
+ * for the grok CLI, or .cursor/skills/<workspaceSkillName>.md for the legacy
+ * cursor-agent — each discovers skills from its directory automatically.
  */
 function buildCursorSkillMd({ endpoint, workspaceId, token, agentName, disabledModules, browserEnabled = false }) {
   const api = buildApiSkillsPrompt({

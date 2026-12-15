@@ -27,12 +27,25 @@ const MODEL_ENV_ALIASES = {
 };
 
 /**
+ * A type whose model variable was renamed away from `<TYPE>_MODEL`: the new
+ * name is looked at before it (Grok Build, formerly Cursor: GROK_BUILD_MODEL
+ * over CURSOR_MODEL; see env-renames.js).
+ */
+const RENAMED_MODEL_VARS = {
+  cursor: ['GROK_BUILD_MODEL'],
+};
+
+/**
  * Where to look, in order. `registry`, when given, adds the type's own model
  * fields and the variable LLM_MODEL resolves to.
  */
 function modelVarsFor(agentType, registry) {
   const type = String(agentType || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
-  const vars = [...(type ? [`${type}_MODEL`] : []), ...(MODEL_ENV_ALIASES[agentType] || [])];
+  const vars = [
+    ...(RENAMED_MODEL_VARS[agentType] || []),
+    ...(type ? [`${type}_MODEL`] : []),
+    ...(MODEL_ENV_ALIASES[agentType] || []),
+  ];
   if (registry) {
     try {
       for (const key of modelKeys(agentType, registry)) if (key !== 'LLM_MODEL') vars.push(key);

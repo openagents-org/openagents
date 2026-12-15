@@ -985,7 +985,7 @@ async function probeAgentType(connector, type, opts = {}) {
   // Hoisted above the CLI tier: a failing CLI probe consults it too (below),
   // and `skip_cli_with_key` hands keyed agents straight to it.
   // `probe.api_test: false` opts out for an agent whose key is not a model
-  // API key (Cursor's is for Cursor's own service): an OpenAI-style call with
+  // API key (Grok Build's is for its own service): an OpenAI-style call with
   // it proves nothing either way.
   const apiTestable = !(entry.probe && entry.probe.api_test === false);
   const hasApiKey = apiTestable && !!(agentEnv.LLM_API_KEY || agentEnv.OPENAI_API_KEY || agentEnv.ANTHROPIC_API_KEY
@@ -1234,7 +1234,7 @@ async function probeAgentType(connector, type, opts = {}) {
   // ── No safe live probe — report the static result honestly rather than
   // inventing a CLI invocation that could misfire. Reaching here not ready
   // means the sign-in could not be checked (auth_status 'unknown'): that is
-  // ok: null, not a failure — counted as one, every signed-in Codex or Cursor
+  // ok: null, not a failure — counted as one, every signed-in Codex or Grok Build
   // whose status command was slow read as "Not configured". ──
   return done({
     ok: health.ready === true ? true : null, method: 'none', code: CODE.STATIC_ONLY,

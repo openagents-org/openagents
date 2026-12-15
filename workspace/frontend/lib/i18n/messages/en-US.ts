@@ -89,7 +89,7 @@ export const messages = {
     "manualTip": {
       "claude": "After you approve, Claude shows an authorization code. Paste it into the terminal and press Enter.",
       "codex": "Keep --device-auth on a server or over SSH: it gives a code you enter at auth.openai.com/codex/device from any computer, instead of waiting for a browser on the device.",
-      "cursor": "This is separate from signing in to the Cursor editor. You can also use a Cursor API key from cursor.com/dashboard → Integrations.",
+      "cursor": "This is separate from signing in to the Grok Build desktop app. You can also use a Grok Build API key from cursor.com/dashboard → Integrations.",
       "opencode": "Choose OpenAI → “ChatGPT Pro/Plus (headless)” for a ChatGPT plan, or GitHub Copilot for a Copilot plan, then open the link and enter the code.",
       "hermes": "Choose Nous Portal to sign in with a Nous account, or pick another provider and paste its key when asked.",
       "codebuddy": "The international site (codebuddy.ai / workbuddy.ai) and the China site (codebuddy.cn / workbuddy.cn) are separate accounts. For a China-site account, first set this agent's Site to China under This computer, then sign in, or the session can't be used."

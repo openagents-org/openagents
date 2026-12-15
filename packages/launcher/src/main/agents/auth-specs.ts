@@ -342,10 +342,10 @@ const LAUNCHER_AUTH_OVERRIDES: Record<
 /**
  * Agents that authenticate through their OWN hosted login flow (a browser /
  * device sign-in built into the CLI), not an API key the launcher collects or
- * can probe. Cursor is the canonical example — `cursor-agent` signs in via
- * Cursor's service, so there is no key endpoint to "Test connection" against and
- * no env for the user to fill in. The launcher cannot capture the token (the CLI
- * stores it locally, e.g. under ~/.cursor); it can only drive the CLI's own
+ * can probe. Grok Build (formerly Cursor) is the canonical example — `grok`
+ * signs in via its own service, so there is no key endpoint to "Test connection"
+ * against and no env for the user to fill in. The launcher cannot capture the
+ * token (the CLI stores it locally, e.g. ~/.grok/auth.json); it can only drive the CLI's own
  * `login` command and read its `status`. For these agents the launcher:
  *   • shows no API-key config (getEnvFields → []), so the post-install wizard
  *     and the Configure dialog skip the "Save & test connection" step that can
@@ -360,10 +360,10 @@ const LAUNCHER_AUTH_OVERRIDES: Record<
  *     showed "Installed".
  *
  * `apiKeyEnv` lets a power user skip the browser login by setting that env var
- * (Cursor accepts CURSOR_API_KEY); when present the agent is ready without a
+ * (Grok Build accepts GROK_BUILD_API_KEY); when present the agent is ready without a
  * `status` probe. `statusArgs` is run against the resolved binary; sign-in is
  * derived from its output (see `loginVerdict`) via either or both of:
- *   • `loggedOutPattern` — match ⇒ signed OUT (for terse CLIs like Cursor whose
+ *   • `loggedOutPattern` — match ⇒ signed OUT (for terse CLIs like Grok Build whose
  *     status is just "Not logged in" vs an account line);
  *   • `loggedInPattern`  — match ⇒ signed IN (for verbose CLIs like Hermes whose
  *     status always lists "not logged in" for every unconfigured provider, so a
@@ -421,8 +421,8 @@ export interface HostedLoginSpec {
   credsGuard?: (creds: unknown, env: Record<string, string>) => boolean
   // Env vars wiped when the user signs in via the browser flow. Hosted-login
   // agents have no env UI (getEnvFields → []), so any saved value is stale
-  // leftover that overrides the login session — e.g. an invalid CURSOR_API_KEY
-  // or CURSOR_MODEL from the old setup wizard, which is what broke the workspace
+  // leftover that overrides the login session — e.g. an invalid GROK_BUILD_API_KEY
+  // (CURSOR_API_KEY before the rename) or model from the old setup wizard, which is what broke the workspace
   // chat ("API key is invalid"). Clearing them lets the CLI use its own login +
   // account defaults.
   loginClearsEnv?: string[]
@@ -549,18 +549,25 @@ export function hermesReady(out: string): boolean {
 }
 
 export const HOSTED_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
+  // Grok Build (formerly Cursor; the type id stays `cursor`). `grok login`
+  // signs in through cursor.com; `whoami` answers "Not logged in" or
+  // "Logged in as …" — and so does the legacy cursor-agent, which has the
+  // same subcommand, so one check covers a device that has either CLI.
   cursor: {
-    loginCommand: "cursor-agent login",
-    statusArgs: ["status"],
+    loginCommand: "grok login",
+    statusArgs: ["whoami"],
     loggedOutPattern: /not logged in|not signed in|not authenticated|unauthenticated|logged out|signed out|login required|partially authenticated/i,
-    apiKeyEnv: "CURSOR_API_KEY",
-    // Only the KEY. CURSOR_MODEL used to be wiped alongside it, from back when
-    // the setup wizard could save a model Cursor no longer served and the CLI
-    // preferred that dead value over its account default. The model now comes
-    // from `cursor-agent --list-models` (the account's own list), so a chosen
+    // Saved as GROK_BUILD_API_KEY (the core reads one saved as CURSOR_API_KEY
+    // under that name too) and handed to grok as CURSOR_API_KEY, the name it
+    // reads (agent-connector env-renames.js, adapters/cursor.js).
+    apiKeyEnv: "GROK_BUILD_API_KEY",
+    // Only the KEY. The model used to be wiped alongside it, from back when
+    // the setup wizard could save a model the service no longer served and the
+    // CLI preferred that dead value over its account default. The model now
+    // comes from `grok --list-models` (the account's own list), so a chosen
     // model is a deliberate setting — clearing it on every sign-in check meant
     // the picker could never stick.
-    loginClearsEnv: ["CURSOR_API_KEY"],
+    loginClearsEnv: ["GROK_BUILD_API_KEY"],
   },
   hermes: {
     // `hermes setup` is the interactive wizard; `hermes status` prints a rich

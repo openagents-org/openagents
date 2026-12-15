@@ -27,6 +27,17 @@ const SEP = IS_WINDOWS ? ';' : ':';
 const HOME = process.env.HOME || process.env.USERPROFILE || '';
 const PATH_LOOKUP_CACHE_TTL_MS = 30 * 1000;
 
+/**
+ * Grok Build's home (formerly Cursor): $GROK_HOME, else ~/.grok. Its
+ * installers keep the CLI in <home>/bin and the sign-in in <home>/auth.json.
+ * The Windows installer reads the profile from USERPROFILE, not HOME.
+ */
+function grokHome(env = process.env) {
+  if (env.GROK_HOME && String(env.GROK_HOME).trim()) return String(env.GROK_HOME).trim();
+  const profile = IS_WINDOWS ? (env.USERPROFILE || HOME) : (env.HOME || HOME);
+  return path.join(profile || '', '.grok');
+}
+
 let knownBinDirsCache = { value: null, at: 0 };
 let extraBinDirsCache = { value: null, at: 0, path: '' };
 const whichBinaryCache = new Map();
@@ -925,7 +936,13 @@ function _addWindowsPaths(dirs) {
   // Portable Node.js installed by OpenAgents Launcher
   _push(dirs, path.join(HOME, '.openagents', 'nodejs'));
 
-  // Cursor CLI native installer.
+  // Grok Build (formerly Cursor): its installer
+  // (irm https://x.ai/cli/unified/install.ps1 | iex) puts grok.exe and agent.exe
+  // in %GROK_HOME%\bin (default ~\.grok\bin) and edits the *registry* PATH —
+  // the same staleness as the legacy Cursor CLI below.
+  _push(dirs, path.join(grokHome(), 'bin'));
+
+  // Legacy Cursor CLI native installer.
   //   - ~/.cursor/bin            : the curl|bash layout (also used by some setups)
   //   - %LOCALAPPDATA%\cursor-agent : where the Windows installer
   //     (irm 'https://cursor.com/install?win32=true' | iex) actually drops
@@ -1061,7 +1078,12 @@ function _addUnixPaths(dirs) {
   // cargo
   _push(dirs, path.join(HOME, '.cargo', 'bin'));
 
-  // Cursor CLI native installer (curl https://cursor.com/install | bash)
+  // Grok Build (formerly Cursor): curl -fsSL https://x.ai/cli/unified/install.sh | bash
+  // keeps the binaries in $GROK_HOME/bin (default ~/.grok/bin) and links them
+  // into ~/.local/bin (listed above).
+  _push(dirs, path.join(grokHome(), 'bin'));
+
+  // Legacy Cursor CLI native installer (curl https://cursor.com/install | bash)
   _push(dirs, path.join(HOME, '.cursor', 'bin'));
 
   // Amp CLI native installer (curl https://ampcode.com/install.sh | bash)
@@ -1470,6 +1492,7 @@ module.exports = {
   resolveAgentWorkdir,
   aiderBinDirs,
   uvToolBinDirs,
+  grokHome,
   IS_WINDOWS,
   IS_MACOS,
   SEP,

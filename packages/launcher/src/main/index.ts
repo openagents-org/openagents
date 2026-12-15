@@ -2299,7 +2299,7 @@ function setupIPC(): void {
     }
   })
 
-  // Drop a stale/invalid API key (e.g. CURSOR_API_KEY) so a hosted-login agent
+  // Drop a stale/invalid API key (e.g. GROK_BUILD_API_KEY) so a hosted-login agent
   // uses its browser-login session instead. See clearHostedLoginApiKey.
   ipcMain.handle("agents:login-clear-key", (_e, type, agentName) => {
     if (!agentManager) return { success: false }
@@ -2404,8 +2404,8 @@ function setupIPC(): void {
   ): void => {
     const { spawn } = require("child_process")
     // Resolve the CLI to an ABSOLUTE binary path so the terminal never depends
-    // on PATH. A CLI's own installer only edits the *registry* PATH (Cursor
-    // drops itself under %LOCALAPPDATA%\cursor-agent) or lands in a per-agent
+    // on PATH. A CLI's own installer only edits the *registry* PATH (Grok Build
+    // drops itself under ~\.grok\bin) or lands in a per-agent
     // runtime prefix — either way a freshly-spawned terminal inherits a PATH
     // that can't see it, and a bare command dies with "'x' is not recognized as
     // an internal or external command". An absolute path sidesteps it entirely.
@@ -2449,8 +2449,11 @@ function setupIPC(): void {
       const localAppData =
         process.env.LOCALAPPDATA || path.join(home, "AppData", "Local")
       const cliBins = [
-        // Cursor: native win32 installer → %LOCALAPPDATA%\cursor-agent (the
-        // executables are copied to the root, not the versions\ subdir). The
+        // Grok Build (formerly Cursor): its installer keeps grok.exe in
+        // %GROK_HOME%\bin, by default ~\.grok\bin.
+        path.join(process.env.GROK_HOME || path.join(home, ".grok"), "bin"),
+        // Legacy Cursor CLI: native win32 installer → %LOCALAPPDATA%\cursor-agent
+        // (the executables are copied to the root, not the versions\ subdir). The
         // curl|bash layout uses ~/.local\bin or ~/.cursor\bin.
         path.join(localAppData, "cursor-agent"),
         path.join(home, ".local", "bin"),

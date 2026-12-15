@@ -1,7 +1,7 @@
 """Remote MCP endpoint for the agent hub (`POST /mcp`).
 
-Lets MCP clients — ChatGPT apps/connectors, Claude connectors, Cursor, Claude
-Code — delegate work to a person's OpenAgents agents. Streamable HTTP transport
+Lets MCP clients — ChatGPT apps/connectors, Claude connectors, Grok Build
+(formerly Cursor), Claude Code — delegate work to a person's OpenAgents agents. Streamable HTTP transport
 in its stateless form: each POST carries one JSON-RPC message and gets a JSON
 response; there is no server-initiated stream.
 
