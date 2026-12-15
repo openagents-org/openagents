@@ -621,7 +621,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               // A jam nobody put a name on leads with its agent and title: no "by Owner".
               : info.owner.named !== false && <span className="hidden shrink-0 truncate text-[13px] text-muted-foreground md:inline" data-jam-owner-byline="">{t('jamFork.byOwner', { owner: info.owner.name })}</span>)}
           {/* Who is here, and a way to bring someone in. (Not in the read-only preview.) */}
-          {!preview && <JamHeaderCrowd agents={info.agents} people={people} onOpen={() => setTab('people')}
+          {!preview && <JamHeaderCrowd agents={info.agents} people={people} onOpen={() => { setPanelOpen(true); setTab('people'); }}
             invite={invite ? { label: t('jamAgents.invitePeople'), hint: invite.hint, onClick: invite.onClick } : null}
             addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null}
             update={isOwner && onUpdateWithAgent ? { label: t('jamAgentUpdate.open'), hint: t('jamAgentUpdate.openHint'), onClick: onUpdateWithAgent } : null} />}
