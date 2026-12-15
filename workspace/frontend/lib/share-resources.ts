@@ -87,6 +87,9 @@ export function toShareResources(raw: unknown): ShareResources {
         contentType: str(f.contentType) || 'application/octet-stream',
         size: num(f.size),
         createdAt: str(f.createdAt) || null,
+        // Sent by a backend that counts versions; left out otherwise, so the page shows the time alone.
+        ...(str(f.updatedAt) ? { updatedAt: str(f.updatedAt) } : {}),
+        ...(num(f.version) > 0 ? { version: num(f.version) } : {}),
         uploadedBy: str(f.uploadedBy, 'human'),
       };
     })
