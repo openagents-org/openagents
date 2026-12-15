@@ -21,6 +21,7 @@ def sent(monkeypatch):
     monkeypatch.setattr(analytics, "capture", lambda distinct_id, event, properties=None, set_props=None, **_:
                         events.append((distinct_id, event, dict(properties or {}))) or True)
     jam_analytics._seen.clear()
+    jam_analytics._marks.clear()
     return events
 
 
@@ -212,3 +213,59 @@ def test_reading_the_skill_file_is_counted_with_the_kind_of_reader(client, db, n
     assert [(props["doc"], props["reader"]) for _, props in reads] == [
         ("start", "command_line"), ("start", "claude"), ("start", "crawler"), ("start", "browser"), ("skill", "node")]
     assert all(props["$process_person_profile"] is False and "curl" not in repr(props) for _, props in reads)
+
+
+def test_our_own_and_test_accounts_are_marked_so_dashboards_leave_them_out(sent, monkeypatch):
+    monkeypatch.setattr(jam_analytics.config, "JAM_TEAM_EMAILS", "lead@ours.io")
+    monkeypatch.setattr(jam_analytics.config, "JAM_ANALYTICS_EXCLUDE", "tester@mail.io, @throwaway.net")
+    for email, ours in (("lead@ours.io", True), ("lead+trial@ours.io", True), ("tester@mail.io", True), ("x@throwaway.net", True),
+                        ("someone@mail.io", False), ("lead@ours.io.evil.com", False), ("x@notthrowaway.net.org", False)):
+        assert jam_analytics._listed(email) is ours, email
+
+    def at(browser, network, ours=False):
+        jam_analytics._visitor.set(browser)
+        jam_analytics._place.set(network)
+        jam_analytics._ours.set(ours)
+
+    def last():
+        return sent[-1][2].get("team", False)
+
+    # A stranger, before anyone of ours was seen there.
+    at("jv_stranger", "jp_cafe")
+    jam_analytics.emit("jv_stranger", "jam_viewed", role="guest")
+    assert last() is False
+    # One of ours signs in from a browser: that event is marked, and the person is flagged for PostHog's own filter.
+    at("jv_laptop", "jp_office")
+    jam_analytics.emit("lead@ours.io", "jam_created", role="owner")
+    assert last() is True
+    # The same browser signed out, another browser on the same network, and an agent fetching from it: all ours.
+    jam_analytics.emit("jv_laptop", "jam_viewed", role="guest")
+    assert last() is True
+    at("jv_phone", "jp_office")
+    jam_analytics.emit("jv_phone", "jam_viewed", role="guest")
+    assert last() is True
+    jam_analytics.emit("jd_draft", "jam_draft_created", role="agent", person=False)
+    assert last() is True
+    # Elsewhere, the stranger is still a stranger; a listed test machine is always ours.
+    at("jv_stranger", "jp_cafe")
+    jam_analytics.emit("jv_stranger", "jam_viewed", role="guest")
+    assert last() is False
+    at("jv_bot", "jp_lab", ours=True)
+    jam_analytics.emit("jv_bot", "jam_viewed", role="guest")
+    assert last() is True
+    # What a jam's agent does follows the jam; a real guest in our jam still counts.
+    at(None, None)
+    jam_analytics.emit("ja_slug", "jam_agent_replied", {"team_jam": True}, role="agent", person=False)
+    assert last() is True and "team_jam" not in sent[-1][2]
+    jam_analytics.emit("guest@mail.io", "jam_message_posted", {"team_jam": True}, role="guest")
+    assert last() is False and "team_jam" not in sent[-1][2]
+
+
+def test_a_jam_made_by_one_of_ours_is_noted_as_ours(client, db, no_push, sent, monkeypatch):
+    monkeypatch.setattr(jam_analytics.config, "JAM_ANALYTICS_EXCLUDE", "@guest-acct.test")
+    _setup(client, auth=_account("Our Tester"))
+    (who, created), = _named(sent, "jam_created")
+    assert who == "our.tester@guest-acct.test" and created["team"] is True
+    workspace = db.query(Workspace).filter(Workspace.slug == created["jam_id"]).one()
+    assert workspace.settings["openagents_share"]["analytics"]["team"] is True
+    assert jam_analytics.jam_props(workspace)["team_jam"] is True
