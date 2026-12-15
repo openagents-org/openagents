@@ -39,7 +39,7 @@ export function JamHeaderCrowd({ agents, people, onOpen, invite, addAgent, updat
     ...people.map((person) => ({ key: `person:${person.key}`, face: <PersonAvatar seed={person.avatarSeed} name={person.name} className={`${FACE} size-6 text-[0.6rem]`} /> })),
   ];
   const more = Math.max(0, faces.length - SHOWN);
-  const summary = t('jamPage.crowdSummary', { agents: agents.length, people: people.length });
+  const summary = t('jamPage.crowdSummary', { agents: t('jamPage.crowdAgents', { count: agents.length }), people: t('jamPage.crowdPeople', { count: people.length }) });
   return (
     <div className="hidden shrink-0 items-center gap-1.5 md:flex" data-jam-crowd="">
       {total > 0 && (
