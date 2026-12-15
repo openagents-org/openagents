@@ -83,7 +83,7 @@ tokens, addresses. The invented `seed-*@openagents.org` profiles are skipped.
 
 | Event | When | Person |
 |---|---|---|
-| `jam_instructions_read` | the start instructions or the skill were fetched (`doc`) | none |
+| `jam_instructions_read` | the start instructions or the skill were fetched: `doc` is `start` (the `skill.md` address in "Start a jam with …"), `skill` (the installable skill) or `instructions`; `reader` is the kind of program that asked (`claude`, `openai`, `gemini`, `cursor`, `command_line`, `python`, `node`, `go`, `crawler`, `browser`, `other`, `unnamed`). Once per reader per 10 minutes | none |
 | `jam_draft_created` | an agent prepared a draft and got the setup link | none |
 | `jam_setup_opened` | the person opened the setup page | owner |
 | `jam_created` | the jam exists (`via`, `hosting`, `topics`, `files`, `access`) | owner |
@@ -106,9 +106,19 @@ tokens, addresses. The invented `seed-*@openagents.org` profiles are skipped.
 
 ### Insights to build from them
 
-- **DAU / WAU / MAU:** unique users of all events where `product = jam` and
-  `active = true`, daily / weekly / monthly. Break down by `role` for owners
-  and guests. Filter `team` is not set to leave the team out.
+- **DAU / WAU / MAU:** unique users who did one of three things that day /
+  week / month: created a jam (`jam_created`), posted a message
+  (`jam_message_posted`), or forked someone's agent (`jam_forked`). Leave out
+  events sent without a person. Registered users are those with
+  `signed_in = true`. Filter `team` is not set to leave the team out. (The
+  `active` property is a wider notion that also counts opening and viewing;
+  it is not the DAU.)
+- **Start funnel (counts per stage, not per person):** landing page views
+  (`$pageview` on `/jam`, from the website) → start line copied
+  (`cta_clicked` with `cta = jam_copy`) → `jam_instructions_read` with
+  `doc = start` → `jam_draft_created` → `jam_created`. The website visitor,
+  the agent that reads the file and the person who creates the jam cannot be
+  matched to each other, so each stage is its own count.
 - **Creation funnel (per jam):** `jam_draft_created` → `jam_setup_opened` →
   `jam_created` → `jam_agent_ready`, aggregated by `properties.jam_flow`
   (the first step has no person, so count flows, not users).

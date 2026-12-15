@@ -44,6 +44,7 @@ PRODUCT = "jam"
 
 _visitor: ContextVar[Optional[str]] = ContextVar("jam_analytics_visitor", default=None)
 _client: ContextVar[Optional[str]] = ContextVar("jam_analytics_client", default=None)
+_reader: ContextVar[Optional[str]] = ContextVar("jam_analytics_reader", default=None)
 
 
 # ── Who is asking ──────────────────────────────────────────────────────────
@@ -62,6 +63,34 @@ def client_kind(agent: str) -> str:
     return "browser" if (agent or "").startswith("Mozilla/") else "agent"
 
 
+# Who fetched a document, from its User-Agent alone: the first match wins. Coarse on purpose:
+# the name of the family, never the string itself.
+_READERS = (
+    ("crawler", ("bot", "spider", "crawl", "slurp", "facebookexternalhit", "preview", "monitor", "scan")),
+    ("claude", ("claude", "anthropic")),
+    ("openai", ("chatgpt", "openai", "codex", "gptbot")),
+    ("gemini", ("gemini", "google-extended", "antigravity")),
+    ("cursor", ("cursor",)),
+    ("command_line", ("curl/", "wget/", "httpie", "powershell")),
+    ("python", ("python", "httpx", "aiohttp", "urllib")),
+    ("node", ("node", "undici", "axios", "got ", "bun/", "deno/")),
+    ("go", ("go-http-client",)),
+    ("browser", ("mozilla/",)),
+)
+
+
+def reader_kind(agent: str) -> str:
+    """What kind of program asked: an AI app's own fetch tool, a command line (how a coding
+    agent usually reads an address), a script, a crawler, or a browser."""
+    low = (agent or "").lower()
+    if not low:
+        return "unnamed"
+    for name, marks in _READERS:
+        if any(mark in low for mark in marks):
+            return name
+    return "other"
+
+
 async def remember(request: Request) -> None:
     """Router dependency: note who is asking, for the events this request leads to.
 
@@ -76,6 +105,7 @@ async def remember(request: Request) -> None:
         agent = request.headers.get("user-agent") or ""
         _visitor.set(visitor_hash(address, agent) if address else None)
         _client.set(client_kind(agent))
+        _reader.set(reader_kind(agent))
     except Exception:  # noqa: BLE001
         logger.debug("jam analytics: visitor skipped", exc_info=True)
 
@@ -213,7 +243,7 @@ def instructions_read(doc: str) -> None:
     """An agent (or a person) fetched the start instructions or the skill."""
     seen = visitor()
     if seen and once(f"doc:{doc}:{seen}", 600):
-        emit(seen, "jam_instructions_read", {"doc": doc}, role="agent", person=False)
+        emit(seen, "jam_instructions_read", {"doc": doc, "reader": _reader.get()}, role="agent", person=False)
 
 
 @_safe
