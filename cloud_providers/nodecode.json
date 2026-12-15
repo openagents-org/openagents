@@ -1,0 +1,16 @@
+{
+  "name": "nodecode",
+  "label": "Nodecode",
+  "description": "Zero-data-retention OpenAI-compatible API for security and coding models",
+  "description_zh": "零数据留存、兼容 OpenAI 的安全与编程模型 API",
+  "key_url": "https://nodecode.ai/cyber",
+  "base_url": "https://api.nodecode.ai/v1",
+  "order": 136,
+  "models": [
+    {
+      "id": "nodecode-cyber-v1",
+      "category": "chat",
+      "label": "Cyber v1"
+    }
+  ]
+}
