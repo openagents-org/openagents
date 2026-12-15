@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { channelSessions, mergeConversationRows, rowsInProject } from './conversation-list';
+import { channelSessions, mergeConversationRows, rowsInProject, searchMenuThreads } from './conversation-list';
 import type { WorkspaceSession, DMConversation } from './types';
 const thread = { sessionId: 'thread', title: 'Bravo', lastEventAt: 20 } as WorkspaceSession;
 const dm = { agents: ['human:me', 'human:sam'], lastMessage: { timestamp: 30 } } as DMConversation;
@@ -60,4 +60,19 @@ it('files direct messages like threads: Unorganized unless moved to a project', 
   const filed = { thread: 'p1', 'dm:human:me,human:sam': 'p1' };
   expect(rowsInProject(rows, filed, 'p1').map(r => r.id)).toEqual(['dm:human:me,human:sam', 'thread']);
   expect(rowsInProject(rows, filed, 'unorganized').map(r => r.id)).toEqual(['older']);
+});
+
+it('lists search-menu threads by latest activity, archived last, without deleted or non-thread channels', () => {
+  const at = (sessionId: string, lastEventAt: number, extra: Partial<WorkspaceSession> = {}) =>
+    ({ sessionId, title: sessionId, status: 'active', lastEventAt, ...extra }) as WorkspaceSession;
+  const sessions = [
+    at('old', 10), at('newest', 90), at('pinned-but-quiet', 5, { pinned: true }),
+    at('archived-recent', 95, { status: 'archived' }), at('deleted', 99, { status: 'deleted' }),
+    at('dm:human:me,human:sam', 98), at('task:1', 97), at('issue-work-1', 96), at('routines:bot', 94),
+    { sessionId: 'never-used', title: 'never-used', status: 'active', createdAt: new Date(50).toISOString() } as WorkspaceSession,
+  ];
+  const before = sessions.map((s) => s.sessionId);
+  expect(searchMenuThreads(sessions).map((s) => s.sessionId))
+    .toEqual(['newest', 'never-used', 'old', 'pinned-but-quiet', 'archived-recent']);
+  expect(sessions.map((s) => s.sessionId)).toEqual(before);
 });

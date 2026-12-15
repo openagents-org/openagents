@@ -4,6 +4,23 @@ import type { DMConversation, WorkspaceSession } from './types';
 export function sessionActivityTime(session: Pick<WorkspaceSession, 'lastEventAt' | 'createdAt'>): number {
   return session.lastEventAt || (session.createdAt ? new Date(session.createdAt).getTime() : 0);
 }
+/**
+ * Threads for the ⌘K palette, most recently active first, the way the thread
+ * list orders them. The palette used to show workspace state as it came:
+ * load order, with deleted threads and task and direct-message channels in it.
+ * Archived threads stay findable but sort after every active one. Pins are
+ * ignored: this is a "where was I" list, not the sidebar.
+ */
+export function searchMenuThreads(sessions: WorkspaceSession[]): WorkspaceSession[] {
+  return sessions
+    .filter((s) =>
+      s.status !== 'deleted' && !isIssueWorkSession(s) && !isRoutineSession(s) &&
+      !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:'))
+    .sort((a, b) =>
+      Number(a.status === 'archived') - Number(b.status === 'archived') ||
+      sessionActivityTime(b) - sessionActivityTime(a));
+}
+
 /** Issue execution channels use this reserved, server-generated ID prefix.
  * Keep them in workspace state for issue links and direct URLs, but out of
  * conversation navigation. Linking an ordinary thread never changes its ID. */
