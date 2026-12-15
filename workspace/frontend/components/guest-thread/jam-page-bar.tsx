@@ -98,7 +98,10 @@ export function JamPageActions({ comments, onComment, onShare, url, onContinue, 
         <div className={cn('absolute right-0 top-[calc(100%+8px)] z-40 flex min-w-44 flex-col items-stretch gap-2 rounded-md border bg-popover p-3 text-popover-foreground shadow-lg [&_[data-slot=button]]:justify-start [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:!inline-flex', !moreOpen && 'hidden')}
           role="menu" aria-label={t('jamPage.more')} data-jam-page-more-menu="">
           {onContinue && (
-            <Button variant="outline" size="sm" className="md:!hidden" onClick={() => { setMoreOpen(false); onContinue(); }} data-jam-page-continue="menu">{t('jamPage.continue')}</Button>
+            // In a wrapper: the menu forces its buttons to show, which would beat a hidden class on the button itself.
+            <div className="flex flex-col md:hidden">
+              <Button variant="outline" size="sm" onClick={() => { setMoreOpen(false); onContinue(); }} data-jam-page-continue="menu">{t('jamPage.continue')}</Button>
+            </div>
           )}
           {more}
         </div>
