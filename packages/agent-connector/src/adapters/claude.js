@@ -1316,16 +1316,6 @@ class ClaudeAdapter extends BaseAdapter {
    * (401 / invalid token) are the most common real-world cause and are otherwise
    * invisible — add a concrete hint about which env vars to check.
    */
-  /** True when this agent talks to Anthropic's own API, not a relay. */
-  _onOfficialApi() {
-    const base = String((this.agentEnv || process.env).ANTHROPIC_BASE_URL || '').trim();
-    if (!base) return true;
-    try {
-      const host = new URL(base).hostname.toLowerCase();
-      return host === 'anthropic.com' || host.endsWith('.anthropic.com');
-    } catch { return false; }
-  }
-
   _formatClaudeError(text) {
     const raw = String(text || '').trim() || 'Claude returned an error.';
     // Matched on the raw text — redaction rewrites the very words the pattern
@@ -1336,10 +1326,7 @@ class ClaudeAdapter extends BaseAdapter {
     // the provider does not serve, and a relay account with no balance left
     // ("403 organization balance exhausted").
     const lower = raw.toLowerCase();
-    // On Anthropic's own API a bare "403 Request not allowed" is that region
-    // block too (daily errors dashboard, 2026-12-15); a relay says it about
-    // keys and allowlists, so only there.
-    if (REGION_BLOCKED.test(lower) || (/\b403\W{1,4}request not allowed\b/.test(lower) && this._onOfficialApi())) {
+    if (REGION_BLOCKED.test(lower)) {
       return `Claude could not reach the model: ${msg}\n\n` +
         'The provider refused requests from this device\'s network, usually because it does not serve this region. ' +
         'The key or sign-in was not the problem: route Claude through a proxy in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.';

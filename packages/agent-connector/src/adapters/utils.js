@@ -299,13 +299,9 @@ const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credi
  * that sent users to replace a key nobody had looked at (daily errors
  * dashboard, 2026-11-24). Kept to wording about where the request came from:
  * "unsupported region us-west-9" in a cloud config is a setting, not a block.
- * Its API's own answer to such a network is a 403 of type "forbidden" saying
- * "Request not allowed" (daily errors dashboard, 2026-12-15). Only in that
- * shape: relays say a bare "403 Request not allowed" about keys and allowlists
- * too (ClaudeAdapter reads the bare form only on the official API).
  * Match lower-cased text.
  */
-const REGION_BLOCKED = /request blocked before it reached|"forbidden"[^}]{0,30}"request not allowed"|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
+const REGION_BLOCKED = /request blocked before it reached|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
 
 /**
  * What a failed socket says went wrong. Node 20+ tries every address a host

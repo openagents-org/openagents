@@ -198,7 +198,7 @@ function classifyOutputText(text) {
   // Codex with a custom provider whose env_key is unset says "Missing
   // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
   // 2026-12-15).
-  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)|missing environment variable:? \W?\w*(?:api_?key|token)\b/.test(text)) return CODE.MISSING_API_KEY;
+  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)|missing environment variable:? \W?\w*(?:_key|apikey|token|_secret)\b/.test(text)) return CODE.MISSING_API_KEY;
   // Codex with no sign-in at all sends no credential: "401 Unauthorized:
   // Missing bearer … authentication", or for a ChatGPT workspace "workspace
   // routing discovery unauthorized (401)". Nothing to re-enter, a sign-in.
@@ -227,7 +227,7 @@ function classifyOutputText(text) {
   // stays a provider error. OpenAI says "The model `gpt-5-nano` has been
   // deprecated", in backticks; NVIDIA NIM answers a retired model with "410
   // … 'title': 'Gone'" (daily errors dashboard, 2026-12-15).
-  if (/模型.{0,40}已下线|the model [`'"]?[\w.:/-]*\d[\w.:/-]*[`'"]? has been (?:retired|discontinued|removed|deprecated)|\b410\b.{0,80}\bgone\b|unrecognized_model|model_not_found|invalid model|no such model|model must be a (?:valid )?model id|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
+  if (/模型.{0,40}已下线|the model [`'"]?[\w.:/-]*\d[\w.:/-]*[`'"]? has been (?:retired|discontinued|removed|deprecated)|(?:_nim|\bmodel\b)[^\n]{0,120}\b410\b[^\n]{0,80}\bgone\b|unrecognized_model|model_not_found|invalid model|no such model|model must be a (?:valid )?model id|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
   if (/\b50[234]\b|service (is )?(temporarily )?unavailable|temporarily unavailable|bad gateway|gateway time-?out/.test(text)) return CODE.SERVICE_UNAVAILABLE;
   return null;
 }
@@ -242,10 +242,7 @@ function classifyFailure(output, { timedOut = false, spawnError = null } = {}) {
   // the connection to the model kept dropping, not a prompt waiting for input
   // or an unknown CLI error. Only when nothing else is named, so a reason it
   // gives wins.
-  // Likewise "failed to connect to Responses WebSocket", which Codex logs
-  // before falling back to HTTPS: the reason it gives after that (a missing
-  // sign-in, a bad key) wins (daily errors dashboard, 2026-12-15).
-  const reconnecting = /reconnecting\.{3} \d+\/\d+|failed to connect to responses websocket/.test(text);
+  const reconnecting = /reconnecting\.{3} \d+\/\d+/.test(text);
   if (timedOut) {
     // A CLI that retries a hard API error (bad key, unknown model, quota)
     // until the probe clock runs out is NOT "waiting for interactive input" —

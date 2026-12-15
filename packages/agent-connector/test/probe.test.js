@@ -1410,32 +1410,14 @@ describe('connection-test failures read the right way (2026-12-15)', () => {
       classifyFailure("HTTP 410: {\"error\":{\"message\":\"litellm.APIError: Nvidia_nimException - Error code: 410 - {'type': 'about:blank', 'title': 'Gone', 'status': 410"),
       CODE.BAD_MODEL,
     );
+    // A retired route, not a model.
+    assert.notEqual(classifyFailure('HTTP 410: Gone — /v1/chat/completions was retired'), CODE.BAD_MODEL);
   });
 
   it('reads Codex missing its provider key as a missing key', () => {
     assert.equal(classifyFailure('ERROR: Missing environment variable: `OPENAI_API_KEY`.'), CODE.MISSING_API_KEY);
+    assert.equal(classifyFailure('Missing environment variable: `OPENROUTER_KEY`.'), CODE.MISSING_API_KEY);
     assert.notEqual(classifyFailure('Missing environment variable: HOME'), CODE.MISSING_API_KEY);
-  });
-
-  it('reads Codex unable to open its Responses WebSocket as the network', () => {
-    assert.equal(
-      classifyFailure('ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown', { timedOut: true }),
-      CODE.NETWORK,
-    );
-    // Logged before the HTTPS fallback: the reason given after it wins.
-    assert.equal(
-      classifyFailure('ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket\nERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication in header'),
-      CODE.NOT_LOGGED_IN,
-    );
-    assert.equal(
-      classifyFailure('ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket\nHTTP 401: Incorrect API key provided: sk-…'),
-      CODE.INVALID_API_KEY,
-    );
-  });
-
-  it('reads Anthropic\'s forbidden "Request not allowed" as a region block, not a relay\'s bare one', () => {
-    assert.notEqual(classifyFailure('API Error: 403 Request not allowed'), CODE.REGION_BLOCKED);
-    assert.equal(classifyFailure('API Error: 403 {"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}'), CODE.REGION_BLOCKED);
   });
 
   it('never quotes CodeBuddy\'s key notice as the reason', () => {
