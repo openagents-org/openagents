@@ -28,7 +28,7 @@ export const AGENTS: AgentSpec[] = [
   { slug: "opencode", label: "OpenCode",    model: "claude-sonnet-4-6", credentialEnv: ["LLM_API_KEY", "OPENAI_API_KEY"], needsBaseUrl: true }, // model TBD
   { slug: "hermes",   label: "Hermes",      model: "claude-sonnet-4-6", credentialEnv: ["LLM_API_KEY", "OPENAI_API_KEY"], needsBaseUrl: true }, // model TBD
   { slug: "gemini",   label: "Gemini CLI",  model: "gemini-2.5-pro",    credentialEnv: ["GEMINI_API_KEY"] }, // key/model TBD
-  { slug: "cursor",   label: "Cursor",      model: "claude-sonnet-4-6", credentialEnv: ["LLM_API_KEY", "OPENAI_API_KEY"] },
+  { slug: "cursor",   label: "Grok Build",  model: "claude-sonnet-4-6", credentialEnv: ["LLM_API_KEY", "OPENAI_API_KEY"] },
 ]
 
 export function agentBySlug(slug: string): AgentSpec | undefined {

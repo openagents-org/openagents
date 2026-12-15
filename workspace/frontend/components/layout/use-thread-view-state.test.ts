@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { holdUnsavedDraft } from '@/lib/unsaved-draft';
 import { useThreadViewState } from './use-thread-view-state';
 
 let host: HTMLDivElement, root: Root;
@@ -97,4 +98,33 @@ it('ignores corrupt storage and does not write before the viewer and thread are 
   await render(); expect(view.state.conversationWidth).toBe(50);
   scope[1] = ''; await render(); const size = storage.size;
   await act(async () => view.update({ previewOpen: true })); expect(storage.size).toBe(size);
+});
+it('asks before another artifact or closing the panel drops an unsaved draft', async () => {
+  await render();
+  const doc = { kind: 'file' as const, id: 'doc' }, other = { kind: 'file' as const, id: 'other' };
+  await act(async () => view.update({ selectedArtifact: doc, previewOpen: true }));
+  let answer = false;
+  const ask = vi.fn(() => answer);
+  const release = holdUnsavedDraft(ask);
+  try {
+    // Refused: the draft's artifact stays open.
+    await act(async () => view.update({ selectedArtifact: other, previewOpen: true }));
+    await act(async () => view.update({ selectedArtifact: null }));
+    await act(async () => view.update({ previewOpen: false }));
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(view.state).toMatchObject({ selectedArtifact: doc, previewOpen: true });
+    // Nothing that keeps it on screen asks.
+    await act(async () => view.update({ selectedArtifact: doc, previewOpen: true }));
+    await act(async () => view.update({ conversationWidth: 40 }));
+    await act(async () => view.update({ selectedBrowser: { kind: 'browser', id: 'tab' }, browserView: 'compact' }));
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(view.state.conversationWidth).toBe(40);
+    // Agreed: it goes.
+    answer = true;
+    await act(async () => view.update({ selectedArtifact: other, previewOpen: true }));
+    expect(view.state.selectedArtifact).toEqual(other);
+  } finally { release(); }
+  await act(async () => view.update({ previewOpen: false }));
+  expect(ask).toHaveBeenCalledTimes(4);
+  expect(view.state.previewOpen).toBe(false);
 });

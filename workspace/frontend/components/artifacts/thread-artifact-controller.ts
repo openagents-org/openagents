@@ -7,6 +7,7 @@ import { ARTIFACT_OPEN_EVENT, artifactFromLink, type ArtifactReference } from '@
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
 import type { WorkspaceFile } from '@/lib/types';
+import { hasUnsavedDraft } from '@/lib/unsaved-draft';
 
 /** How recent an agent's preview must be to open by itself (clock skew, slow list refresh). */
 const AUTO_OPEN_WINDOW_MS = 5 * 60 * 1000;
@@ -60,7 +61,8 @@ export function useThreadArtifactPreview() {
     }
     const pick = freshAgentPreview(here, currentSessionId, seenPreviews.current.ids);
     here.forEach(f => seenPreviews.current!.ids.add(f.id));
-    if (pick) { ++manual.current; openArtifact({ kind: 'file', id: pick.id }); }
+    // Not over unsaved edits: nobody asked for this one, and its card is still a click away.
+    if (pick && !hasUnsavedDraft()) { ++manual.current; openArtifact({ kind: 'file', id: pick.id }); }
   }, [files, currentSessionId, loading, viewMode, openArtifact]);
 
   // Agent browser activity is shown by the thread's compact live preview.

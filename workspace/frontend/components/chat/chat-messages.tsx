@@ -7,6 +7,7 @@ import { MessageReactionsProvider } from './message-reactions';
 import { ChatMessage } from './chat-message';
 import { IntermediateSteps } from './intermediate-steps';
 import { WorkingBubble } from './working-bubble';
+import { ThreadDeliveryProvider } from './thread-delivery';
 import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Spinner } from '@/components/ui/spinner';
@@ -69,6 +70,10 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
     (!m.metadata?.routing_assignment || m.messageType === 'approval' || !!m.metadata?.approval)
   ), [visibleMessages]);
 
+  // Delivery states read assignment events too: an agent handed a message
+  // later is timed from its own assignment (see thread-delivery).
+  const deliveryMessages = useMemo(() => visibleMessages.filter((m) => m.messageType !== 'loading' && !isControlMessage(m)), [visibleMessages]);
+
   // Filter: skip empty steps and thinking that only previewed the reply
   const filteredMessages = useMemo(() => filterThreadSteps(realMessages), [realMessages]);
 
@@ -103,6 +108,7 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   const { highlightedMessage } = target;
 
   return (
+    <ThreadDeliveryProvider messages={deliveryMessages} agents={agents ?? []}>
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
@@ -220,6 +226,7 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
         </div>
       )}
     </div>
+    </ThreadDeliveryProvider>
   );
 }
 

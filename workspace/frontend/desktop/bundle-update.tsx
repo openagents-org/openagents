@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 
+import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
 import { applyBundleUpdate, onBundleUpdate, reportBundleStarted } from './host';
 
@@ -42,14 +43,20 @@ export function BundleUpdates(): null {
     // Top right, under the app header, and dismissible: bundles ship several
     // times a day, so the offer must never pin itself over the user's work.
     // Dismissing loses nothing — the launcher serves the downloaded bundle on
-    // its next start anyway.
-    toast(t('desktopBundle.ready'), {
+    // its next start anyway. One line, as wide as its content: a standard
+    // toast puts its buttons on a row of their own at the full toast width.
+    toast.custom((id) => (
+      <div className="flex items-center gap-3">
+        <span className="text-sm font-medium whitespace-nowrap text-foreground">{t('desktopBundle.ready')}</span>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => toast.dismiss(id)}>{t('desktopBundle.later')}</Button>
+          <Button size="sm" onClick={applyBundleUpdate}>{t('desktopBundle.refresh')}</Button>
+        </div>
+      </div>
+    ), {
       id: TOAST_ID,
-      description: t('desktopBundle.readyHint'),
       duration: Infinity,
       position: 'top-right',
-      cancel: { label: t('desktopBundle.later'), onClick: () => {} },
-      action: { label: t('desktopBundle.refresh'), onClick: applyBundleUpdate },
     });
   }), [t]);
 

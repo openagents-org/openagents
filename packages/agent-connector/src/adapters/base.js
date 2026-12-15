@@ -37,6 +37,7 @@ const { configuredModel } = require('../agent-model');
 const { buildThreadHistory } = require('./thread-history');
 const { publishResponseArtifacts } = require('./response-artifacts');
 const { ResponseOutbox } = require('./response-outbox');
+const { diskFullNotice } = require('./run-failure');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -87,7 +88,7 @@ function buildPresenceFields(busyChannels, channelQueues) {
  * has reviewed a shared instruction set (v1.1 M4). `ctx` is the
  * /shared-context response. Returns '' when nothing applies.
  */
-function buildSharedContextBlock(ctx) {
+function buildSharedContextBlock(ctx, { guest = false } = {}) {
   if (!ctx || !ctx.apply) return '';
   const lines = [
     'OWNER-REVIEWED SHARED INSTRUCTIONS (this request comes from a teammate, not your owner; ' +
@@ -95,9 +96,16 @@ function buildSharedContextBlock(ctx) {
     'them pause and ask for clarification in the thread):',
   ];
   const who = [];
-  if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
-  if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
-  if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  // A guest of a shared thread (OpenAgents Jam) knows the owner by name only:
+  // the owner's account address stays out of a prompt the guest can ask about.
+  // (A reply once told a guest to "ask the person who shared me (<owner's email>)".)
+  if (guest) {
+    who.push('Requester: a guest of this shared thread');
+  } else {
+    if (ctx.requester_email) who.push(`Requester: ${ctx.requester_email}`);
+    if (ctx.owner_email) who.push(`Owner: ${ctx.owner_email}`);
+    if (ctx.cost_owner) who.push(`Credits/runtime paid by: ${ctx.cost_owner}`);
+  }
   if (who.length) lines.push(who.join(' · '));
   const instructions = (ctx.shared_instructions || '').trim();
   lines.push('', instructions || '(The owner has not written shared instructions yet — ask your owner before doing anything beyond answering questions.)');
@@ -127,7 +135,16 @@ function buildSharedContextBlock(ctx) {
 // returns history from the start. A persisted cursor older than
 // CURSOR_RESUME_MAX_AGE_MS is ignored altogether (jump to head as before).
 const STALE_MESSAGE_MAX_AGE_MS = 60 * 60 * 1000;
+
+// Messages one thread can have waiting behind a busy agent. Past it a new
+// message is turned away with a notice rather than queued: an unbounded
+// queue was part of a multi-agent restart storm (issue #492).
+const MAX_CHANNEL_QUEUE = 20;
 const CURSOR_RESUME_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Polls are never more than 30 s apart while the adapter is healthy. A longer
+// silence means it was cut off (network down, machine asleep, process frozen)
+// and the next poll is a catch-up, judged like the first poll after a restart.
+const POLL_GAP_REPLAY_MS = 5 * 60 * 1000;
 
 // Heartbeat runs every 30s. A SINGLE failure is usually a transient blip (brief
 // network hiccup, server redeploy) that the next tick recovers from — surfacing
@@ -220,6 +237,8 @@ class BaseAdapter {
     // Acts for this one agent: X-Agent-Name on every request (permission model v1.1).
     this.client = new WorkspaceClient(this.endpoint, { agentName: this.agentName });
     this._lastEventId = null;
+    /** When the last poll succeeded (ms), to notice a long silence. */
+    this._lastPollOkAt = 0;
     this._cursorFile = this._cursorFilePath();
     this._lastPersistedCursor = null;
     this._resumedFromCursor = false;
@@ -790,13 +809,41 @@ class BaseAdapter {
    * queued there. A stop ends the queued work; it does not defer it.
    */
   _markStopRequested(channel) {
+    // What the stop drops is reported as such: without a closing status the
+    // workspace showed those messages as "Queued" for good (issue #492).
     if (channel) {
       this._channelStopGeneration[channel] = (this._channelStopGeneration[channel] || 0) + 1;
-      delete this._channelQueues[channel];
+      this._dropChannelQueue(channel);
     } else {
       this._stopGeneration++;
+      for (const ch of Object.keys(this._channelQueues)) this._dropChannelQueue(ch);
       this._channelQueues = {};
     }
+  }
+
+  /**
+   * Close out a queued message that will never run, so the workspace stops
+   * listing it as queued. Sent past the stop's mute on purpose — it is queue
+   * bookkeeping the chat log leaves out, not output — and not awaited: a
+   * stop must not wait on the network.
+   */
+  _reportQueueDropped(channel, msg) {
+    if (!msg || !msg._queueId || msg._queueClosed || !this.client) return;
+    Promise.resolve()
+      .then(() => this.client.sendMessage(this.workspaceId, channel, this.token, 'queued message dropped — the agent was stopped', {
+        senderType: 'agent',
+        senderName: this.agentName,
+        messageType: 'status',
+        metadata: { agent_mode: this._mode, queue_id: msg._queueId, queue_status: 'dropped' },
+        sessionId: this._sessionId,
+      }))
+      .catch(() => {});
+  }
+
+  /** Drop a channel's queue, reporting each message in it as dropped. */
+  _dropChannelQueue(channel) {
+    for (const msg of this._channelQueues[channel] || []) this._reportQueueDropped(channel, msg);
+    delete this._channelQueues[channel];
   }
 
   /** Stop generation for one channel; a channel-less stop counts for all. */
@@ -959,6 +1006,25 @@ class BaseAdapter {
         senderType: 'agent',
         senderName: this.agentName,
         metadata: { agent_mode: this._mode, stop_notice: true },
+        sessionId: this._sessionId,
+      });
+    } catch (e) {
+      if (e instanceof SessionRevokedError) this._onSessionRevoked();
+    }
+  }
+
+  /**
+   * Tell a channel something that is not progress on a turn. A plain message
+   * rather than a `status`: the workspace reads a status as "the agent is
+   * working", and one posted with no turn behind it is never followed by an
+   * answer — the thread then shows "Working" until someone writes in it.
+   */
+  async _postNotice(channel, content) {
+    try {
+      await this.client.sendMessage(this.workspaceId, channel, this.token, content, {
+        senderType: 'agent',
+        senderName: this.agentName,
+        metadata: { agent_mode: this._mode, notice: true },
         sessionId: this._sessionId,
       });
     } catch (e) {
@@ -1396,10 +1462,23 @@ class BaseAdapter {
           this.workspaceId, this.agentName, this.token,
           { after: this._lastEventId }
         );
+        // Stopped while the request was out (the daemon stepped down, or the
+        // user stopped the agent): what came back belongs to whoever runs the
+        // agent now. Not dispatched, and the cursor is not moved.
+        if (this._stopRequested) break;
         messages = result.messages;
         rawCursor = result.cursor;
         composingActive = !!result.composing;
         this._pollAuthFailStreak = 0;
+        // Back in contact after a long silence: this poll carries everything
+        // sent meanwhile. Apply the same age limit as after a restart, so a
+        // request from hours ago is not started as if it had just been sent.
+        const pollAt = Date.now();
+        if (this._lastPollOkAt && pollAt - this._lastPollOkAt > POLL_GAP_REPLAY_MS) {
+          this._log(`Back in contact after ${formatDuration(pollAt - this._lastPollOkAt)}; catching up on what was sent meanwhile`);
+          this._resumedFromCursor = true;
+        }
+        this._lastPollOkAt = pollAt;
         const recovered = this._pollFailures.succeed();
         if (recovered) {
           this._log(`Poll recovered after ${recovered.count} unsuccessful attempt(s) over ${formatDuration(recovered.ms)}`);
@@ -1484,7 +1563,7 @@ class BaseAdapter {
         const mins = Math.round(STALE_MESSAGE_MAX_AGE_MS / 60000);
         this._log(`Skipped ${n} stale message(s) in ${ch} (older than ${mins} min, arrived while this agent was offline)`);
         try {
-          await this.sendStatus(ch, `Skipped ${n} message(s) sent more than ${mins} minutes ago while this agent was offline — resend if still needed.`);
+          await this._postNotice(ch, `Skipped ${n} message(s) sent more than ${mins} minutes ago while this agent was offline — resend if still needed.`);
         } catch {}
       }
       if (isReplay && incoming.length > 0) {
@@ -1676,6 +1755,20 @@ class BaseAdapter {
         return;
       }
       if (!this._channelQueues[channel]) this._channelQueues[channel] = [];
+      if (this._channelQueues[channel].length >= MAX_CHANNEL_QUEUE) {
+        this._log(`Queue full in ${channel} (${MAX_CHANNEL_QUEUE}) — message not queued`, 'warn');
+        // Straight through the client: a thread still muted by a stop would
+        // swallow it through sendError, and the message would vanish unsaid.
+        try {
+          await this.client.sendMessage(this.workspaceId, channel, this.token, `This message was not queued: ${MAX_CHANNEL_QUEUE} messages are already waiting for this agent in this thread. Send it again once the agent has caught up, or stop the current task.`, {
+            senderType: 'agent',
+            senderName: this.agentName,
+            metadata: { status_kind: 'error' },
+            sessionId: this._sessionId,
+          });
+        } catch {}
+        return;
+      }
       const queueId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       msg._queueId = queueId;
       msg._acceptedGeneration = this._stopGenerationFor(channel);
@@ -1727,6 +1820,9 @@ class BaseAdapter {
       const generation = generationOf(current);
       try {
         if (!first && current._queueId && generation === this._stopGenerationFor(channel)) {
+          // Reported as processed (the workspace shows it from here on), so a
+          // stop landing before it runs does not report it as dropped too.
+          current._queueClosed = true;
           try { await this.sendStatus(channel, 'processing queued message', { queue_id: current._queueId, queue_status: 'processed' }); } catch {}
         }
         this._channelRequestContent[channel] = current.originalContent ?? current.content;
@@ -1752,6 +1848,7 @@ class BaseAdapter {
         // a message from before the stop never reaches the CLI.
         if (generation !== this._stopGenerationFor(channel)) {
           dropped++;
+          this._reportQueueDropped(channel, current);
         } else {
           this._channelRunGeneration[channel] = generation;
           // A turn the user asked for after the stop speaks normally again.
@@ -1873,7 +1970,7 @@ class BaseAdapter {
     this._requesterEmail[channel] = email;
     if (msg._sharedContextApplied) return true;
     const ctx = prefetchedContext === undefined ? await this._fetchSharedContext(channel, email) : prefetchedContext;
-    const block = buildSharedContextBlock(ctx);
+    const block = buildSharedContextBlock(ctx, { guest: isGuestMessage(msg) });
     if (!block) return false;
     if (msg.originalContent === undefined) msg.originalContent = msg.content;
     msg.content = block + '\n' + (msg.content || '');
@@ -2295,6 +2392,9 @@ class BaseAdapter {
    */
   async sendError(channel, error) {
     if (this._isMuted(channel)) return;
+    // A full disk surfaces as a bare errno from whichever write hit it first;
+    // say what it means and what to do instead.
+    error = diskFullNotice(error) || error;
     try {
       await this.client.sendMessage(this.workspaceId, channel, this.token, error, {
         senderType: 'agent',
@@ -2354,7 +2454,9 @@ class BaseAdapter {
 
 module.exports = BaseAdapter;
 module.exports.STALE_MESSAGE_MAX_AGE_MS = STALE_MESSAGE_MAX_AGE_MS;
+module.exports.MAX_CHANNEL_QUEUE = MAX_CHANNEL_QUEUE;
 module.exports.CURSOR_RESUME_MAX_AGE_MS = CURSOR_RESUME_MAX_AGE_MS;
+module.exports.POLL_GAP_REPLAY_MS = POLL_GAP_REPLAY_MS;
 module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;
 module.exports.buildPresenceFields = buildPresenceFields;

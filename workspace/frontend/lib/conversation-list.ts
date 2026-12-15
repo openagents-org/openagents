@@ -4,6 +4,23 @@ import type { DMConversation, WorkspaceSession } from './types';
 export function sessionActivityTime(session: Pick<WorkspaceSession, 'lastEventAt' | 'createdAt'>): number {
   return session.lastEventAt || (session.createdAt ? new Date(session.createdAt).getTime() : 0);
 }
+/**
+ * Threads for the ⌘K palette, most recently active first, the way the thread
+ * list orders them. The palette used to show workspace state as it came:
+ * load order, with deleted threads and task and direct-message channels in it.
+ * Archived threads stay findable but sort after every active one. Pins are
+ * ignored: this is a "where was I" list, not the sidebar.
+ */
+export function searchMenuThreads(sessions: WorkspaceSession[]): WorkspaceSession[] {
+  return sessions
+    .filter((s) =>
+      s.status !== 'deleted' && !isIssueWorkSession(s) && !isRoutineSession(s) &&
+      !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:'))
+    .sort((a, b) =>
+      Number(a.status === 'archived') - Number(b.status === 'archived') ||
+      sessionActivityTime(b) - sessionActivityTime(a));
+}
+
 /** Issue execution channels use this reserved, server-generated ID prefix.
  * Keep them in workspace state for issue links and direct URLs, but out of
  * conversation navigation. Linking an ordinary thread never changes its ID. */
@@ -23,6 +40,12 @@ export function mergeConversationRows(threads: WorkspaceSession[], dms: DMConver
     if (aPinned !== bPinned) return aPinned ? -1 : 1;
     return order === 'title' ? a.title.localeCompare(b.title) : order === 'oldest' ? a.time - b.time : b.time - a.time;
   });
+}
+
+/** The project group a row is filed under. Direct messages are filed like
+ *  threads: in the project they were moved to, otherwise under Unorganized. */
+export function rowsInProject(rows: ConversationRow[], assignments: Record<string, string>, projectId: string): ConversationRow[] {
+  return rows.filter(row => (assignments[row.id] || 'unorganized') === projectId);
 }
 
 /** Channels are a label on active threads, not a separate conversation type. */

@@ -11,6 +11,9 @@ import { useWorkspace } from '@/lib/workspace-context';
 import { BrowserArtifactPreview } from './browser-artifact-preview';
 import { ArtifactBody, readArtifactResponse, type LoadedArtifact } from './artifact-body';
 import type { ArtifactReference } from '@/lib/thread-artifacts';
+import { getFileKind } from '@/components/files/file-types';
+import { MAX_TEXT_BYTES } from '@/components/files/preview-load';
+import { ArtifactMarkdown } from './artifact-markdown';
 
 export function ArtifactContent({ artifact, revision }: { artifact: ArtifactReference; revision: number }) {
   const { files, currentSessionId } = useWorkspace();
@@ -18,8 +21,11 @@ export function ArtifactContent({ artifact, revision }: { artifact: ArtifactRefe
   const file = artifact.kind === 'file' ? files.find(f => f.id === artifact.id) : null;
   const [loaded, setLoaded] = useState<(LoadedArtifact & { key: string }) | null>(null);
   const key = `${artifact.kind}:${artifact.id}:${revision}:${idToken}`;
+  // A listed markdown file opens in the editor-capable view, which loads it itself.
+  // Past the editor's size limit it keeps the plain rendered view.
+  const markdown = !!file && getFileKind(file.contentType, file.filename) === 'markdown' && file.size <= MAX_TEXT_BYTES;
   useEffect(() => {
-    if (artifact.kind === 'browser' || file?.contentType === WEB_PROJECT_TYPE || file?.contentType === LIVE_PREVIEW_TYPE) return;
+    if (markdown || artifact.kind === 'browser' || file?.contentType === WEB_PROJECT_TYPE || file?.contentType === LIVE_PREVIEW_TYPE) return;
     const abort = new AbortController(); let objectUrl: string | undefined;
     setLoaded(null);
     const load = async () => {
@@ -37,7 +43,8 @@ export function ArtifactContent({ artifact, revision }: { artifact: ArtifactRefe
     };
     void load().catch(() => { if (!abort.signal.aborted) setLoaded({key,failed:true}); });
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [key, file?.contentType, file?.filename]);
+  }, [key, file?.contentType, file?.filename, markdown]);
+  if (file && markdown) return <ArtifactMarkdown key={file.id} file={file} revision={revision} />;
   if (artifact.kind === 'browser') return <BrowserArtifactPreview tabId={artifact.id} revision={revision} />;
   if (file?.contentType === LIVE_PREVIEW_TYPE || (loaded?.key === key && loaded.type === 'live')) return <LivePreview id={artifact.id} revision={revision} annotate sessionId={currentSessionId} agent={[file?.owner, file?.uploadedBy].find(who => who?.startsWith('openagents:'))?.slice('openagents:'.length) ?? null} />;
   if (file?.contentType === WEB_PROJECT_TYPE || (loaded?.key === key && loaded.type === 'project')) return <ProjectPreview id={artifact.id} revision={revision} showDetails={false} annotateAs={projectDisplayName(file?.filename.split('/').at(-1) || 'Web project', file?.contentType)} />;

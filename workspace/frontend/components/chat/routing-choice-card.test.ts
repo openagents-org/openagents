@@ -5,10 +5,10 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceMessage } from '@/lib/types';
 import { messages } from '@/lib/i18n/messages/en-US';
 import { translate } from '@/lib/i18n/translate';
-const mocks = vi.hoisted(() => ({ currentUser: { id: 'ann@example.com' }, resolve: vi.fn(), discover: vi.fn(), participants: vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentUser: { id: 'ann@example.com' }, resolve: vi.fn(), assign: vi.fn(), discover: vi.fn(), participants: vi.fn() }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ currentUser: mocks.currentUser }) }));
-vi.mock('@/lib/api', () => ({ workspaceApi: { resolveRoutingChoice: mocks.resolve, discover: mocks.discover, getChannelParticipants: mocks.participants } }));
-vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => translate(messages, messages, 'en-US', key) }));
+vi.mock('@/lib/api', () => ({ workspaceApi: { resolveRoutingChoice: mocks.resolve, assignRoutingAgents: mocks.assign, discover: mocks.discover, getChannelParticipants: mocks.participants } }));
+vi.mock('@/lib/i18n', () => ({ useT: () => (key: string, params?: Record<string, string | number>) => translate(messages, messages, 'en-US', key, params) }));
 import { RoutingChoiceCard } from './routing-choice-card';
 let root: Root;
 let host: HTMLDivElement;
@@ -16,7 +16,7 @@ const message = { messageId: 'event-1', sessionId: 'thread', metadata: { routing
 beforeEach(() => {
   Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true });
   mocks.currentUser.id = 'ann@example.com';
-  mocks.resolve.mockReset(); mocks.discover.mockReset(); mocks.participants.mockReset();
+  mocks.resolve.mockReset(); mocks.assign.mockReset(); mocks.discover.mockReset(); mocks.participants.mockReset();
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
@@ -70,19 +70,26 @@ it('preserves remaining task context for agent continuation choices', async () =
   expect(host.textContent).toContain('Review is still needed.'); expect(host.textContent).toContain('Check OAuth state validation.');
   await open(); expect(button('reviewer')).toBeTruthy();
 });
-it('loads only online thread members when asking an agent from a conversation', async () => {
-  mocks.participants.mockResolvedValue({ agents: [{ agent_name: 'helper' }, { agent_name: 'offline' }] });
+it('sends a conversation message to several online thread members at once', async () => {
+  mocks.participants.mockResolvedValue({ agents: [{ agent_name: 'helper' }, { agent_name: 'critic' }, { agent_name: 'offline' }] });
   mocks.discover.mockResolvedValue({ agents: [
-    { address: 'openagents:helper', status: 'online' }, { address: 'openagents:offline', status: 'offline' },
-    { address: 'openagents:outsider', status: 'online' },
+    { address: 'openagents:helper', status: 'online' }, { address: 'openagents:critic', status: 'online' },
+    { address: 'openagents:offline', status: 'offline' }, { address: 'openagents:outsider', status: 'online' },
   ] });
   await render({ ...message, metadata: {} }, true);
   await act(async () => button('Ask an agent').click());
   expect(document.body.textContent).toContain('helper'); expect(document.body.textContent).not.toContain('offline'); expect(document.body.textContent).not.toContain('outsider');
-  mocks.resolve.mockResolvedValue({ status: 'assigned', agent: 'helper' });
-  await act(async () => button('helper').click());
-  expect(mocks.resolve).toHaveBeenCalledExactlyOnceWith('event-1', 'helper', true);
-  expect(host.querySelector('button')).toBeNull(); expect(host.textContent).toContain('helper');
+  const box = (name: string) => document.getElementById(`assign-event-1-${name}`) as HTMLButtonElement;
+  await act(async () => { box('helper').click(); box('critic').click(); });
+  // A partial failure keeps only the failed agent picked, with its reason, for Retry.
+  mocks.assign.mockResolvedValueOnce({ status: 'assigned', agent: 'helper', agents: ['helper'], results: { helper: 'assigned', critic: 'This agent is no longer available' } });
+  await act(async () => button('Send to 2 agents').click());
+  expect(mocks.assign).toHaveBeenCalledExactlyOnceWith('event-1', ['helper', 'critic']);
+  expect(document.body.textContent).toContain('This agent is no longer available');
+  mocks.assign.mockResolvedValueOnce({ status: 'assigned', agent: 'helper', agents: ['helper', 'critic'], results: { critic: 'assigned' } });
+  await act(async () => button('Retry the failed ones').click());
+  expect(mocks.assign).toHaveBeenLastCalledWith('event-1', ['critic']);
+  expect(mocks.resolve).not.toHaveBeenCalled();
 });
 it('distinguishes router failure from an ordinary uncertain choice', async () => {
   await render(); expect(host.textContent).not.toContain('Routing unavailable');

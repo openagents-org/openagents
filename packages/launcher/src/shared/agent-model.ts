@@ -20,6 +20,8 @@ const PRIMARY_MODEL_KEYS = [
   "GEMINI_MODEL",
   "GOOGLE_GEMINI_MODEL",
   "KIMI_MODEL",
+  // Grok Build (formerly Cursor); CURSOR_MODEL is its old name.
+  "GROK_BUILD_MODEL",
   "CURSOR_MODEL",
   "CLINE_MODEL",
   "AIDER_MODEL",
