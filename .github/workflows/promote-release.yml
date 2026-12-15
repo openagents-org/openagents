@@ -100,7 +100,6 @@ env:
     workspace/frontend/components/jams/jams-view.tsx
     workspace/frontend/components/share/guest-link-dialog.tsx
     workspace/frontend/components/share/guest-requests-banner.tsx
-    workspace/frontend/components/share/jam-artifact-picker.tsx
     workspace/frontend/components/share/jam-conversation-picker.tsx
     workspace/frontend/components/share/jam-file-preview.tsx
     workspace/frontend/components/share/jam-guest-review.tsx
