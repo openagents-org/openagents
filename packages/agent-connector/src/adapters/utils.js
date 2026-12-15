@@ -258,8 +258,12 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * Node's "Warning: Ignoring extra certs from `…`, load failed" (a
  * NODE_EXTRA_CA_CERTS left pointing at a removed file) was quoted the same
  * way; Node carries on without them (daily errors dashboard, 2026-11-30).
+ * CodeBuddy with a key set opens with "Note: Environment variable
+ * CODEBUDDY_API_KEY (…) set. If the key is invalid, unset it or … use /login
+ * instead." on every run; its "/login" made a relay's "Insufficient quota"
+ * read as "not signed in" (daily errors dashboard, 2026-12-15).
  */
-const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK/i;
+const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b/i;
 
 /**
  * An account with nothing left to spend, in words that say only that.
@@ -280,9 +284,12 @@ const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize 
  * Volcengine Ark's 403 "AccountOverdueError: The request failed because your
  * account has an overdue balance" did too, and looped through a busy channel
  * (2026-12-01).
+ * A token plan's "1-month quota has been exhausted" and Kiro's "credits used
+ * up" come behind a 429 and read as a rate limit (daily errors dashboard,
+ * 2026-12-15). Only a plan's or account's quota: a per-minute one is a throttle.
  * Match lower-cased text.
  */
-const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credits?|funds)\b|not enough (?:quota|credits?|balance)|credits? (?:can.?t|cannot|doesn.?t|does not) cover (?:this|the) request|no credits? (?:left|remaining)|pre-?consume quota|credit balance is too low|payment required|out of (?:credits?|balance)\b|\bbalance (?:is |has been )?exhausted\b|account has an overdue balance|accountoverdue|余额不足|额度不足|预扣费额度失败|欠费|arrearage/;
+const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credits?|funds)\b|not enough (?:quota|credits?|balance)|credits? (?:can.?t|cannot|doesn.?t|does not) cover (?:this|the) request|no credits? (?:left|remaining)|pre-?consume quota|credit balance is too low|payment required|out of (?:credits?|balance)\b|\bbalance (?:is |has been )?exhausted\b|(?:month|monthly|weekly|daily|plan|account)[ -]quota (?:has been |is )?exhausted\b|credits? (?:are |is )?used up\b|account has an overdue balance|accountoverdue|余额不足|额度不足|预扣费额度失败|欠费|arrearage/;
 
 /**
  * A provider turning away the device's network or region, not its
@@ -292,9 +299,13 @@ const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credi
  * that sent users to replace a key nobody had looked at (daily errors
  * dashboard, 2026-11-24). Kept to wording about where the request came from:
  * "unsupported region us-west-9" in a cloud config is a setting, not a block.
+ * Its API's own answer to such a network is a 403 of type "forbidden" saying
+ * "Request not allowed" (daily errors dashboard, 2026-12-15). Only in that
+ * shape: relays say a bare "403 Request not allowed" about keys and allowlists
+ * too (ClaudeAdapter reads the bare form only on the official API).
  * Match lower-cased text.
  */
-const REGION_BLOCKED = /request blocked before it reached|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
+const REGION_BLOCKED = /request blocked before it reached|"forbidden"[^}]{0,30}"request not allowed"|network this request came from isn.t allowed|unsupported_country|(?:country|region),? (?:or territory )?(?:is )?not supported|not available in your (?:country|region)/;
 
 /**
  * What a failed socket says went wrong. Node 20+ tries every address a host

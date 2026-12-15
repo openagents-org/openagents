@@ -103,6 +103,21 @@ describe('ClaudeAdapter._formatClaudeError', () => {
     assert.doesNotMatch(out, /key may be invalid/);
   });
 
+  // Daily errors dashboard, 2026-12-15: Anthropic's own answer to such a network.
+  test('says "403 Request not allowed" is a region block on the official API only', () => {
+    const official = Object.assign(Object.create(adapter), { agentEnv: {} });
+    const out = official._formatClaudeError('Failed to authenticate. API Error: 403 Request not allowed');
+    assert.match(out, /^Claude could not reach the model: /);
+    assert.doesNotMatch(out, /key may be invalid/);
+    const relay = Object.assign(Object.create(adapter), { agentEnv: { ANTHROPIC_BASE_URL: 'https://relay.example.com' } });
+    assert.match(relay._formatClaudeError('API Error: 403 Request not allowed'), /key may be invalid/);
+  });
+
+  test('says Kiro\'s used-up credits are out of credit, not a rate limit', () => {
+    const out = adapter._formatClaudeError('API Error: Request rejected (429) · Kiro: Kiro credits used up in us-east-1; eu-central-1 not enabled');
+    assert.match(out, /out of credit/);
+  });
+
   test('says a spent relay account is out of credit', () => {
     const out = adapter._formatClaudeError('Failed to authenticate. API Error: 403 organization balance exhausted（CRE-f7e299a8f4）');
     assert.match(out, /out of credit/);
