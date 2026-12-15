@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/i18n', () => ({
   useT: () => (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
-  useFormatters: () => ({ formatNumber: (n: number) => String(n), formatDateTime: (d: unknown) => String(d), formatTime: (d: unknown) => String(d), formatDate: (d: unknown) => String(d), formatRelative: (d: unknown) => String(d) }),
+  useFormatters: () => ({ formatNumber: (n: number) => String(n), formatDateTime: (d: unknown) => String(d), formatTime: (d: unknown) => String(d), formatDate: (d: unknown) => String(d), formatRelative: (d: unknown) => String(d), timeAgo: (d: unknown) => String(d) }),
   useLocale: () => 'en-US',
 }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ user: null, idToken: null, loading: false }) }));

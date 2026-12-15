@@ -290,18 +290,16 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
       <span className="sm:hidden">{t(claimed ? 'shareJam.moveShort' : 'shareJam.keepShort')}</span>
     </Button>
   );
-  // The workspace thread header's share button, opening the guest link controls.
+  // What the header keeps under More. Share (the guest link and who may use it) and the claim button stay in view.
   const headerActions = (
     <>
       {!kept && <PublishButton creds={jam.creds} state={publicState} onChange={changePublic} idToken={idToken} claimed={claimed} signedIn={signedIn} onClaim={() => void save()}
         artifacts={resourceSource} pinned={info?.pinnedArtifact ?? null} />}
-      <Button variant="outline" size="sm" className="max-lg:hidden" onClick={() => openSettings(null)} data-owner-link-button="">{t('shareJam.guestLinkButton')}</Button>
       {user && (
-        <Button variant="outline" size="sm" asChild className="max-lg:hidden" data-owner-my-jams="">
+        <Button variant="outline" size="sm" asChild data-owner-my-jams="">
           <a href="/jams">{t('jams.myJams')}</a>
         </Button>
       )}
-      {primary}
     </>
   );
 
@@ -321,6 +319,8 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
         retry={jam.retry}
         cancelQueued={jam.cancelQueued}
         headerActions={headerActions}
+        headerPrimary={primary}
+        onShare={() => openSettings(null)}
         requests={jam.requests}
         resourceSource={resourceSource}
         decisions={jam.decisions}

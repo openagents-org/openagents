@@ -31,6 +31,7 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { JamHeaderCrowd } from './jam-header-crowd';
+import { JamPageActions, JamPageFoot, JamVersionLine } from './jam-page-bar';
 import { InlineImagesContext, isImageName, type InlineImages } from '@/components/chat/inline-images';
 import { isControlMessage } from '@/lib/control-messages';
 import { useFormatters, useT } from '@/lib/i18n';
@@ -115,7 +116,12 @@ interface GuestThreadViewProps {
   join?: (name: string) => Promise<unknown>;
   cancelName?: () => void;
   /** Buttons at the end of the thread header (owner: guest link, "Keep this conversation"; guest: "Continue in my workspace"). */
+  /** What the header keeps under More (the owner's publish and My jams, a reader's views and likes). */
   headerActions?: ReactNode;
+  /** The one header button that stays in view: claim or move for the owner, fork for a reader. */
+  headerPrimary?: ReactNode;
+  /** The owner's Share: open the guest link and who may use it. Without it, Share copies the jam's address. */
+  onShare?: () => void;
   /** Owner page: guests' requests waiting (a strip under the status banner). */
   requests?: PendingGuestRequest[];
   /** Owner page: decisions recorded here, before the thread's notice arrives. */
@@ -190,7 +196,7 @@ function selectionForPin(pin: PinnedArtifact | null | undefined, resources: Shar
 /** Under a dollar left: the account row turns amber before a request is refused. */
 const LOW_CREDITS_MICROS = 1_000_000;
 
-export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onUpdateWithAgent, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, onEditDetails, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
+export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle', onLoadOlder, viewer = 'guest', guest = null, nameRequest = null, sendTick, send, retry, cancelQueued, join, cancelName, headerActions, headerPrimary, onShare, requests, decisions, onDecide, resourceSource = null, removed = false, ownerPanel, topBanner, onPinChange, pinStorageKey, preview = false, agentActions, launcherCommand, onConnectAgent, onInvite, onUpdateWithAgent, onSignIn, loadCredits, onResendVerification, commentsClient, composerReplacement, account = null, onSignOut, addFromAgent = null, onEditDetails, frameClassName = 'h-dvh' }: GuestThreadViewProps) {
   const t = useT();
   const { formatNumber } = useFormatters();
   const isOwner = viewer === 'owner';
@@ -245,7 +251,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // The open file's comments are listed in the Comments tab; the viewer fills this element.
   const [commentsEl, setCommentsEl] = useState<HTMLElement | null>(null);
   const [commentCount, setCommentCount] = useState(0);
-  const showComments = useCallback(() => setTab('comments'), []);
+  // Someone reading a public jam sees the work alone until they ask, comment or open the panel.
+  const [panelOpen, setPanelOpen] = useState(() => viewer === 'owner' || !info.published || !!guest);
+  const showComments = useCallback(() => { setPanelOpen(true); setTab('comments'); }, []);
   const chatRef = useRef<HTMLDivElement>(null);
   // What the guest typed survives the sign-in round trip (a signed-in jam asks at the first post).
   const draftKey = `oa-jam-draft:${info.thread.name}`;
@@ -572,6 +580,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const commentsTab = twoSides && !!commentsSetup && resources.files.length > 0;
   useEffect(() => { if (!commentsTab) setTab((now) => (now === 'comments' ? 'chat' : now)); }, [commentsTab]);
   const commentsFile = !pickedTopic && openSelection?.kind === 'file' ? openSelection.name : null;
+  // The header says when the open file last changed; with none open, the most recently changed one.
+  const shownFile = (!pickedTopic && openSelection?.kind === 'file' ? resources.files.find((f) => f.id === openSelection.id) : null)
+    ?? resources.files.reduce<ShareFile | null>((best, f) => ((f.updatedAt ?? f.createdAt ?? '') > (best?.updatedAt ?? best?.createdAt ?? '') ? f : best), null);
   const tabs: { value: PanelTab; label: string; count?: number }[] = [
     { value: 'chat', label: t('jamPage.tabConversation') },
     ...(commentsTab ? [{ value: 'comments' as const, label: t('jamComments.title'), count: commentCount }] : []),
@@ -599,6 +610,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             <Button variant="ghost" size="icon-xs" className="-ml-2 shrink-0 text-muted-foreground hover:text-foreground" onClick={onEditDetails}
               aria-label={t('jamDetails.title')} title={t('jamDetails.title')} data-jam-edit-details="header"><Pencil /></Button>
           )}
+          <JamVersionLine updatedAt={shownFile?.updatedAt ?? shownFile?.createdAt ?? null} version={shownFile?.version ?? null} />
           {info.published && <JamTag className="hidden border-violet-700/45 text-violet-700 sm:inline-flex dark:border-violet-400/45 dark:text-violet-300" data-jam-public-badge="">{t('jamFork.public')}</JamTag>}
           {info.published && info.live && <LiveBadge live={info.live} />}
           {info.access === 'invited' && <JamTag className="hidden sm:inline-flex" data-invite-only-badge="">{t('guestThread.inviteOnlyBadge')}</JamTag>}
@@ -614,15 +626,14 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             addAgent={agentActions?.canAdd ? { label: addAgentLabel, onClick: agentActions.onAdd } : null}
             update={isOwner && onUpdateWithAgent ? { label: t('jamAgentUpdate.open'), hint: t('jamAgentUpdate.openHint'), onClick: onUpdateWithAgent } : null} />}
         </div>
-        {headerActions && (
-          <div role="toolbar" aria-label={title} className="ml-auto flex shrink-0 items-center gap-1.5 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:px-[11px] [&_[data-slot=button]]:text-sm">
-            {headerActions}
-          </div>
-        )}
+        <JamPageActions comments={commentCount} onComment={commentsTab ? showComments : undefined}
+          onShare={preview ? undefined : onShare} url={info.publicUrl || info.url || (typeof window === 'undefined' ? '' : `${window.location.origin}${window.location.pathname}`)}
+          onContinue={isOwner && !preview ? onUpdateWithAgent : undefined} primary={headerPrimary} more={headerActions}
+          panelOpen={panelOpen} onTogglePanel={twoSides ? () => setPanelOpen((now) => !now) : undefined} />
         {/* Who is signed in, on every tab: their picture and what they have left for cloud copies. The same menu as the People tab's row. */}
         {account && identity && (
           <JamAccountMenu account={account} credits={accountCredits} ownerNote={isOwner} onSignOut={onSignOut}>
-            <button type="button" className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-1.5 text-[13px] hover:bg-muted', !headerActions && 'ml-auto')}
+            <button type="button" className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-1.5 text-[13px] hover:bg-muted"
               aria-label={t('jamAccount.signedInAs', { name: account.name })} title={t('jamAccount.signedInAs', { name: account.name })} data-jam-header-account="">
               <PersonAvatar seed={identity.seed} name={account.name} className="size-5" />
               {accountCredits && accountCredits.level !== 'free' && accountCredits.level !== 'verify'
@@ -646,11 +657,13 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
                   </div>
                 </div>
               ) : <JamDesk className="grid place-items-center"><p className="text-sm text-muted-foreground" data-jam-work-empty="">{t('jamPage.pickAbove')}</p></JamDesk>}
+            <JamPageFoot agent={statusAgent ? agentDisplayName(statusAgent) : null} showAsk={!panelOpen} visitor={!isOwner}
+              onAsk={() => { setPanelOpen(true); setTab('chat'); window.setTimeout(() => chatRef.current?.querySelector<HTMLElement>('textarea, [contenteditable=true], input')?.focus(), 60); }} />
           </section>
         )}
 
         <aside ref={panelRef} aria-label={title} data-jam-panel=""
-          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,540px)]')}
+          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,540px)]', twoSides && !panelOpen && 'hidden')}
           style={twoSides && panelWidth !== null ? { width: panelWidth } : undefined}>
           {/* Drag the edge to give the conversation more or less room; double-click goes back to the usual width. */}
           {twoSides && (

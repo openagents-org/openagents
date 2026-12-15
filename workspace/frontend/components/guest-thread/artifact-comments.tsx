@@ -99,6 +99,8 @@ export function ArtifactComments({ artifact, setup, state, seed = null, onShow, 
     void act(async () => { const out = await client.markSent(list.map((c) => c.id), agent.name); out.comments.forEach(replace); });
   };
   const pickedList = open.filter((c) => picked.has(c.id));
+  // One press for the usual case: everything still open that the agent hasn't been given yet.
+  const unsent = open.filter((c) => !c.sentTo);
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={t('jamComments.title')} data-artifact-comments={artifact}>
@@ -109,6 +111,11 @@ export function ArtifactComments({ artifact, setup, state, seed = null, onShow, 
           <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setShowResolved((v) => !v)} data-artifact-comments-resolved-toggle="">
             {t(showResolved ? 'jamComments.hideResolved' : 'jamComments.showResolved', { count: resolved })}
           </button>
+        )}
+        {agent && sendToAgent && canComment && pickedList.length === 0 && unsent.length > 0 && (
+          <Button size="xs" className="ml-auto" onClick={() => send(unsent)} data-artifact-comments-send-open="">
+            <Send data-icon="inline-start" />{t('jamComments.sendOpen', { count: unsent.length, agent: agent.label })}
+          </Button>
         )}
         {agent && sendToAgent && pickedList.length > 0 && (
           <Button size="xs" className="ml-auto" onClick={() => send(pickedList)} data-artifact-comments-send-picked="">

@@ -954,7 +954,7 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
             _set_status(db, copy, "failed", (locked.error or "The copy didn't answer its readiness check.")[:300])
             db.commit()
     else:
-        published = await _publish_artifacts(db, workspace, copy, locked, report) if saved else []
+        published, file_changes = await _publish_artifacts(db, workspace, copy, locked, report) if saved else ([], [])
         if saved:
             _remove_deleted(db, copy, report)
         note = _closing_note(copy, locked, status, report, saved)
@@ -968,7 +968,9 @@ async def on_event(db, run: JamCopyRun, body: dict) -> dict:
                          attachments=published or None,
                          metadata={"jam_run": {"id": locked.id, "status": status, "costMicros": locked.cost_micros,
                                                "paidBy": locked.payer_name, "seconds": result.get("seconds"),
-                                               **({"live": True} if live else {})}})
+                                               **({"live": True} if live else {})},
+                                   # Which files this answer added or replaced: the page counts versions from it.
+                                   **({"share_files": file_changes} if file_changes else {})})
             if status == "done" and not live:   # a cloud copy's answers don't pass the events route
                 from app.models import Workspace as _JamWorkspace
                 from app.services import jam_analytics
@@ -1109,20 +1111,23 @@ def artifact_candidates(report: dict) -> dict:
     return out
 
 
-async def _publish_artifacts(db, workspace, copy, run, report: dict) -> list:
-    """Files the run changed become the jam's files (same name replaces the copy's earlier version)."""
+async def _publish_artifacts(db, workspace, copy, run, report: dict) -> tuple:
+    """Files the run changed become the jam's files (same name replaces the copy's earlier version).
+
+    Returns (attachments for the reply, [{"name", "replaced"}] for the page's version count).
+    """
     import mimetypes
     from app.storage import get_file_store
     wanted = artifact_candidates(report)
     if not wanted:
-        return []
+        return [], []
     try:
         stream = storage.bucket().open(run.workspace_key)
         found = packs.read_members(stream, wanted, max_file_bytes=ARTIFACT_MAX_BYTES, max_total_bytes=ARTIFACT_MAX_BYTES * ARTIFACTS_PER_RUN)
     except Exception:
         logger.exception("jam cloud: could not read the saved files of run %s", run.id)
-        return []
-    store, uploader, attachments = get_file_store(), f"openagents:{copy.agent_name}", []
+        return [], []
+    store, uploader, attachments, changes = get_file_store(), f"openagents:{copy.agent_name}", [], []
     existing = _jam_files(db, copy)
     for path in wanted:
         data = found.get(path)
@@ -1141,8 +1146,9 @@ async def _publish_artifacts(db, workspace, copy, run, report: dict) -> list:
             record.storage_key = store.save(copy.workspace_id, record.id, path.rsplit("/", 1)[-1], data)
             record.size, record.content_type = len(data), content_type
         attachments.append({"file_id": record.id, "filename": path, "content_type": content_type, "size": len(data)})
+        changes.append({"name": path.rsplit("/", 1)[-1], "replaced": existing.get(filename) is not None})
     db.commit()
-    return attachments
+    return attachments, changes
 
 
 # ── Speaking in the jam ────────────────────────────────────────────────────

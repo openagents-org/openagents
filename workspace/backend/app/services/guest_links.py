@@ -1691,6 +1691,47 @@ def _thread_browsers(db: Session, workspace: Workspace, channel: Channel) -> lis
     return [t for t in rows if channel.name in (t.artifact_channels or [])]
 
 
+def _file_versions(db: Session, workspace: Workspace, channel: Channel, files: list) -> dict:
+    """{file id: (version, last change in ms)} for the thread's files.
+
+    A file starts at version 1 and gains one each time an agent replaces it: through the owner link,
+    or the jam's cloud copy rewriting it in an answer. Nothing stores that number: it is counted from
+    what those replacements leave in the thread. An owner-link update leaves a notice (`share_file` in
+    its metadata; older ones only say "… updated the file <name>."); a cloud copy's answer lists the
+    files it changed in `share_files`.
+    """
+    if not files:
+        return {}
+    notices = db.execute(select(EventRecord).where(
+        EventRecord.network_id == str(workspace.id), EventRecord.target == f"channel/{channel.name}",
+        EventRecord.source.in_(["system:share", f"openagents:{channel.master_agent}"]), EventRecord.type == "workspace.message.posted",
+    ).order_by(EventRecord.timestamp)).scalars().all()
+    replaced: dict = {}
+    for notice in notices:
+        meta = notice.metadata_ or {}
+        names = []
+        if isinstance(meta.get("share_files"), list):
+            names = [c.get("name") for c in meta["share_files"] if isinstance(c, dict) and c.get("replaced")]
+        elif meta.get("share_update") and notice.source == "system:share":
+            change = meta.get("share_file")
+            if isinstance(change, dict):
+                names = [change.get("name")] if change.get("replaced") else []
+            else:
+                found = re.search(r" updated the file (.+)\.$", (notice.payload or {}).get("content") or "")
+                names = [found.group(1)] if found else []
+        for name in names:
+            if name:
+                replaced.setdefault(name, []).append(notice.timestamp)
+    out = {}
+    for f in files:
+        name = re.sub(r"^\d{8}_\d{6}_", "", f.filename.rsplit("/", 1)[-1])
+        made = int(_aware(f.created_at).timestamp() * 1000) if f.created_at else 0
+        # A file removed and added again under the same name starts over.
+        times = [at for at in replaced.get(name, []) if at >= made]
+        out[f.id] = (1 + len(times), times[-1] if times else None)
+    return out
+
+
 def thread_resources(db: Session, workspace: Workspace, channel: Channel) -> dict:
     """The thread's artifacts (files, browser sessions) and routines, for its share pages.
 
@@ -1702,6 +1743,8 @@ def thread_resources(db: Session, workspace: Workspace, channel: Channel) -> dic
     def _iso(dt):
         return _aware(dt).isoformat() if dt else None
 
+    thread_files = _thread_files(db, workspace, channel)
+    versions = _file_versions(db, workspace, channel, thread_files)
     files = [{
         "id": f.id,
         # Uploads are stored as "20261124_002319_report.md"; people see "report.md".
@@ -1710,8 +1753,11 @@ def thread_resources(db: Session, workspace: Workspace, channel: Channel) -> dic
         "contentType": f.content_type,
         "size": f.size,
         "createdAt": _iso(f.created_at),
+        # When its content last changed, and which version this is (1, then +1 per replacement).
+        "updatedAt": _iso(datetime.fromtimestamp(versions[f.id][1] / 1000, tz=timezone.utc)) if versions[f.id][1] else _iso(f.created_at),
+        "version": versions[f.id][0],
         "uploadedBy": f.uploaded_by if (f.uploaded_by or "").startswith("openagents:") else "human",
-    } for f in _thread_files(db, workspace, channel)]
+    } for f in thread_files]
     browsers = [{
         "id": t.id, "title": t.title or t.url, "url": t.url,
     } for t in _thread_browsers(db, workspace, channel)]

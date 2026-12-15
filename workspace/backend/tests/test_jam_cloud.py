@@ -350,6 +350,9 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     _finish(client, second, output="Blue now.", workspace={"uploaded": True, "bytes": 1, "changed": [{"path": "index.html", "bytes": 33, "sha256": "a" * 64}]})
     db.expire_all()
     assert db.get(FileRecord, original_id).size == 33, "same file, updated in place"
+    # The page counts versions from the copy's answers: the handed-over page was replaced twice, the new file never.
+    listed = {f["name"]: f["version"] for f in client.get(f"/v1/guest-links/public/{token}/resources").json()["data"]["files"]}
+    assert listed == {"index.html": 3, "team.html": 1}
     assert db.query(FileRecord).filter_by(workspace_id=network, status="active").count() == 2
     # A file the copy deleted or renamed leaves the jam's files (to the trash); what it kept stays.
     assert _post(client, token, guest["session"], "@site-helper rename the page to home.html and drop the team page").status_code == 200

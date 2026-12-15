@@ -57,6 +57,10 @@ def test_an_agent_with_the_owner_link_updates_topics_details_and_files(client, d
     first = db.query(FileRecord).filter(FileRecord.workspace_id == network, FileRecord.filename.like("%report.html")).one()
     r = client.put(api + "/files/report.html", headers=key, content=b"<h1>version two</h1>")
     assert r.json()["data"]["replaced"] is True and r.json()["data"]["type"] == "text/html"
+    # The page learns which version it shows and when it last changed.
+    listed = client.get(f"/v1/guest-links/public/{_token(data['jam'])}/resources").json()["data"]["files"]
+    shown_file = next(f for f in listed if f["name"] == "report.html")
+    assert shown_file["version"] == 2 and shown_file["updatedAt"] >= shown_file["createdAt"]
     db.expire_all()
     again = db.query(FileRecord).filter(FileRecord.workspace_id == network, FileRecord.filename.like("%report.html")).one()
     assert again.id == first.id and again.size == 20
