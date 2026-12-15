@@ -478,7 +478,7 @@ export function PublishButton({ creds, state, onChange, idToken, claimed = true,
   return (
     <>
       <Button variant={published ? 'secondary' : 'outline'} size="sm" onClick={() => { setError(null); setRefusal(null); setIgnored(new Set()); setOpen(true); }} data-jam-publish={published ? 'on' : 'off'}>
-        <Globe data-icon="inline-start" className="sm:hidden" /><span className="hidden sm:inline">{t(published ? 'jamFork.public' : 'jamFork.publish')}</span>
+        <Globe data-icon="inline-start" />{t(published ? 'jamFork.public' : 'jamFork.publish')}
       </Button>
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
         <DialogContent className="sm:max-w-md" data-jam-publish-dialog={published ? 'on' : 'off'}>
