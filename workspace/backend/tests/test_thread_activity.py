@@ -103,3 +103,23 @@ def test_unread_counts_stop_at_the_cap_clients_display_as_99_plus(db, workspace)
     assert activity['completion_at'] is None, 'only the newest UNREAD_CAP unread messages are read'
     event(db, workspace, ch.name, 'openagents:agent-alpha', 1000, metadata={'requester_email': ME})
     assert thread_activity(db, workspace['id'], [ch], {ch.name: 100}, ME)[ch.name]['completion_at'] == 1000
+
+
+def test_threads_with_nothing_new_skip_the_history_scan(db, workspace, monkeypatch):
+    import app.services.thread_activity as ta
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first()
+    event(db, workspace, ch.name, f'human:{OTHER}', 102)
+    scans = []
+    real = ta._thread_activity_python
+    monkeypatch.setattr(ta, '_thread_activity_python', lambda db_, ws, markers, *a: scans.append(dict(markers)) or real(db_, ws, markers, *a))
+    # Last message at 102, already read at 150: no scan, zero unread.
+    ch.last_event_at = 102
+    assert thread_activity(db, workspace['id'], [ch], {ch.name: 150}, ME)[ch.name] == {
+        'read_at': 150, 'unread_count': 0, 'completion_at': None}
+    assert scans == []
+    # A newer last message is counted as before.
+    assert thread_activity(db, workspace['id'], [ch], {ch.name: 100}, ME)[ch.name]['unread_count'] == 1
+    assert scans == [{ch.name: 100}]
+    # No recorded last message: scanned, never skipped on a guess.
+    ch.last_event_at = None
+    assert thread_activity(db, workspace['id'], [ch], {ch.name: 100}, ME)[ch.name]['unread_count'] == 1
