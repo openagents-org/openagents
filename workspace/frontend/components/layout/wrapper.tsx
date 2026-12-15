@@ -183,7 +183,8 @@ export function Wrapper() {
   }
 
   if (workspaceLoadError) {
-    return <WorkspaceLoadError status={workspaceLoadError.status} onRetry={retryWorkspace} />;
+    return <WorkspaceLoadError status={workspaceLoadError.status} reason={workspaceLoadError.reason}
+      message={workspaceLoadError.message} onRetry={retryWorkspace} />;
   }
 
   if (isMobile) {

@@ -223,6 +223,17 @@ export class ApiError extends Error {
   }
 }
 
+/** fetch() rejected before any response reached the page: offline, DNS, a
+ *  request the browser or an extension blocked, or an answer without CORS
+ *  headers (a gateway error page, for one). The browser hides which. Still a
+ *  TypeError with the browser's message, as callers saw before. */
+export class FetchFailedError extends TypeError {
+  constructor(cause: TypeError) {
+    super(cause.message);
+    this.cause = cause;
+  }
+}
+
 function toRoutineItem(raw: Record<string, unknown>): RoutineItem {
   return {
     id: raw.id as string,
@@ -361,15 +372,21 @@ class WorkspaceApi {
     }
 
     const url = `${API_URL}${path}`;
-    const res = await fetch(url, {
-      ...options,
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-        ...options.headers,
-      },
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...options,
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+          ...options.headers,
+        },
+      });
+    } catch (error) {
+      // Aborts and timeouts stay DOMExceptions, so callers can still tell them apart.
+      throw error instanceof TypeError ? new FetchFailedError(error) : error;
+    }
 
     // An identity the server could not verify (usually expired) is rejected
     // outright since Workspace v1.1 — the workspace token no longer covers

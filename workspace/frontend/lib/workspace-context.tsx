@@ -5,6 +5,7 @@ import { isRoutineSession, isIssueWorkSession } from '@/lib/conversation-list';
 import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMe } from '@/hooks/use-me';
 import { ApiError, workspaceApi } from './api';
+import { workspaceLoadFailureReason, type WorkspaceLoadFailureReason } from './workspace-load-failure';
 import { StopRequestTracker, confirmsStop } from './stop-requests';
 import { useOpenAgentsAuth } from './openagents-auth-context';
 import { generateUserId, getStoredIdentity, storeIdentity } from './identity';
@@ -160,6 +161,13 @@ interface LastMessageInfo {
   at?: number;
 }
 
+/** Opening the workspace failed. `status` is set only when the service answered. */
+interface WorkspaceLoadFailure {
+  message: string;
+  status: number | null;
+  reason: WorkspaceLoadFailureReason;
+}
+
 interface WorkspaceContextValue {
   workspace: Workspace | null;
   token: string;
@@ -209,7 +217,7 @@ interface WorkspaceContextValue {
   setSessionOrchestration: (sessionId: string, updates: { mode?: string; responseMode?: 'proactive' | 'passive'; instruction?: string | null; workflowId?: string | null }) => Promise<void>;
   renameWorkspace: (name: string) => Promise<void>;
   refreshWorkspace: () => Promise<void>;
-  workspaceLoadError: { message: string; status: number | null } | null;
+  workspaceLoadError: WorkspaceLoadFailure | null;
   retryWorkspace: () => void;
   refreshAgents: (opts?: { panels?: boolean }) => Promise<void>;
   refreshFiles: () => Promise<void>;
@@ -506,7 +514,7 @@ export function WorkspaceProvider({
     return v;
   }, []);
   const [loading, setLoading] = useState(true);
-  const [workspaceLoadError, setWorkspaceLoadError] = useState<{ message: string; status: number | null } | null>(null);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<WorkspaceLoadFailure | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const retryWorkspace = useCallback(() => setLoadAttempt(attempt => attempt + 1), []);
   const [error, setError] = useState<string | null>(null);
@@ -1828,8 +1836,11 @@ export function WorkspaceProvider({
         if (lost) forgetWorkspaceSnapshot(key);
         if (!cancelled && (!snapshot || lost)) {
           const message = e instanceof Error ? e.message : 'Failed to load workspace';
+          const reason = workspaceLoadFailureReason(e);
+          // The requests worked and the page failed on the result: keep the stack.
+          if (reason === 'unexpected') console.error('Workspace failed to load', e);
           setError(message);
-          setWorkspaceLoadError({ message, status });
+          setWorkspaceLoadError({ message, status, reason });
         }
       } finally {
         if (!cancelled) setLoading(false);

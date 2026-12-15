@@ -8,6 +8,11 @@ export function getProjectPreviewUrl(path: string, apiBase = getApiBaseUrl()): s
   return (apiBase === '/wsapi' ? HOSTED_API : apiBase) + path;
 }
 
+/** Whether `apiBase` is the openagents.org service, directly or through the web proxy. */
+export function isHostedApi(apiBase = getApiBaseUrl()): boolean {
+  return apiBase === HOSTED_API || apiBase === '/wsapi';
+}
+
 /** Keep API traffic direct so frequent browser polling bypasses the frontend CDN. */
 export function getApiBaseUrl(configured = process.env.NEXT_PUBLIC_API_URL): string {
   return (configured || HOSTED_API).replace(/\/+$/, '');

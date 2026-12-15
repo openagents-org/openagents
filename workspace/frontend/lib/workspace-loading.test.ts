@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceProvider, useWorkspace } from './workspace-context';
-import { ApiError } from './api';
+import { ApiError, FetchFailedError } from './api';
 import { clearWorkspaceSnapshots } from './workspace-snapshot';
 
 const api = vi.hoisted(() => Object.fromEntries([
@@ -129,9 +129,9 @@ describe('workspace initial loading', () => {
 
   it('reports a failed initial load and retries the full workspace and roster', async () => {
     essentials();
-    api.discover.mockRejectedValueOnce(new Error('Service busy'));
+    api.discover.mockRejectedValueOnce(new FetchFailedError(new TypeError('Failed to fetch')));
     await render();
-    expect(state?.workspaceLoadError).toEqual({ message: 'Service busy', status: null });
+    expect(state?.workspaceLoadError).toEqual({ message: 'Failed to fetch', status: null, reason: 'network' });
     expect(state?.agents).toEqual([]);
     await act(async () => state?.retryWorkspace());
     expect(state?.workspaceLoadError).toBeNull();
