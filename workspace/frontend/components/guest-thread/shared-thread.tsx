@@ -108,14 +108,12 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
       cancelQueued={preview ? undefined : thread.cancelQueued}
       join={preview ? undefined : thread.join}
       cancelName={preview ? undefined : thread.cancelName}
-      headerActions={preview ? undefined : (
-        <>
-          {/* A published jam's views, likes and forks. On another host nobody is signed in: a like goes through the web app's page. */}
-          {info.published && <JamSocialBar token={token} bearer={idToken} authReady={!loading}
-            onSignIn={() => { if (elsewhere) toApp(false); else goToCentralLogin(() => { void signIn(); }); }} />}
-          {info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
-        </>
+      // A published jam's views, likes and forks, under More. On another host nobody is signed in: a like goes through the web app's page.
+      headerActions={preview || !info.published ? undefined : (
+        <JamSocialBar token={token} bearer={idToken} authReady={!loading}
+          onSignIn={() => { if (elsewhere) toApp(false); else goToCentralLogin(() => { void signIn(); }); }} />
       )}
+      headerPrimary={preview ? undefined : info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
       composerReplacement={readOnly ? (info.canFork ? (
         <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} startOpen={forkNow}
           elsewhere={elsewhere ? (ask?: string) => toApp(true, ask) : undefined} />

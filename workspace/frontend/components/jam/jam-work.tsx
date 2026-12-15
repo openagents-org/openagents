@@ -15,7 +15,7 @@ export interface WorkArtifact { id: string; name: string; kind: 'file' | 'browse
 // Both rows' labels are one width, so the pills and the chips start on the same line.
 const LABEL = 'flex shrink-0 items-center gap-[7px] whitespace-nowrap text-[12.5px] font-semibold text-foreground lg:w-[150px]';
 const HINT = 'text-xs font-normal text-muted-foreground';
-const CHIP = 'inline-flex max-w-64 shrink-0 items-center border bg-card outline-none transition-colors focus-visible:ring-2 focus-visible:ring-violet-600/40';
+const CHIP = 'inline-flex max-w-64 shrink-0 items-center border bg-card outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-600/60';
 
 export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, onTopic, onArtifact, labels, trailing, thumb, className }: {
   topics: WorkTopic[];

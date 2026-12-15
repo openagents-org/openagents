@@ -50,7 +50,7 @@ export function OwnerAgentUpdateDialog({ open, onOpenChange, load }: {
           <DialogTitle>{t('jamAgentUpdate.title')}</DialogTitle>
           <DialogDescription>{t('jamAgentUpdate.lead')}</DialogDescription>
         </DialogHeader>
-        <DialogBody className="grid gap-3">
+        <DialogBody className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {failed ? <p className="text-sm text-destructive" role="alert">{t('jamAgentUpdate.loadFailed')}</p>
             : !ownerUrl ? <div className="grid place-items-center py-6"><Spinner /></div>
               : (

@@ -15,6 +15,9 @@ export interface ShareFile {
   contentType: string;
   size: number;
   createdAt: string | null;
+  /** When its content last changed (an agent replaced it), and which version this is: 1, then one more per replacement. */
+  updatedAt?: string | null;
+  version?: number;
   /** `openagents:<agent>` or `human`. */
   uploadedBy: string;
 }

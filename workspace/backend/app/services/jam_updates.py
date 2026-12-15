@@ -330,7 +330,8 @@ def put_file(db: Session, workspace: Workspace, channel: Channel, name: str, dat
             except Exception:
                 db.rollback()
                 logger.exception("jam update: the cloud copy's pack was not rebuilt for %s", workspace.id)
-    svc._notice(db, workspace, channel, f"{by} {'updated' if replaced else 'added'} the file {name}.", {"share_addition": True, "share_update": True})
+    svc._notice(db, workspace, channel, f"{by} {'updated' if replaced else 'added'} the file {name}.",
+                {"share_addition": True, "share_update": True, "share_file": {"name": name, "replaced": replaced}})
     db.commit()
     return {"name": name, "bytes": len(data), "type": kind, "replaced": replaced}
 
