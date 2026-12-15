@@ -45,6 +45,8 @@ PRODUCT = "jam"
 _visitor: ContextVar[Optional[str]] = ContextVar("jam_analytics_visitor", default=None)
 _client: ContextVar[Optional[str]] = ContextVar("jam_analytics_client", default=None)
 _reader: ContextVar[Optional[str]] = ContextVar("jam_analytics_reader", default=None)
+_place: ContextVar[Optional[str]] = ContextVar("jam_analytics_place", default=None)     # the network, hashed
+_ours: ContextVar[bool] = ContextVar("jam_analytics_ours", default=False)             # a listed test machine
 
 
 # ── Who is asking ──────────────────────────────────────────────────────────
@@ -104,6 +106,8 @@ async def remember(request: Request) -> None:
         address = forwarded or (request.client.host if request.client else "")
         agent = request.headers.get("user-agent") or ""
         _visitor.set(visitor_hash(address, agent) if address else None)
+        _place.set("jp_" + hmac.new(_key(), address.encode(), hashlib.sha256).hexdigest()[:24] if address else None)
+        _ours.set(bool(address) and address in {a.strip() for a in (config.JAM_ANALYTICS_EXCLUDE_ADDRESSES or "").split(",") if a.strip()})
         _client.set(client_kind(agent))
         _reader.set(reader_kind(agent))
     except Exception:  # noqa: BLE001
@@ -120,9 +124,60 @@ def _internal(distinct_id: Optional[str]) -> bool:
     return ident.startswith("seed-") and ident.endswith("@openagents.org")
 
 
+def _listed(email: str) -> bool:
+    """One of ours by account: the team, a listed test account (its +aliases too) or a listed domain."""
+    email = (email or "").strip().lower()
+    if "@" not in email:
+        return False
+    local, _, domain = email.rpartition("@")
+    plain = f"{local.split('+')[0]}@{domain}"
+    entries = [e.strip() for e in f"{config.JAM_TEAM_EMAILS or ''},{config.JAM_ANALYTICS_EXCLUDE or ''}".lower().split(",") if e.strip()]
+    return any(email.endswith(e) if e.startswith("@") else e in (email, plain) for e in entries)
+
+
+# Browsers and networks one of ours signed in from. Kept in the shared cache (every backend
+# process sees the same answer); each process remembers what it was told for ten minutes.
+_marks: Dict[str, tuple] = {}
+_MARK_DAYS = {"jv_": 90, "jp_": 7}
+
+
+def _mark(key: Optional[str]) -> None:
+    if not key or _marks.get(key, (False, 0)) > (True, time.time()):
+        return
+    _marks[key] = (True, time.time() + 600)
+    try:
+        from app import cache
+        cache.set_bytes(f"jam-analytics:ours:{key}", b"1", _MARK_DAYS.get(key[:3], 30) * 86400)
+    except Exception:  # noqa: BLE001
+        logger.debug("jam analytics: mark skipped", exc_info=True)
+
+
+def _marked(key: Optional[str]) -> bool:
+    if not key:
+        return False
+    known, until = _marks.get(key, (False, 0))
+    if until > time.time():
+        return known
+    try:
+        from app import cache
+        known = cache.get_bytes(f"jam-analytics:ours:{key}") is not None
+    except Exception:  # noqa: BLE001
+        known = False
+    if len(_marks) > 50_000:
+        _marks.clear()
+    _marks[key] = (known, time.time() + 600)
+    return known
+
+
 def _team(distinct_id: Optional[str]) -> bool:
-    emails = {e.strip() for e in (config.JAM_TEAM_EMAILS or "").split(",") if e.strip()}
-    return (distinct_id or "").lower() in emails
+    """Ours, not usage: a listed account, a browser or network such an account signed in from,
+    or a listed test machine."""
+    ident = (distinct_id or "").lower()
+    if _listed(ident):
+        _mark(visitor())
+        _mark(_place.get())
+        return True
+    return _ours.get() or _marked(ident if ident.startswith("jv_") else None) or _marked(visitor()) or _marked(_place.get())
 
 
 # ── Sending ────────────────────────────────────────────────────────────────
@@ -163,12 +218,17 @@ def emit(distinct_id: Optional[str], event: str, props: Optional[Dict[str, Any]]
         return False
     body: Dict[str, Any] = {"product": PRODUCT, "role": role, "active": bool(active and person),
                             "signed_in": "@" in distinct_id, "client": _client.get()}
-    if _team(distinct_id):
+    props = dict(props or {})
+    # What a jam's agent does has no person: it is ours when the jam is.
+    ours_jam = props.pop("team_jam", False)
+    team = _team(distinct_id) or (ours_jam and not person)
+    if team:
         body["team"] = True
     if not person:
         body["$process_person_profile"] = False
-    body.update(props or {})
-    return analytics.capture(distinct_id, event, body)
+    body.update(props)
+    # PostHog's own "internal and test users" filter reads this from the person.
+    return analytics.capture(distinct_id, event, body, {"$internal_or_test_user": True} if team and person else None)
 
 
 def actor(db, authorization: Optional[str], email: Optional[str] = None) -> Optional[str]:
@@ -221,6 +281,8 @@ def jam_props(workspace, **more) -> Dict[str, Any]:
     props = {"jam_id": workspace.slug, "jam_flow": noted.get("flow") or workspace.slug,
              "hosting": noted.get("hosting"), "claimed": bool(workspace.creator_email),
              "published": bool(_share(workspace).get("published_at"))}
+    if noted.get("team") or _listed(getattr(workspace, "creator_email", None) or "") or _marked(noted.get("aid")):
+        props["team_jam"] = True
     props.update(more)
     return props
 
@@ -278,6 +340,8 @@ def created(db, workspace, authorization: Optional[str], *, draft_key: Optional[
     flags = {"flow": flow, "hosting": hosting or "local"}
     if who and "@" not in who:
         flags["aid"] = who
+    if _team(who):
+        flags["team"] = True
     svc._set_share_flag(db, workspace, analytics=flags)
     db.commit()
     emit(who or flow, "jam_created", jam_props(workspace, via="setup_page" if draft_key else "direct", **counts),

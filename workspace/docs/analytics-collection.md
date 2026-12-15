@@ -130,6 +130,24 @@ tokens, addresses. The invented `seed-*@openagents.org` profiles are skipped.
   `to_agent = true`; `jam_created` by `hosting`; `jam_claimed` and
   `jam_published` as a share of `jam_created`.
 
+### Our own activity
+
+Events from the team and from test accounts are still sent, marked
+`team: true`, and every dashboard leaves them out. A person event also sets
+the person property `$internal_or_test_user`, which PostHog's "internal and
+test users" filter reads. Ours means:
+
+- an account in `JAM_TEAM_EMAILS` or `JAM_ANALYTICS_EXCLUDE` (an email, its
+  `+aliases`, or a whole domain written `@domain`);
+- a browser (90 days) or network (7 days) such an account signed in from, so
+  what is done there signed out, and what an agent fetches from there, is
+  marked too;
+- a network address in `JAM_ANALYTICS_EXCLUDE_ADDRESSES` (test machines);
+- for events without a person (an agent's answers), a jam made by one of ours.
+
+A real guest in one of our jams still counts. The network rule also marks
+other people on the same network for those 7 days.
+
 ### Limits
 
 - The 30-minute "once" for opens and views is decided in the shared cache; if

@@ -238,6 +238,13 @@ class Config:
     # Who reviews reports of published jams (hosted): sign-in emails, comma-separated.
     # They see the reports page (/jams/reports) and can unpublish a reported jam. Unset: nobody.
     JAM_TEAM_EMAILS: str = os.environ.get("JAM_TEAM_EMAILS", "").strip().lower()
+    # Whose Jam activity is ours and not usage (hosted analytics): the team above, plus these.
+    # Comma-separated: an email (its +aliases too) or a whole domain as "@domain". Their events
+    # are still sent, marked team, and dashboards leave them out. A browser or network one of
+    # them signed in from is remembered, so what they do there signed out is marked as well.
+    JAM_ANALYTICS_EXCLUDE: str = os.environ.get("JAM_ANALYTICS_EXCLUDE", "").strip().lower()
+    # Network addresses that are always ours (test machines), comma-separated.
+    JAM_ANALYTICS_EXCLUDE_ADDRESSES: str = os.environ.get("JAM_ANALYTICS_EXCLUDE_ADDRESSES", "").strip()
     # Where a person who opens the Jam host in a browser lands, and the "about"
     # link in its llms.txt (e.g. "https://openagents.org/jam"). Unset: this
     # server's own web app (FRONTEND_BASE_URL). Agents still get the instructions.
