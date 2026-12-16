@@ -13,7 +13,7 @@ import { unstable_cache } from 'next/cache';
  * The same address always leads to the same page (remembered for a day), so an agent that
  * opens it and a person who then taps it don't make two.
  */
-export const dynamic = 'force-dynamic';
+// (Not 'force-dynamic': that turns off the cache that keeps one address to one page. Reading the request already makes this dynamic.)
 
 const API = (process.env.NEXT_PUBLIC_API_URL || 'https://workspace-endpoint.openagents.org').replace(/\/+$/, '');
 const HEADERS = { 'Content-Type': 'application/json', 'User-Agent': 'jam-agent/1.0 (chat-app address)' };
