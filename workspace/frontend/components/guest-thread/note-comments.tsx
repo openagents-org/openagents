@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { MessageSquare, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 import { aboutArea, findTextRange, parseAbout, type Area } from '@/lib/jam-annotate';
 import { useT } from '@/lib/i18n';
@@ -36,9 +36,10 @@ export function textInBox(page: HTMLElement, box: { left: number; top: number; r
 }
 
 /**
- * Comments on the page of notes, as on a file: about a passage selected in a note, or about an
- * area drawn over the page (a chart placed in it, a table, a few paragraphs). The comments show
- * in the Comments tab beside the conversation (`dock.host`); a comment's spot can be shown again.
+ * Comments on the page of notes, as on a file. A comment points at the page one way: an area
+ * drawn over it (a chart placed in it, a table, a few paragraphs), which keeps the words found
+ * inside. The comments show in the Comments tab beside the conversation (`dock.host`); a
+ * comment's spot can be shown again.
  */
 export function NoteComments({ setup, dock, children }: {
   setup: ArtifactCommentsSetup;
@@ -54,31 +55,19 @@ export function NoteComments({ setup, dock, children }: {
   const bodyRef = useRef<HTMLDivElement>(null);
   const page = () => bodyRef.current?.querySelector<HTMLElement>('[data-jam-note-page]') ?? null;
   const canAnnotate = setup.canComment;
-  const [selected, setSelected] = useState<{ text: string; left: number; top: number } | null>(null);
   const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [areaMode, setAreaMode] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [flash, setFlash] = useState<Area | null>(null);
-  const commentOn = (about: string) => { setSeed({ text: about, nonce: Date.now() }); setSelected(null); dock.show(); };
+  const commentOn = (about: string) => { setSeed({ text: about, nonce: Date.now() }); dock.show(); };
 
-  // A passage selected in a note's own text (what is placed in a note has its own viewer to comment in).
-  const readSelection = () => {
-    if (!canAnnotate || areaMode) return;
-    const picked = window.getSelection(), host = bodyRef.current, sheet = page();
-    const text = picked?.toString().replace(/\s+/g, ' ').trim() ?? '';
-    const node = picked?.anchorNode;
-    const inside = !!node && !!sheet?.contains(node) && !(node.parentElement?.closest('[data-jam-note-index], [data-jam-note-embed]'));
-    if (!host || !picked || picked.rangeCount === 0 || text.length < 2 || !inside) { setSelected(null); return; }
-    const at = picked.getRangeAt(0).getBoundingClientRect(), box = host.getBoundingClientRect();
-    setSelected({ text: text.slice(0, 500), left: Math.max(0, Math.min(at.left - box.left, box.width - 170)), top: at.bottom - box.top + 6 });
-  };
   useEffect(() => {
     if (!areaMode) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setAreaMode(false); setDrag(null); } };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [areaMode]);
-  const toggleArea = () => { setAreaMode((now) => !now); setSelected(null); setDrag(null); };
+  const toggleArea = () => { setAreaMode((now) => !now); setDrag(null); };
 
   // A box drawn over the page: its place is kept relative to the page of notes.
   const endDrag = () => {
@@ -121,7 +110,7 @@ export function NoteComments({ setup, dock, children }: {
   };
   const flashBox = boxOnPage(flash);
   return (
-    <div className="relative" ref={bodyRef} onMouseUp={readSelection} onKeyUp={readSelection} data-jam-note-comments="">
+    <div className="relative" ref={bodyRef} data-jam-note-comments="">
       {areaMode && (
         <div className="pointer-events-none sticky top-0 z-30 flex h-0 justify-center" data-artifact-annotate-bar="area">
           <div className="pointer-events-auto mt-1 flex h-8 items-center gap-2 rounded-full border bg-background py-1 pr-1 pl-3.5 text-xs text-muted-foreground shadow-md">
@@ -131,12 +120,6 @@ export function NoteComments({ setup, dock, children }: {
         </div>
       )}
       {children}
-      {canAnnotate && selected && !areaMode && (
-        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => commentOn(selected.text)} style={{ left: selected.left, top: selected.top }} data-artifact-comment-selection=""
-          className="absolute z-20 inline-flex items-center gap-1.5 rounded-full border border-violet-700/50 bg-background px-3 py-1 text-[12.5px] font-medium text-violet-800 shadow-md outline-none hover:bg-violet-50 focus-visible:ring-2 focus-visible:ring-violet-600/60 dark:border-violet-400/50 dark:text-violet-200 dark:hover:bg-violet-400/10">
-          <MessageSquare className="size-3.5" aria-hidden="true" />{t('jamComments.commentOnThis')}
-        </button>
-      )}
       {/* Dragging a box over the page of notes, whatever lies there: text, a table, a chart placed in the note. */}
       {areaMode && (
         <div className="absolute inset-0 z-20 cursor-crosshair touch-none bg-violet-600/5" data-artifact-area-layer=""

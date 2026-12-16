@@ -34,7 +34,7 @@ function setup(canComment = true) {
 const page = () => React.createElement('article', { 'data-jam-note-page': '' },
   React.createElement('p', { id: 'passage' }, 'China passed the United States in 2006.'));
 
-it('comments on the notes go to the Comments tab, under the notes’ own name, about the passage selected', async () => {
+it('comments on the notes go to the Comments tab, under the notes’ own name; an area is the one way to point', async () => {
   const { client, value } = setup();
   const onCount = vi.fn(), show = vi.fn();
   await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show, onCount }, children: page() })); });
@@ -42,25 +42,20 @@ it('comments on the notes go to the Comments tab, under the notes’ own name, a
   // The panel sits in the tab beside the conversation, with "Select an area" by the comment box.
   expect(dockHost.querySelector('[data-artifact-comments-panel="docked"] [data-artifact-comment-input]')).toBeTruthy();
   expect(dockHost.querySelector('[data-artifact-select-area="off"]')).toBeTruthy();
-  // A passage selected in a note offers "Comment on this" beside it; taking it opens the tab with the passage named.
+  // Selecting text in a note offers nothing: a comment points at the page by an area drawn on it.
   const passage = host.querySelector('#passage')!;
   const range = document.createRange(); range.selectNodeContents(passage);
-  range.getBoundingClientRect = () => ({ left: 10, right: 100, top: 10, bottom: 30, width: 90, height: 20, x: 10, y: 10, toJSON: () => ({}) }) as DOMRect;
   window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
   await act(async () => { passage.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
-  const offer = host.querySelector('[data-artifact-comment-selection]') as HTMLElement;
-  expect(offer).toBeTruthy();
-  await act(async () => { offer.click(); });
-  expect(show).toHaveBeenCalled();
-  expect(dockHost.querySelector('[data-artifact-comment-quote]')?.textContent).toContain('China passed the United States in 2006.');
-  // Writing it stores the comment on the notes, with the passage.
+  expect(host.querySelector('[data-artifact-comment-selection]')).toBeNull();
+  // A comment without an area is still a comment on the notes.
   const box = dockHost.querySelector('[data-artifact-comment-input]') as HTMLTextAreaElement;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Check this number');
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => { (dockHost.querySelector('[data-artifact-comment-form]') as HTMLFormElement).requestSubmit(); });
-  expect(client.add).toHaveBeenCalledWith(NOTES_ARTIFACT, 'Check this number', 'China passed the United States in 2006.');
+  expect(client.add).toHaveBeenCalledWith(NOTES_ARTIFACT, 'Check this number', undefined);
   expect(onCount).toHaveBeenLastCalledWith(1);
   // "Select an area" turns the page into a surface to draw a box on; Esc leaves it.
   await act(async () => { (dockHost.querySelector('[data-artifact-select-area]') as HTMLElement).click(); });
@@ -69,15 +64,12 @@ it('comments on the notes go to the Comments tab, under the notes’ own name, a
   expect(host.querySelector('[data-artifact-area-layer]')).toBeNull();
 });
 
-it('someone who may not comment reads the comments and is offered nothing to select', async () => {
+it('someone who may not comment reads the comments and cannot draw an area', async () => {
   const { value } = setup(false);
   await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show: vi.fn(), onCount: vi.fn() }, children: page() })); });
+  expect(dockHost.querySelector('[data-artifact-comments-panel="docked"]')).toBeTruthy();
   expect(dockHost.querySelector('[data-artifact-comment-input]')).toBeNull();
-  const passage = host.querySelector('#passage')!;
-  const range = document.createRange(); range.selectNodeContents(passage);
-  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
-  await act(async () => { passage.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
-  expect(host.querySelector('[data-artifact-comment-selection]')).toBeNull();
+  expect(dockHost.querySelector('[data-artifact-select-area]')).toBeNull();
 });
 
 it('a box says what it covers: the words inside it, and the file placed in the note under it', async () => {
