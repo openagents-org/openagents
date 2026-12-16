@@ -714,6 +714,8 @@ def create_guest(db: Session, token: str, name: Optional[str], authorization: Op
         db.commit()
         return {"guest": {"id": guest.id, "name": guest.display_name}, "session": session}
     # Nobody signed in, on a jam with free questions: a guest by name only, for those few questions.
+    from app.services.jam_fork import refuse_new_guest
+    refuse_new_guest(db, link)   # a published jam is read-only for someone new, with or without an account: they ask in a copy of their own
     display = clean_name(name, 40) or ("Guest" if free_guests(link) else "")
     if not display or has_unsafe_chars(display):
         raise LinkError(400, "Choose a name of 1-40 characters")
@@ -1183,13 +1185,27 @@ def _launcher_command() -> str:
 
 
 def _page_view(workspace: Workspace) -> dict:
-    """For the owner of a page made the fast way: that it is one, and what the safety check found in its files."""
+    """For the owner of a page made the fast way (or a fork made without an account): when it closes
+    unless someone signs in, and what the safety check found in its files."""
     from app.services import jam_show
-    if not jam_show.is_page(workspace):
+    if not jam_show.closes_unclaimed(workspace):
         return {}
     when = jam_show.expires_at(workspace)
     return {"page": {"safety": jam_show.findings(workspace), "held": jam_show.held(workspace),
                      "expiresAt": when.isoformat() if when else None}}
+
+
+def _owner_free_view(db: Session, workspace: Workspace, channel: Channel) -> dict:
+    """An unclaimed jam whose agent is a cloud copy: the questions its owner may still ask with no account."""
+    if workspace.creator_email:
+        return {}
+    try:
+        from app.services import jam_fork
+        from app.services.jam_cloud import copies
+        free = copies.owner_free_questions(db, jam_fork._copy(db, workspace, channel))
+    except Exception:
+        return {}
+    return {"freeQuestions": free} if free else {}
 
 
 def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
@@ -1208,6 +1224,7 @@ def describe_room(db: Session, workspace: Workspace, channel: Channel) -> dict:
         # For the owner's "How to start": the launcher to run (`up`, then `start <agent>`).
         "launcherCommand": _launcher_command(),
         **_page_view(workspace),
+        **_owner_free_view(db, workspace, channel),
         "share": {"claimed": bool(workspace.creator_email), "movedTo": None,
                   "keptAsWorkspace": bool(((workspace.settings or {}).get("openagents_share") or {}).get("kept_as_workspace")),
                   **_fork_view(db, workspace, channel, owner=True)},

@@ -1637,6 +1637,7 @@ export const messages: Messages = {
     signUpToFork: '注册后 Fork',
     failed: '操作失败，请重试。',
     readOnly: '这个 Jam 已公开且为只读。你的提问会发给你自己的 {agent} 私人副本。',
+    readOnlyFree: '这个 Jam 已公开且为只读。你的提问会发给你自己的 {agent} 私人副本。前几次提问免费，无需账号。',
     readOnlyNoFork: '这个 Jam 已公开且为只读。',
     public: '已公开',
     publish: '发布',

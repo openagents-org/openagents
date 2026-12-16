@@ -1431,7 +1431,7 @@ def test_a_guest_forks_a_jam_and_gets_a_sealed_copy_of_its_agent(client, db, clo
     # Not until the owner allows it, and never signed out.
     assert info()["canFork"] is False and client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=sam).status_code == 403
     assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": True}, headers=owner).json()["data"]["allowFork"] is True
-    assert info()["canFork"] is True and client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
+    assert info()["canFork"] is True
     # A message in the original after it was created: not part of a fork.
     maya = _guest(client, token, "Maya")
     _post(client, token, maya["session"], "a comment only the original has")
@@ -2437,6 +2437,60 @@ def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, 
     r = _free_post(client, token, guest["session"], "@site-helper one more")
     assert r.status_code == 401 and r.json()["data"]["freeSpent"] is True
     assert len(cloud.started) == before + 3
+
+
+def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_questions(client, db, cloud, no_push, monkeypatch):
+    from app.services import workspace_limits
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    _claimed(client, owner, network)
+    assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]["published"] is True
+    # The published jam itself stays read-only for someone new.
+    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"}).status_code == 403
+    # No account: a private copy all the same, belonging to nobody yet.
+    r = client.post(f"/v1/guest-links/public/{token}/fork-jam")
+    assert r.status_code == 200 and r.json()["code"] == 0, r.text
+    made = r.json()["data"]
+    slug, mine = made["slug"], {"X-Workspace-Token": made["ownerUrl"].split("token=")[1]}
+    jam = client.get(f"/v1/guest-links/jam?network={slug}", headers=mine).json()["data"]
+    assert jam["share"]["claimed"] is False and jam["share"]["sealed"] is True and jam["freeQuestions"] == {"limit": 3, "left": 3}
+    assert jam["page"]["expiresAt"]            # closes unless someone signs in to keep it
+    copy = db.query(JamCopy).filter_by(workspace_id=jam["workspace"]["id"]).one()
+    assert copy.created_by == "guest-fork"
+    # A fork like any other: counted, and the owner sees it and can switch it off.
+    assert client.get(f"/v1/guest-links/public/{token}/card").json()["data"]["forks"] == 1
+    assert [f["owner"] for f in client.get(f"/v1/jam/forks?network={network}", headers=owner).json()["data"]["forks"]] == [None]
+    _finish(client, cloud.started[-1])     # the copy's readiness check
+    # Three questions from the owner page, with no sign-in: OpenAgents pays.
+    url, before = f"/v1/guest-links/jam/messages?network={slug}", len(cloud.started)
+    for n in range(3):
+        assert client.post(url, json={"content": f"@site-helper question {n}", "idempotency_key": f"free-{n}"}, headers=mine).status_code == 200
+        assert cloud.started[-1]["payer"] == {"system": True}
+        assert _finish(client, cloud.started[-1], output=f"answer {n}").status_code == 200
+    assert len(cloud.started) == before + 3
+    assert client.get(f"/v1/guest-links/jam?network={slug}", headers=mine).json()["data"]["freeQuestions"]["left"] == 0
+    # The fourth is not run: the agent's place says to sign in.
+    assert client.post(url, json={"content": "@site-helper one more", "idempotency_key": "free-3"}, headers=mine).status_code == 200
+    assert len(cloud.started) == before + 3
+    # Signing in on the owner page keeps the copy: it no longer closes.
+    _claimed(client, mine, slug)
+    kept = client.get(f"/v1/guest-links/jam?network={slug}", headers=mine).json()["data"]
+    assert kept["share"]["claimed"] is True and not kept["page"]["expiresAt"] and "freeQuestions" not in kept
+
+    # Limits: so many copies without an account a day on the whole server, so many an hour from one network.
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FORKS_PER_DAY", 1)
+    r = client.post(f"/v1/guest-links/public/{token}/fork-jam")
+    assert r.status_code == 429 and "Sign up" in r.json()["message"]
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FORKS_PER_DAY", 300)
+    monkeypatch.setattr(workspace_limits, "ANON_WORKSPACES_PER_HOUR", 1)
+    workspace_limits._local.clear()
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 200
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 429
+    # A signed-in fork is not held back by them.
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers={"Authorization": f"Bearer {_account('Sam')}"}).json()["code"] == 0
+    # Free questions switched off: forking needs an account again.
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
 
 
 def test_free_questions_stop_at_the_jams_daily_limit(client, db, cloud, no_push, monkeypatch):

@@ -121,12 +121,26 @@ describe('a published jam for a visitor', () => {
     expect(host.querySelector('[data-open]')).toBeNull();      // no dialog in the way
   });
 
-  it('signed out: the dialog shows the message, and sign-up keeps it for the way back', async () => {
+  it('signed out: the message goes to a copy made without an account, with no dialog and no sign-up', async () => {
+    api.forkJam.mockResolvedValue({ ownerUrl: 'https://app.test/own/fork-3', guestUrl: 'g', slug: 'fork-3' });
+    const onSignUp = vi.fn();
+    await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: null, onSignUp, agent: 'helper' }));
+    expect(host.querySelector('[data-jam-visitor-note]')!.textContent).toContain('jamFork.readOnlyFree');
+    await type('Make the moons blue');
+    await click('[data-jam-visitor-send]');
+    expect(api.forkJam).toHaveBeenCalledWith('tok', null);
+    expect(api.keepAskFor).toHaveBeenCalledWith('fork-3', 'Make the moons blue');
+    expect(host.querySelector('[data-open]')).toBeNull();
+    expect(onSignUp).not.toHaveBeenCalled();
+  });
+
+  it('signed out and no more copies without an account: the dialog shows the message, and sign-up keeps it for the way back', async () => {
+    api.forkJam.mockRejectedValue(new GuestThreadError('server', 'Too many copies', 429));
     const onSignUp = vi.fn();
     await render(React.createElement(VisitorAskBox, { token: 'tok', idToken: null, onSignUp, agent: 'helper' }));
     await type('Make the moons blue');
     await click('[data-jam-visitor-send]');
-    expect(api.forkJam).not.toHaveBeenCalled();
+    expect(api.forkJam).toHaveBeenCalledWith('tok', null);
     expect(host.querySelector('[data-jam-fork-ask]')!.textContent).toContain('Make the moons blue');
     await click('[data-jam-fork-confirm]');
     expect(onSignUp).toHaveBeenCalled();

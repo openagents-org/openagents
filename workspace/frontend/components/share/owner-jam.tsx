@@ -176,7 +176,8 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   sendRef.current = jam.send;
   const askAgent = data?.agents[0]?.name ?? '';
   useEffect(() => {
-    if (!pendingAsk || pendingAsk.failed || jam.status !== 'ready' || !copyClient || loading || !idToken) return;
+    // Signed in, or with no account in a jam nobody signed in to yet (its agent answers the free questions).
+    if (!pendingAsk || pendingAsk.failed || jam.status !== 'ready' || !copyClient || loading || (!idToken && !unclaimed)) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const check = async () => {
@@ -196,7 +197,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
     };
     void check();
     return () => { live = false; if (timer) clearTimeout(timer); };
-  }, [pendingAsk, jam.status, copyClient, loading, idToken, slug, askAgent]);
+  }, [pendingAsk, jam.status, copyClient, loading, idToken, unclaimed, slug, askAgent]);
 
   if (jam.status === 'moved') {
     const href = jam.movedTo ? threadPath(jam.movedTo.slug, jam.movedTo.channel) : null;

@@ -17,7 +17,7 @@ Flags live in the jam workspace's `settings.openagents_share`: `allow_fork`, `pu
 import base64
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
@@ -224,8 +224,27 @@ def _topics_and_intro(db, workspace, channel) -> tuple:
     return topics, intro
 
 
+GUEST_FORK = "guest-fork"   # created_by of a copy forked by someone with no account
+
+
+def guest_forks_on() -> bool:
+    """Someone with no account may fork: their copy answers the free questions (JAM_FREE_QUESTIONS), then asks for an account."""
+    import app.config as app_config  # read at call time: settings can be reloaded
+    return app_config.config.JAM_FREE_QUESTIONS > 0 and app_config.config.JAM_GUEST_FORKS_PER_DAY > 0
+
+
+def guest_forks_today(db) -> int:
+    from sqlalchemy import func, select
+    from app.services.jam_cloud.models import JamCopy
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    return db.execute(select(func.count()).select_from(JamCopy).where(JamCopy.created_by == GUEST_FORK, JamCopy.created_at >= since)).scalar() or 0
+
+
 def fork(db, token: str, user, authorization: Optional[str]) -> dict:
-    """Make `user` a jam of their own from the jam behind this guest link."""
+    """Make `user` a jam of their own from the jam behind this guest link. Without an account
+    (`user` is None) the new jam is unclaimed: its owner link is the only key, as for any jam
+    made without signing in, and its agent answers the free questions."""
+    import app.config as app_config  # read at call time: settings can be reloaded
     from anyio.from_thread import run as run_async
     from app.routers.files import Base64UploadRequest, upload_file_base64
     from app.routers.guest_links import PublishRequest
@@ -233,14 +252,17 @@ def fork(db, token: str, user, authorization: Optional[str]) -> dict:
     from app.storage import get_file_store
 
     link, workspace, channel = svc.live_link(db, token, authorization)
-    if user is None:
+    if user is None and not guest_forks_on():
         raise svc.LinkError(401, "Sign up or sign in to fork this jam.")
     if not can_fork(db, workspace, channel):
         raise svc.LinkError(403, "This jam can't be forked: its owner hasn't allowed it, or its agent doesn't run as a cloud copy.")
+    if user is None and guest_forks_today(db) >= app_config.config.JAM_GUEST_FORKS_PER_DAY:
+        raise svc.LinkError(429, "Too many people are trying this without an account right now. Sign up or sign in to ask.")
     origin = _copy(db, workspace, channel)
     source = dict(origin.draft or {})
     topics, intro = _topics_and_intro(db, workspace, channel)
-    owner_name = (user.display_name or user.email.split("@")[0])[:60]
+    # No account: the jam has no owner name until someone signs in on its owner page and claims it.
+    owner_name = (user.display_name or user.email.split("@")[0])[:60] if user is not None else None
     title = (channel.title or "Jam")[:120]
     made = svc.publish(db, PublishRequest(
         idempotency_key=f"fork:{uuid.uuid4().hex}", title=title, agent_name=origin.agent_name, agent_type="cloud:jam-copy",
@@ -268,14 +290,16 @@ def fork(db, token: str, user, authorization: Optional[str]) -> dict:
     # The agent: a sealed copy, built from a snapshot of what the original was given.
     selected = [n for n in (source.get("selected_skills") or []) if n in (source.get("skills") or {})]
     forked_from = {"workspace_id": str(workspace.id), "copy_id": origin.id, "title": title, "owner": svc.owner_name_for(db, workspace, channel)}
-    copy = copies.create(db, new_workspace, new_channel, origin.agent_name, created_by=user.email, draft={
+    copy = copies.create(db, new_workspace, new_channel, origin.agent_name, created_by=user.email if user is not None else GUEST_FORK, draft={
         "intro": intro or source.get("intro") or "", "excerpts": topics, "files": names,
         "selected_skills": selected, "skills": {n: source["skills"][n] for n in selected},
         "skill_files": {n: v for n, v in (source.get("skill_files") or {}).items() if n in selected},
         "include_knowledge": source.get("include_knowledge") is not False, "knowledge": source.get("knowledge") or "",
         "sealed": True, "forked_from": forked_from,
     })
-    svc._set_share_flag(db, new_workspace, forked_from=forked_from)
+    from app.services import jam_show
+    # Made without an account: it closes after JAM_PAGE_DAYS unless someone signs in on its owner page and keeps it.
+    svc._set_share_flag(db, new_workspace, forked_from=forked_from, **({jam_show.GUEST_FORK: True} if user is None else {}))
     forks = list(_share(workspace).get("forks") or [])
     forks.append({"workspace_id": str(new_workspace.id), "copy_id": copy.id, "owner": owner_name, "at": datetime.now(timezone.utc).isoformat()})
     svc._set_share_flag(db, workspace, forks=forks[-MAX_FORKS_LISTED:])

@@ -799,7 +799,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           <div className="w-full shrink-0 border-t px-3.5 pt-[9px] pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-jam-composer="">
             {/* Where the agent runs and what a message does, right over the message box. */}
-            {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} free={!isOwner ? info.freeQuestions : undefined} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('mb-[7px]', statusFolds && 'max-sm:hidden')} />}
+            {statusAgent && <AgentStatusBanner agent={statusAgent} ownerName={info.owner.name} isOwner={isOwner} canPost={info.canPost && !removed} publicReadOnly={!isOwner && !!info.published && !guest} guestsCanPost={guestsCanPost} needsApproval={needsApproval} asksOff={asksOff} free={info.freeQuestions} launcherCommand={isOwner ? launcherCommand : undefined} onConnectAgent={isOwner ? onConnectAgent : undefined} className={cn('mb-[7px]', statusFolds && 'max-sm:hidden')} />}
             {queuedMessages.length > 0 && (
               <section className="mb-2 rounded-xl border bg-muted/30 px-3 py-2" aria-label={t('guestThread.queueTitle', { count: queuedMessages.length })} data-jam-queue="">
                 <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -848,7 +848,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             ) : info.canPost ? (
               <>
               {/* Signed out: what asking costs and the way in, as a thin box over the message box. */}
-              {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && !(!isOwner && (info.freeQuestions?.left ?? 0) > 0) && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
+              {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && !((info.freeQuestions?.left ?? 0) > 0) && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
                 people={pingable}
                 agents={info.agents}
@@ -1218,7 +1218,8 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly 
     : isOwner
     ? !agent.online ? t('shareJam.offlineNotice', params) : agent.acceptsGuests === false ? t(agent.type === 'opencode' ? 'shareJam.noGuestRunsOpenCode' : 'shareJam.noGuestRuns', params) : t('shareJam.runsOn', params)
     : !agent.online ? t('guestThread.offlineNotice', params) : agent.acceptsGuests === false ? t('guestThread.noGuestRuns', params) : t('guestThread.runsOn', params);
-  const notice = none ? null : isOwner
+  // An owner with no account (a jam made, or forked, without signing in) still has free questions: that is what a message does.
+  const notice = none ? null : isOwner && !(free && free.left > 0 && guestsCanPost && !asksOff && !needsApproval)
     ? (!guestsCanPost ? t('shareJam.ownerReadOnlyNotice') : asksOff ? t('shareJam.ownerAgentOffNotice', params) : needsApproval ? t('shareJam.ownerApprovalNotice') : t('shareJam.ownerNotice'))
     : publicReadOnly ? t('jamFork.publicNotice') : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params)
     : free ? (free.left > 0 ? t(free.left === 1 ? 'jamPage.freeOne' : 'jamPage.freeLeft', { count: free.left }) : t('jamPage.freeSpent')) : t('guestThread.guestNotice');

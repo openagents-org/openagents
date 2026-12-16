@@ -1,7 +1,7 @@
 """Comments on a jam's artifacts (hosted): the guest link's routes and the owner page's."""
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -157,14 +157,19 @@ class ReportBody(BaseModel):
 
 
 @router.post("/public/{token}/fork-jam")
-def fork_jam(token: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
-    """A signed-in guest makes a jam of their own from this one, with a sealed copy of its agent."""
+def fork_jam(token: str, request: Request, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    """A guest makes a jam of their own from this one, with a sealed copy of its agent. Without an
+    account it is an unclaimed jam whose agent answers the free questions."""
     from app.access import resolve_current_user
-    from app.services import jam_fork
+    from app.services import jam_fork, workspace_limits
     from app.services.jam_cloud import copies as cloud
 
     def work():
         user = resolve_current_user(db, authorization) if authorization else None
+        if authorization and user is None:
+            raise svc.LinkError(401, "Your sign-in expired. Sign in again.")
+        if user is None and jam_fork.guest_forks_on() and workspace_limits.anonymous_limit_reached(workspace_limits.client_ip(request)):
+            raise svc.LinkError(429, "Too many copies were made from this network in the last hour. Sign up or sign in to ask.")
         try:
             result = jam_fork.fork(db, token, user, authorization)
             from app.services import jam_analytics
