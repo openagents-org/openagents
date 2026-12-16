@@ -849,10 +849,13 @@ class JamHostMiddleware:
         except Exception:
             return False
 
-    async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False, own_frames: bool = False):
+    async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False, own_frames: bool = False,
+                            indexed: bool = False):
         """Pass one GET through to the web app and stream its answer back. `framed`: a public
         page, which other sites may embed; the setup page never is. `own_frames`: only this
-        host's own pages may embed it (the owner page previews the guest page in a frame)."""
+        host's own pages may embed it (the owner page previews the guest page in a frame).
+        `indexed`: a published jam at its public address, which search engines may list (the
+        page itself says whether to); every other page tells them to stay away."""
         import httpx
         from app.services.guest_links import frontend_base
         base = frontend_base()
@@ -878,7 +881,7 @@ class JamHostMiddleware:
                     out.append((b"location", r.headers["location"].encode("latin-1")))
                 if page:  # the page carries a secret in its address: never cached, never framed
                     out = [h for h in out if h[0] != b"cache-control"] + [
-                        (b"cache-control", b"no-store"), (b"x-robots-tag", b"noindex"),
+                        (b"cache-control", b"no-store"), *([] if indexed else [(b"x-robots-tag", b"noindex")]),
                         *([] if framed else [(b"x-frame-options", b"SAMEORIGIN" if own_frames else b"DENY")])]
                 await send({"type": "http.response.start", "status": r.status_code,
                             "headers": [(b"referrer-policy", b"no-referrer"), *out]})
@@ -942,7 +945,7 @@ class JamHostMiddleware:
                         return
                     published = self._PUBLISHED.match(path) if scope.get("method") in ("GET", "HEAD") else None
                     if published and published.group(1) not in self._NOT_A_PERSON:
-                        await self._from_web_app(scope, send, f"/jam/p/{published.group(1)}/{published.group(2)}", page=True, framed=True)
+                        await self._from_web_app(scope, send, f"/jam/p/{published.group(1)}/{published.group(2)}", page=True, framed=True, indexed=True)
                         return
                     person = self._PROFILE.match(path)
                     if person and person.group(1) not in self._NOT_A_PERSON and await self._is_person(person.group(1)):
