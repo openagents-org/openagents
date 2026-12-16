@@ -75,6 +75,8 @@ env:
     workspace/frontend/app/jam/own/[slug]/page.test.ts
     workspace/frontend/app/jam/own/[slug]/page.tsx
     workspace/frontend/app/jam/setup/page.tsx
+    workspace/frontend/app/jam/chat/route.ts
+    workspace/frontend/app/jam/new/route.ts
     workspace/frontend/app/jams/layout.tsx
     workspace/frontend/app/jams/page.tsx
     workspace/frontend/app/jams/reports/page.tsx

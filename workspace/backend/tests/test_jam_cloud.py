@@ -2555,3 +2555,31 @@ def test_a_fast_page_on_a_server_without_cloud_agents_takes_the_topics_and_drops
     r = client.post(f"/v1/jam/own/{page['slug']}", headers={"X-Jam-Owner": page["ownerToken"]},
                     json={"add_topics": [{"title": "What was made", "summary": "A page."}], "knowledge": "# Role\nx"})
     assert r.status_code == 200 and [t["title"] for t in r.json()["data"]["jam"]["topics"]] == ["What was made"]
+
+
+def test_the_jam_host_passes_the_beta_chat_app_addresses_to_the_web_app(client, monkeypatch):
+    """/skill-beta.md and /new-beta are the web app's /jam/chat and /jam/new: the query and how the
+    request was made go along, and a redirect to the made page comes back."""
+    import httpx
+    import app.config as app_config
+    import app.main as app_main
+    monkeypatch.setattr(app_config.config, "JAM_HOST", "jam.example.test")
+    monkeypatch.setattr(app_config.config, "FRONTEND_BASE_URL", "https://app.example.test")
+    seen = []
+
+    def web_app(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.url.query.decode(), request.headers.get("sec-fetch-dest"), request.headers.get("x-oa-jam-host")))
+        if request.headers.get("sec-fetch-dest") == "document":
+            return httpx.Response(302, headers={"location": "https://jam.example.test/own/abc?token=t"})
+        return httpx.Response(200, text="steps", headers={"content-type": "text/markdown; charset=utf-8"})
+
+    monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
+    h = {"host": "jam.example.test"}
+    steps = client.get("/skill-beta.md", headers=h)
+    assert steps.status_code == 200 and steps.text == "steps" and steps.headers["x-robots-tag"] == "noindex"
+    assert seen[-1] == ("/jam/chat", "", None, "jam.example.test")
+    made = client.get("/new-beta?title=A%20plan&note=One%0Atext", headers=h)
+    assert made.status_code == 200 and seen[-1][:2] == ("/jam/new", "title=A%20plan&note=One%0Atext")
+    tapped = client.get("/new-beta?title=A%20plan", headers={**h, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate"}, follow_redirects=False)
+    assert tapped.status_code == 302 and tapped.headers["location"] == "https://jam.example.test/own/abc?token=t"
+    assert client.post("/new-beta?title=A%20plan", headers=h).status_code == 404
