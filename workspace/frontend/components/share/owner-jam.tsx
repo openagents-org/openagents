@@ -180,6 +180,8 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   useEffect(() => { const kept = askKeptFor(slug); if (kept) setPendingAsk({ text: kept, failed: false }); }, [slug]);
   const sendRef = useRef(jam.send);
   sendRef.current = jam.send;
+  const refreshRef = useRef(jam.refresh);
+  refreshRef.current = jam.refresh;
   const askAgent = data?.agents[0]?.name ?? '';
   useEffect(() => {
     // Signed in, or with no account in a jam nobody signed in to yet (its agent answers the free questions).
@@ -196,6 +198,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
           const text = pendingAsk.text;
           sendRef.current(newPendingSend(askAgent && !text.includes(`@${askAgent}`) ? `@${askAgent} ${text}` : text));
           if (!idToken) setFreeSent((n) => n + 1);
+          void refreshRef.current();   // the agent's line says it is ready now, not up to half a minute later
           return;
         }
         if (copy?.status === 'failed') { dropAskFor(slug); setPendingAsk({ text: pendingAsk.text, failed: true }); return; }
