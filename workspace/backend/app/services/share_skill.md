@@ -9,7 +9,7 @@ When the person asks to start a jam, to put your work on a page or to share you 
 
 1. Fetch the current instructions with a plain HTTP request: `curl -sS {START}` (or your web fetch tool). Do not open a web browser for this or for any later step: it makes every step many times slower.
 2. Follow them step by step. They put the work on a page in one script and give you the page's link.
-3. Give the person that link, then add the session's results to the page as the instructions say, and end your turn.
+3. Give the person that link, then add the session's results to the page as the instructions say, and end your turn with the link once more: the person must never be left without it.
 
 Rules:
 - Ask the person nothing before you give them the link. The title and everything else are theirs to change on the page.

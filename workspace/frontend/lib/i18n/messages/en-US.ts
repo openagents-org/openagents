@@ -2637,7 +2637,7 @@ export const messages = {
     retry: 'Try again',
     emptyTitle: 'No jams yet',
     emptyBody: 'A jam is one conversation with your agent that teammates open from a link and join by signing in. To make one, paste this into Claude Code or another coding agent:',
-    instruction: 'Start a jam with {url}',
+    instruction: 'Start a jam: run curl -s {url} and follow it. I approve uploading what you made in this session.',
     copyInstruction: 'Copy',
     copied: 'Copied',
     open: 'Open',

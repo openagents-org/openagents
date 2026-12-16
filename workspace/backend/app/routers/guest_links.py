@@ -91,6 +91,8 @@ _SKILL = Path(__file__).resolve().parent.parent / "services" / "share_skill.md"
 
 _LLMS = Path(__file__).resolve().parent.parent / "services" / "share_llms.md"
 
+_NOTES = Path(__file__).resolve().parent.parent / "services" / "share_notes.md"
+
 
 def add_to_claude_url(jam: str) -> str:
     """Claude's install link for a connector that isn't in its directory: it opens the
@@ -199,6 +201,16 @@ def share_start():
     return _markdown_response(_fill_markdown(header + "\n" + _INSTRUCTIONS.read_text(encoding="utf-8")))
 
 
+@router.get("/share/notes.md")
+def share_notes():
+    """Step 3 of the start instructions: how the agent adds the session's notes to its page.
+
+    It is kept out of the start document so an agent reads less before the page exists; the
+    script in step 1 fetches it right after the page is made, in the same command.
+    """
+    return _render_markdown(_NOTES)
+
+
 @router.get("/share/llms.txt")
 def share_llms():
     """llms.txt for OpenAgents Jam: a short overview (not instructions) that links to
@@ -212,6 +224,7 @@ root_router.add_api_route("/jam", share_instructions, methods=["GET"])
 root_router.add_api_route("/jam/skill.md", share_skill, methods=["GET"])
 root_router.add_api_route("/jam/start.md", share_start, methods=["GET"])
 root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
+root_router.add_api_route("/jam/notes.md", share_notes, methods=["GET"])
 
 
 # ---------------------------------------------------------------------------
