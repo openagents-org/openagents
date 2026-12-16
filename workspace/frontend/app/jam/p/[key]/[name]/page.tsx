@@ -54,7 +54,8 @@ const parts = async ({ params }: Params) => {
 };
 
 // A published jam at its own address: /<owner>/<name> on the Jam host, which shows this page.
-// Its preview carries the title, the agent and the owner. Kept out of search results for now.
+// Its preview carries the title, the agent and the owner. Search engines may list it: the owner
+// published it. An address with no jam behind it, and every unpublished jam, stays out.
 export async function generateMetadata(props: Params): Promise<Metadata> {
   const [key, name] = await parts(props);
   const jam = await find(key, name);
@@ -68,6 +69,7 @@ export async function generateMetadata(props: Params): Promise<Metadata> {
     ...(SITE ? { metadataBase: SITE } : {}),
     title,
     description,
+    robots: { index: true, follow: true },
     alternates: { canonical: jam.url },
     openGraph: { type: 'article', siteName: 'OpenAgents Jam', url: jam.url, title, description, images: [image] },
     twitter: { card: 'summary_large_image', title, description, images: [image.url] },

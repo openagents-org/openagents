@@ -1997,7 +1997,8 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     h = {"host": "jam.example.test"}
     page = client.get("/maya-chen/bakery", headers=h)
     assert page.status_code == 200 and page.text == "<html>jam</html>" and seen == ["/jam/p/maya-chen/bakery"]
-    assert "x-frame-options" not in page.headers and page.headers["x-robots-tag"] == "noindex"
+    # A published jam's own address may be listed by search engines: no header tells them to stay away.
+    assert "x-frame-options" not in page.headers and "x-robots-tag" not in page.headers
     assert client.get(f"/~{public_id}/bakery", headers=h).status_code == 200 and seen[-1] == f"/jam/p/~{public_id}/bakery"
     r = client.get("/maya-chen/old-name", headers=h, follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "https://jam.example.test/maya-chen/bakery"
