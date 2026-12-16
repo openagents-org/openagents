@@ -37,7 +37,7 @@ const page = () => React.createElement('article', { 'data-jam-note-page': '' },
 it('comments on the notes go to the Comments tab, under the notes’ own name, about the passage selected', async () => {
   const { client, value } = setup();
   const onCount = vi.fn(), show = vi.fn();
-  await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show, onCount } }, page())); });
+  await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show, onCount }, children: page() })); });
   expect(client.list).toHaveBeenCalledWith(NOTES_ARTIFACT);
   // The panel sits in the tab beside the conversation, with "Select an area" by the comment box.
   expect(dockHost.querySelector('[data-artifact-comments-panel="docked"] [data-artifact-comment-input]')).toBeTruthy();
@@ -45,7 +45,7 @@ it('comments on the notes go to the Comments tab, under the notes’ own name, a
   // A passage selected in a note offers "Comment on this" beside it; taking it opens the tab with the passage named.
   const passage = host.querySelector('#passage')!;
   const range = document.createRange(); range.selectNodeContents(passage);
-  range.getBoundingClientRect = () => ({ left: 10, right: 100, top: 10, bottom: 30, width: 90, height: 20, x: 10, y: 10, toJSON: () => ({}) });
+  range.getBoundingClientRect = () => ({ left: 10, right: 100, top: 10, bottom: 30, width: 90, height: 20, x: 10, y: 10, toJSON: () => ({}) }) as DOMRect;
   window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
   await act(async () => { passage.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
   const offer = host.querySelector('[data-artifact-comment-selection]') as HTMLElement;
@@ -71,7 +71,7 @@ it('comments on the notes go to the Comments tab, under the notes’ own name, a
 
 it('someone who may not comment reads the comments and is offered nothing to select', async () => {
   const { value } = setup(false);
-  await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show: vi.fn(), onCount: vi.fn() } }, page())); });
+  await act(async () => { root.render(React.createElement(NoteComments, { setup: value, dock: { host: dockHost, show: vi.fn(), onCount: vi.fn() }, children: page() })); });
   expect(dockHost.querySelector('[data-artifact-comment-input]')).toBeNull();
   const passage = host.querySelector('#passage')!;
   const range = document.createRange(); range.selectNodeContents(passage);
