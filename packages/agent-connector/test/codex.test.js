@@ -1073,6 +1073,26 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadBusy({ errorMessage: 'stream disconnected before completion' }), false);
   });
 
+  it("codex's own context-window error counts as a too-large thread, and the turn runs in a new one", async () => {
+    // Daily errors dashboard, 2026-12-16: nineteen messages in a row resumed
+    // the same thread and failed the same way.
+    const FULL = 'Error running remote compact task: Codex ran out of room in the model\'s context window. '
+      + 'Start a new thread or clear earlier history before retrying.';
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: FULL }), true);
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: FULL },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /continues in a new one/);
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Payload Too Large: minimax-shim: '
+      + 'request body too large (12009137 bytes > 12000000), url: http://127.0.0.1:8080/v1/responses' }), true);
+  });
+
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {
     const { fake, calls, sent } = fakeAdapter([
       { exitCode: 1, responseText: '', turnStarted: false,

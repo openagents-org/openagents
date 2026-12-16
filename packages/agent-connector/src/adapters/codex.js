@@ -1203,10 +1203,24 @@ class CodexAdapter extends BaseAdapter {
    * (daily errors 2026-12-01: a MiniMax model on NVIDIA NIM, every run of a
    * half-hourly routine). Codex does not know a custom model's window, so it
    * never compacts the thread for it.
+   *
+   * Codex's own wording for the same error (its ContextWindowExceeded) is
+   * "Codex ran out of room in the model's context window. Start a new thread
+   * or clear earlier history before retrying." Seen as `Error running remote
+   * compact task: Codex ran out of room…` on nineteen messages in a row of
+   * one ChatGPT-signed-in agent (daily errors dashboard, 2026-12-16): the
+   * thread had outgrown even what compaction could take, and every message
+   * resumed it again.
+   *
+   * An endpoint can cap the request's size instead: `unexpected status 413
+   * Payload Too Large: … request body too large (12009137 bytes > 12000000)`
+   * (same dashboard, a MiniMax shim). Codex sends the whole thread each
+   * turn, so that thread only grows past the cap. A message that is too big
+   * on its own fails in the new thread too, and the old one is kept.
    */
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
-    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded/i.test(reason);
+    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded|ran out of room in the model.s context window|\b413 Payload Too Large\b|request body too large/i.test(reason);
   }
 
   /**
