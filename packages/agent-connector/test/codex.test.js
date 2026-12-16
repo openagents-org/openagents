@@ -1091,6 +1091,7 @@ describe('Codex — what counts as a stale thread', () => {
     assert.match(sent[0].m, /continues in a new one/);
     assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Payload Too Large: minimax-shim: '
       + 'request body too large (12009137 bytes > 12000000), url: http://127.0.0.1:8080/v1/responses' }), true);
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Request Entity Too Large: <html>' }), true);
   });
 
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {

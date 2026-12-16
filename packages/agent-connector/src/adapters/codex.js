@@ -1216,11 +1216,14 @@ class CodexAdapter extends BaseAdapter {
    * Payload Too Large: … request body too large (12009137 bytes > 12000000)`
    * (same dashboard, a MiniMax shim). Codex sends the whole thread each
    * turn, so that thread only grows past the cap. A message that is too big
-   * on its own fails in the new thread too, and the old one is kept.
+   * on its own fails in the new thread too, and the old one is kept. nginx
+   * and other proxies word it "413 Request Entity Too Large". A turn that
+   * replied and then hit the cap (a large tool result) drops the thread at
+   * once: that result is now part of it, so the next turn would fail too.
    */
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
-    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded|ran out of room in the model.s context window|\b413 Payload Too Large\b|request body too large/i.test(reason);
+    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded|ran out of room in the model.s context window|\b413 (?:Payload|Request Entity) Too Large\b|request body too large/i.test(reason);
   }
 
   /**
