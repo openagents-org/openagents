@@ -654,7 +654,7 @@ it('shows the owner the cloud copy’s state and retry, and never launcher instr
 });
 
 it('lets an owner with no account use the free questions of a cloud copy, then asks to sign in', async () => {
-  const jam = { ...JAM, agents: [COPY_AGENT], freeQuestions: { limit: 3, left: 1 } };
+  const jam = { ...JAM, agents: [{ ...COPY_AGENT, online: true, copyStatus: 'ready' }], freeQuestions: { limit: 3, left: 1 } };
   const base = jamServer(jam, (body) => ({
     id: 'e9', type: 'workspace.message', source: 'human:owner', target: 'channel/share-abc',
     payload: { content: body.content }, metadata: { share_owner: true, client_key: body.idempotency_key }, timestamp: 9, visibility: 'channel',
