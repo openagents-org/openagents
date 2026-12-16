@@ -1613,6 +1613,7 @@ export const messages: Messages = {
     handleSave: '使用这个名称',
     forkAgent: 'Fork 智能体',
     askPlaceholder: '私下向 {agent} 提问…',
+    askPlaceholderShort: '向 {agent} 提问…',
     askPrivately: '私下提问',
     askSendTitle: '你的消息会发给你自己的 {agent} 副本',
     askSendLead: '请先免费注册。之后你会得到一个带有该智能体副本的私人 Jam，你的消息会发到那里。这个 Jam 里的人看不到它。',

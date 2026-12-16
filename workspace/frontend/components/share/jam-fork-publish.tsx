@@ -176,8 +176,8 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
   return (
     <div className="flex flex-col gap-1.5" data-jam-visitor-ask="">
       <div className="flex items-stretch gap-1.5 rounded-md border bg-card p-1 focus-within:border-foreground">
-        <Textarea value={text} rows={1} maxLength={4000} disabled={busy} placeholder={t('jamFork.askPlaceholder', { agent })} aria-label={t('jamFork.askPlaceholder', { agent })}
-          className="max-h-40 min-h-9 flex-1 resize-none rounded-none border-0 bg-transparent px-2 py-1.5 text-[14.5px] shadow-none focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
+        <Textarea value={text} rows={1} maxLength={4000} disabled={busy} placeholder={t('jamFork.askPlaceholderShort', { agent })} aria-label={t('jamFork.askPlaceholder', { agent })}
+          className="max-h-40 min-h-9 min-w-0 flex-1 resize-none overflow-x-hidden rounded-none border-0 bg-transparent px-2 py-1.5 text-[14.5px] shadow-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap focus-visible:ring-0 md:text-[14.5px] dark:bg-transparent"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} data-jam-visitor-input="" />
         <Button size="sm" disabled={busy} onClick={send} className="h-auto min-h-9 self-stretch rounded-[4px] px-3.5 text-sm font-semibold" data-jam-visitor-send="">
