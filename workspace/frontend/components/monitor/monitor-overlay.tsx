@@ -15,7 +15,7 @@ import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
 import { useMessagePolling } from '@/hooks/use-polling';
 import { workspaceApi } from '@/lib/api';
-import { ListOrdered, Square } from 'lucide-react';
+import { ListOrdered, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { Input } from '@/components/ui/input';
@@ -27,6 +27,10 @@ import { ThreadRowMenu } from '@/components/threads/thread-row-menu';
 import { usePendingQueue } from '@/components/chat/use-pending-queue';
 import { agentBusyInThread, arrangeQueuedMessages, queueHolder, useQueuedMessages } from '@/components/chat/use-queued-messages';
 import { QueuedMessageCards } from '@/components/chat/queued-message-cards';
+import { ArtifactContent } from '@/components/artifacts/artifact-content';
+import { takeArtifactOpens, type ArtifactReference } from '@/lib/thread-artifacts';
+import { projectDisplayName } from '@/lib/web-projects';
+import { basename } from '@/components/files/file-utils';
 
 interface MonitorOverlayProps {
   sessionId: string;
@@ -38,7 +42,7 @@ interface MonitorOverlayProps {
 }
 
 export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange }: MonitorOverlayProps) {
-  const { agents, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
+  const { agents, files, knowledge, browserTabs, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
   const t = useT();
   const [showCreateRoutine, setShowCreateRoutine] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -50,6 +54,26 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
   });
 
   const [optimisticMessages, setOptimisticMessages] = useState<WorkspaceMessage[]>([]);
+
+  // A file, web project, document or browser opened from this thread shows
+  // beside the conversation, here. The threads view's preview panel is
+  // behind this full-screen thread, so opening one there showed nothing.
+  const [artifact, setArtifact] = useState<ArtifactReference | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    return takeArtifactOpens(setArtifact);
+  }, [open]);
+  useEffect(() => { setArtifact(null); }, [sessionId]);
+  const artifactTitle = useMemo(() => {
+    if (!artifact) return '';
+    if (artifact.kind === 'file') {
+      const file = files.find((f) => f.id === artifact.id);
+      return file ? projectDisplayName(basename(file.filename), file.contentType) : '';
+    }
+    if (artifact.kind === 'knowledge') return knowledge.find((k) => k.id === artifact.id)?.title || '';
+    const tab = browserTabs.find((b) => b.id === artifact.id);
+    return tab?.title || tab?.url || '';
+  }, [artifact, files, knowledge, browserTabs]);
   const [scrollKey, setScrollKey] = useState(0);
   const [focusKey, setFocusKey] = useState(0);
 
@@ -283,8 +307,10 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
           <ThreadRowMenu session={session} />
         </div>
 
-        {/* Messages */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex min-h-0 flex-1">
+        {/* Messages — marked as a thread conversation so links to files and
+            documents in it open as artifacts, as they do in the chat window. */}
+        <div data-thread-conversation className={`min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${artifact ? 'hidden md:flex' : 'flex'}`}>
           {loading && messages.length === 0 ? (
             <div className="flex items-center justify-center flex-1">
               <Spinner className="size-6 text-muted-foreground" />
@@ -316,6 +342,22 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
               <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
             </div>
           </div>
+        </div>
+        {artifact && (
+          <aside data-artifact-preview aria-label={t('artifactPanel.title')} className="flex min-h-0 min-w-0 flex-1 flex-col border-l bg-background">
+            <header className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={artifactTitle}>{artifactTitle || t('artifactPanel.title')}</span>
+              <WithTooltip label={t('artifactPanel.close')}>
+                <Button variant="ghost" size="icon-sm" aria-label={t('artifactPanel.close')} onClick={() => setArtifact(null)}>
+                  <X />
+                </Button>
+              </WithTooltip>
+            </header>
+            <div className="min-h-0 flex-1">
+              <ArtifactContent key={`${artifact.kind}:${artifact.id}`} artifact={artifact} revision={0} />
+            </div>
+          </aside>
+        )}
         </div>
       </DialogContent>
 

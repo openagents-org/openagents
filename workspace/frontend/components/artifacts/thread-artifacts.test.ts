@@ -40,6 +40,20 @@ it('ignores late default responses from a previous thread and respects a manual 
   await act(async()=>{resolveOne({artifact:{kind:'file',id:'old'}});resolveTwo({artifact:{kind:'file',id:'default'}});});
   expect(mocks.layout.openArtifact.mock.calls).toEqual([[{kind:'browser',id:'manual'}]]);
 });
+it('hands an opened artifact to a surface that took over opens, and back once it lets go',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  const { takeArtifactOpens } = await import('@/lib/thread-artifacts');
+  const taken: unknown[] = [];
+  const release = takeArtifactOpens(artifact => taken.push(artifact));
+  await act(async()=>openArtifactPreview({kind:'file',id:'project'}));
+  expect(taken).toEqual([{kind:'file',id:'project'}]);
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
+  release();
+  await act(async()=>openArtifactPreview({kind:'file',id:'project'}));
+  expect(taken).toHaveLength(1);
+  expect(mocks.layout.openArtifact.mock.calls).toEqual([[{kind:'file',id:'project'}]]);
+});
 it('opens a helpful panel for an unavailable pin without exposing its reference',async()=>{
   mocks.get.mockResolvedValue({artifact:null,unavailable:true});
   await act(async()=>root.render(React.createElement(Controller)));
