@@ -1628,6 +1628,7 @@ export const messages = {
     handleSave: 'Use this name',
     forkAgent: 'Fork agent',
     askPlaceholder: 'Ask {agent} privately…',
+    askPlaceholderShort: 'Ask {agent}…',
     askPrivately: 'Ask privately',
     askSendTitle: 'Your message goes to your own copy of {agent}',
     askSendLead: 'Sign up free first. Then you get a private jam with a copy of this agent, and your message is sent there. Nobody in this jam sees it.',
