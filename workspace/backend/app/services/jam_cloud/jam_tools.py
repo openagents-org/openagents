@@ -24,28 +24,29 @@ from app.services.jam_cloud.models import JamCopy, JamCopyRun
 
 SERVER_INFO = {"name": "openagents-jam", "title": "This jam", "version": "1.0.0"}
 INSTRUCTIONS = ("The jam you are answering in. Its owner is the one asking in this run, so you may change the jam when they "
-                "ask you to: its topics (what the jam says the agent knows), its title and its opening message. Change only "
-                "what they asked for, then say in a line what you changed. Read the topics first to get their ids. To add or "
+                "ask you to: its notes (what the jam says the agent knows), its title and its opening message. Change only "
+                "what they asked for, then say in a line what you changed. Read the notes first to get their ids. To add or "
                 "change a file in the jam, just write it in your working folder: it appears in the jam when you finish.")
 IN_PROGRESS = ("starting", "queued", "running")
 
-_ID = {"type": "string", "description": "The topic's id, from the topics tool."}
-_TITLE = {"type": "string", "description": "A few words that name the topic."}
-_SUMMARY = {"type": "string", "description": "The topic's whole text, in markdown: one or two sentences on what was asked, then the "
-                                             "result itself (tables, lists, links and code included)."}
-# Named without a prefix: the sandbox puts the server's name in front (jam_topics, jam_add_topic, …).
+_ID = {"type": "string", "description": "The note's id, from the notes tool."}
+_TITLE = {"type": "string", "description": "A few words that name the note."}
+_SUMMARY = {"type": "string", "description": "The note's whole text, in markdown: one or two sentences on what was asked, then the "
+                                             "result itself (tables, lists, links and code included). A line that holds only "
+                                             "![a caption](file name), naming a file of the jam, shows that file at that place."}
+# Named without a prefix: the sandbox puts the server's name in front (jam_notes, jam_add_note, …).
 TOOLS = [
-    {"name": "topics", "title": "Read the jam's topics",
-     "description": "The jam's title, opening message and topics, each topic with its id, title and text.",
+    {"name": "notes", "title": "Read the jam's notes",
+     "description": "The jam's title, opening message and notes, each note with its id, title and text.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "add_topic", "title": "Add a topic to the jam",
-     "description": "Add a new topic. People in the jam see it in the Topics row at once.",
+    {"name": "add_note", "title": "Add a note to the jam",
+     "description": "Add a new note. People in the jam see it in the Notes row at once.",
      "inputSchema": {"type": "object", "properties": {"title": _TITLE, "summary": _SUMMARY}, "required": ["title", "summary"]}},
-    {"name": "update_topic", "title": "Rewrite a topic",
-     "description": "Replace a topic's text (and its title, if given) with a new version. Send the whole new text, not only the change.",
+    {"name": "update_note", "title": "Rewrite a note",
+     "description": "Replace a note's text (and its title, if given) with a new version. Send the whole new text, not only the change.",
      "inputSchema": {"type": "object", "properties": {"id": _ID, "title": _TITLE, "summary": _SUMMARY}, "required": ["id"]}},
-    {"name": "remove_topic", "title": "Remove a topic",
-     "description": "Take a topic out of the jam.",
+    {"name": "remove_note", "title": "Remove a note",
+     "description": "Take a note out of the jam.",
      "inputSchema": {"type": "object", "properties": {"id": _ID}, "required": ["id"]}},
     {"name": "set_details", "title": "Change the jam's title or opening message",
      "description": "Change the jam's title, its opening message, or both. Leave out what stays as it is.",
@@ -101,6 +102,10 @@ def authorize(db, run_id: str, authorization: Optional[str]) -> Optional[tuple]:
     return run, copy, workspace
 
 
+# A run that started before the rename still calls the tools by their older names.
+OLD_NAMES = {"topics": "notes", "add_topic": "add_note", "update_topic": "update_note", "remove_topic": "remove_note"}
+
+
 def call(db, copy: JamCopy, workspace: Workspace, name: str, args: dict):
     from app.services import guest_links as svc
     from app.services import jam_updates
@@ -108,14 +113,15 @@ def call(db, copy: JamCopy, workspace: Workspace, name: str, args: dict):
     channel = copies._channel(db, copy)
     if channel is None:
         raise JamToolError("This jam doesn't exist any more.")
-    if name == "topics":
+    name = OLD_NAMES.get(name, name)
+    if name == "notes":
         seen = jam_updates.view(db, workspace, channel)
-        return {"title": seen["title"], "intro": seen["intro"], "topics": seen["topics"]}
-    if name == "add_topic":
+        return {"title": seen["title"], "intro": seen["intro"], "notes": seen["topics"]}
+    if name == "add_note":
         changes = {"add_topics": [{"title": args.get("title"), "summary": args.get("summary")}]}
-    elif name == "update_topic":
+    elif name == "update_note":
         changes = {"update_topics": [{"id": args.get("id"), **{k: args[k] for k in ("title", "summary") if isinstance(args.get(k), str)}}]}
-    elif name == "remove_topic":
+    elif name == "remove_note":
         changes = {"remove_topics": [args.get("id")]}
     elif name == "set_details":
         changes = {k: args[k] for k in ("title", "intro") if isinstance(args.get(k), str)}
@@ -136,4 +142,4 @@ def call(db, copy: JamCopy, workspace: Workspace, name: str, args: dict):
         db.rollback()
         raise JamToolError(e.message) from None
     seen = result["jam"]
-    return {"changed": result["changed"], "topics": [{"id": t["id"], "title": t["title"]} for t in seen["topics"]], "title": seen["title"]}
+    return {"changed": result["changed"], "notes": [{"id": t["id"], "title": t["title"]} for t in seen["topics"]], "title": seen["title"]}

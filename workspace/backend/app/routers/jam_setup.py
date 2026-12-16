@@ -11,7 +11,7 @@ import secrets
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, Header, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -73,6 +73,15 @@ class SetupDraft(PublishRequest):
     # and no raw messages (`excerpts` is then left empty).
     topics: list[Topic] = Field(default_factory=list, max_length=10)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _notes(cls, data):
+        """Notes were called topics: `notes` is the name now, `topics` still works."""
+        if isinstance(data, dict) and "notes" in data and not data.get("topics"):
+            data = {**data, "topics": data["notes"]}
+            data.pop("notes")
+        return data
+
     @field_validator("skill_notes")
     @classmethod
     def short_notes(cls, notes):
@@ -127,15 +136,15 @@ def draft_notes(body: "SetupDraft") -> list[str]:
     notes = []
     thin = [topic.title for topic in body.topics if len(topic.summary.strip()) < THIN_TOPIC_CHARS]
     if thin:
-        notes.append("These topics are only a sentence or two: " + "; ".join(f'"{title}"' for title in thin) + ". Guests weren't in the session: "
+        notes.append("These notes are only a sentence or two: " + "; ".join(f'"{title}"' for title in thin) + ". Guests weren't in the session: "
                      "say what was asked for, what was done, the decisions and why, the result and how to use it (150-600 words each), "
-                     "or merge a thin topic into a neighbour. Keep this draft: the person can extend a topic on the setup page.")
+                     "or merge a thin note into a neighbour. Keep this draft: the person can extend a note on the setup page.")
     texts = [topic.summary for topic in body.topics]
     if texts and not any(re.search(r"(?m)^\s*(\||[-*] |\d+\. )|```|https?://|#\d+", text) for text in texts):
-        notes.append("None of the topics has a table, a list, an identifier or a link. A topic carries the result itself: copy over the "
+        notes.append("None of the notes has a table, a list, an identifier or a link. A note carries the result itself: copy over the "
                      "answers you gave in the session (tables with their rows, lists, PR and issue numbers, links, commands), don't describe them.")
     if len(body.topics) == 1 and len(body.topics[0].summary) > 1500:
-        notes.append("There is one long topic. If the session answered more than one question, give each its own topic, with its own title.")
+        notes.append("There is one long note. If the session answered more than one question, give each its own note, with its own title.")
     if (body.knowledge or "").strip() and not (body.knowledge_summary or "").strip():
         notes.append('Add "knowledge_summary": one short sentence saying what the knowledge summary covers. The setup page shows it in place of the full text.')
     return notes
@@ -236,7 +245,7 @@ def _safety_items(row) -> dict:
     add("title", "Title", draft.get("title") or "")
     add("intro", "Opening message", draft.get("intro") or "")
     for i, topic in enumerate(draft.get("topics") or []):
-        add(f"topic:{i}", f"Topic “{topic.get('title') or i + 1}”", topic_text(topic.get("title") or "", topic.get("summary") or ""))
+        add(f"topic:{i}", f"Note “{topic.get('title') or i + 1}”", topic_text(topic.get("title") or "", topic.get("summary") or ""))
     if not draft.get("topics"):
         for i, excerpt in enumerate(draft.get("excerpts") or []):
             add(f"excerpt:{i}", f"Message {i + 1}", (excerpt or {}).get("text") or "")
@@ -273,7 +282,7 @@ def _final_items(row, proposed: dict, selection: "Selection") -> list:
             if pick.index < len(offered):
                 topic = offered[pick.index]
                 summary = pick.summary if (pick.summary or "").strip() else topic.get("summary") or ""
-                out.append(safety.item(f"topic:{pick.index}", f"Topic “{topic.get('title')}”", topic_text(topic.get("title") or "", summary)))
+                out.append(safety.item(f"topic:{pick.index}", f"Note “{topic.get('title')}”", topic_text(topic.get("title") or "", summary)))
     else:
         out += [proposed[f"excerpt:{i}"] for i in selection.excerpts if f"excerpt:{i}" in proposed]
     names = draft.get("files") or []
@@ -593,10 +602,10 @@ def add_to_jam(selection: AddSelection, x_jam_setup: str = Header(""), db: Sessi
                       for p in sorted(selection.topics, key=lambda p: p.index)]
             knowledge = selection.knowledge if "knowledge" in row.draft else None
             if not topics and not selection.files and knowledge is None:
-                raise svc.LinkError(400, "Keep at least one topic or file to add.")
+                raise svc.LinkError(400, "Keep at least one note or file to add.")
             # The same safety check as before a jam is created, on what would be added as it is now.
             proposed = _safety_items(row)
-            final = [safety.item(f"topic:{t['index']}", f"Topic “{t['title']}”", topic_text(t["title"], t["summary"])) for t in topics]
+            final = [safety.item(f"topic:{t['index']}", f"Note “{t['title']}”", topic_text(t["title"], t["summary"])) for t in topics]
             final += [proposed[f"file:{names[i]}"] for i in selection.files if f"file:{names[i]}" in proposed]
             if knowledge is not None:
                 final.append(safety.item("knowledge", "Knowledge", knowledge))

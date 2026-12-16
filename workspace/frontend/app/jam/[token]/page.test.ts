@@ -1198,19 +1198,17 @@ it('opens the conversation with what the session covered: each topic with its ti
   // The cover doesn't list the topics again: they are the Topics row beside it.
   expect(cover.querySelector('[data-jam-topic-block]')).toBeNull();
   expect(cover.textContent).not.toContain('jamPage.knows');
-  // Each topic is a page on the left, in the Topics row; the first one is open.
+  // The notes are one page on the left, each a section under its title; the row marks the first one.
   const pills = [...host.querySelectorAll('[data-jam-work] [data-share-topic]')];
   expect(pills.map((el) => el.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
-  const page = () => host.querySelector('[data-jam-work] [data-jam-topic-page]')!;
-  expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
+  const page = () => host.querySelector('[data-jam-work] [data-jam-note-page]')!;
+  expect([...page().querySelectorAll('[data-jam-note-section] h2')].map((el) => el.textContent)).toEqual(['Winter hours', 'Prices']);
   expect(page().textContent).toContain('8am to 2pm');
-  expect(page().textContent).toContain('jamWork.topicPosition:{"index":1,"total":2}');
-  // From the Topics row, the other topic opens.
+  expect(page().textContent).toContain('In prices.json.');
+  // From the row, the other note is the one marked (its section is brought up on the page).
   await act(async () => { (pills[1] as HTMLElement).click(); });
-  expect(page().querySelector('h2')?.textContent).toBe('Prices');
-  await act(async () => { (page().querySelector('[data-jam-topic-previous]') as HTMLElement).click(); });
-  expect(page().querySelector('h2')?.textContent).toBe('Winter hours');
-  // "Ask about this" starts a message about the topic.
+  expect([...host.querySelectorAll('[data-jam-work] [data-share-topic]')].map((el) => el.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+  // "Ask about this" starts a message about the note it stands under.
   await act(async () => { (page().querySelector('[data-jam-topic-ask]') as HTMLElement).click(); });
   expect((host.querySelector('[data-jam-panel] textarea') as HTMLTextAreaElement).value).toBe('jamPage.askAboutDraft:{"topic":"Winter hours"}');
 });

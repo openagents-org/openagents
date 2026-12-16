@@ -8,7 +8,7 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, Header, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.access import resolve_current_user
@@ -424,6 +424,15 @@ class Addition(BaseModel):
     files: list[str] = Field(default_factory=list, max_length=40)
     knowledge: Optional[str] = Field(default=None, max_length=100_000)   # the owner of a cloud copy: the whole new version
 
+    @model_validator(mode="before")
+    @classmethod
+    def _notes(cls, data):
+        """Notes were called topics: `notes` is the name now, `topics` still works."""
+        if isinstance(data, dict) and "notes" in data and not data.get("topics"):
+            data = {**data, "topics": data["notes"]}
+            data.pop("notes")
+        return data
+
 
 @router.post("/additions")
 def new_addition(body: Addition, x_jam_add: str = Header(""), db: Session = Depends(get_db)):
@@ -494,7 +503,7 @@ async def _run_tool_server(tools, tool_error, internal_error: str, run_id: str, 
         if method != "tools/call":
             return JSONResponse(_rpc_error(msg_id, -32601, f"Method not found: {method}"))
         name, args = params.get("name"), params.get("arguments") or {}
-        if not isinstance(args, dict) or name not in {t["name"] for t in tools.TOOLS}:
+        if not isinstance(args, dict) or name not in {t["name"] for t in tools.TOOLS} | set(getattr(tools, "OLD_NAMES", {})):
             return JSONResponse(_rpc_error(msg_id, -32602, f"Unknown tool: {name}"))
         try:
             return JSONResponse(_rpc_result(msg_id, _tool_result(tools.call(db, copy, workspace, name, args))))
