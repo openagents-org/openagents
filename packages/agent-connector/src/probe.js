@@ -599,8 +599,13 @@ function directFailureCode(error, protocol) {
  * 2026-11-18 — for a key the CLI itself may well be let through with. Only
  * these words: an English "only allows authorized clients" is as likely a
  * key refused for real.
+ *
+ * Another relay says it per key group: `HTTP 403: {"error":{"type":
+ * "gateway_client_policy_denied","message":"当前分组限制了可用的客户端，你使用的客户端
+ * 不在允许范围内。请改用分组允许的官方客户端（Claude Code 终端…）"}}`, and a Claude
+ * agent's test read it as a bad key (daily errors dashboard, 2026-12-16).
  */
-const CLIENT_ONLY_REFUSAL = /client_not_allowed|仅支持[^。.\n]{0,24}客户端/i;
+const CLIENT_ONLY_REFUSAL = /client_not_allowed|gateway_client_policy_denied|仅支持[^。.\n]{0,24}客户端|客户端不在允许范围/i;
 
 /** The start of a refusal, where its code and reason are, scrubbed and capped. */
 function head(text, cap) {

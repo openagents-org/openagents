@@ -976,6 +976,18 @@ describe('a relay that only serves the coding CLIs it recognises', () => {
     assert.equal(r.code, CODE.TIMEOUT);
   });
 
+  it('also knows a relay that limits each key group to the clients it names', async () => {
+    // Daily errors dashboard, 2026-12-16: a Claude agent's test said "bad key".
+    const GROUP = 'HTTP 403: {"error":{"type":"gateway_client_policy_denied","message":"当前分组限制了可用的客户端，'
+      + '你使用的客户端不在允许范围内。请改用分组允许的官方客户端（Claude Code 终端、Claude 桌面版或 VS Code 插件）"}}';
+    const connector = fakeConnector({ entry: OPENCODE, health: { installed: true, ready: true } });
+    const r = await withLLM({ success: false, error: GROUP }, () => probeAgentType(connector, 'opencode', {
+      agentEnv: { LLM_API_KEY: 'sk-oc-123456', LLM_BASE_URL: 'https://relay.example/v1', LLM_MODEL: 'glm-5' },
+    }));
+    assert.equal(r.ok, null);
+    assert.equal(r.code, CODE.CLIENT_ONLY);
+  });
+
   it('still reads any other 403 as a refused key', () => {
     assert.equal(classifyFailure('HTTP 403: {"error":{"message":"invalid token"}}'), CODE.INVALID_API_KEY);
   });
@@ -1189,6 +1201,11 @@ describe('a spent relay account is out of credit, not a rejected key', () => {
     );
     assert.equal(
       classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
+      CODE.OUT_OF_CREDIT,
+    );
+    // The same without the code: only the message reached the test (2026-12-16).
+    assert.equal(
+      classifyFailure('HTTP 400: {"error":{"message":"Access denied, please make sure your account is in good standing. For details, see: https://help.aliyun.com/zh/model-studio/error-code"}}'),
       CODE.OUT_OF_CREDIT,
     );
   });
