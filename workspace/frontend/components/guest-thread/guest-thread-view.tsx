@@ -1224,7 +1224,9 @@ function AgentStatusBanner({ agent, ownerName, isOwner, canPost, publicReadOnly 
     : publicReadOnly ? t('jamFork.publicNotice') : !canPost ? null : asksOff ? t('guestThread.agentOffNotice', params) : needsApproval ? t('guestThread.approvalNotice', params)
     : free ? (free.left > 0 ? t(free.left === 1 ? 'jamPage.freeOne' : 'jamPage.freeLeft', { count: free.left }) : t('jamPage.freeSpent')) : t('guestThread.guestNotice');
   // On a phone the rule for guests' requests (it changes what a message does) wins the one line.
-  const approvalFirst = (needsApproval || asksOff || (isOwner && !guestsCanPost)) && !warning && !!notice;
+  // So do the free questions of someone with no account: how many are left, or that they are used up.
+  const freeShown = !!free && !none && !asksOff && !needsApproval && (isOwner ? free.left > 0 && guestsCanPost : !publicReadOnly && canPost);
+  const approvalFirst = (needsApproval || asksOff || (isOwner && !guestsCanPost) || freeShown) && !warning && !!notice;
   return (
     <div
       role="status"

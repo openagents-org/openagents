@@ -654,7 +654,7 @@ it('shows the owner the cloud copy’s state and retry, and never launcher instr
 });
 
 it('lets an owner with no account use the free questions of a cloud copy, then asks to sign in', async () => {
-  const jam = { ...JAM, agents: [COPY_AGENT], freeQuestions: { limit: 3, left: 1 } };
+  const jam = { ...JAM, agents: [{ ...COPY_AGENT, online: true, copyStatus: 'ready' }], freeQuestions: { limit: 3, left: 1 } };
   const base = jamServer(jam, (body) => ({
     id: 'e9', type: 'workspace.message', source: 'human:owner', target: 'channel/share-abc',
     payload: { content: body.content }, metadata: { share_owner: true, client_key: body.idempotency_key }, timestamp: 9, visibility: 'channel',
@@ -662,6 +662,9 @@ it('lets an owner with no account use the free questions of a cloud copy, then a
   serve((url, init) => (url.includes('/v1/jam/copy?') ? ok({ copy: { ...COPY_VIEW, status: 'ready', error: null }, available: true }) : base(url, init)));
   await open();
   expect(host.querySelector('[data-agent-status]')!.textContent).toContain('jamPage.freeOne');
+  // Shown on a phone too: it is the line that says a question costs nothing.
+  const line = [...host.querySelectorAll('[data-agent-status] > span')].find((el) => el.textContent?.includes('jamPage.freeOne'))!;
+  expect(line.className).not.toContain('hidden');
   expect(host.querySelector('[data-copy-credits-sign-in]')).toBeNull();
   const ask = async (text: string) => {
     const textarea = host.querySelector('textarea')!;
