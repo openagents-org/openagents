@@ -1562,7 +1562,8 @@ export const messages: Messages = {
 
   jamComments: {
     onFile: '{file} 的评论',
-    tabHint: '打开一个文件即可查看和添加评论。评论会保留在该文件上，Jam 中的所有人都能看到。',
+    onNotes: '笔记的评论',
+    tabHint: '打开笔记或一个文件即可查看和添加评论。评论会保留在那里，Jam 中的所有人都能看到。',
     title: '评论',
     open: { one: '{count} 条评论', other: '{count} 条评论' },
     openEmpty: '评论',

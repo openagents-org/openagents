@@ -188,6 +188,13 @@ export function ArtifactComments({ artifact, setup, state, seed = null, onShow, 
               <button type="button" className="shrink-0 underline underline-offset-2 hover:text-foreground" onClick={() => setAbout('')}>{t('common.remove')}</button>
             </p>
           )}
+          {/* (Beside the conversation the passage has no box of its own to show in: it is said here.) */}
+          {!aboutNow.area && pickArea && about.trim() && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground" data-artifact-comment-quote="">
+              <span className="min-w-0 flex-1 truncate">{t('jamComments.selected', { text: about.trim() })}</span>
+              <button type="button" className="shrink-0 underline underline-offset-2 hover:text-foreground" onClick={() => setAbout('')}>{t('common.remove')}</button>
+            </p>
+          )}
           <div className="flex items-center gap-2">
             {aboutNow.area ? <span className="flex-1" /> : pickArea ? (
               <span className="flex min-w-0 flex-1">
