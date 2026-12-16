@@ -743,6 +743,10 @@ class JamHostMiddleware:
                            address in "Start a jam with https://<this host>/skill.md"
                            (/skills.md is an alias)
       /skill-install.md -> the short skill `agn jam setup` installs, which points here
+      /skill-beta.md    -> BETA, linked from nowhere: the steps for an assistant in a chat app
+                           (the web app's /jam/chat)
+      /new-beta?title=… -> BETA: makes a jam from what the address carries (the web app's
+                           /jam/new); a browser is forwarded to the page, an agent gets its link
       /llms.txt         -> a short overview for LLMs, linking to the above
       /setup            -> the private setup page, shown here: the link is
                            /setup#<secret> and the web app's page (with the files it
@@ -808,6 +812,8 @@ class JamHostMiddleware:
 
     # Web app pages shown on this host, and what those pages load from their own origin.
     _WEB_PAGES = {"/setup": "/jam/setup"}
+    # Beta addresses for chat apps; the web app answers them (app/jam/chat, app/jam/new).
+    _BETA = {"/skill-beta.md": "/jam/chat", "/new-beta": "/jam/new"}
     _WEB_PREFIXES = ("/_next/", "/icons/", "/images/", "/fonts/")
     _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
                             "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",
@@ -850,12 +856,14 @@ class JamHostMiddleware:
             return False
 
     async def _from_web_app(self, scope, send, path: str, *, page: bool, framed: bool = False, own_frames: bool = False,
-                            indexed: bool = False):
+                            indexed: bool = False, forward: bool = False):
         """Pass one GET through to the web app and stream its answer back. `framed`: a public
         page, which other sites may embed; the setup page never is. `own_frames`: only this
         host's own pages may embed it (the owner page previews the guest page in a frame).
         `indexed`: a published jam at its public address, which search engines may list (the
-        page itself says whether to); every other page tells them to stay away."""
+        page itself says whether to); every other page tells them to stay away. `forward`: the
+        web app decides whether a browser or an agent asked and may answer with a redirect, so it
+        is told how the request was made and its redirect is passed on."""
         import httpx
         from app.services.guest_links import frontend_base
         base = frontend_base()
@@ -867,7 +875,8 @@ class JamHostMiddleware:
             cls._web_client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0), follow_redirects=False)
         query = scope.get("query_string", b"").decode("latin-1")
         headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope.get("headers", [])
-                   if k.lower() in self._WEB_REQUEST_HEADERS}
+                   if k.lower() in self._WEB_REQUEST_HEADERS
+                   or (forward and k.lower() in (b"sec-fetch-mode", b"sec-fetch-dest"))}
         # Tells the web app the page is being shown on the Jam host, so it doesn't send the
         # reader back there (it forwards its own /jam/… addresses to this host).
         headers["x-oa-jam-host"] = config.JAM_HOST
@@ -876,7 +885,7 @@ class JamHostMiddleware:
             async with cls._web_client.stream("GET", base + path + (f"?{query}" if query else ""), headers=headers) as r:
                 out = [(k.encode("latin-1"), r.headers[k].encode("latin-1"))
                        for k in self._WEB_RESPONSE_HEADERS if k in r.headers]
-                if framed and "location" in r.headers:
+                if (framed or forward) and "location" in r.headers:
                     # A published jam opened under an earlier name: the page forwards to its address now.
                     out.append((b"location", r.headers["location"].encode("latin-1")))
                 if page:  # the page carries a secret in its address: never cached, never framed
@@ -928,6 +937,9 @@ class JamHostMiddleware:
                     scope = {**scope, "path": path, "raw_path": path.encode()}
                 elif path not in self._ALLOWED:
                     from app.services.guest_links import frontend_base
+                    if path in self._BETA and scope.get("method") == "GET":
+                        await self._from_web_app(scope, send, self._BETA[path], page=True, forward=True)
+                        return
                     web = self._web_path(path) if scope.get("method") in ("GET", "HEAD") else None
                     if web:
                         await self._from_web_app(scope, send, web, page=path in self._WEB_PAGES)

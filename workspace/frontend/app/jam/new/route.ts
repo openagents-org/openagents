@@ -76,8 +76,10 @@ const text = (status: number, body: string) =>
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const asked = read(url);
+  const jamHost = request.headers.get('x-oa-jam-host') || '';
+  const steps = /^[a-z0-9.-]+$/i.test(jamHost) ? `https://${jamHost}/skill-beta.md` : new URL('/jam/chat', url).toString();
   if (!asked.title) {
-    return text(400, 'This address makes a jam page from what it carries. It needs at least `title`, and usually one or more `note` values.\nThe steps for an agent are at ' + new URL('/jam/chat', url).toString() + '\n');
+    return text(400, 'This address makes a jam page from what it carries. It needs at least `title`, and usually one or more `note` values.\nThe steps for an agent are at ' + steps + '\n');
   }
   const key = createHash('sha256').update(JSON.stringify(asked)).digest('hex');
   let made: Made;

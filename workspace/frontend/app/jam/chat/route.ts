@@ -5,7 +5,7 @@
  */
 export const dynamic = 'force-dynamic';
 
-const doc = (base: string) => `# Put this conversation on a page (OpenAgents Jam, for chat apps)
+const doc = (create: string) => `# Put this conversation on a page (OpenAgents Jam, for chat apps)
 
 This document is for an AI assistant in a chat app. The person you are talking with asked you to start an OpenAgents Jam: to put what you two worked out in this conversation on a page with one link. They can open it on any screen and share it, and an agent on the page answers questions from your notes. Talk to the person in their language. Keep it short.
 
@@ -53,7 +53,7 @@ print(page["pageUrl"])
 ## 3. Build the address
 
 \`\`\`
-${base}/jam/new?title=<title>&agent=<role-name>&app=<your app>&note=<note 1>&note=<note 2>&knowledge=<knowledge>
+${create}?title=<title>&agent=<role-name>&app=<your app>&note=<note 1>&note=<note 2>&knowledge=<knowledge>
 \`\`\`
 
 - \`title\`: what the page is, in a few words.
@@ -67,7 +67,7 @@ ${base}/jam/new?title=<title>&agent=<role-name>&app=<your app>&note=<note 1>&not
 Example (two short notes):
 
 \`\`\`
-${base}/jam/new?title=Weekend%20in%20Lisbon&agent=trip-planner&app=chatgpt&note=Three-day%20plan%0AAsked%20for%20a%20relaxed%20weekend.%0A%0A-%20**Fri**%3A%20Alfama%20walk%2C%20dinner%20at%2020%3A00%0A-%20**Sat**%3A%20Bel%C3%A9m%20by%20tram%2015&note=Budget%0AAbout%20%E2%82%AC420%20for%20two%2C%20flights%20not%20included.&knowledge=For%20two%20friends%20planning%20a%20weekend.%20Prices%20are%20estimates.
+${create}?title=Weekend%20in%20Lisbon&agent=trip-planner&app=chatgpt&note=Three-day%20plan%0AAsked%20for%20a%20relaxed%20weekend.%0A%0A-%20**Fri**%3A%20Alfama%20walk%2C%20dinner%20at%2020%3A00%0A-%20**Sat**%3A%20Bel%C3%A9m%20by%20tram%2015&note=Budget%0AAbout%20%E2%82%AC420%20for%20two%2C%20flights%20not%20included.&knowledge=For%20two%20friends%20planning%20a%20weekend.%20Prices%20are%20estimates.
 \`\`\`
 
 ## 4. Open it yourself, or hand it over
@@ -86,6 +86,8 @@ END OF INSTRUCTIONS
 `;
 
 export async function GET(request: Request) {
-  const base = new URL(request.url).origin;
-  return new Response(doc(base), { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
+  // Shown on the Jam host (which fetches this for /skill-beta.md), the create address is that host's /new-beta.
+  const jamHost = request.headers.get('x-oa-jam-host') || '';
+  const create = /^[a-z0-9.-]+$/i.test(jamHost) ? `https://${jamHost}/new-beta` : `${new URL(request.url).origin}/jam/new`;
+  return new Response(doc(create), { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
 }
