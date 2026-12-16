@@ -707,6 +707,26 @@ it('on a phone lists the artifacts in a row over the conversation and opens one 
   expect(document.querySelector('[data-share-viewer="file"]')?.textContent).toContain('notes.md');
 });
 
+it('on a phone opens on the page of notes, a tab of its own, with no row of note chips', async () => {
+  sessionStorage.clear();
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  const topic = (id: string, title: string, body: string, ts: number) => ({ id, type: 'workspace.message', source: 'openagents:claude-code', target: 'channel/channel-1',
+    payload: { content: `## ${title}\n\n${body}` }, metadata: { share_seed: true, share_seed_kind: 'topic' }, timestamp: ts, visibility: 'channel' });
+  serve((url) => {
+    if (url.includes('/resources')) return ok({ files: [], browsers: [], routines: [] });
+    return url.includes('/messages') ? ok({ messages: [topic('t1', 'Winter hours', 'Open **8am to 2pm**.', 1), topic('t2', 'Prices', 'In prices.json.', 2)], hasMore: false }) : ok(INFO);
+  });
+  await open();
+  await settle();
+  expect(host.querySelector('[data-jam-tab="notes"]')?.getAttribute('aria-selected')).toBe('true');
+  expect(host.querySelectorAll('[data-jam-notes-panel] [data-jam-note-section]').length).toBe(2);
+  expect(host.querySelector('[data-share-topic]')).toBeNull();
+  // The conversation is one tab away.
+  await act(async () => { (host.querySelector('[data-jam-tab="chat"]') as HTMLElement).click(); });
+  expect(host.querySelector('[data-jam-tab="chat"]')?.getAttribute('aria-selected')).toBe('true');
+  expect(host.querySelector('[data-jam-notes-panel]')?.hasAttribute('hidden')).toBe(true);
+});
+
 it('shows the owner’s preview read-only: no session, no name prompt, nothing posts', async () => {
   localStorage.setItem('oa-guest-session:tok', 'secret');
   serve((url) => (url.includes('/messages') ? ok({ messages: MESSAGES, hasMore: false }) : ok(INFO)));
