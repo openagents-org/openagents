@@ -109,11 +109,16 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   const { reset, deliver: deliverFeed, markFailed } = feed;
 
   // ── Initial load ──
+  const waitingForAuth = useRef(false);
   const load = useCallback(async () => {
+    waitingForAuth.current = false;
     setStatus('loading');
     try {
       let session = preview ? null : loadGuestSession(token);
       let linkInfo: GuestThreadInfo;
+      // A plain visitor (no guest session, not signed in) gets the same messages whatever the jam
+      // says about them: ask for both at once instead of one after the other.
+      const early = !session && !authRef.current?.signedIn ? source.fetchMessages(null).catch(() => null) : null;
       try {
         try {
           linkInfo = await fetchThreadLink(token, session);
@@ -141,7 +146,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
         clearGuestSession(token);
         session = null;
       }
-      const page = await source.fetchMessages(null);
+      const page = (early && !session && !inviteOnlyRef.current ? await early : null) ?? await source.fetchMessages(null);
       // An invite-only or signed-in jam knows a signed-in guest by their account, session or not.
       const byAccount = accountJam && !!authRef.current?.signedIn && !preview;
       setIdentity(session || byAccount ? linkInfo.guest : null, session);
@@ -150,7 +155,7 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
       setStatus('ready');
     } catch (error) {
       // Invite-only and sign-in still settling: wait for it rather than showing "sign in".
-      if (inviteGate(error)?.kind === 'signin' && !readyRef.current) return;
+      if (inviteGate(error)?.kind === 'signin' && !readyRef.current) { waitingForAuth.current = true; return; }
       if (!endWith(error)) setStatus('error');
     }
   }, [token, source, endWith, setIdentity, reset, preview]);
@@ -159,10 +164,16 @@ export function useGuestThread(token: string, options: { preview?: boolean; auth
   readyRef.current = authReady;
   useEffect(() => { void load(); }, [load]);
   // Signed in (or out) since: an invite-only jam may open now — or close.
+  // Learning that nobody is signed in changes nothing for a jam that already answered: only a
+  // sign-in or sign-out, or a load that stopped to wait for this, reads the jam again. (Every
+  // visitor's page used to load twice here, once before the sign-in check and once after.)
+  const lastSignedIn = useRef(signedIn);
   const firstAuth = useRef(true);
   useEffect(() => {
     if (firstAuth.current) { firstAuth.current = false; return; }
-    void load();
+    const changed = lastSignedIn.current !== signedIn;
+    lastSignedIn.current = signedIn;
+    if (changed || waitingForAuth.current) void load();
   }, [signedIn, authReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Agent presence / canPost / revocation change slowly — refresh rarely.

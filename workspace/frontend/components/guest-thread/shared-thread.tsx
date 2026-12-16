@@ -11,7 +11,7 @@ import { useT } from '@/lib/i18n';
 import { goToCentralLogin, goToCentralLogout } from '@/lib/auth-redirects';
 import { appOriginHere } from '@/lib/jam-host';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
-import { guestResourceSource } from '@/lib/share-resources';
+import { guestResourceSource, type ShareResources } from '@/lib/share-resources';
 import { fetchJamCredits } from '@/lib/jam-api';
 import { resendVerificationEmail } from '@/lib/account-api';
 import { GuestLinkState } from '@/components/guest-thread/guest-link-state';
@@ -38,7 +38,23 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
     preview,
     auth: { idToken: getIdToken, signedIn: !!user && !!idToken, ready: !loading, displayName: user?.displayName || user?.email || null },
   });
-  const resourceSource = useMemo(() => guestResourceSource(token), [token]);
+  const resourceSource = useMemo(() => {
+    const source = guestResourceSource(token);
+    // The page leads with an artifact: read the list of them along with the jam, not after it.
+    // The first reader gets this answer; a failed one (a jam that wants a sign-in first) asks again.
+    // Only for a visitor nobody is signed in as: a signed-in guest's calls wait for the jam to say
+    // whether it wants the account sent along.
+    let early: Promise<ShareResources> | null = idTokenRef.current ? null : source.fetchResources();
+    early?.catch(() => { /* asked again below */ });
+    return {
+      ...source,
+      fetchResources: () => {
+        const first = early;
+        early = null;
+        return first ? first.catch(() => source.fetchResources()) : source.fetchResources();
+      },
+    };
+  }, [token]);
   // A cloud copy's answers run on the asker's credits: what the signed-in person has left (null: signed out).
   const loadCredits = useCallback(async () => {
     const bearer = idTokenRef.current;
