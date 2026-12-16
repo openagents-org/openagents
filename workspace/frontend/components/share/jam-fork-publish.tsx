@@ -48,8 +48,8 @@ function takeAskFromAddress(): string | null {
   } catch { return null; }
 }
 
-/** Fork the jam for this signed-in person and go to their copy; a typed message waits there for the agent. */
-async function forkAndGo(token: string, idToken: string, ask?: string | null) {
+/** Fork the jam for this person (signed in or not) and go to their copy; a typed message waits there for the agent. */
+async function forkAndGo(token: string, idToken: string | null, ask?: string | null) {
   const made = await forkJam(token, idToken);
   rememberForkIntent(token, false);
   if (ask && made.slug) keepAskFor(made.slug, ask);
@@ -127,9 +127,10 @@ export function ForkButton({ token, idToken, onSignUp, variant = 'outline', labe
 /**
  * A published jam's message box for a visitor: "ask privately". They type and send; the message
  * goes to a copy of the agent in a jam of their own, which is made (forked) for them on the way.
- * Signed in, that happens at once. Signed out, sign-up comes first and the message is kept: back
- * from sign-up it is sent without another click. On a host without accounts the web app's page
- * takes over, with the message in the address's fragment.
+ * That happens at once, signed in or not: a copy made without an account answers the free
+ * questions. Only when no more such copies can be made (the server's limits) does sign-up come
+ * first; the message is kept, and back from sign-up it is sent without another click. On a host
+ * without accounts the web app's page takes over, with the message in the address's fragment.
  */
 export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = true, startOpen = false, elsewhere }: {
   token: string; idToken: string | null; onSignUp: () => void; agent: string; authReady?: boolean;
@@ -146,9 +147,13 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
   const [error, setError] = useState<string | null>(null);
   const [resumed, setResumed] = useState(false);
   const forkNow = async (ask: string) => {
-    if (!idToken) return;
     setBusy(true); setError(null);
-    try { await forkAndGo(token, idToken, ask); } catch (e) { setError(said(e, t('jamFork.failed'))); setBusy(false); }
+    try { await forkAndGo(token, idToken, ask); } catch (e) {
+      setBusy(false);
+      // No account, and no copy to be had without one (switched off, or the limits): sign-up first, as before.
+      if (!idToken && e instanceof GuestThreadError && (e.status === 401 || e.status === 429)) { setDialogAsk(ask); setOpen(true); return; }
+      setError(said(e, t('jamFork.failed')));
+    }
   };
   useEffect(() => {
     if (resumed || !authReady) return;
@@ -158,7 +163,7 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
     const ask = takeAskFromAddress() ?? intent?.ask ?? null;
     if (ask) {
       setText(ask);
-      if (idToken) void forkNow(ask); else { setDialogAsk(ask); setOpen(true); }
+      void forkNow(ask);
     } else if (startOpen || intent) setOpen(true);
   }, [token, authReady, resumed, startOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = () => {
@@ -166,7 +171,7 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
     if (busy) return;
     if (elsewhere) { elsewhere(ask || undefined); return; }
     if (!ask) { setDialogAsk(null); setOpen(true); return; }
-    if (idToken) void forkNow(ask); else { setDialogAsk(ask); setOpen(true); }
+    void forkNow(ask);
   };
   return (
     <div className="flex flex-col gap-1.5" data-jam-visitor-ask="">
@@ -181,7 +186,7 @@ export function VisitorAskBox({ token, idToken, onSignUp, agent, authReady = tru
       </div>
       {error
         ? <p className="text-[12.5px] text-destructive" role="alert" data-jam-visitor-error="">{error}</p>
-        : <p className="text-[12.5px] text-muted-foreground">{t('jamFork.readOnly', { agent })}</p>}
+        : <p className="text-[12.5px] text-muted-foreground" data-jam-visitor-note="">{t(authReady && !idToken && !elsewhere ? 'jamFork.readOnlyFree' : 'jamFork.readOnly', { agent })}</p>}
       <ForkDialog token={token} idToken={idToken} onSignUp={onSignUp} open={open} onOpenChange={setOpen} agent={agent} asking ask={dialogAsk} />
     </div>
   );

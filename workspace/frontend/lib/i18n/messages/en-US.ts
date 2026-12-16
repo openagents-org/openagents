@@ -1652,6 +1652,7 @@ export const messages = {
     signUpToFork: 'Sign up to fork',
     failed: 'That didn’t work. Try again.',
     readOnly: 'This jam is public and read-only. What you ask goes to your own private copy of {agent}.',
+    readOnlyFree: 'This jam is public and read-only. What you ask goes to your own private copy of {agent}. Your first questions are free, no account needed.',
     readOnlyNoFork: 'This jam is public and read-only.',
     public: 'Public',
     publish: 'Publish',

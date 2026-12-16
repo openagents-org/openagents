@@ -31,6 +31,8 @@ export interface ShareJam {
   leadOff?: boolean;
   /** A page made the fast way, and what the safety check found in its files so far. */
   page?: { safety: PageSafetyEntry[]; held?: boolean; expiresAt?: string | null };
+  /** An unclaimed jam with a cloud agent: the questions its owner may still ask with no account. */
+  freeQuestions?: { limit: number; left: number };
   /** `npx -y <launcher>`: the owner's "How to start" runs `up` then `start <agent>` with it. */
   launcherCommand?: string;
 }
@@ -83,6 +85,7 @@ export function jamToThreadInfo(jam: ShareJam): GuestThreadInfo {
     pinnedArtifact: jam.pinnedArtifact ?? null,
     leadOff: !!jam.leadOff,
     ...(jam.page ? { page: true } : {}),
+    ...(jam.freeQuestions ? { freeQuestions: jam.freeQuestions } : {}),
     allowGuestAgents: jam.link?.allowGuestAgents ?? false,
     guest: null,
   };

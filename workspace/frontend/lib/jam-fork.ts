@@ -32,9 +32,13 @@ export interface JamForkEntry { id: string; owner: string | null; at: string | n
 const base = (options: GuestApiOptions) => options.baseUrl ?? getApiBaseUrl();
 const q = (creds: JamCredentials) => new URLSearchParams({ network: creds.slug }).toString();
 
-/** A signed-in guest forks the jam behind this link. Resolves to their new jam's owner page. */
-export function forkJam(token: string, idToken: string, options: GuestApiOptions = {}): Promise<{ ownerUrl: string; guestUrl: string; slug?: string }> {
-  return request(`${base(options)}/v1/guest-links/public/${encodeURIComponent(token)}/fork-jam`, { method: 'POST', headers: { Authorization: `Bearer ${idToken}` } }, options);
+/**
+ * A guest forks the jam behind this link. Resolves to their new jam's owner page. Without a
+ * sign-in the new jam belongs to nobody yet: its agent answers the free questions, and signing
+ * in on its owner page keeps it.
+ */
+export function forkJam(token: string, idToken: string | null, options: GuestApiOptions = {}): Promise<{ ownerUrl: string; guestUrl: string; slug?: string }> {
+  return request(`${base(options)}/v1/guest-links/public/${encodeURIComponent(token)}/fork-jam`, { method: 'POST', headers: idToken ? { Authorization: `Bearer ${idToken}` } : {} }, options);
 }
 
 export function reportJam(token: string, reason: string, idToken?: string | null, options: GuestApiOptions = {}): Promise<unknown> {

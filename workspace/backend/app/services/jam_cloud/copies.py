@@ -615,6 +615,16 @@ def free_payer(db, copy, event: dict) -> Optional[dict]:
     return {"user_id": None, "email": key, "name": payload.get("sender_display_name") or payload.get("sender_name") or "A guest", "free": True}
 
 
+def owner_free_questions(db, copy) -> Optional[dict]:
+    """For the owner page of a jam nobody signed in to: the free questions its owner link still has."""
+    if config.JAM_FREE_QUESTIONS <= 0 or copy is None:
+        return None
+    used = db.execute(select(func.count()).select_from(JamCopyRun).where(
+        JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == copy.id,
+        JamCopyRun.payer_email == _free_key({"source": "human:owner"}))).scalar() or 0
+    return {"limit": config.JAM_FREE_QUESTIONS, "left": max(0, config.JAM_FREE_QUESTIONS - used)}
+
+
 def _free_view(db, run) -> dict:
     """On a free answer: that it was free, and how many this person has left in this jam."""
     used = db.execute(select(func.count()).select_from(JamCopyRun).where(

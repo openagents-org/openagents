@@ -273,6 +273,8 @@ class Config:
     JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "30"))
     JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "500"))   # all jams together
     JAM_FREE_RUN_MAX_MICROS: int = int(os.environ.get("JAM_FREE_RUN_MAX_MICROS", "50000"))       # most one free answer may cost ($0.05, also the provider's limit for runs it bills to us)
+    # A published jam can be forked without an account, to ask its agent the free questions in a private copy. 0 switches that off.
+    JAM_GUEST_FORKS_PER_DAY: int = int(os.environ.get("JAM_GUEST_FORKS_PER_DAY", "300"))        # all jams together
     JAM_RUN_LINGER_SECONDS: int = int(os.environ.get("JAM_RUN_LINGER_SECONDS", "300"))
     JAM_PACK_MAX_BYTES: int = int(os.environ.get("JAM_PACK_MAX_BYTES", str(50 * 1024 * 1024)))
     JAM_WORKSPACE_MAX_BYTES: int = int(os.environ.get("JAM_WORKSPACE_MAX_BYTES", str(200 * 1024 * 1024)))

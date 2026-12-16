@@ -26,6 +26,15 @@ def is_page(workspace: Optional[Workspace]) -> bool:
     return bool(((getattr(workspace, "settings", None) or {}).get("openagents_share") or {}).get(FLAG))
 
 
+GUEST_FORK = "guest_fork"   # a published jam forked by someone with no account (services/jam_fork)
+
+
+def closes_unclaimed(workspace: Optional[Workspace]) -> bool:
+    """Made without an account, in a way that closes if nobody signs in to keep it: a page made the fast way, a fork made to try an agent."""
+    share = (getattr(workspace, "settings", None) or {}).get("openagents_share") or {}
+    return bool(share.get(FLAG) or share.get(GUEST_FORK))
+
+
 def create(db: Session, *, title: str, agent_name: Optional[str], agent_type: Optional[str], intro: Optional[str], owner) -> dict:
     """Make the page and return its links. Guests' requests need the owner's approval, as for any
     agent that would run on the owner's computer; the owner changes that when they share."""
@@ -88,10 +97,10 @@ def start_agent(db: Session, workspace: Workspace, channel: Channel) -> bool:
 
 
 def expires_at(workspace: Optional[Workspace]):
-    """When a page made the fast way closes: JAM_PAGE_DAYS after it was made, unless someone signed in to keep it."""
+    """When a jam made without an account closes: JAM_PAGE_DAYS after it was made, unless someone signed in to keep it."""
     from datetime import timedelta, timezone
     from app.config import config
-    if not is_page(workspace) or workspace.creator_email or config.JAM_PAGE_DAYS <= 0 or workspace.created_at is None:
+    if not closes_unclaimed(workspace) or workspace.creator_email or config.JAM_PAGE_DAYS <= 0 or workspace.created_at is None:
         return None
     made = workspace.created_at if workspace.created_at.tzinfo else workspace.created_at.replace(tzinfo=timezone.utc)
     return made + timedelta(days=config.JAM_PAGE_DAYS)
