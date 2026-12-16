@@ -131,7 +131,7 @@ export function SharedThread({ token, preview = false, appUrl, forkNow = false }
       )}
       headerPrimary={preview ? undefined : info.canFork ? forkButton : <ContinueInWorkspace token={token} />}
       composerReplacement={readOnly ? (info.canFork ? (
-        <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} startOpen={forkNow}
+        <VisitorAskBox token={token} idToken={idToken} onSignUp={signUp} agent={agentName} authReady={!loading} startOpen={forkNow} free={!!info.freeFork}
           elsewhere={elsewhere ? (ask?: string) => toApp(true, ask) : undefined} />
       ) : (
         <Alert role="note" className="bg-muted/40" data-jam-read-only="">

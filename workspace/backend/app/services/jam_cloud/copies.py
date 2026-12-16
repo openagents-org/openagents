@@ -598,14 +598,29 @@ def _free_key(event: dict) -> str:
     return FREE + hashlib.sha256(str(who).encode("utf-8")).hexdigest()[:24]
 
 
+def _is_guest(event: dict) -> bool:
+    guest = (event.get("metadata") or {}).get("guest") or {}
+    return bool(isinstance(guest, dict) and guest.get("id"))
+
+
+def _free_limit(db, copy, event: dict) -> int:
+    """How many free questions whoever sent this may have here: a guest in someone else's jam
+    (JAM_GUEST_FREE_QUESTIONS), or the owner link of a jam nobody signed in to yet (JAM_FREE_QUESTIONS)."""
+    if _is_guest(event):
+        return max(0, config.JAM_GUEST_FREE_QUESTIONS)
+    workspace = db.get(Workspace, copy.workspace_id)
+    return max(0, config.JAM_FREE_QUESTIONS) if workspace is not None and not workspace.creator_email else 0
+
+
 def free_payer(db, copy, event: dict) -> Optional[dict]:
     """A free question for someone with no account, or None when theirs (or the jam's, or the day's) are used up."""
-    if config.JAM_FREE_QUESTIONS <= 0:
+    limit = _free_limit(db, copy, event)
+    if limit <= 0:
         return None
     key, day = _free_key(event), _now() - timedelta(days=1)
     count = lambda *where: db.execute(select(func.count()).select_from(JamCopyRun).where(  # noqa: E731
         JamCopyRun.kind == "request", JamCopyRun.state != "refused", *where)).scalar() or 0
-    if count(JamCopyRun.copy_id == copy.id, JamCopyRun.payer_email == key) >= config.JAM_FREE_QUESTIONS:
+    if count(JamCopyRun.copy_id == copy.id, JamCopyRun.payer_email == key) >= limit:
         return None
     if count(JamCopyRun.copy_id == copy.id, JamCopyRun.payer_email.like(FREE + "%"), JamCopyRun.created_at >= day) >= config.JAM_FREE_QUESTIONS_PER_JAM_DAY:
         return None
@@ -629,7 +644,8 @@ def _free_view(db, run) -> dict:
     """On a free answer: that it was free, and how many this person has left in this jam."""
     used = db.execute(select(func.count()).select_from(JamCopyRun).where(
         JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == run.copy_id, JamCopyRun.payer_email == run.payer_email)).scalar() or 0
-    return {"free": True, "freeLeft": max(0, config.JAM_FREE_QUESTIONS - used)}
+    limit = config.JAM_FREE_QUESTIONS if run.payer_email == _free_key({"source": "human:owner"}) else config.JAM_GUEST_FREE_QUESTIONS
+    return {"free": True, "freeLeft": max(0, limit - used)}
 
 
 def payer_for(user: User, name: Optional[str] = None) -> dict:
@@ -746,7 +762,8 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
     if payer is None:
         payer = free_payer(db, copy, event)
     if payer is None:
-        used = f"You've used your {config.JAM_FREE_QUESTIONS} free questions. " if config.JAM_FREE_QUESTIONS > 0 else ""
+        had = _free_limit(db, copy, event)
+        used = f"You've used your {had} free questions. " if had > 0 else ""
         return _notice(db, workspace, copy, f"{used}Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
     original = (event.get("payload") or {}).get("content") or ""
     content = _strip_mention(original, copy.agent_name)

@@ -64,6 +64,8 @@ def guest_view(db, workspace, channel) -> dict:
     origin = share.get("forked_from") or None
     public = _public_state(db, workspace, channel)
     return {"published": bool(share.get("published_at")), "canFork": can_fork(db, workspace, channel),
+            # Someone with no account may fork (a private copy that answers the free questions); else forking asks for one.
+            "freeFork": guest_forks_on(),
             "forkedFrom": {"title": origin.get("title"), "owner": origin.get("owner")} if origin else None,
             # A published jam's own address (/<owner>/<name> on the Jam host), and its owner's profile.
             **({"publicUrl": public["publicUrl"], "ownerProfileUrl": public.get("ownerProfileUrl")} if public else {}),
