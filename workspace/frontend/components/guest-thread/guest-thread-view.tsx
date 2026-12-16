@@ -525,7 +525,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     setTopicOpen(id);
     setNoteAt(id);
     notePicked.current = Date.now();
-    const bring = (smooth: boolean) => document.getElementById(`jam-note-${id}`)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    const bring = (smooth: boolean) => document.getElementById(`jam-note-${id}`)?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
     setTimeout(() => { if (document.getElementById(`jam-note-${id}`)) bring(true); else setTimeout(() => bring(false), 320); }, 30);
   };
   // The note the reader has scrolled to is the one marked in the row (not while a picked note is being brought up).
