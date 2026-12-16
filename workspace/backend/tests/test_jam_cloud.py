@@ -2417,7 +2417,8 @@ def _free_post(client, token, session, content):
     return client.post(f"/v1/guest-links/public/{token}/messages", json={"content": content}, headers={"X-Guest-Session": session})
 
 
-def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, no_push):
+def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 3)   # a short count for the test; the default is larger
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     view = client.get(f"/v1/guest-links/public/{token}").json()["data"]
@@ -2443,6 +2444,7 @@ def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, 
 
 def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_questions(client, db, cloud, no_push, monkeypatch):
     from app.services import workspace_limits
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 3)   # a short count for the test; the default is larger
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     _claimed(client, owner, network)

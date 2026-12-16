@@ -269,9 +269,9 @@ class Config:
     JAM_PAGE_DAYS: int = int(os.environ.get("JAM_PAGE_DAYS", "7"))   # a page nobody signed in to keep is closed after this many days (0: never)
     # Free questions: someone with no account may ask a cloud copy a few times, and OpenAgents pays.
     # 0 for JAM_FREE_QUESTIONS switches them off. The jam and day limits bound what one link can cost.
-    JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "3"))                     # per person, per jam
-    JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "30"))
-    JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "500"))   # all jams together
+    JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "20"))                     # per person, per jam
+    JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "200"))
+    JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "3000"))   # all jams together
     JAM_FREE_RUN_MAX_MICROS: int = int(os.environ.get("JAM_FREE_RUN_MAX_MICROS", "50000"))       # most one free answer may cost ($0.05, also the provider's limit for runs it bills to us)
     # A published jam can be forked without an account, to ask its agent the free questions in a private copy. 0 switches that off.
     JAM_GUEST_FORKS_PER_DAY: int = int(os.environ.get("JAM_GUEST_FORKS_PER_DAY", "300"))        # all jams together
