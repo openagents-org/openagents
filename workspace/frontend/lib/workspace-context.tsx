@@ -26,7 +26,7 @@ import { unreadCutoffMs } from './unread-window';
 import { useDiscoveryPolling } from '@/hooks/use-discovery-polling';
 import { LiveStream, type LiveState } from '@/lib/live-stream';
 import { LiveStreamContext } from '@/lib/live-stream-context';
-import { forgetWorkspaceSnapshot, readWorkspaceSnapshot, snapshotKey, writeWorkspaceSnapshot, type WorkspaceSnapshot } from './workspace-snapshot';
+import { credentialIdentity, forgetWorkspaceSnapshot, readWorkspaceSnapshot, snapshotKey, writeWorkspaceSnapshot, type WorkspaceSnapshot } from './workspace-snapshot';
 import { groupSignals, withoutLocallyRead, type UnreadSignals } from './signals';
 import type { PendingUpload } from '@/hooks/use-upload-queue';
 import type { ApprovalRequest, BrowserPersistentContext, BrowserTab, BrowserTabLimits, DMConversation, KanbanTask, Workflow, WorkflowStep, KnowledgeEntry, NotificationItem, OnlineUser, RoutineDraft, RoutineItem, TodoItem, TrashEntry, Workspace, WorkspaceAgent, WorkspaceFile, WorkspaceFileStorage, WorkspaceIdentity, WorkspaceSession } from './types';
@@ -1648,7 +1648,11 @@ export function WorkspaceProvider({
     }
   }, [receiveDMConversations]);
 
-  // Only workspace metadata and discovery gate initial rendering.
+  // Only workspace metadata and discovery gate initial rendering. Runs again
+  // for another workspace or another person, not for a new sign-in token of
+  // the same person: the API client already uses it (configure above), and
+  // reloading would throw the open workspace away every hour.
+  const bearerIdentity = credentialIdentity(bearerToken);
   useEffect(() => {
     let cancelled = false;
     const loadOptional = <T,>(request: Promise<T>, apply: (result: T) => void) => {
@@ -1847,7 +1851,7 @@ export function WorkspaceProvider({
       }
     })();
     return () => { cancelled = true; };
-  }, [workspaceId, token, bearerToken, loadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspaceId, token, bearerIdentity, loadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Locally-observed activity. `lastEventAt` is null on some workspaces, so a
   // changed message preview is the other signal that a thread moved. Status

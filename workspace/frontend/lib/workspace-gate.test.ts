@@ -33,3 +33,17 @@ it('recovers when a pending lookup switches back to cached credentials', async (
     mocks.token='A'; await render(); expect(host.textContent).toContain('Workspace opened');
   } finally { await act(async()=>root.unmount()); }
 });
+it('keeps the workspace open when the same person gets a new sign-in token', async () => {
+  const jwt = (iat: number) => [{ alg: 'RS256' }, { iss: 'https://securetoken.google.com/project', sub: 'uid-1', iat }]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.') + '.signature';
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true}); clearWorkspaceSnapshots(); mocks.token=jwt(1);
+  mocks.list.mockReset().mockImplementation((token:string)=>token===jwt(1)?Promise.resolve(roster):new Promise(()=>{}));
+  const host=document.createElement('div');const root=createRoot(host);const params=Promise.resolve({workspaceId:'test'});
+  const render=async()=>{await act(async()=>{root.render(React.createElement(Page,{params}));});};
+  try {
+    await render(); expect(host.textContent).toContain('Workspace opened');
+    mocks.token=jwt(3600); await render();
+    expect(host.textContent).toContain('Workspace opened');
+    expect(mocks.list).toHaveBeenCalledOnce();
+  } finally { await act(async()=>root.unmount()); }
+});

@@ -27,6 +27,14 @@ vi.mock('@/hooks/use-upload-queue', () => ({
   useUploadQueue: () => ({ uploads: [], enqueueUploads: vi.fn(), retryUpload: vi.fn(), cancelUpload: vi.fn() }),
 }));
 
+const FIREBASE = 'https://securetoken.google.com/project';
+
+/** An unsigned JWT with these claims, shaped like a Firebase ID token. */
+function fakeJwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${part({ alg: 'RS256', typ: 'JWT' })}.${part(claims)}.signature`;
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -153,6 +161,35 @@ describe('workspace initial loading', () => {
     expect(state?.workspaceLoadError).toBeNull();
     expect(state?.workspace?.name).toBe('Workspace one');
     expect(api.discover).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the open workspace when the same person gets a new sign-in token', async () => {
+    essentials();
+    const first = fakeJwt({ iss: FIREBASE, sub: 'uid-1', iat: 1 });
+    await render('one', first);
+    expect(container.textContent).toBe('Workspace one');
+
+    // Had the token change reloaded the workspace, this failure would take
+    // the page over, as it did during a production deploy.
+    api.getWorkspace.mockRejectedValue(new FetchFailedError(new TypeError('Failed to fetch')));
+    api.discover.mockRejectedValue(new FetchFailedError(new TypeError('Failed to fetch')));
+    const next = fakeJwt({ iss: FIREBASE, sub: 'uid-1', iat: 3600 });
+    await render('one', next);
+
+    expect(api.configure).toHaveBeenLastCalledWith('one', 'test-token', next);
+    expect(api.getWorkspace).toHaveBeenCalledOnce();
+    expect(state?.loading).toBe(false);
+    expect(state?.workspaceLoadError).toBeNull();
+    expect(container.textContent).toBe('Workspace one');
+  });
+
+  it('loads the workspace again for another person', async () => {
+    essentials();
+    await render('one', fakeJwt({ iss: FIREBASE, sub: 'uid-1' }));
+    essentials('Workspace seen by two');
+    await render('one', fakeJwt({ iss: FIREBASE, sub: 'uid-2' }));
+    expect(api.getWorkspace).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('Workspace seen by two');
   });
 
   it('paints a workspace it already opened at once and refreshes it underneath', async () => {

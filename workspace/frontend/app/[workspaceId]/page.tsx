@@ -16,7 +16,7 @@ import { LogIn } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { useT } from '@/lib/i18n';
-import { recallWorkspaceToken, rememberWorkspaceToken } from '@/lib/workspace-snapshot';
+import { credentialIdentity, recallWorkspaceToken, rememberWorkspaceToken } from '@/lib/workspace-snapshot';
 
 function WorkspaceLoadingSplash() {
   const t = useT();
@@ -86,6 +86,10 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
     return known !== null ? { kind: 'ok', token: known } : { kind: 'loading' };
   });
   const [attempt, setAttempt] = useState(0);
+  // Look the workspace up again for another person, not for the same person's
+  // next sign-in token: that arrives every hour, and the lookup would put the
+  // open workspace behind the splash, or an error if the request failed.
+  const identity = credentialIdentity(idToken);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,7 +130,7 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
       }
     })();
     return () => { cancelled = true; };
-  }, [workspaceId, idToken, attempt]);
+  }, [workspaceId, identity, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (state.kind === 'loading') return <WorkspaceLoadingSplash />;
 
