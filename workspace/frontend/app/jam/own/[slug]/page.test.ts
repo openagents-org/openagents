@@ -662,6 +662,9 @@ it('lets an owner with no account use the free questions of a cloud copy, then a
   serve((url, init) => (url.includes('/v1/jam/copy?') ? ok({ copy: { ...COPY_VIEW, status: 'ready', error: null }, available: true }) : base(url, init)));
   await open();
   expect(host.querySelector('[data-agent-status]')!.textContent).toContain('jamPage.freeOne');
+  // Shown on a phone too: it is the line that says a question costs nothing.
+  const line = [...host.querySelectorAll('[data-agent-status] > span')].find((el) => el.textContent?.includes('jamPage.freeOne'))!;
+  expect(line.className).not.toContain('hidden');
   expect(host.querySelector('[data-copy-credits-sign-in]')).toBeNull();
   const ask = async (text: string) => {
     const textarea = host.querySelector('textarea')!;
