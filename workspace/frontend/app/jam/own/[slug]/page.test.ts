@@ -11,7 +11,7 @@ const formatters = { timeAgo: (d: unknown) => String(d), formatTime: () => 'T', 
 vi.mock('@/lib/i18n', () => ({ useT: () => t, useFormatters: () => formatters }));
 vi.mock('@/lib/api-base', () => ({ getApiBaseUrl: () => 'https://api.test' }));
 vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => state.auth }));
-vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn() }));
+vi.mock('@/lib/auth-redirects', () => ({ goToCentralLogin: vi.fn(), hasSignedInBefore: () => false }));
 const copyToClipboard = vi.hoisted(() => vi.fn());
 vi.mock('@/hooks/use-copy-to-clipboard', () => ({ useCopyToClipboard: () => ({ isCopied: false, copyToClipboard }) }));
 vi.mock('next/image', () => ({ default: (props: Record<string, unknown>) => React.createElement('img', { alt: props.alt }) }));
@@ -651,6 +651,34 @@ it('shows the owner the cloud copy’s state and retry, and never launcher instr
   for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   expect(sealed).toBe(1);
   expect(host.querySelector('[data-owner-copy="checking"]')).not.toBeNull();
+});
+
+it('lets an owner with no account use the free questions of a cloud copy, then asks to sign in', async () => {
+  const jam = { ...JAM, agents: [COPY_AGENT], freeQuestions: { limit: 3, left: 1 } };
+  const base = jamServer(jam, (body) => ({
+    id: 'e9', type: 'workspace.message', source: 'human:owner', target: 'channel/share-abc',
+    payload: { content: body.content }, metadata: { share_owner: true, client_key: body.idempotency_key }, timestamp: 9, visibility: 'channel',
+  }));
+  serve((url, init) => (url.includes('/v1/jam/copy?') ? ok({ copy: { ...COPY_VIEW, status: 'ready', error: null }, available: true }) : base(url, init)));
+  await open();
+  expect(host.querySelector('[data-agent-status]')!.textContent).toContain('jamPage.freeOne');
+  expect(host.querySelector('[data-copy-credits-sign-in]')).toBeNull();
+  const ask = async (text: string) => {
+    const textarea = host.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, text);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  };
+  const posts = () => fetchMock.mock.calls.filter((c) => (c[1] as RequestInit).method === 'POST' && String(c[0]).includes('/jam/messages')).length;
+  await ask('the free one');
+  expect(posts()).toBe(1);
+  // None left: the next one is kept and the page asks to sign in.
+  await ask('one more');
+  expect(posts()).toBe(1);
+  expect(host.textContent).toContain('guestThread.signIn');
 });
 
 it('asks for no cloud copy when the jam’s agent runs on the owner’s computer', async () => {

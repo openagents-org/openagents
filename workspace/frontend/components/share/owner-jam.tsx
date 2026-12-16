@@ -115,13 +115,19 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
   const guestLinks = useGuestLinks(threadName, jam.status === 'ready' && !!threadName, linksClient);
   // The approval mode follows the link as changed in the dialog, before the jam refreshes.
   const currentLink = guestLinks.links ? liveLink(guestLinks.links) : null;
+  // Free questions of a jam nobody signed in to: what the server last said, less what was asked since.
+  const freeFromServer = data?.freeQuestions?.left;
+  const [freeSent, setFreeSent] = useState(0);
+  useEffect(() => { setFreeSent(0); }, [freeFromServer]);
+  const freeLeft = Math.max(0, (freeFromServer ?? 0) - freeSent);
   const info = useMemo(() => {
     if (!data) return null;
-    const base = { ...jamToThreadInfo(data), forkedFrom: data.share?.forkedFrom ?? null };
+    const base = { ...jamToThreadInfo(data), forkedFrom: data.share?.forkedFrom ?? null,
+      ...(data.freeQuestions ? { freeQuestions: { limit: data.freeQuestions.limit, left: freeLeft } } : {}) };
     const pinned = pinOverride === undefined ? base : { ...base, pinnedArtifact: pinOverride };
     const withPin = leadOffOverride === undefined ? pinned : { ...pinned, leadOff: leadOffOverride };
     return currentLink ? { ...withPin, approvalMode: currentLink.approvalMode ?? 'none', guestsCanPost: currentLink.canPost } : withPin;
-  }, [data, currentLink, pinOverride, leadOffOverride]);
+  }, [data, currentLink, pinOverride, leadOffOverride, freeLeft]);
 
   // How many guests there are (for the owner panel); again after the settings close.
   useEffect(() => {
@@ -189,6 +195,7 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
           setPendingAsk(null);
           const text = pendingAsk.text;
           sendRef.current(newPendingSend(askAgent && !text.includes(`@${askAgent}`) ? `@${askAgent} ${text}` : text));
+          if (!idToken) setFreeSent((n) => n + 1);
           return;
         }
         if (copy?.status === 'failed') { dropAskFor(slug); setPendingAsk({ text: pendingAsk.text, failed: true }); return; }
@@ -224,13 +231,16 @@ function OwnerJamView({ slug, token, navigate }: { slug: string; token: string; 
       setKeepOpen(true);
     }
   };
-  // A cloud copy answers on the asker's credits, so it can't answer someone who isn't signed in.
-  // Asking it signed out used to post the question as a comment nobody answered; now the page
-  // asks to sign in first and keeps what was typed (as it does for a guest).
+  // A cloud copy answers on the asker's credits, so it can't answer someone who isn't signed in,
+  // beyond the free questions of a jam nobody signed in to yet. Past those the page asks to sign
+  // in first and keeps what was typed (as it does for a guest).
   const asksCopy = (content: string) => hasCopy && ((data.thread.responseMode ?? 'proactive') === 'proactive'
     || data.agents.some((agent) => content.includes(`@${agent.name}`)));
   const send: typeof jam.send = (pending) => {
-    if (!signedIn && asksCopy(pending.content)) { setAskSignIn(true); return 'needs-name'; }
+    if (!signedIn && asksCopy(pending.content)) {
+      if (freeLeft <= 0) { setAskSignIn(true); return 'needs-name'; }
+      setFreeSent((n) => n + 1);
+    }
     return jam.send(pending);
   };
   const ownerPanel = (
