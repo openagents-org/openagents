@@ -17,7 +17,7 @@ const LABEL = 'flex shrink-0 items-center gap-[7px] whitespace-nowrap text-[12.5
 const HINT = 'text-xs font-normal text-muted-foreground';
 const CHIP = 'inline-flex max-w-64 shrink-0 items-center border bg-card outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-600/60';
 
-export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, onTopic, onArtifact, labels, trailing, thumb, className }: {
+export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, onTopic, onArtifact, labels, trailing, lead, thumb, className }: {
   topics: WorkTopic[];
   artifacts: WorkArtifact[];
   activeTopic?: string | null;
@@ -25,6 +25,8 @@ export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, on
   onTopic: (id: string) => void;
   onArtifact: (artifact: WorkArtifact) => void;
   labels: { topics: string; topicsHint: string; artifacts: string; artifactsHint: string; noArtifacts: string; flagged?: string };
+  /** Before the artifacts in their row (the jam page: back to the notes). */
+  lead?: ReactNode;
   /** At the end of the artifacts row (setup: "Preview as guest"). */
   trailing?: ReactNode;
   /** A small preview of the artifact. With it the artifacts are tiles (the preview over the name) instead of chips. */
@@ -55,6 +57,7 @@ export function JamWorkRows({ topics, artifacts, activeTopic, activeArtifact, on
       )}
       <div className="flex min-h-10 items-center gap-1.5 px-3 py-1.5" data-jam-row="artifacts">
         <span className={LABEL}><FileText className="size-3.5 text-muted-foreground" aria-hidden="true" />{labels.artifacts}<span className={HINT}>{labels.artifactsHint}</span></span>
+        {lead}
         {artifacts.length === 0
           ? <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground" data-jam-no-artifacts="">{labels.noArtifacts}</span>
           : (

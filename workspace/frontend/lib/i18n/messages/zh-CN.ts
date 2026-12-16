@@ -2800,6 +2800,7 @@ export const messages: Messages = {
   },
   jamNote: {
     open: '打开',
+    contents: '目录',
   },
   jamWork: {
     topics: '笔记',

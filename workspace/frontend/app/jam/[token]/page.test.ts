@@ -1198,16 +1198,20 @@ it('opens the conversation with what the session covered: each topic with its ti
   // The cover doesn't list the topics again: they are the Topics row beside it.
   expect(cover.querySelector('[data-jam-topic-block]')).toBeNull();
   expect(cover.textContent).not.toContain('jamPage.knows');
-  // The notes are one page on the left, each a section under its title; the row marks the first one.
-  const pills = [...host.querySelectorAll('[data-jam-work] [data-share-topic]')];
-  expect(pills.map((el) => el.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+  // The notes are one page on the left, each a section under its title. No row of notes above it:
+  // the page carries its own index, like the contents of a book, and marks the note being read.
+  expect(host.querySelector('[data-jam-work] [data-share-topic]')).toBeNull();
+  expect(host.querySelector('[data-jam-notes-tab]')?.getAttribute('aria-pressed')).toBe('true');
   const page = () => host.querySelector('[data-jam-work] [data-jam-note-page]')!;
   expect([...page().querySelectorAll('[data-jam-note-section] h2')].map((el) => el.textContent)).toEqual(['Winter hours', 'Prices']);
   expect(page().textContent).toContain('8am to 2pm');
   expect(page().textContent).toContain('In prices.json.');
-  // From the row, the other note is the one marked (its section is brought up on the page).
-  await act(async () => { (pills[1] as HTMLElement).click(); });
-  expect([...host.querySelectorAll('[data-jam-work] [data-share-topic]')].map((el) => el.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+  const index = () => [...page().querySelectorAll('[data-jam-note-index="top"] [data-jam-note-index-item]')] as HTMLElement[];
+  expect(index().map((el) => el.textContent)).toEqual(['1Winter hours', '2Prices']);
+  expect(index().map((el) => el.getAttribute('aria-current'))).toEqual(['true', null]);
+  // From the index, the other note is the one marked (its section is brought up on the page).
+  await act(async () => { index()[1].click(); });
+  expect(index().map((el) => el.getAttribute('aria-current'))).toEqual([null, 'true']);
   // "Ask about this" starts a message about the note it stands under.
   await act(async () => { (page().querySelector('[data-jam-topic-ask]') as HTMLElement).click(); });
   expect((host.querySelector('[data-jam-panel] textarea') as HTMLTextAreaElement).value).toBe('jamPage.askAboutDraft:{"topic":"Winter hours"}');
