@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
 import { workspaceApi } from '@/lib/api';
-import { ARTIFACT_OPEN_EVENT, artifactFromLink, type ArtifactReference } from '@/lib/thread-artifacts';
+import { ARTIFACT_OPEN_EVENT, artifactFromLink, currentArtifactOpenTaker, type ArtifactReference } from '@/lib/thread-artifacts';
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
 import type { WorkspaceFile } from '@/lib/types';
@@ -71,6 +71,9 @@ export function useThreadArtifactPreview() {
     const show = (event: Event) => {
       const artifact = (event as CustomEvent<ArtifactReference>).detail;
       if (!artifact || !['file','knowledge','browser'].includes(artifact.kind) || !artifact.id) return;
+      // A thread open over this view (monitor) shows the artifact itself.
+      const taker = currentArtifactOpenTaker();
+      if (taker) { taker(artifact); return; }
       ++manual.current; openArtifact(artifact);
     };
     const click = (event: MouseEvent) => {
@@ -79,7 +82,10 @@ export function useThreadArtifactPreview() {
       if (!(anchor instanceof HTMLAnchorElement) || !anchor.closest('[data-thread-conversation], [data-artifact-preview]')) return;
       const artifact = artifactFromLink(anchor.getAttribute('href') || '', files, browserTabs, workspace?.slug || workspace?.workspaceId || '');
       if (!artifact) return;
-      event.preventDefault(); event.stopPropagation(); ++manual.current; openArtifact(artifact);
+      event.preventDefault(); event.stopPropagation();
+      const taker = currentArtifactOpenTaker();
+      if (taker) { taker(artifact); return; }
+      ++manual.current; openArtifact(artifact);
     };
     window.addEventListener(ARTIFACT_OPEN_EVENT, show);
     document.addEventListener('click', click, true);
