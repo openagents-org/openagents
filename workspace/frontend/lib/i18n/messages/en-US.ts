@@ -2835,7 +2835,7 @@ export const messages = {
     topics: 'Notes',
     topicsHint: '{count} · it knows',
     topicsTitle: 'What the agent learned in the session and can talk about',
-    artifacts: 'Pages and files',
+    artifacts: 'Artifacts',
     artifactsHint: '{count}',
     artifactsTitle: 'Files the agent made in the session',
     noArtifacts: 'None shared. The notes are the jam.',

@@ -5,7 +5,7 @@ import { JamLogo } from '@/components/jam/jam-logo';
 import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { JamNoteEmbed, JamNotePage, splitNote } from '@/components/jam/jam-note';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X, Pencil } from 'lucide-react';
+import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, NotebookText, PanelRight, Plus, UserPlus, X, Pencil } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { STRIP as BANNER_STRIP } from '@/components/chat/chat-view-banners';
@@ -566,11 +566,25 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         activeTopic={shownTopic ? (noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic.id) : null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
         // The open file's actions (comments, download, …) are put here by its viewer.
         lead={twoSides && topics.length > 0 ? (
-          <button type="button" aria-pressed={!!shownTopic} onClick={() => { if (!shownTopic) openTopic(noteAt && topics.some((x) => x.id === noteAt) ? noteAt : topics[0].id); }} data-jam-notes-tab=""
-            className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-[5px] border bg-card px-2.5 py-1 text-[13px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-600/60',
-              thumbTall && 'h-[78px] w-[84px] flex-col justify-center gap-1.5',
-              shownTopic ? 'border-violet-700 bg-violet-700/[0.13] dark:border-violet-400 dark:bg-violet-400/15' : 'text-muted-foreground hover:border-violet-700 hover:text-foreground dark:hover:border-violet-400')}>
-            <MessageSquare className="size-3.5" aria-hidden="true" />{t('jamWork.topics')}<span className="font-mono text-[11px] font-normal text-muted-foreground">{topics.length}</span>
+          // The notes lead the row as one more thing to open, drawn as a small written page.
+          <button type="button" aria-pressed={!!shownTopic} title={t('jamWork.topicsTitle')} onClick={() => { if (!shownTopic) openTopic(noteAt && topics.some((x) => x.id === noteAt) ? noteAt : topics[0].id); }} data-jam-notes-tab=""
+            className={cn('inline-flex shrink-0 border bg-card text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-600/60',
+              thumbTall ? 'w-[124px] flex-col items-stretch gap-1 rounded-[5px] p-1 text-[11px]' : 'items-center gap-1.5 rounded-[4px] py-1 pr-2.5 pl-[7px] text-xs',
+              shownTopic ? 'border-violet-700 text-foreground shadow-[inset_0_-2px_0_var(--color-violet-700)] dark:border-violet-400 dark:shadow-[inset_0_-2px_0_var(--color-violet-400)]' : 'text-muted-foreground hover:border-violet-700 hover:text-foreground dark:hover:border-violet-400')}>
+            {thumbTall ? (
+              <span className="grid h-[50px] w-full place-items-center overflow-hidden rounded-[3px] border bg-violet-600/[0.09] dark:bg-violet-400/10" aria-hidden="true">
+                <span className="flex h-[38px] w-[30px] flex-col gap-[3px] rounded-[2px] border border-violet-700/30 bg-[var(--jam-paper,var(--card))] px-[5px] pt-[6px] shadow-[0_1px_0_rgba(0,0,0,0.12)] dark:border-violet-300/30">
+                  <span className="h-[3px] w-[70%] rounded-full bg-violet-700/80 dark:bg-violet-300/80" />
+                  <span className="h-[2px] w-full rounded-full bg-foreground/25" />
+                  <span className="h-[2px] w-full rounded-full bg-foreground/25" />
+                  <span className="h-[2px] w-[60%] rounded-full bg-foreground/25" />
+                </span>
+              </span>
+            ) : <NotebookText className="size-[13px] shrink-0 text-violet-700 dark:text-violet-300" aria-hidden="true" />}
+            <span className={cn('flex items-baseline gap-1.5', thumbTall && 'px-0.5 leading-[1.35]')}>
+              <span className="font-medium text-foreground">{t('jamWork.topics')}</span>
+              <span className="font-mono text-[11px] text-muted-foreground">{topics.length}</span>
+            </span>
           </button>
         ) : undefined}
         trailing={twoSides && !shownTopic && openSelection ? <>
@@ -699,7 +713,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         )}
 
         <aside ref={panelRef} aria-label={title} data-jam-panel=""
-          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,540px)]', twoSides && !panelOpen && 'hidden')}
+          className={cn('relative flex min-h-0 min-w-0 flex-col bg-background', twoSides ? 'shrink-0 border-l' : 'flex-1', twoSides && panelWidth === null && 'w-[min(42%,max(540px,32vw))]', twoSides && !panelOpen && 'hidden')}
           style={twoSides && panelWidth !== null ? { width: panelWidth } : undefined}>
           {/* Drag the edge to give the conversation more or less room; double-click goes back to the usual width. */}
           {twoSides && (

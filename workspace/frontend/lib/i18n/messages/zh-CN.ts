@@ -2806,7 +2806,7 @@ export const messages: Messages = {
     topics: '笔记',
     topicsHint: '{count} · 它了解的',
     topicsTitle: '智能体在会话中学到、可以交流的内容',
-    artifacts: '页面和文件',
+    artifacts: '产物',
     artifactsHint: '{count}',
     artifactsTitle: '智能体在会话中生成的文件',
     noArtifacts: '没有分享产物。笔记就是这个 Jam 的内容。',

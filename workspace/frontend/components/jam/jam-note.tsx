@@ -142,9 +142,11 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
   }, [ids]);
   const at = sections.findIndex((s) => s.id === active);
   return (
-    <div className="relative mx-auto w-full max-w-[820px]">
+    // Wide enough, the contents stand beside the page, at its top right, and stay there while it is read.
+    // Narrower (a phone's sheet, a wide conversation), they open the page and a button in the corner keeps them at hand.
+    <div className="@container relative mx-auto w-full max-w-[1200px]" data-jam-note-layout="">
       {indexed && away && (
-        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 sm:block" data-jam-note-index-corner="">
+        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 sm:block @[800px]:hidden" data-jam-note-index-corner="">
           <div className="pointer-events-auto absolute top-2 right-2 flex flex-col items-end gap-1.5">
             <button type="button" aria-expanded={open} title={indexLabel} onClick={() => setOpen((now) => !now)} data-jam-note-index-button=""
               className="inline-flex items-center gap-1.5 rounded-full border bg-[var(--jam-paper,var(--card))] px-2.5 py-1 font-mono text-[11.5px] text-muted-foreground shadow-sm outline-none hover:border-violet-700 hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/60 dark:hover:border-violet-400">
@@ -158,9 +160,10 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
           </div>
         </div>
       )}
-      <JamPaper data-jam-note-page="" className={cn('max-w-[820px]', className)}>
+      <div className="flex items-start justify-center gap-6">
+      <JamPaper data-jam-note-page="" className={cn('mx-0 min-w-0 max-w-[940px] flex-1', className)}>
         {indexed && (
-          <div className="mb-5 border-b pb-4 sm:float-right sm:mb-4 sm:ml-7 sm:w-[220px] sm:border-b-0 sm:border-l sm:pb-0 sm:pl-4" data-jam-note-index="top">
+          <div className="mb-5 border-b pb-4 sm:float-right sm:mb-4 sm:ml-7 sm:w-[220px] sm:border-b-0 sm:border-l sm:pb-0 sm:pl-4 @[800px]:hidden" data-jam-note-index="top">
             <NoteIndex sections={sections} active={active} onPick={onPick!} label={indexLabel || ''} />
           </div>
         )}
@@ -173,6 +176,12 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
           </section>
         ))}
       </JamPaper>
+      {indexed && (
+        <aside className="sticky top-0 hidden max-h-[calc(100dvh-220px)] w-[200px] shrink-0 overflow-y-auto border-l py-1 pl-4 @[800px]:block" data-jam-note-index="side">
+          <NoteIndex sections={sections} active={active} onPick={onPick!} label={indexLabel || ''} />
+        </aside>
+      )}
+      </div>
     </div>
   );
 }
