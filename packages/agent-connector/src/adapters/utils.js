@@ -287,9 +287,12 @@ const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize 
  * A token plan's "1-month quota has been exhausted" and Kiro's "credits used
  * up" come behind a 429 and read as a rate limit (daily errors dashboard,
  * 2026-12-15). Only a plan's or account's quota: a per-minute one is a throttle.
+ * Alibaba Cloud Model Studio (Qwen) answers an account in arrears with code
+ * "Arrearage" and "Access denied, please make sure your account is in good
+ * standing", and only the message reached the connection test (2026-12-16).
  * Match lower-cased text.
  */
-const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credits?|funds)\b|not enough (?:quota|credits?|balance)|credits? (?:can.?t|cannot|doesn.?t|does not) cover (?:this|the) request|no credits? (?:left|remaining)|pre-?consume quota|credit balance is too low|payment required|out of (?:credits?|balance)\b|\bbalance (?:is |has been )?exhausted\b|(?:month|monthly|weekly|daily|plan|account)[ -]quota (?:has been |is )?exhausted\b|credits? (?:are |is )?used up\b|account has an overdue balance|accountoverdue|余额不足|额度不足|预扣费额度失败|欠费|arrearage/;
+const CREDIT_EXHAUSTED = /insufficient[_ ]?(?:[a-z]+[_ ])?(?:balance|quota|credits?|funds)\b|not enough (?:quota|credits?|balance)|credits? (?:can.?t|cannot|doesn.?t|does not) cover (?:this|the) request|no credits? (?:left|remaining)|pre-?consume quota|credit balance is too low|payment required|out of (?:credits?|balance)\b|\bbalance (?:is |has been )?exhausted\b|(?:month|monthly|weekly|daily|plan|account)[ -]quota (?:has been |is )?exhausted\b|credits? (?:are |is )?used up\b|account has an overdue balance|accountoverdue|access denied, please make sure your account is in good standing|余额不足|额度不足|预扣费额度失败|欠费|arrearage/;
 
 /**
  * A provider turning away the device's network or region, not its
