@@ -1577,7 +1577,8 @@ export const messages = {
 
   jamComments: {
     onFile: 'Comments on {file}',
-    tabHint: 'Open a file to read and add comments on it. Comments stay on the file for everyone in the jam.',
+    onNotes: 'Comments on the notes',
+    tabHint: 'Open the notes or a file to read and add comments on it. Comments stay there for everyone in the jam.',
     title: 'Comments',
     open: { one: '{count} comment', other: '{count} comments' },
     openEmpty: 'Comment',

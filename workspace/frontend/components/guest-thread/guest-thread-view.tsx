@@ -44,6 +44,7 @@ import { Clamped } from '@/components/share/clamped';
 import { LiveBadge } from '@/components/share/jam-live';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import type { ArtifactCommentsSetup } from './artifact-comments';
+import { NoteComments } from './note-comments';
 import type { CommentsClient } from '@/lib/jam-comments';
 import { CopyCreditsLine, VerifyCreditsCard, useJamCredits, type LoadCredits } from './copy-credits';
 import {
@@ -627,9 +628,11 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
       {...(isOwner && onPinChange ? { guestsSee: guestsSeeOpen, onGuestsSeeChange: (see: boolean) => onPinChange(see ? { kind: selection.kind, id: selection.id } : 'none') } : {})} />
   );
   // Comments are on files: the tab is there when the jam has any, beside the work (not on a phone, where the file is a sheet).
-  const commentsTab = twoSides && !!commentsSetup && resources.files.length > 0;
+  const commentsTab = twoSides && !!commentsSetup && (resources.files.length > 0 || topics.length > 0);
   useEffect(() => { if (!commentsTab) setTab((now) => (now === 'comments' ? 'chat' : now)); }, [commentsTab]);
-  const commentsFile = !pickedTopic && openSelection?.kind === 'file' ? openSelection.name : null;
+  // What the Comments tab is about: the page of notes while it is open, else the open file.
+  const commentsFile = shownTopic ? null : openSelection?.kind === 'file' ? openSelection.name : null;
+  const commentsNotes = !!shownTopic && !!commentsSetup;
   // The header says when the open file last changed; with none open, the most recently changed one.
   const shownFile = (!pickedTopic && openSelection?.kind === 'file' ? resources.files.find((f) => f.id === openSelection.id) : null)
     ?? resources.files.reduce<ShareFile | null>((best, f) => ((f.updatedAt ?? f.createdAt ?? '') > (best?.updatedAt ?? best?.createdAt ?? '') ? f : best), null);
@@ -698,7 +701,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         {twoSides && (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={t('jamPage.workLabel')} data-jam-work="">
             {rows}
-            {shownTopic ? <JamDesk>{notePage()}</JamDesk>
+            {shownTopic ? <JamDesk>{commentsSetup ? <NoteComments setup={commentsSetup} dock={{ host: commentsEl, show: showComments, onCount: setCommentCount }}>{notePage()}</NoteComments> : notePage()}</JamDesk>
               : openSelection ? (
                 <div className="flex min-h-0 flex-1 flex-col bg-[var(--jam-desk,var(--muted))] px-3 pt-3 sm:px-[22px] sm:pt-[22px]">
                   {/* The file as a sheet that runs off the bottom of the desk. */}
@@ -860,10 +863,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
 
           {commentsTab && (
             <div role="tabpanel" id="jam-panel-comments" aria-labelledby="jam-tab-comments" hidden={tab !== 'comments'} className={cn('min-h-0 flex-1 flex-col', tab === 'comments' ? 'flex' : 'hidden')} data-jam-comments="">
-              {commentsFile
-                ? <p className="shrink-0 border-b px-4 py-2.5 font-mono text-[11px] tracking-[0.05em] text-muted-foreground uppercase" data-jam-comments-file="">{t('jamComments.onFile', { file: commentsFile })}</p>
+              {commentsFile || commentsNotes
+                ? <p className="shrink-0 border-b px-4 py-2.5 font-mono text-[11px] tracking-[0.05em] text-muted-foreground uppercase" data-jam-comments-file="">{commentsFile ? t('jamComments.onFile', { file: commentsFile }) : t('jamComments.onNotes')}</p>
                 : <p className="px-4 py-6 text-sm text-muted-foreground" data-jam-comments-hint="">{t('jamComments.tabHint')}</p>}
-              <div ref={setCommentsEl} className={cn('min-h-0 flex-1 flex-col', commentsFile ? 'flex' : 'hidden')} />
+              <div ref={setCommentsEl} className={cn('min-h-0 flex-1 flex-col', commentsFile || commentsNotes ? 'flex' : 'hidden')} />
             </div>
           )}
           {/* The other tabs stay mounted (their state, and an owner's settings, survive a look at the conversation). */}
