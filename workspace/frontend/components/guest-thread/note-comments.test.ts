@@ -79,3 +79,16 @@ it('someone who may not comment reads the comments and is offered nothing to sel
   await act(async () => { passage.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
   expect(host.querySelector('[data-artifact-comment-selection]')).toBeNull();
 });
+
+it('a box says what it covers: the words inside it, and the file placed in the note under it', async () => {
+  const { textInBox } = await import('./note-comments');
+  const sheet = document.createElement('article');
+  sheet.innerHTML = '<p id="a">Per person the order changes.</p><figure data-jam-note-embed="per-person.html"><figcaption>CO₂ per person</figcaption></figure><p id="b">Far below.</p>';
+  document.body.append(sheet);
+  const at = (el: Element, top: number, bottom: number) => { el.getBoundingClientRect = () => ({ left: 0, right: 400, top, bottom, width: 400, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect; };
+  at(sheet.querySelector('#a')!, 0, 20); at(sheet.querySelector('figure')!, 30, 300); at(sheet.querySelector('figcaption')!, 280, 300); at(sheet.querySelector('#b')!, 900, 920);
+  expect(textInBox(sheet, { left: 0, top: 0, right: 400, bottom: 200 })).toBe('in per-person.html: Per person the order changes.');
+  expect(textInBox(sheet, { left: 50, top: 100, right: 300, bottom: 200 })).toBe('in per-person.html');
+  expect(textInBox(sheet, { left: 0, top: 890, right: 400, bottom: 930 })).toBe('Far below.');
+  sheet.remove();
+});
