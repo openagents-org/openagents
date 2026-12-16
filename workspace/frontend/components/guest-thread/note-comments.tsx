@@ -17,7 +17,7 @@ type Drag = { x0: number; y0: number; x1: number; y1: number };
 export function textInBox(page: HTMLElement, box: { left: number; top: number; right: number; bottom: number }): string {
   const found: string[] = [];
   for (const el of page.querySelectorAll<HTMLElement>('h2, h3, h4, p, li, th, td, figcaption, pre')) {
-    if (el.closest('[data-jam-note-index]')) continue;
+    if (el.closest('[data-jam-note-index], [data-jam-note-embed]')) continue;
     // (A list item or cell that holds paragraphs is read through them, once.)
     if (el.querySelector('p, li')) continue;
     const r = el.getBoundingClientRect();
@@ -25,7 +25,14 @@ export function textInBox(page: HTMLElement, box: { left: number; top: number; r
     if (r.width && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) found.push((el.textContent || '').replace(/\s+/g, ' ').trim());
     if (found.join(' ').length > 440) break;
   }
-  return found.filter(Boolean).join(' ').slice(0, 440);
+  // What is placed in the note runs in a frame the page can't read: a box over it names the file.
+  const files: string[] = [];
+  for (const el of page.querySelectorAll<HTMLElement>('[data-jam-note-embed]')) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top) files.push(el.getAttribute('data-jam-note-embed') || '');
+  }
+  const words = found.filter(Boolean).join(' ').slice(0, 440 - files.join(', ').length - 6);
+  return [files.filter(Boolean).length ? `in ${files.filter(Boolean).join(', ')}` : '', words].filter(Boolean).join(': ');
 }
 
 /**
