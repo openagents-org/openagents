@@ -558,11 +558,21 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     // (Nothing to say when the only thing open is a message's attachment.)
     noArtifacts: hasWork ? t(topics.length ? 'jamWork.noArtifacts' : 'jamWork.noArtifactsNoTopics') : '',
   };
+  const thumbTall = !!artifactThumb && artifacts.length > 0;
   const rows = (hasWork || twoSides) && (
     <div data-share-resources="">
-      <JamWorkRows topics={workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
+      {/* Beside the conversation the notes are listed on their own page (its index); the row is for a phone, where a note opens in a sheet. */}
+      <JamWorkRows topics={twoSides ? [] : workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
         activeTopic={shownTopic ? (noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic.id) : null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
         // The open file's actions (comments, download, …) are put here by its viewer.
+        lead={twoSides && topics.length > 0 ? (
+          <button type="button" aria-pressed={!!shownTopic} onClick={() => { if (!shownTopic) openTopic(noteAt && topics.some((x) => x.id === noteAt) ? noteAt : topics[0].id); }} data-jam-notes-tab=""
+            className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-[5px] border bg-card px-2.5 py-1 text-[13px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-600/60',
+              thumbTall && 'h-[78px] w-[84px] flex-col justify-center gap-1.5',
+              shownTopic ? 'border-violet-700 bg-violet-700/[0.13] dark:border-violet-400 dark:bg-violet-400/15' : 'text-muted-foreground hover:border-violet-700 hover:text-foreground dark:hover:border-violet-400')}>
+            <MessageSquare className="size-3.5" aria-hidden="true" />{t('jamWork.topics')}<span className="font-mono text-[11px] font-normal text-muted-foreground">{topics.length}</span>
+          </button>
+        ) : undefined}
         trailing={twoSides && !shownTopic && openSelection ? <>
           {/* A file that is only a message's attachment has no chip: its name goes here. */}
           {!artifacts.some((a) => a.id === openSelection.id) && <span className="mr-1 max-w-56 truncate font-mono text-xs text-foreground" data-jam-open-name="">{openSelection.kind === 'file' ? openSelection.name : openSelection.title}</span>}
@@ -595,7 +605,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             <MessageSquare data-icon="inline-start" />{t('jamPage.askAbout', { agent: asked })}
           </Button>
         ) : undefined,
-      }))} onReading={readingNote} />
+      }))} onReading={readingNote} active={noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic?.id ?? topics[0]?.id ?? null} onPick={openTopic} indexLabel={t('jamNote.contents')} />
     );
   };
   const artifactView = (selection: ShareSelection, docked = false) => (

@@ -2829,6 +2829,7 @@ export const messages = {
   },
   jamNote: {
     open: 'Open',
+    contents: 'Contents',
   },
   jamWork: {
     topics: 'Notes',
