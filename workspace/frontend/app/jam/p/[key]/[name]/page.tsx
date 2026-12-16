@@ -1,5 +1,6 @@
 import { JamLightDefault } from '@/components/jam/jam-theme';
 import { cache } from 'react';
+import { unstable_cache } from 'next/cache';
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { SharedThread } from '@/components/guest-thread/shared-thread';
@@ -14,19 +15,36 @@ interface PublishedJam {
 
 const SITE = process.env.VERCEL_PROJECT_PRODUCTION_URL ? new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) : undefined;
 
+/** Thrown inside the remembered lookup so that "no jam here" is never remembered. */
+class NoSuchJam extends Error {}
+
+async function lookUp(key: string, name: string): Promise<PublishedJam> {
+  const api = (process.env.NEXT_PUBLIC_API_URL || 'https://workspace-endpoint.openagents.org').replace(/\/+$/, '');
+  if (!api.startsWith('http')) throw new NoSuchJam();
+  const reply = await fetch(`${api}/v1/jam/public/at/${encodeURIComponent(key)}/${encodeURIComponent(name)}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+  if (reply.status === 404) throw new NoSuchJam();
+  if (!reply.ok) throw new Error(`jam lookup answered ${reply.status}`);
+  const { code, data } = await reply.json();
+  if (code !== 0 || !data || typeof data.token !== 'string') throw new NoSuchJam();
+  return data as PublishedJam;
+}
+
+// Which jam an address shows changes rarely, and this lookup stands before the first byte of
+// the page: remember the answer for a minute. A slow or failing API then costs nothing (the
+// last answer is shown while a fresh one is fetched), where it used to hold the page for
+// seconds or end in an error page. A rename or unpublish shows up within about a minute.
+const remembered = unstable_cache(lookUp, ['jam-at-address'], { revalidate: 60 });
+
 /** The published jam at this address, null when there is none, 'down' when the API didn't answer. */
 const find = cache(async (key: string, name: string): Promise<PublishedJam | null | 'down'> => {
-  const api = (process.env.NEXT_PUBLIC_API_URL || 'https://workspace-endpoint.openagents.org').replace(/\/+$/, '');
-  if (!api.startsWith('http')) return null;
-  try {
-    const reply = await fetch(`${api}/v1/jam/public/at/${encodeURIComponent(key)}/${encodeURIComponent(name)}`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
-    if (reply.status === 404) return null;
-    if (!reply.ok) return 'down';
-    const { code, data } = await reply.json();
-    return code === 0 && data && typeof data.token === 'string' ? data as PublishedJam : null;
-  } catch {
-    return 'down';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await remembered(key, name);
+    } catch (error) {
+      if (error instanceof NoSuchJam) return null;
+    }
   }
+  return 'down';
 });
 
 type Params = { params: Promise<{ key: string; name: string }> };
