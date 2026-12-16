@@ -93,6 +93,11 @@ export function CopyCreditsLine({ agent, state, onSignIn, onResendVerification, 
   if (credits?.free) {
     return <p className={className} data-copy-credits="free"><span>{t('jamCopy.creditsFree', { agent })}</span></p>;
   }
+  // The account's free questions come first: nothing is charged, and nothing has to be verified, while some are left.
+  const freeLeft = credits?.freeQuestions?.left ?? 0;
+  if (credits && freeLeft > 0) {
+    return <p className={className} data-copy-credits="free-questions"><span>{t(freeLeft === 1 ? 'jamCopy.creditsFreeOne' : 'jamCopy.creditsFreeLeft', { count: freeLeft, agent })}</span></p>;
+  }
   const left = credits ? creditsLeft(credits) : null;
   if (credits && left === 0 && credits.needsVerification) {
     // Not "out of credits": one click on the link in their inbox brings the trial credits.

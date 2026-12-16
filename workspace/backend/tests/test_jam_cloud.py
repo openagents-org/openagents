@@ -9,7 +9,7 @@ import tarfile
 import pytest
 
 from app.config import config
-from app.models import CloudAgentConfig, EventRecord, FileRecord, User, WorkspaceMember
+from app.models import CloudAgentConfig, EventRecord, FileRecord, User, Workspace, WorkspaceMember
 from app.services import guest_links as svc
 from app.services.jam_cloud import copies, packs, provider, storage
 from app.services.jam_cloud.models import JamCopy, JamCopyRun, JamPack, JamWorkspaceVersion
@@ -49,6 +49,9 @@ def cloud(monkeypatch, no_push):
     """Cloud copies on, with an in-memory bucket and a provider that records what it is asked."""
     bucket = FakeBucket()
     started, answers = [], []
+    # Most tests here are about who pays from their credits: an account's free questions are
+    # switched off for them, and on in the test that is about those.
+    monkeypatch.setattr("app.config.config.JAM_ACCOUNT_FREE_QUESTIONS", 0)
     # no_push switches the cloud-agent dispatch off; these tests are about it. Run it in place
     # (same loop, same test database) instead of on the worker thread.
     import app.services.cloud_agent as cloud_mod
@@ -2501,6 +2504,37 @@ def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_que
     # Free questions switched off: forking needs an account again.
     monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
+
+
+def test_an_accounts_first_questions_are_free_then_its_credits_pay(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr("app.config.config.JAM_ACCOUNT_FREE_QUESTIONS", 2)
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    guest = _guest(client, token, "Maya")          # signed in, email not verified: no trial credits yet
+    bearer = {"Authorization": f"Bearer {_account('Maya')}"}
+    assert client.get("/v1/jam/credits", headers=bearer).json()["data"]["freeQuestions"] == {"limit": 2, "left": 2}
+    for n in range(2):
+        assert _post(client, token, guest["session"], f"@site-helper question {n}").status_code == 200
+        started = cloud.started[-1]
+        assert started["payer"] == {"system": True} and started["limits"]["max_micros"] == config.JAM_FREE_RUN_MAX_MICROS
+        assert _finish(client, started, output=f"answer {n}").status_code == 200
+    runs = db.query(JamCopyRun).filter(JamCopyRun.payer_email.like("free:u:%")).all()
+    assert len(runs) == 2 and all(run.payer_user_id and run.payer_name == "Maya" for run in runs)
+    assert client.get("/v1/jam/credits", headers=bearer).json()["data"]["freeQuestions"]["left"] == 0
+    # The count is the account's, not the jam's: none left in another jam either. Then its credits pay.
+    assert _post(client, token, guest["session"], "@site-helper one more").status_code == 200
+    assert cloud.started[-1]["payer"]["email"] == "maya@guest-acct.test"
+    # The jam's owner, signed in, asks free too, and the run still counts as the owner's (it may change the jam).
+    from app.services.jam_cloud import jam_tools
+    monkeypatch.setattr("app.config.config.JAM_ACCOUNT_FREE_QUESTIONS", 5)
+    _finish(client, cloud.started[-1])
+    _claimed(client, owner, network, name="Alex Owner")
+    alex = _account("Alex Owner")
+    r = client.post(f"/v1/guest-links/jam/messages?network={network}", json={"content": "@site-helper from the owner", "idempotency_key": "own-free-1"},
+                    headers={**owner, "Authorization": f"Bearer {alex}"})
+    assert r.status_code == 200 and cloud.started[-1]["payer"] == {"system": True}
+    run = db.query(JamCopyRun).order_by(JamCopyRun.created_at.desc()).first()
+    assert jam_tools.asked_by_owner(db, db.get(Workspace, run.workspace_id), run) is True
 
 
 def test_by_default_free_questions_are_for_the_owner_of_an_unclaimed_jam_only(client, db, cloud, no_push):

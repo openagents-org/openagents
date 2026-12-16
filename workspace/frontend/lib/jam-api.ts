@@ -372,6 +372,8 @@ export interface JamCredits {
   free: boolean;
   /** The account's email isn't verified yet: verifying it brings the trial credits. */
   needsVerification?: boolean;
+  /** The account's free questions to cloud agents, used before its credits. */
+  freeQuestions?: { limit: number; left: number } | null;
   topUpUrl: string | null;
   pricesPerMillion?: Record<string, number> | null;
 }
@@ -387,6 +389,7 @@ export async function fetchJamCredits(idToken: string, options: GuestApiOptions 
     trialGranted: !!data?.trialGranted,
     free: !!data?.free,
     needsVerification: !!data?.needsVerification,
+    freeQuestions: data?.freeQuestions && typeof data.freeQuestions.left === 'number' ? { limit: Number(data.freeQuestions.limit) || 0, left: Math.max(0, data.freeQuestions.left) } : null,
     topUpUrl: typeof data?.topUpUrl === 'string' && /^https:\/\//.test(data.topUpUrl) ? data.topUpUrl : null,
     pricesPerMillion: data?.pricesPerMillion ?? null,
   };

@@ -79,7 +79,8 @@ def asked_by_owner(db, workspace: Optional[Workspace], run: JamCopyRun) -> bool:
     if event is not None and event.source == "human:owner" and (event.metadata_ or {}).get("share_owner") is True:
         return True
     owner = ((workspace.creator_email if workspace is not None else "") or "").strip().lower()
-    payer = (run.payer_email or "").strip().lower()
+    # A free question of an account carries the free count as its payer; the account is beside it.
+    payer = (((run.job or {}).get("payer") or {}).get("account_email") or run.payer_email or "").strip().lower()
     return bool(owner) and payer == owner
 
 

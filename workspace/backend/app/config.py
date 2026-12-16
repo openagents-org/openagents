@@ -273,6 +273,9 @@ class Config:
     # jam: 0, so a guest signs in to ask. The jam and day limits bound what one jam can cost.
     JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "20"))                     # per unclaimed jam, its owner
     JAM_GUEST_FREE_QUESTIONS: int = int(os.environ.get("JAM_GUEST_FREE_QUESTIONS", "0"))          # per guest, per jam
+    # An account's first questions to cloud copies, in any jam, are free too: before its own credits are touched, and
+    # without waiting for the email to be verified. 0 switches that off.
+    JAM_ACCOUNT_FREE_QUESTIONS: int = int(os.environ.get("JAM_ACCOUNT_FREE_QUESTIONS", "20"))     # per account, all jams together
     JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "200"))
     JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "3000"))   # all jams together
     JAM_FREE_RUN_MAX_MICROS: int = int(os.environ.get("JAM_FREE_RUN_MAX_MICROS", "50000"))       # most one free answer may cost ($0.05, also the provider's limit for runs it bills to us)
