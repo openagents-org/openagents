@@ -72,7 +72,7 @@ ${create}?title=Weekend%20in%20Lisbon&agent=trip-planner&app=chatgpt&note=Three-
 
 ## 4. Open it yourself, or hand it over
 
-**First try to open the address yourself**, once, with your web or browsing tool. If it answers "The jam page is made." with a link, give the person **that link** (not the address you built), on a line of its own with nothing after it, and say: "Here is your page. It is private to this link: read it, ask its agent, and press Share when you want to send it to someone."
+**First try to open the address yourself**, once, with your web or browsing tool. If it answers "The jam page is made." with a link, or takes you straight to a page whose address starts with \`https://jam.openagents.org/own/\`, the page is made: give the person **that link** (the page's full address, with its \`?token=…\` part) (not the address you built), on a line of its own with nothing after it, and say: "Here is your page. It is private to this link: read it, ask its agent, and press Share when you want to send it to someone."
 
 **If you can't open it** (your app has no web tool, or it refuses to open an address you wrote yourself, or it returns an error), do not try again and do not work around it. Show the person the address you built as one tappable link, like this:
 
@@ -85,9 +85,11 @@ Then stop: one or two lines in total. Do not print the notes again in the chat. 
 END OF INSTRUCTIONS
 `;
 
+// Served as plain text: some chat apps read addresses with a real browser, which shows plain text
+// but downloads a Markdown file (and a download is blocked there).
 export async function GET(request: Request) {
   // Shown on the Jam host (which fetches this for /skill-beta.md), the create address is that host's /new-beta.
   const jamHost = request.headers.get('x-oa-jam-host') || '';
   const create = /^[a-z0-9.-]+$/i.test(jamHost) ? `https://${jamHost}/new-beta` : `${new URL(request.url).origin}/jam/new`;
-  return new Response(doc(create), { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
+  return new Response(doc(create), { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
 }
