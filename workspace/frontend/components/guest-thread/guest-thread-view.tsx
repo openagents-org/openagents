@@ -517,11 +517,19 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // A file that is only a message's attachment still opens on the left.
   const twoSides = wide && (hasWork || (!!resourceSource && !!openSelection));
   // The topic on the left: the one picked, else (with no artifact open) the first one.
+  // On a phone the notes are a tab of their own, the first one, and the one a visitor lands on.
+  const notesTab = !wide && !!resourceSource && topics.length > 0;
+  const landed = useRef(false);
+  useEffect(() => {
+    if (notesTab && !landed.current) { landed.current = true; setTab((now) => (now === 'chat' ? 'notes' : now)); }
+    if (!notesTab) setTab((now) => (now === 'notes' ? 'chat' : now));
+  }, [notesTab]);
   const pickedTopic = topicOpen ? topics.find((x) => x.id === topicOpen) ?? null : null;
   const shownTopic = pickedTopic ?? (twoSides && !openSelection ? topics[0] ?? null : null);
   // Picking a note in the row brings its section up on the page of notes.
-  // (On a phone the page of notes is a sheet that is still opening: the second try finds it.)
+  // (On a phone the page of notes is a tab that is still coming up: the second try finds it.)
   const openTopic = (id: string) => {
+    if (notesTab) setTab('notes');
     setTopicOpen(id);
     setNoteAt(id);
     notePicked.current = Date.now();
@@ -560,10 +568,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     noArtifacts: hasWork ? t(topics.length ? 'jamWork.noArtifacts' : 'jamWork.noArtifactsNoTopics') : '',
   };
   const thumbTall = !!artifactThumb && artifacts.length > 0;
-  const rows = (hasWork || twoSides) && (
+  const rows = (hasWork || twoSides) && !(notesTab && artifacts.length === 0) && (
     <div data-share-resources="">
-      {/* Beside the conversation the notes are listed on their own page (its index); the row is for a phone, where a note opens in a sheet. */}
-      <JamWorkRows topics={twoSides ? [] : workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
+      {/* The notes are listed on their own page (its index), beside the conversation or, on a phone, in the Notes tab. */}
+      <JamWorkRows topics={[]} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
         activeTopic={shownTopic ? (noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic.id) : null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
         // The open file's actions (comments, download, …) are put here by its viewer.
         lead={twoSides && topics.length > 0 ? (
@@ -637,6 +645,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const shownFile = (!pickedTopic && openSelection?.kind === 'file' ? resources.files.find((f) => f.id === openSelection.id) : null)
     ?? resources.files.reduce<ShareFile | null>((best, f) => ((f.updatedAt ?? f.createdAt ?? '') > (best?.updatedAt ?? best?.createdAt ?? '') ? f : best), null);
   const tabs: { value: PanelTab; label: string; count?: number }[] = [
+    ...(notesTab ? [{ value: 'notes' as const, label: t('jamWork.topics'), count: topics.length }] : []),
     { value: 'chat', label: t('jamPage.tabConversation') },
     ...(commentsTab ? [{ value: 'comments' as const, label: t('jamComments.title'), count: commentCount }] : []),
     { value: 'agents', label: t('jamPage.tabAgents', { count: info.agents.length }) },
@@ -762,8 +771,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               lead={statusFolds && offline && statusAgent ? `${agentDisplayName(statusAgent)} · ${t('guestThread.offline')}` : null}
             />
           )}
-          {/* Phone: the two rows sit over the conversation; what they open comes up in a sheet. */}
-          {!twoSides && rows}
+          {/* Phone: the artifacts row sits over the conversation; what it opens comes up in a sheet. */}
+          {!twoSides && tab === 'chat' && rows}
 
           <GuestMessageList
             onEditDetails={isOwner ? onEditDetails : undefined}
@@ -861,6 +870,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           </div>
           </div>
 
+          {/* Phone: the page of notes, every note with what it places, as the first tab. */}
+          {notesTab && (
+            <div role="tabpanel" id="jam-panel-notes" aria-labelledby="jam-tab-notes" hidden={tab !== 'notes'} className={cn('min-h-0 flex-1 flex-col', tab === 'notes' ? 'flex' : 'hidden')} data-jam-notes-panel="">
+              {/* The artifacts row leads the page and scrolls away with it: the screen is for reading. */}
+              <JamDesk className="p-0 sm:p-0">
+                {tab === 'notes' && rows && <div className="bg-background">{rows}</div>}
+                <div className="p-3 sm:px-[22px] sm:pt-[22px] sm:pb-9">{notePage()}</div>
+              </JamDesk>
+            </div>
+          )}
           {commentsTab && (
             <div role="tabpanel" id="jam-panel-comments" aria-labelledby="jam-tab-comments" hidden={tab !== 'comments'} className={cn('min-h-0 flex-1 flex-col', tab === 'comments' ? 'flex' : 'hidden')} data-jam-comments="">
               {commentsFile || commentsNotes
@@ -884,15 +903,15 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         </aside>
       </div>
 
-      {/* Phone: the topic or artifact in a sheet over the conversation. */}
+      {/* Phone: an artifact in a sheet over the page. */}
       {resourceSource && !wide && (
-        <Sheet open={!!pickedTopic || !!openSelection} onOpenChange={(open) => { if (open) return; if (pickedTopic) setTopicOpen(null); else closeArtifact(); }}>
-          <SheetContent side="bottom" showCloseButton={!!pickedTopic} className="h-[88dvh] gap-0 rounded-t-xl p-0 pb-[env(safe-area-inset-bottom)] data-[side=bottom]:h-[88dvh]">
+        <Sheet open={!!openSelection} onOpenChange={(open) => { if (!open) closeArtifact(); }}>
+          <SheetContent side="bottom" showCloseButton={false} className="h-[88dvh] gap-0 rounded-t-xl p-0 pb-[env(safe-area-inset-bottom)] data-[side=bottom]:h-[88dvh]">
             <SheetHeader className="sr-only">
-              <SheetTitle>{pickedTopic ? pickedTopic.title : openSelection ? (openSelection.kind === 'file' ? openSelection.name : openSelection.title) : t('artifactPanel.title')}</SheetTitle>
-              <SheetDescription>{t(pickedTopic ? 'jamWork.topics' : 'artifactPanel.title')}</SheetDescription>
+              <SheetTitle>{openSelection ? (openSelection.kind === 'file' ? openSelection.name : openSelection.title) : t('artifactPanel.title')}</SheetTitle>
+              <SheetDescription>{t('artifactPanel.title')}</SheetDescription>
             </SheetHeader>
-            {pickedTopic ? <JamDesk className="rounded-t-xl pt-10">{notePage()}</JamDesk> : openSelection && artifactView(openSelection)}
+            {openSelection && artifactView(openSelection)}
           </SheetContent>
         </Sheet>
       )}
@@ -908,7 +927,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   );
 }
 
-type PanelTab = 'chat' | 'comments' | 'agents' | 'people' | 'owner';
+type PanelTab = 'notes' | 'chat' | 'comments' | 'agents' | 'people' | 'owner';
 
 // ── Sidebar ──
 

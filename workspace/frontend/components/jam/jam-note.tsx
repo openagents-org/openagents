@@ -155,7 +155,7 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
         </div>
       )}
       {indexed && away && (
-        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 sm:block @[840px]:hidden" data-jam-note-index-corner="">
+        <div className="pointer-events-none sticky top-0 z-10 h-0 @[840px]:hidden" data-jam-note-index-corner="">
           <div className="pointer-events-auto absolute top-2 right-2 flex flex-col items-end gap-1.5">
             <button type="button" aria-expanded={open} title={indexLabel} onClick={() => setOpen((now) => !now)} data-jam-note-index-button=""
               className="inline-flex items-center gap-1.5 rounded-full border bg-[var(--jam-paper,var(--card))] px-2.5 py-1 font-mono text-[11.5px] text-muted-foreground shadow-sm outline-none hover:border-violet-700 hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/60 dark:hover:border-violet-400">
