@@ -40,7 +40,7 @@ TOOLS = [
      "description": "The jam's title, opening message and notes, each note with its id, title and text.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "add_note", "title": "Add a note to the jam",
-     "description": "Add a new note. People in the jam see it in the Notes row at once.",
+     "description": "Add a new note. People in the jam see it on the page of notes at once.",
      "inputSchema": {"type": "object", "properties": {"title": _TITLE, "summary": _SUMMARY}, "required": ["title", "summary"]}},
     {"name": "update_note", "title": "Rewrite a note",
      "description": "Replace a note's text (and its title, if given) with a new version. Send the whole new text, not only the change.",
