@@ -2589,10 +2589,11 @@ def test_a_fast_page_on_a_server_without_cloud_agents_takes_the_topics_and_drops
     assert r.status_code == 200 and [t["title"] for t in r.json()["data"]["jam"]["topics"]] == ["What was made"]
 
 
-def test_the_jam_host_passes_the_beta_chat_app_addresses_to_the_web_app(client, monkeypatch):
-    """/skill-beta.md and /new-beta are the web app's /jam/chat and /jam/new: the query and how the
-    request was made go along, and a redirect to the made page comes back."""
+def test_the_jam_host_has_the_beta_chat_app_addresses(client, cloud, no_push, monkeypatch):
+    """/skill-beta.md is the web app's /jam/chat. /new-beta makes a page from what the address carries:
+    an agent gets the link as text, a browser is forwarded, and the same address gives the same page."""
     import httpx
+    import app.cache as app_cache
     import app.config as app_config
     import app.main as app_main
     monkeypatch.setattr(app_config.config, "JAM_HOST", "jam.example.test")
@@ -2600,18 +2601,41 @@ def test_the_jam_host_passes_the_beta_chat_app_addresses_to_the_web_app(client, 
     seen = []
 
     def web_app(request: httpx.Request) -> httpx.Response:
-        seen.append((request.url.path, request.url.query.decode(), request.headers.get("sec-fetch-dest"), request.headers.get("x-oa-jam-host")))
-        if request.headers.get("sec-fetch-dest") == "document":
-            return httpx.Response(302, headers={"location": "https://jam.example.test/own/abc?token=t"})
-        return httpx.Response(200, text="steps", headers={"content-type": "text/markdown; charset=utf-8"})
+        seen.append((request.url.path, request.headers.get("x-oa-jam-host")))
+        return httpx.Response(200, text="steps", headers={"content-type": "text/plain; charset=utf-8"})
 
     monkeypatch.setattr(app_main.JamHostMiddleware, "_web_client", httpx.AsyncClient(transport=httpx.MockTransport(web_app)))
     h = {"host": "jam.example.test"}
     steps = client.get("/skill-beta.md", headers=h)
     assert steps.status_code == 200 and steps.text == "steps" and steps.headers["x-robots-tag"] == "noindex"
-    assert seen[-1] == ("/jam/chat", "", None, "jam.example.test")
-    made = client.get("/new-beta?title=A%20plan&note=One%0Atext", headers=h)
-    assert made.status_code == 200 and seen[-1][:2] == ("/jam/new", "title=A%20plan&note=One%0Atext")
-    tapped = client.get("/new-beta?title=A%20plan", headers={**h, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate"}, follow_redirects=False)
-    assert tapped.status_code == 302 and tapped.headers["location"] == "https://jam.example.test/own/abc?token=t"
-    assert client.post("/new-beta?title=A%20plan", headers=h).status_code == 404
+    assert seen == [("/jam/chat", "jam.example.test")]
+
+    class Store(dict):
+        def set(self, key, value, nx=False, ex=None):
+            if nx and key in self:
+                return None
+            self[key] = value
+            return True
+
+        def delete(self, key):
+            self.pop(key, None)
+
+    store = Store()
+    monkeypatch.setattr(app_cache, "_lazy_client", lambda: store)
+    address = "/new-beta?title=A%20plan&agent=Trip%20Planner&app=chatgpt&note=Three%20days%0A-%20**Fri**%3A%20walk&knowledge=Estimates."
+    made = client.get(address, headers={**h, "user-agent": "ChatGPT-User/1.0"})
+    assert made.status_code == 200 and made.text.startswith("The jam page is made.") and "It has 1 note;" in made.text
+    link = next(line for line in made.text.splitlines() if line.startswith("https://"))
+    slug, token = link.split("/own/")[1].split("?token=")
+    jam = client.get(f"/v1/jam/own/{slug}", headers={"X-Jam-Owner": token}).json()["data"]
+    assert jam["title"] == "A plan" and [n["title"] for n in jam["notes"]] == ["Three days"]
+    # Opened again, and tapped by the person: the same page, not another.
+    again = client.get(address, headers={**h, "user-agent": "ChatGPT-User/1.0"})
+    assert link in again.text
+    browser = {"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "user-agent": "Mozilla/5.0 (iPhone) Safari/604.1"}
+    tapped = client.get(address, headers={**h, **browser}, follow_redirects=False)
+    assert tapped.status_code == 302 and tapped.headers["location"] == link
+    assert not [k for k in store if k.endswith(":making")]
+    other = client.get("/new-beta?title=Another%20plan", headers={**h, **browser}, follow_redirects=False)
+    assert other.status_code == 302 and other.headers["location"] != link
+    assert client.get("/new-beta", headers=h).status_code == 400

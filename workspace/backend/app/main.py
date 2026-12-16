@@ -745,8 +745,9 @@ class JamHostMiddleware:
       /skill-install.md -> the short skill `agn jam setup` installs, which points here
       /skill-beta.md    -> BETA, linked from nowhere: the steps for an assistant in a chat app
                            (the web app's /jam/chat)
-      /new-beta?title=… -> BETA: makes a jam from what the address carries (the web app's
-                           /jam/new); a browser is forwarded to the page, an agent gets its link
+      /new-beta?title=… -> BETA: makes a jam from what the address carries
+                           (/v1/jam/show/by-address); a browser is forwarded to the page, an
+                           agent gets its link
       /llms.txt         -> a short overview for LLMs, linking to the above
       /setup            -> the private setup page, shown here: the link is
                            /setup#<secret> and the web app's page (with the files it
@@ -778,7 +779,7 @@ class JamHostMiddleware:
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
                 "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt", "/notes.md": "/jam/notes.md",
-                "/mcp": "/jam/mcp",
+                "/mcp": "/jam/mcp", "/new-beta": "/v1/jam/show/by-address",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-authorization-server": "/.well-known/oauth-authorization-server"}
@@ -812,8 +813,8 @@ class JamHostMiddleware:
 
     # Web app pages shown on this host, and what those pages load from their own origin.
     _WEB_PAGES = {"/setup": "/jam/setup"}
-    # Beta addresses for chat apps; the web app answers them (app/jam/chat, app/jam/new).
-    _BETA = {"/skill-beta.md": "/jam/chat", "/new-beta": "/jam/new"}
+    # Beta address for chat apps that the web app answers (app/jam/chat). /new-beta is in _REWRITE.
+    _BETA = {"/skill-beta.md": "/jam/chat"}
     _WEB_PREFIXES = ("/_next/", "/icons/", "/images/", "/fonts/")
     _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
                             "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",

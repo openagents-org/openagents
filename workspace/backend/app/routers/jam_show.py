@@ -62,3 +62,129 @@ def show(body: Show, request: Request, db: Session = Depends(get_db), authorizat
     from app.response import success_response
     from app.routers.guest_links import _PRIVATE
     return JSONResponse({**jsonable_encoder(success_response(page)), **page}, headers=_PRIVATE)
+
+
+# ── Beta: a page made by opening one address (chat apps that can open links but can't post) ──
+# Shown on the Jam host as /new-beta (app/main.py). The title and notes travel in the address; the
+# page is made by the same two calls an agent makes (`show`, then the notes with the owner token),
+# so the limits, checks and analytics are theirs. The same address gives the same page for a day:
+# an app that opens it and a person who then taps it don't make two.
+
+_ADDRESS_NOTES = 8
+_ADDRESS_KEEP = 86400
+_ADDRESS_BOTS = re.compile(r"chatgpt|openai|gptbot|claude|anthropic|meta-external|facebookexternalhit|perplexity|bot\b|crawler|spider|python|curl|node|axios")
+
+
+def _address_asked(request: Request) -> dict:
+    q = request.query_params
+    notes = []
+    for raw in q.getlist("note")[:_ADDRESS_NOTES]:
+        text = raw.replace("\r\n", "\n").strip()
+        head, _, rest = text.partition("\n")
+        head = re.sub(r"^#+\s*", "", head).strip()
+        if head:
+            notes.append({"title": head[:120], "summary": (rest.strip() or head)[:7000]})
+    return {
+        "title": (q.get("title") or "").strip()[:120],
+        "agent": role_name((q.get("agent") or "assistant").lower()) or "assistant",
+        "app": re.sub(r"[^a-z0-9-]+", "-", (q.get("app") or "chat-app").lower())[:40] or "chat-app",
+        "notes": notes,
+        "knowledge": (q.get("knowledge") or "").strip()[:8000],
+    }
+
+
+def _address_person(request: Request) -> bool:
+    """A person's browser opening the address as a page, not an agent's tool reading it."""
+    h = request.headers
+    if _ADDRESS_BOTS.search((h.get("user-agent") or "").lower()):
+        return False
+    return h.get("sec-fetch-dest") == "document" or (h.get("sec-fetch-mode") == "navigate" and "text/html" in (h.get("accept") or ""))
+
+
+def _address_text(status: int, body: str):
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(body, status_code=status, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer"})
+
+
+def _address_make(asked: dict, request: Request, db: Session) -> tuple[int, dict]:
+    """(status, made page or {"message"}). Made through the routes themselves."""
+    import json
+    made = show(Show(title=asked["title"], agent_name=asked["agent"], agent_type=asked["app"]), request, db, None)
+    data = json.loads(made.body)
+    if made.status_code != 200 or not data.get("pageUrl"):
+        return (made.status_code if made.status_code >= 400 else 502), {"message": data.get("message") or "The page could not be made."}
+    saved = True
+    if asked["notes"] or asked["knowledge"]:
+        from app.routers import jam_updates as updates
+        changes = {**({"add_notes": asked["notes"]} if asked["notes"] else {}), **({"knowledge": asked["knowledge"]} if asked["knowledge"] else {})}
+        try:
+            saved = updates.update_jam(data["slug"], updates.Changes(**changes), db, (data["ownerToken"], None)).status_code == 200
+        except Exception:
+            db.rollback()
+            saved = False
+    return 200, {"pageUrl": data["pageUrl"], "notes": len(asked["notes"]), "notesSaved": saved}
+
+
+@router.get("/by-address")
+def show_by_address(request: Request, db: Session = Depends(get_db)):
+    import hashlib
+    import json
+    import time
+    from fastapi.responses import RedirectResponse
+    from app import cache
+    asked = _address_asked(request)
+    if not asked["title"]:
+        return _address_text(400, "This address makes a jam page from what it carries. It needs at least `title`, and usually one or more `note` values.\n")
+    key = "jam:by-address:" + hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
+    client = cache._lazy_client()
+
+    def known():
+        try:
+            raw = client.get(key) if client is not None else None
+            return json.loads(raw) if raw else None
+        except Exception:
+            return None
+
+    made, locked = known(), False
+    if made is None and client is not None:
+        try:
+            locked = bool(client.set(key + ":making", b"1", nx=True, ex=60))
+        except Exception:
+            locked = True   # Redis trouble: make the page without the guard
+        if not locked:
+            # The same address is being made right now (an app and a person, a moment apart): wait for that one.
+            for _ in range(40):
+                time.sleep(0.5)
+                made = known()
+                if made is not None:
+                    break
+    if made is None:
+        try:
+            status, made = _address_make(asked, request, db)
+            if status != 200:
+                return _address_text(status, f"{made['message']}\nNothing was made. Show the person this same address as a link: when they open it, the page is made in their browser.\n")
+            if client is not None:
+                try:
+                    client.set(key, json.dumps(made).encode(), ex=_ADDRESS_KEEP)
+                except Exception:
+                    pass
+        finally:
+            if locked and client is not None:
+                try:
+                    client.delete(key + ":making")
+                except Exception:
+                    pass
+    if _address_person(request):
+        return RedirectResponse(made["pageUrl"], status_code=302, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    return _address_text(200, "\n".join([
+        "The jam page is made.",
+        "",
+        "Give the person this link, on a line of its own, and nothing after it:",
+        made["pageUrl"],
+        "",
+        (f"It has {made['notes']} note{'' if made['notes'] == 1 else 's'}; an agent that answers questions from them is joining the page."
+         if made["notesSaved"] else "The page exists but its notes could not be saved; say so."),
+        "The link is private and gives full control of the page: show it only to the person you are talking to.",
+        'Tell them: "Here is your page. It is private to this link: read it, ask its agent, and press Share when you want to send it to someone."',
+        "",
+    ]))
