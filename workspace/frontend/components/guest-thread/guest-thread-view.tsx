@@ -3,6 +3,7 @@
 import { jamSignal } from '@/lib/jam-signal';
 import { JamLogo } from '@/components/jam/jam-logo';
 import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
+import { JamNoteEmbed, JamNotePage, splitNote } from '@/components/jam/jam-note';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X, Pencil } from 'lucide-react';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
@@ -76,7 +77,7 @@ import { GuestMessageRow, JamAvatarsContext, PersonAvatar } from './guest-messag
 import { JamAccountMenu, type JamAccount, type JamAccountCredits } from '@/components/jam/jam-account-menu';
 import { GuestNameDialog } from './guest-name-dialog';
 import type { DecideRequest } from './share-request-status';
-import { ShareArtifactViewer, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
+import { ShareArtifactViewer, ShareFileBody, downloadShareFile, fileSelection, selectionKey, shareAttachmentSource, useFreshSelection, type ShareSelection } from './share-resources';
 import { ShareBrowserThumb, ShareFileThumb, ShareRoutineThumb } from './share-artifact-thumb';
 import { useShareResources } from './use-share-resources';
 import { mainArtifact, type ShareFile, type ShareResourceSource, type ShareResources } from '@/lib/share-resources';
@@ -441,6 +442,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // The owner gets it back on load; a guest also when it changes, unless they closed it.
   // Without an owner's choice the jam's lead opens: when the page loads (unless this person closed
   // it), and again when the agent makes a newer one, so a change they asked for comes up by itself.
+  const noteFirst = useRef(false);
+  noteFirst.current = topics.length > 0;
   const appliedPin = useRef<string | null>(null);
   const seenLead = useRef<string | null>(null);
   useEffect(() => {
@@ -450,6 +453,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
     const first = appliedPin.current === null;
     appliedPin.current = pinKey;
     if (!ownerPin) {
+      // A jam with notes opens on them: its artifacts are placed in the notes, and open large from there.
+      if (noteFirst.current) return;
       const firstSight = seenLead.current === null;
       seenLead.current = leadKey;
       // An owner's page stays as they left it (what they open is what guests are shown),
@@ -511,7 +516,11 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // The topic on the left: the one picked, else (with no artifact open) the first one.
   const pickedTopic = topicOpen ? topics.find((x) => x.id === topicOpen) ?? null : null;
   const shownTopic = pickedTopic ?? (twoSides && !openSelection ? topics[0] ?? null : null);
-  const openTopic = (id: string) => setTopicOpen(id);
+  // Picking a note in the row brings its section up on the page of notes.
+  const openTopic = (id: string) => {
+    setTopicOpen(id);
+    setTimeout(() => document.getElementById(`jam-note-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+  };
   const openChip = (artifact: WorkArtifact) => {
     if (artifact.kind === 'routine') return;
     const next: ShareSelection | null = artifact.kind === 'file'
@@ -571,6 +580,34 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         ) : undefined}>
         <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
       </JamTopicPage>
+    );
+  };
+  // The notes as one page: every note a section, the jam's artifacts placed where the note names them.
+  const fileNames = resources.files.map((f) => f.name);
+  const noteBody = (topic: JamTopicSummary) => splitNote(topic.summary, fileNames).map((part, at) => {
+    if (part.kind === 'text') return <MarkdownContent key={at} content={part.text} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />;
+    const file = resources.files.find((f) => f.name === part.name);
+    if (!file || !resourceSource) return null;
+    const selection = fileSelection(file) as Extract<ShareSelection, { kind: 'file' }>;
+    return (
+      <JamNoteEmbed key={at} name={file.name} caption={part.caption} openLabel={t('jamNote.open')} onOpen={() => openArtifact(selection)}>
+        <ShareFileBody source={resourceSource} selection={selection} onDownload={() => { void downloadShareFile(resourceSource, file.id, file.name); }} />
+      </JamNoteEmbed>
+    );
+  });
+  const notePage = () => {
+    const asked = statusAgent && canWrite && !guestAsksOff ? agentDisplayName(statusAgent) : null;
+    return (
+      <JamNotePage sections={topics.map((topic) => ({
+        id: topic.id, title: topic.title,
+        byline: topic.addedBy ? <span data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</span> : undefined,
+        body: noteBody(topic),
+        actions: asked ? (
+          <Button variant="outline" size="sm" className="rounded-full border-violet-600/40 text-violet-800 hover:bg-violet-50 hover:text-violet-900 dark:text-violet-200 dark:hover:bg-violet-400/10" onClick={() => askAbout(topic.title)} data-jam-topic-ask="">
+            <MessageSquare data-icon="inline-start" />{t('jamPage.askAbout', { agent: asked })}
+          </Button>
+        ) : undefined,
+      }))} />
     );
   };
   const artifactView = (selection: ShareSelection, docked = false) => (
@@ -649,7 +686,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         {twoSides && (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={t('jamPage.workLabel')} data-jam-work="">
             {rows}
-            {shownTopic ? <JamDesk>{topicPage(shownTopic)}</JamDesk>
+            {shownTopic ? <JamDesk>{notePage()}</JamDesk>
               : openSelection ? (
                 <div className="flex min-h-0 flex-1 flex-col bg-[var(--jam-desk,var(--muted))] px-3 pt-3 sm:px-[22px] sm:pt-[22px]">
                   {/* The file as a sheet that runs off the bottom of the desk. */}

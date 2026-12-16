@@ -319,7 +319,7 @@ export function ShareArtifactViewer({ source, selection, onClose, guestsSee, onG
   );
 }
 
-function ShareFileBody({ source, selection, onDownload, annotate = false }: {
+export function ShareFileBody({ source, selection, onDownload, annotate = false }: {
   source: ShareResourceSource;
   selection: Extract<ShareSelection, { kind: 'file' }>;
   onDownload: () => void;

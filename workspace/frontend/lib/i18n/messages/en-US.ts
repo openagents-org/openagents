@@ -2799,7 +2799,7 @@ export const messages = {
     crowdAdd: 'Invite people or add an agent',
     ownerBadge: 'Owner page · don’t share this link',
     workLabel: 'Topics and artifacts',
-    pickAbove: 'Pick a topic or an artifact above.',
+    pickAbove: 'Pick a note or an artifact above.',
     updated: 'Updated {ago}',
     version: 'version {n}',
     comment: 'Comment',
@@ -2827,8 +2827,11 @@ export const messages = {
     agentOfYou: 'Your agent',
     agentOfUnnamed: 'The owner’s agent',
   },
+  jamNote: {
+    open: 'Open',
+  },
   jamWork: {
-    topics: 'Topics',
+    topics: 'Notes',
     topicsHint: '{count} · it knows',
     topicsTitle: 'What the agent learned in the session and can talk about',
     artifacts: 'Pages and files',

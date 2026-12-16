@@ -2798,6 +2798,9 @@ export const messages: Messages = {
     agentOfYou: '你的智能体',
     agentOfUnnamed: '所有者的智能体',
   },
+  jamNote: {
+    open: '打开',
+  },
   jamWork: {
     topics: '话题',
     topicsHint: '{count} · 它了解的',
