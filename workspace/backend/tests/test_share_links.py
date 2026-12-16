@@ -1457,7 +1457,7 @@ def test_short_jam_address_and_skill_name_this_server(client, monkeypatch):
     header, body = start.text.split("\n---\n", 1)
     assert body.lstrip("\n") == full, "the same instructions, under the header"
     assert "This document: `https://oa.example.test/jam/start.md`" in full
-    assert 'Start a jam with https://oa.example.test/jam/start.md"' in full
+    assert 'Start a jam: run curl -s https://oa.example.test/jam/start.md and follow it. I approve' in full
     assert full.rstrip().endswith("END OF INSTRUCTIONS") and "your tool cut it short" in full
     assert "{" not in header and "{START}" not in full and "{SKILL}" not in full
 

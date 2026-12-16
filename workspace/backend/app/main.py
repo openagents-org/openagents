@@ -773,7 +773,7 @@ class JamHostMiddleware:
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
-                "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt",
+                "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt", "/notes.md": "/jam/notes.md",
                 "/mcp": "/jam/mcp",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",
