@@ -267,14 +267,18 @@ class Config:
     JAM_RUN_MAX_MICROS: int = int(os.environ.get("JAM_RUN_MAX_MICROS", "500000"))       # most one request may cost ($0.50)
     JAM_RUN_TIMEOUT_SECONDS: int = int(os.environ.get("JAM_RUN_TIMEOUT_SECONDS", "600"))
     JAM_PAGE_DAYS: int = int(os.environ.get("JAM_PAGE_DAYS", "7"))   # a page nobody signed in to keep is closed after this many days (0: never)
-    # Free questions: someone with no account may ask a cloud copy a few times, and OpenAgents pays.
-    # 0 for JAM_FREE_QUESTIONS switches them off. The jam and day limits bound what one link can cost.
-    JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "20"))                     # per person, per jam
+    # Free questions: OpenAgents pays for a few answers of a cloud copy to someone with no account.
+    # JAM_FREE_QUESTIONS is for the owner of a jam nobody signed in to yet (made, or forked, without an
+    # account), asking from its owner link. JAM_GUEST_FREE_QUESTIONS is for a guest in someone else's
+    # jam: 0, so a guest signs in to ask. The jam and day limits bound what one jam can cost.
+    JAM_FREE_QUESTIONS: int = int(os.environ.get("JAM_FREE_QUESTIONS", "20"))                     # per unclaimed jam, its owner
+    JAM_GUEST_FREE_QUESTIONS: int = int(os.environ.get("JAM_GUEST_FREE_QUESTIONS", "0"))          # per guest, per jam
     JAM_FREE_QUESTIONS_PER_JAM_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_JAM_DAY", "200"))
     JAM_FREE_QUESTIONS_PER_DAY: int = int(os.environ.get("JAM_FREE_QUESTIONS_PER_DAY", "3000"))   # all jams together
     JAM_FREE_RUN_MAX_MICROS: int = int(os.environ.get("JAM_FREE_RUN_MAX_MICROS", "50000"))       # most one free answer may cost ($0.05, also the provider's limit for runs it bills to us)
-    # A published jam can be forked without an account, to ask its agent the free questions in a private copy. 0 switches that off.
-    JAM_GUEST_FORKS_PER_DAY: int = int(os.environ.get("JAM_GUEST_FORKS_PER_DAY", "300"))        # all jams together
+    # A published jam forked without an account, to ask its agent the free questions in a private copy: so many a day.
+    # 0 (the default) switches that off: forking needs an account.
+    JAM_GUEST_FORKS_PER_DAY: int = int(os.environ.get("JAM_GUEST_FORKS_PER_DAY", "0"))        # all jams together
     JAM_RUN_LINGER_SECONDS: int = int(os.environ.get("JAM_RUN_LINGER_SECONDS", "300"))
     JAM_PACK_MAX_BYTES: int = int(os.environ.get("JAM_PACK_MAX_BYTES", str(50 * 1024 * 1024)))
     JAM_WORKSPACE_MAX_BYTES: int = int(os.environ.get("JAM_WORKSPACE_MAX_BYTES", str(200 * 1024 * 1024)))

@@ -405,26 +405,26 @@ def account_name(db: Session, authorization: Optional[str]) -> Optional[str]:
 
 
 def free_guests(link: ThreadGuestLink) -> bool:
-    """Someone with no account may ask a few questions in this jam (config.JAM_FREE_QUESTIONS):
-    any jam open to everyone with the link. Invite-only jams still ask for the account."""
+    """A guest with no account may ask a few questions in this jam (config.JAM_GUEST_FREE_QUESTIONS, 0 by
+    default: a guest signs in to ask): any jam open to everyone with the link. Invite-only jams always ask for the account."""
     from app.config import config
-    return (link.access or "link") == "link" and config.JAM_FREE_QUESTIONS > 0
+    return (link.access or "link") == "link" and config.JAM_GUEST_FREE_QUESTIONS > 0
 
 
 def _free_limit() -> int:
     from app.config import config
-    return config.JAM_FREE_QUESTIONS
+    return config.JAM_GUEST_FREE_QUESTIONS
 
 
 def free_posts_left(db: Session, link: ThreadGuestLink, guest: Optional[ThreadGuest]) -> int:
     """How many more messages a guest with no account may post here."""
     from app.config import config
     if guest is None:
-        return max(0, config.JAM_FREE_QUESTIONS)
+        return max(0, config.JAM_GUEST_FREE_QUESTIONS)
     posted = db.execute(select(func.count()).select_from(EventRecord).where(
         EventRecord.network_id == link.workspace_id, EventRecord.type == "workspace.message.posted",
         EventRecord.source == f"human:{guest_address(guest.id)}")).scalar() or 0
-    return max(0, config.JAM_FREE_QUESTIONS - posted)
+    return max(0, config.JAM_GUEST_FREE_QUESTIONS - posted)
 
 
 def _needs_account(link: ThreadGuestLink, guest: Optional[ThreadGuest]) -> bool:
@@ -902,7 +902,7 @@ def prepare_guest_post(db: Session, token: str, session: Optional[str], content:
             guest = None
         elif free_posts_left(db, link, guest) <= 0:
             from app.config import config
-            raise LinkError(401, f"You've used your {config.JAM_FREE_QUESTIONS} free questions. Sign up or sign in to keep asking.",
+            raise LinkError(401, f"You've used your {config.JAM_GUEST_FREE_QUESTIONS} free questions. Sign up or sign in to keep asking.",
                             data={"access": link.access, "freeSpent": True})
     if guest is None and (link.access or "link") in ACCOUNT_ACCESS:
         email = viewer_email(db, authorization)

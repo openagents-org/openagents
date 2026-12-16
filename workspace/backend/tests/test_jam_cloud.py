@@ -2418,7 +2418,7 @@ def _free_post(client, token, session, content):
 
 
 def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, no_push, monkeypatch):
-    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 3)   # a short count for the test; the default is larger
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FREE_QUESTIONS", 3)   # switched on for the test: by default a guest signs in to ask
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     view = client.get(f"/v1/guest-links/public/{token}").json()["data"]
@@ -2447,10 +2447,16 @@ def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_que
     monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 3)   # a short count for the test; the default is larger
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
+    # Off by default: forking asks for an account, and the page is told so.
+    assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": True}, headers=owner).json()["data"]["allowFork"] is True
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["freeFork"] is False
+    assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FORKS_PER_DAY", 300)
+    assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["freeFork"] is True
     _claimed(client, owner, network)
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]["published"] is True
     # The published jam itself stays read-only for someone new.
-    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"}).status_code == 403
+    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"}).status_code == 401   # asked to sign in
     # No account: a private copy all the same, belonging to nobody yet.
     r = client.post(f"/v1/guest-links/public/{token}/fork-jam")
     assert r.status_code == 200 and r.json()["code"] == 0, r.text
@@ -2497,8 +2503,31 @@ def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_que
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
 
 
+def test_by_default_free_questions_are_for_the_owner_of_an_unclaimed_jam_only(client, db, cloud, no_push):
+    data, owner, network = _ready(client, cloud)
+    token = _token(data["jam"])
+    url = f"/v1/guest-links/jam/messages?network={network}"
+    # The owner link of a jam nobody signed in to: free, and the page is told how many are left.
+    jam = client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]
+    assert jam["freeQuestions"] == {"limit": config.JAM_FREE_QUESTIONS, "left": config.JAM_FREE_QUESTIONS} and config.JAM_FREE_QUESTIONS == 20
+    before = len(cloud.started)
+    assert client.post(url, json={"content": "@site-helper hello", "idempotency_key": "own-1"}, headers=owner).status_code == 200
+    assert len(cloud.started) == before + 1 and cloud.started[-1]["payer"] == {"system": True}
+    _finish(client, cloud.started[-1])
+    # A guest with no account in that jam: no free questions shown, and posting asks them to sign in.
+    assert "freeQuestions" not in client.get(f"/v1/guest-links/public/{token}").json()["data"]
+    r = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"})
+    assert r.status_code == 401 and "Sign in" in r.json()["message"]
+    # Claimed: the owner link alone no longer asks for free either.
+    _claimed(client, owner, network)
+    assert "freeQuestions" not in client.get(f"/v1/guest-links/jam?network={network}", headers=owner).json()["data"]
+    assert client.post(url, json={"content": "@site-helper again", "idempotency_key": "own-2"}, headers=owner).status_code == 200
+    assert len(cloud.started) == before + 1
+
+
 def test_free_questions_stop_at_the_jams_daily_limit(client, db, cloud, no_push, monkeypatch):
     monkeypatch.setattr(config, "JAM_FREE_QUESTIONS_PER_JAM_DAY", 1)
+    monkeypatch.setattr(config, "JAM_GUEST_FREE_QUESTIONS", 3)
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     first, second = _free_guest(client, token, "Ana"), _free_guest(client, token, "Ben")
@@ -2522,6 +2551,7 @@ def test_an_invite_only_jam_has_no_free_questions(client, db, cloud, no_push):
 def test_a_fast_page_gets_a_cloud_agent_once_its_topics_arrive(client, db, cloud, no_push, monkeypatch):
     from app.services import jam_show
     monkeypatch.setattr(jam_show, "_spawn", lambda work: None)   # the safety check of the upload is not the point here
+    monkeypatch.setattr(config, "JAM_GUEST_FREE_QUESTIONS", 3)   # a guest asks below; by default a guest signs in first
     page = client.post("/v1/jam/show", json={"title": "Budget check", "agent_name": "budget-helper"}).json()["data"]
     own, head = f"/v1/jam/own/{page['slug']}", {"X-Jam-Owner": page["ownerToken"]}
     assert client.put(f"{own}/files/budget.html", content=b"<h1>Budget</h1><p>Contractors are 19,500 over.</p>", headers=head).status_code == 200

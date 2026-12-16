@@ -54,6 +54,8 @@ export interface GuestThreadInfo {
   published?: boolean;
   /** The owner allows forks (or it is published) and the agent is a ready cloud copy. */
   canFork?: boolean;
+  /** Someone with no account may fork: a private copy that answers the free questions. Off: forking asks for an account. */
+  freeFork?: boolean;
   forkedFrom?: { title: string | null; owner: string | null } | null;
   /** The link to copy and pass on: the short address, not the one in the address bar. */
   url?: string;
