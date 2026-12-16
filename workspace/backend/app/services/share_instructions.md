@@ -14,7 +14,7 @@ OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{START}` (the sam
 
 Check these in order and take the first that applies. Do not mix them.
 
-1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the topics described in step 3 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 3's description of topics.
+1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with the notes described in step 3 below, give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document except step 3's description of notes.
 2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 1 is the test. Follow steps 1 to 3 below. Step 1 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
 3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
 
@@ -55,34 +55,36 @@ This link is the owner's: it gives full control of the page. Never post it anywh
 
 ## 3. Then add what the session covered
 
-Then, in the same turn, add the session's results as **topics** and what you know as **knowledge**. This is what puts an agent on the page: a cloud agent is built from the files, the topics and the knowledge, and it answers the person and the people they share the page with from then on. The person is already looking at the page; the topics appear on it when you send them. If the session was only "make this and show it", send one short topic that says what was asked and what the file shows: do not pad it.
+Then, in the same turn, add the session's results as **notes** and what you know as **knowledge**. This is what puts an agent on the page: a cloud agent is built from the files, the notes and the knowledge, and it answers the person and the people they share the page with from then on. The person is already looking at the page; the notes appear on it when you send them. If the session was only "make this and show it", send one short note that says what was asked and what the file shows: do not pad it.
 
-**A topic carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these topics, so anything left out is gone. For each question in the session that got an answer, write one topic:
+**A note carries the result itself, not a description of it.** Guests weren't in the session, and the agent that answers them in the jam knows only these notes, so anything left out is gone. For each question in the session that got an answer, write one note:
 
-- `title`: names the thing itself in two to six words ("How fixes are ranked", "Mobile app mock for Jam"), not a generic label ("Design work", "Status"). It is shown on a small button in a row with the other topics and as a line under "What it knows", so keep it under about 40 characters; the detail belongs in the summary.
+- `title`: names the thing itself in two to six words ("How fixes are ranked", "Mobile app mock for Jam"), not a generic label ("Design work", "Status"). It is shown on a small button in a row with the other notes and as a line under "What it knows", so keep it under about 40 characters; the detail belongs in the summary.
 - `summary`: Markdown. The page already shows the title as the heading, so do not repeat it and do not start with a heading. Start with one or two sentences on what was asked and what came out. Then give the answer **as you gave it in the session**: if you produced a table, the table goes here, with its rows; the same for lists, numbers, issue and PR identifiers, names, links, commands and code. Copy your own answer over and tidy it; do not paraphrase a table into a sentence. Add what a newcomer needs to use it: the decisions made and why, how to check or continue the work, what is still open.
 
-Write in the language the session was held in. One topic per result: three questions answered means three topics, not one topic that mentions all three. A topic is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per topic; each topic has a page of its own, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
+Write in the language the session was held in. One note per result: three questions answered means three notes, not one note that mentions all three. A note is usually 150 to 600 words; a sentence or two is too little for a guest to work from, and a long table is welcome. Up to 7,000 characters per note; each note is a section of the page people read, under its title, so length costs the reader nothing. Summarise only what actually happened; leave out dead ends unless they explain a decision.
 
-What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. Nobody reviews a topic before it appears on the page, and the person may share the page later, so this is yours to get right.
+**Place the files in the notes.** People read the notes as one page, top to bottom, with the work shown inside it. A line that holds only `![a caption](file name)`, naming a file you uploaded in step 1 (`![Sign-ups per week](signups.html)`), shows that file at that place: a page runs live, a table shows as a sheet, a picture shows, a video plays. Put each file where the text is about it, with a caption that says what it shows, and write a sentence before it so it doesn't stand alone. A file placed nowhere is still in the row of files above the notes.
 
-`knowledge` is Markdown written for that cloud agent, not for people: who it is working for and on what, the facts and decisions behind the work that the topics don't carry, the conventions it should keep (wording, units, style), and what it should not claim to know. A few short sections are enough; the same things stay out as for topics. It is never shown to guests.
+What to leave out is narrow: passwords, keys and tokens, private paths on this computer, and personal data about people outside the work. Identifiers of the work itself (PR and issue numbers, feature names, dates, statuses) stay in. Nobody reviews a note before it appears on the page, and the person may share the page later, so this is yours to get right.
 
-Send both in one request (up to 20 topics; `title` and `summary` each):
+`knowledge` is Markdown written for that cloud agent, not for people: who it is working for and on what, the facts and decisions behind the work that the notes don't carry, the conventions it should keep (wording, units, style), and what it should not claim to know. A few short sections are enough; the same things stay out as for notes. It is never shown to guests.
+
+Send both in one request (up to 20 notes; `title` and `summary` each):
 
 ```sh
 cd "<the dir= path step 1 printed>"
 SLUG=$(grep -o '"slug": *"[^"]*"' page.json | cut -d'"' -f4)
 TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | cut -d'"' -f4)
-curl --fail-with-body -sS -X POST "{API}/v1/jam/own/$SLUG" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: application/json" -d @topics.json -o /dev/null -w "%{http_code} topics\n"
+curl --fail-with-body -sS -X POST "{API}/v1/jam/own/$SLUG" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: application/json" -d @notes.json -o /dev/null -w "%{http_code} notes\n"
 ```
 
-Write `topics.json` into that same directory first (not into the person's project), like `{"add_topics": [{"title": "Keyboard review of PR #18", "summary": "Reviewed PR #18 for keyboard use. **One issue:** …"}], "knowledge": "# Role\nReviews pull requests of the Acme web app for keyboard use…"}`. The link for other people comes from **Share** on the page; you don't hand one out. Remove the temporary directory (`rm -rf` with the path step 1 printed) unless the person is likely to ask for changes in this session. Then end your turn with one line: “The page now has the session's notes, and an agent that can answer questions about them is joining it.” If a request failed, say which instead.
+Write `notes.json` into that same directory first (not into the person's project), like `{"add_notes": [{"title": "Keyboard review of PR #18", "summary": "Reviewed PR #18 for keyboard use. **One issue:** …"}], "knowledge": "# Role\nReviews pull requests of the Acme web app for keyboard use…"}`. The link for other people comes from **Share** on the page; you don't hand one out. Remove the temporary directory (`rm -rf` with the path step 1 printed) unless the person is likely to ask for changes in this session. Then end your turn with one line: “The page now has the session's notes, and an agent that can answer questions about them is joining it.” If a request failed, say which instead.
 
 ## Later, only if the person asks
 
 - **A new version of a file** (the person asked for a change, or commented on the page): send the file again with the same name, with the `PUT` line from step 1. The link stays the same, the page shows the new version, and its version number goes up. Do not start a new page.
-- **New results, a corrected topic, a new title:** change the page with its owner link. The steps are at the address below; read and follow them.
+- **New results, a corrected note, a new title:** change the page with its owner link. The steps are at the address below; read and follow them.
 
 ```sh
 curl --fail-with-body -sS "{API}/v1/jam/own/$SLUG/instructions" -H "X-Jam-Owner: $TOKEN"

@@ -1314,7 +1314,8 @@ def test_without_a_bucket_the_instructions_are_the_same(client, no_push):
 
 
 def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push):
-    thin = {**DRAFT, "excerpts": [], "topics": [{"title": "Landing page", "summary": "Built index.html.", "files": ["index.html"]}]}
+    # A draft may call them notes; "topics" is the older name for the same thing.
+    thin = {**DRAFT, "excerpts": [], "notes": [{"title": "Landing page", "summary": "Built index.html.", "files": ["index.html"]}]}
     r = client.post("/v1/jam/setup", json=thin)
     assert r.status_code == 200 and r.json()["data"]["setupToken"]
     notes = r.json()["data"]["notes"]
@@ -1548,7 +1549,7 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
 def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_in_topics(client, cloud, no_push):
     text = client.get("/v1/share/instructions").text
     assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "Do not use a web browser" in text and "Do not test the connection separately" in text and "Then stop." in text
-    assert "A topic carries the result itself" in text and "the table goes here" in text and "language the session was held in" in text
+    assert "A note carries the result itself" in text and "![a caption](file name)" in text and "the table goes here" in text and "language the session was held in" in text
     # An app that can't reach us (Claude on the web: its sandbox) hands the person a link that opens
     # Claude's "Add custom connector" dialog with this server's Jam MCP address filled in.
     assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=OpenAgents%20Jam&connectorUrl=https%3A%2F%2F" in text

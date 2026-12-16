@@ -8,7 +8,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -39,6 +39,17 @@ class Changes(BaseModel):
     update_topics: list[TopicChange] = Field(default_factory=list, max_length=jam_updates.MAX_CHANGES)
     remove_topics: list[_Id] = Field(default_factory=list, max_length=jam_updates.MAX_CHANGES)
     knowledge: Optional[str] = Field(default=None, max_length=100_000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _notes(cls, data):
+        """Notes were called topics: `add_notes`, `update_notes` and `remove_notes` are the names now, the older ones still work."""
+        if isinstance(data, dict):
+            data = dict(data)
+            for word in ("add", "update", "remove"):
+                if f"{word}_notes" in data:
+                    data[f"{word}_topics"] = list(data.get(f"{word}_topics") or []) + list(data.pop(f"{word}_notes") or [])
+        return data
 
 
 def _owner(db, slug: str, header: Optional[str], query: Optional[str], authorization: Optional[str]):
@@ -94,7 +105,7 @@ def update_jam(slug: str, body: Changes, db: Session = Depends(get_db), x_jam_ow
         workspace, channel = _owner(db, slug, x_jam_owner, token, authorization)
         changes = body.model_dump(exclude_unset=True)
         if not any(v is not None and v != [] for v in changes.values()):
-            raise svc.LinkError(400, "Send at least one change: title, intro, add_topics, update_topics, remove_topics or knowledge.")
+            raise svc.LinkError(400, "Send at least one change: title, intro, add_notes, update_notes, remove_notes or knowledge.")
         from app.services import jam_show
         if jam_show.is_page(workspace) and changes.get("knowledge") is not None and not jam_updates._knowledge_open(jam_updates._copy(db, workspace, channel)):
             changes.pop("knowledge")   # this server runs no cloud agents: there is nothing to keep it for

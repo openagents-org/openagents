@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Maximize2 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -68,10 +68,39 @@ export function JamNoteEmbed({ name, caption, onOpen, openLabel, children }: {
 }
 
 /** The jam's notes as one page to read: each note a section, one under the other. */
-export function JamNotePage({ sections, className }: {
+/** The note being read: the last one whose heading has passed the top of the page (`line`); at the end of the page, the last note. */
+export function noteInView(tops: { id: string; top: number }[], line: number, atEnd = false): string | null {
+  if (!tops.length) return null;
+  if (atEnd) return tops[tops.length - 1].id;
+  let at = tops[0].id;
+  for (const section of tops) if (section.top <= line) at = section.id;
+  return at;
+}
+
+export function JamNotePage({ sections, className, onReading }: {
   sections: { id: string; title: string; byline?: ReactNode; body: ReactNode; actions?: ReactNode }[];
   className?: string;
+  /** Told which note is at the top of the page as the reader scrolls. */
+  onReading?: (id: string) => void;
 }) {
+  const reading = useRef(onReading);
+  reading.current = onReading;
+  const ids = sections.map((s) => s.id).join(' ');
+  useEffect(() => {
+    const desk = document.querySelector('[data-jam-note-page]')?.closest<HTMLElement>('[data-jam-desk]');
+    if (!desk) return;
+    let frame = 0;
+    const look = () => {
+      frame = 0;
+      const edge = desk.getBoundingClientRect().top;
+      const tops = [...desk.querySelectorAll<HTMLElement>('[data-jam-note-section]')].map((el) => ({ id: el.id.replace(/^jam-note-/, ''), top: el.getBoundingClientRect().top - edge }));
+      const at = noteInView(tops, 80, desk.scrollTop > 0 && desk.scrollTop + desk.clientHeight >= desk.scrollHeight - 4);
+      if (at) reading.current?.(at);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(look); };
+    desk.addEventListener('scroll', onScroll, { passive: true });
+    return () => { desk.removeEventListener('scroll', onScroll); if (frame) cancelAnimationFrame(frame); };
+  }, [ids]);
   return (
     <JamPaper data-jam-note-page="" className={cn('max-w-[820px]', className)}>
       {sections.map((section, at) => (

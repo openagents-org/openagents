@@ -106,7 +106,7 @@ def view(db: Session, workspace: Workspace, channel: Channel) -> dict:
     links = [l for l in svc.links_for(db, str(workspace.id), channel.name) if l.revoked_at is None]
     copy = _copy(db, workspace, channel)
     out = {"title": details["title"], "intro": details["intro"], "agent": details["agentName"],
-           "guestUrl": svc.guest_url(links[0].token) if links else None, "topics": topics, "files": files}
+           "guestUrl": svc.guest_url(links[0].token) if links else None, "notes": topics, "topics": topics, "files": files}
     if _knowledge_open(copy):
         from app.services.jam_cloud import copies
         out["knowledge"] = (copy.draft or {}).get("knowledge") or ""
@@ -133,11 +133,11 @@ def _check(items: list) -> None:
 def _clean_topic(title, summary) -> tuple:
     title, summary = svc.clean_name(str(title or ""), 160), str(summary or "").strip()
     if not title:
-        raise LinkError(400, "Each topic needs a title.")
+        raise LinkError(400, "Each note needs a title.")
     if not summary:
-        raise LinkError(400, f"The topic “{title}” has no text.")
+        raise LinkError(400, f"The note “{title}” has no text.")
     if len(summary) > MAX_TOPIC_CHARS:
-        raise LinkError(400, f"The topic “{title}” is too long: at most {MAX_TOPIC_CHARS} characters.")
+        raise LinkError(400, f"The note “{title}” is too long: at most {MAX_TOPIC_CHARS} characters.")
     return title, summary
 
 
@@ -148,7 +148,7 @@ def apply(db: Session, workspace: Workspace, channel: Channel, changes: dict, *,
     add, update, remove = changes.get("add_topics") or [], changes.get("update_topics") or [], changes.get("remove_topics") or []
     title, intro, knowledge = changes.get("title"), changes.get("intro"), changes.get("knowledge")
     if len(add) + len(update) + len(remove) > MAX_CHANGES:
-        raise LinkError(400, f"At most {MAX_CHANGES} topic changes in one request.")
+        raise LinkError(400, f"At most {MAX_CHANGES} note changes in one request.")
     rows = {row.id: row for row in _topic_rows(db, workspace, channel)}
     copy = _copy(db, workspace, channel)
     if knowledge is not None:
@@ -163,7 +163,7 @@ def apply(db: Session, workspace: Workspace, channel: Channel, changes: dict, *,
     for change in update:
         row = rows.get(str(change.get("id") or ""))
         if row is None:
-            raise LinkError(404, f"There is no topic with id {change.get('id')}. Read the jam again for the current ids.")
+            raise LinkError(404, f"There is no note with id {change.get('id')}. Read the jam again for the current ids.")
         old_title, old_summary = split_topic((row.payload or {}).get("content") or "")
         edits.append((row, *_clean_topic(change.get("title") if change.get("title") is not None else old_title,
                                          change.get("summary") if change.get("summary") is not None else old_summary)))
@@ -171,14 +171,14 @@ def apply(db: Session, workspace: Workspace, channel: Channel, changes: dict, *,
     for topic_id in remove:
         row = rows.get(str(topic_id or ""))
         if row is None:
-            raise LinkError(404, f"There is no topic with id {topic_id}. Read the jam again for the current ids.")
+            raise LinkError(404, f"There is no note with id {topic_id}. Read the jam again for the current ids.")
         gone.append(row)
     if len(rows) + len(new_topics) - len(gone) > MAX_TOPICS:
-        raise LinkError(400, f"A jam holds at most {MAX_TOPICS} topics. Remove or merge some first.")
+        raise LinkError(400, f"A jam holds at most {MAX_TOPICS} notes. Remove or merge some first.")
     if check:
         _check([("title", "Title", title), ("intro", "Opening message", intro), ("knowledge", "Knowledge", knowledge)]
-               + [(f"topic:new:{i}", f"Topic “{t}”", topic_text(t, s)) for i, (t, s) in enumerate(new_topics)]
-               + [(f"topic:{row.id}", f"Topic “{t}”", topic_text(t, s)) for row, t, s in edits])
+               + [(f"topic:new:{i}", f"Note “{t}”", topic_text(t, s)) for i, (t, s) in enumerate(new_topics)]
+               + [(f"topic:{row.id}", f"Note “{t}”", topic_text(t, s)) for row, t, s in edits])
     done = []
     if title is not None or intro is not None:
         before = svc.jam_details(db, workspace, channel)
@@ -208,11 +208,11 @@ def apply(db: Session, workspace: Workspace, channel: Channel, changes: dict, *,
         db.delete(row)
     if new_topics:
         channel.last_event_at = now + len(new_topics)
-        done.append(f"added {_count(len(new_topics), 'topic')}")
+        done.append(f"added {_count(len(new_topics), 'note')}")
     if changed:
-        done.append(f"updated {_count(changed, 'topic')}")
+        done.append(f"updated {_count(changed, 'note')}")
     if gone:
-        done.append(f"removed {_count(len(gone), 'topic')}")
+        done.append(f"removed {_count(len(gone), 'note')}")
     db.commit()
     knowledge_changed = False
     if copy is not None:
@@ -397,10 +397,10 @@ is refused at the network edge.
 curl -sS "$API" -H "X-Jam-Owner: $TOKEN"
 ```
 
-The reply's `data` has `title`, `intro` (the opening message), `topics` (each with its `id`,
+The reply's `data` has `title`, `intro` (the opening message), `notes` (each with its `id`,
 `title` and `summary`), `files` (by `name`), `guestUrl` (the link guests open){knowledge_read}.
 
-## 2. Change the title, the opening message or the topics
+## 2. Change the title, the opening message or the notes
 
 One request can carry several changes; they are made together or not at all. Leave out what
 stays as it is.
@@ -413,16 +413,19 @@ curl --fail-with-body -sS -X POST "$API" -H "X-Jam-Owner: $TOKEN" -H "Content-Ty
 {{
   "title": "A new title",
   "intro": "A new opening message",
-  "add_topics": [{{"title": "A few words that name the thing", "summary": "What was asked, then the result itself (markdown)."}}],
-  "update_topics": [{{"id": "<a topic's id>", "summary": "The whole new text of that topic."}}],
-  "remove_topics": ["<a topic's id>"]{knowledge_example}
+  "add_notes": [{{"title": "A few words that name the thing", "summary": "What was asked, then the result itself (markdown)."}}],
+  "update_notes": [{{"id": "<a note's id>", "summary": "The whole new text of that note."}}],
+  "remove_notes": ["<a note's id>"]{knowledge_example}
 }}
 ```
 
-- A topic carries the result itself, not a description of it: one or two sentences on what was
+- A note carries the result itself, not a description of it: one or two sentences on what was
   asked, then the answer as it was given, with its tables, lists, links and code. Write in the
-  language of the jam. Up to {max_topic_chars} characters each, {max_topics} topics in a jam.
-- `update_topics` replaces a topic's `summary` (and `title`, if you send one) as a whole: start
+  language of the jam. Up to {max_topic_chars} characters each, {max_topics} notes in a jam.
+- To show a file inside a note, give it a line of its own: `![a caption](file name)`, naming a
+  file of the jam (`![Sign-ups per week](signups.html)`). The file shows at that place when the
+  note is read: a page runs live, a table shows as a sheet, a picture shows, a video plays.
+- `update_notes` replaces a note's `summary` (and `title`, if you send one) as a whole: start
   from the current text and send the full new version.
 {knowledge_part}
 ## 3. Add, replace or remove a file

@@ -2,7 +2,7 @@
 
 import { jamSignal } from '@/lib/jam-signal';
 import { JamLogo } from '@/components/jam/jam-logo';
-import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamTopicPage, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
+import { JAM_SHEET, JamDesk, JamKicker, JamTag, JamWorkRows, type WorkArtifact, type WorkTopic } from '@/components/jam/jam-work';
 import { JamNoteEmbed, JamNotePage, splitNote } from '@/components/jam/jam-note';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, ChevronsUpDown, Clock, Cloud, Copy, Eye, Laptop, MessageSquare, PanelRight, Plus, UserPlus, X, Pencil } from 'lucide-react';
@@ -212,7 +212,6 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const people = useMemo(() => threadPeople(messages, info.owner.name, guest, isOwner), [messages, info.owner.name, guest, isOwner]);
   /** Made without a name and not claimed: `info.owner.name` is only the word "Owner". */
   const unnamedOwner = info.owner.named === false;
-  const topicByline = unnamedOwner ? t(isOwner ? 'jamPage.topicBylineYou' : 'jamPage.topicBylineUnnamed') : t('jamPage.topicByline', { owner: info.owner.name });
   // A message sent while an agent is busy waits in the agent's queue: it's left out of the
   // thread (so the running task's steps and reply stay together) and listed above the
   // composer, then shown where the agent starts on it — as in a workspace thread.
@@ -247,6 +246,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // What the session covered: each topic is a page on the left, listed in the row over it.
   const topics = useMemo(() => jamTopics(messages), [messages]);
   const [topicOpen, setTopicOpen] = useState<string | null>(null);
+  // The note at the top of the page of notes, as the reader scrolls it.
+  const [noteAt, setNoteAt] = useState<string | null>(null);
+  const notePicked = useRef(0);
   const [tab, setTab] = useState<PanelTab>('chat');
   const [toolsEl, setToolsEl] = useState<HTMLElement | null>(null);
   // The open file's comments are listed in the Comments tab; the viewer fills this element.
@@ -517,10 +519,16 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const pickedTopic = topicOpen ? topics.find((x) => x.id === topicOpen) ?? null : null;
   const shownTopic = pickedTopic ?? (twoSides && !openSelection ? topics[0] ?? null : null);
   // Picking a note in the row brings its section up on the page of notes.
+  // (On a phone the page of notes is a sheet that is still opening: the second try finds it.)
   const openTopic = (id: string) => {
     setTopicOpen(id);
-    setTimeout(() => document.getElementById(`jam-note-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+    setNoteAt(id);
+    notePicked.current = Date.now();
+    const bring = (smooth: boolean) => document.getElementById(`jam-note-${id}`)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    setTimeout(() => { if (document.getElementById(`jam-note-${id}`)) bring(true); else setTimeout(() => bring(false), 320); }, 30);
   };
+  // The note the reader has scrolled to is the one marked in the row (not while a picked note is being brought up).
+  const readingNote = (id: string) => { if (Date.now() - notePicked.current > 900) setNoteAt(id); };
   const openChip = (artifact: WorkArtifact) => {
     if (artifact.kind === 'routine') return;
     const next: ShareSelection | null = artifact.kind === 'file'
@@ -553,7 +561,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const rows = (hasWork || twoSides) && (
     <div data-share-resources="">
       <JamWorkRows topics={workTopics} artifacts={artifacts} labels={workLabels} onTopic={openTopic} onArtifact={openChip} thumb={artifactThumb}
-        activeTopic={shownTopic?.id ?? null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
+        activeTopic={shownTopic ? (noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic.id) : null} activeArtifact={shownTopic ? null : openSelection?.id ?? null}
         // The open file's actions (comments, download, …) are put here by its viewer.
         trailing={twoSides && !shownTopic && openSelection ? <>
           {/* A file that is only a message's attachment has no chip: its name goes here. */}
@@ -562,26 +570,6 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         </> : undefined} />
     </div>
   );
-  const topicPage = (topic: JamTopicSummary) => {
-    const at = topics.findIndex((x) => x.id === topic.id), before = topics[at - 1], after = topics[at + 1];
-    const asked = statusAgent && canWrite && !guestAsksOff ? agentDisplayName(statusAgent) : null;
-    return (
-      <JamTopicPage key={topic.id} title={topic.title} position={t('jamWork.topicPosition', { index: at + 1, total: topics.length })}
-        byline={<span data-jam-topic-added-by={topic.addedBy ? '' : undefined}>{topic.addedBy ? t('jamAdd.addedBy', { name: topic.addedBy }) : topicByline}</span>}
-        previous={before ? { title: before.title, onOpen: () => openTopic(before.id) } : null}
-        next={after ? { title: after.title, onOpen: () => openTopic(after.id) } : null}
-        labels={{ previous: t('jamWork.previousTopic'), next: t('jamWork.nextTopic') }}
-        actions={asked ? (
-          <div>
-            <Button variant="outline" size="sm" className="rounded-full border-violet-600/40 text-violet-800 hover:bg-violet-50 hover:text-violet-900 dark:text-violet-200 dark:hover:bg-violet-400/10" onClick={() => askAbout(topic.title)} data-jam-topic-ask="">
-              <MessageSquare data-icon="inline-start" />{t('jamPage.askAbout', { agent: asked })}
-            </Button>
-          </div>
-        ) : undefined}>
-        <MarkdownContent content={topic.summary} agentNames={agentNames} agentLabels={agentLabels} textOnlyImages fileRefs={fileRefs} />
-      </JamTopicPage>
-    );
-  };
   // The notes as one page: every note a section, the jam's artifacts placed where the note names them.
   const fileNames = resources.files.map((f) => f.name);
   const noteBody = (topic: JamTopicSummary) => splitNote(topic.summary, fileNames).map((part, at) => {
@@ -607,7 +595,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
             <MessageSquare data-icon="inline-start" />{t('jamPage.askAbout', { agent: asked })}
           </Button>
         ) : undefined,
-      }))} />
+      }))} onReading={readingNote} />
     );
   };
   const artifactView = (selection: ShareSelection, docked = false) => (
@@ -877,7 +865,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               <SheetTitle>{pickedTopic ? pickedTopic.title : openSelection ? (openSelection.kind === 'file' ? openSelection.name : openSelection.title) : t('artifactPanel.title')}</SheetTitle>
               <SheetDescription>{t(pickedTopic ? 'jamWork.topics' : 'artifactPanel.title')}</SheetDescription>
             </SheetHeader>
-            {pickedTopic ? <JamDesk className="rounded-t-xl pt-10">{topicPage(pickedTopic)}</JamDesk> : openSelection && artifactView(openSelection)}
+            {pickedTopic ? <JamDesk className="rounded-t-xl pt-10">{notePage()}</JamDesk> : openSelection && artifactView(openSelection)}
           </SheetContent>
         </Sheet>
       )}

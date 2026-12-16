@@ -18,30 +18,31 @@ def test_an_agent_with_the_owner_link_updates_topics_details_and_files(client, d
     data, owner, network = _ready(client, cloud)
     api, key = _own(data)
     seen = client.get(api, headers=key).json()["data"]
-    assert seen["title"] == "Site helper" and seen["topics"] == [] and seen["guestUrl"] == data["jam"]["guestUrl"]
+    assert seen["title"] == "Site helper" and seen["notes"] == [] and seen["topics"] == [] and seen["guestUrl"] == data["jam"]["guestUrl"]
     assert seen["knowledge"] == "The owner likes short titles." and seen["agentRuns"] == "cloud"
     # The token works as in the link itself; a wrong one opens nothing.
     assert client.get(api + "?token=" + key["X-Jam-Owner"]).status_code == 200
     assert client.get(api, headers={"X-Jam-Owner": "wrong"}).status_code == 404 and client.get(api).status_code == 404
 
     r = client.post(api, headers=key, json={"title": "Site helper v2", "intro": "Ask @site-helper about the launch.",
-                                           "add_topics": [{"title": "Pricing", "summary": "Three plans: 9, 19 and 49."},
+                                           "add_notes": [{"title": "Pricing", "summary": "Three plans: 9, 19 and 49."},
                                                           {"title": "Launch date", "summary": "March 3."}]})
     assert r.status_code == 200, r.text
     out = r.json()["data"]
-    assert out["changed"] == ["changed the title", "changed the opening message", "added 2 topics"]
-    topics = out["jam"]["topics"]
+    assert out["changed"] == ["changed the title", "changed the opening message", "added 2 notes"]
+    topics = out["jam"]["notes"]
     assert [t["title"] for t in topics] == ["Pricing", "Launch date"] and out["jam"]["title"] == "Site helper v2"
-    # Guests see the new topics as topics, and one line saying what changed.
+    # Guests see the new notes as notes, and one line saying what changed.
     shown = client.get(f"/v1/guest-links/public/{_token(data['jam'])}/messages").json()["data"]["messages"]
     assert [m["payload"]["content"] for m in shown if m["metadata"].get("share_seed_kind") == "topic"] == [
         "## Pricing\n\nThree plans: 9, 19 and 49.", "## Launch date\n\nMarch 3."]
-    assert any(m["payload"]["content"] == "Alex's agent changed the title, changed the opening message and added 2 topics." for m in shown)
+    assert any(m["payload"]["content"] == "Alex's agent changed the title, changed the opening message and added 2 notes." for m in shown)
 
+    # The names from before notes were called notes still work.
     r = client.post(api, headers=key, json={"update_topics": [{"id": topics[0]["id"], "summary": "Two plans now: 9 and 29."}],
                                            "remove_topics": [topics[1]["id"]]})
     assert r.status_code == 200, r.text
-    assert r.json()["data"]["changed"] == ["updated 1 topic", "removed 1 topic"]
+    assert r.json()["data"]["changed"] == ["updated 1 note", "removed 1 note"]
     assert r.json()["data"]["jam"]["topics"] == [{"id": topics[0]["id"], "title": "Pricing", "summary": "Two plans now: 9 and 29."}]
     assert db.get(EventRecord, topics[1]["id"]) is None
 
@@ -82,7 +83,7 @@ def test_an_update_rebuilds_the_cloud_copy_quietly_and_it_keeps_taking_requests(
     version, before_started = copy.pack_version, len(cloud.started)
     said = len(_texts(client, data["jam"]))
     r = client.post(api, headers=key, json={"add_topics": [{"title": "Pricing", "summary": "Three plans."}], "knowledge": "Short titles. Prices are 9, 19, 49."})
-    assert r.status_code == 200 and r.json()["data"]["changed"] == ["added 1 topic", "updated what the agent knows"]
+    assert r.status_code == 200 and r.json()["data"]["changed"] == ["added 1 note", "updated what the agent knows"]
     db.expire_all()
     copy = db.query(JamCopy).filter_by(workspace_id=network).one()
     # A new pack with the topic and the knowledge, checked in the background; the copy stays "ready".
@@ -193,24 +194,24 @@ def test_the_cloud_copy_changes_topics_when_the_owner_asks(client, db, cloud, no
     run = cloud.started[-1]
     assert run["tools"]["jam"]["url"] == f"https://api.test/v1/jam/copy-runs/{run['run_id']}/jam"
     listed = _rpc(client, run, "tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in listed] == ["topics", "add_topic", "update_topic", "remove_topic", "set_details"]
+    assert [t["name"] for t in listed] == ["notes", "add_note", "update_note", "remove_note", "set_details"]
     assert _rpc(client, run, "initialize", {"protocolVersion": "2025-06-18"}).json()["result"]["serverInfo"]["name"] == "openagents-jam"
     version = db.query(JamCopy).filter_by(workspace_id=network).one().pack_version
-    failed, out = _tool(client, run, "add_topic", title="Pricing", summary="Three plans: 9, 19 and 49.")
-    assert not failed and out["changed"] == ["added 1 topic"] and [t["title"] for t in out["topics"]] == ["Pricing"]
-    topic_id = out["topics"][0]["id"]
-    failed, out = _tool(client, run, "update_topic", id=topic_id, summary="Two plans: 9 and 29.")
-    assert not failed and out["changed"] == ["updated 1 topic"]
-    failed, out = _tool(client, run, "topics")
-    assert out["topics"] == [{"id": topic_id, "title": "Pricing", "summary": "Two plans: 9 and 29."}]
+    failed, out = _tool(client, run, "add_note", title="Pricing", summary="Three plans: 9, 19 and 49.")
+    assert not failed and out["changed"] == ["added 1 note"] and [t["title"] for t in out["notes"]] == ["Pricing"]
+    topic_id = out["notes"][0]["id"]
+    failed, out = _tool(client, run, "update_note", id=topic_id, summary="Two plans: 9 and 29.")
+    assert not failed and out["changed"] == ["updated 1 note"]
+    failed, out = _tool(client, run, "notes")
+    assert out["notes"] == [{"id": topic_id, "title": "Pricing", "summary": "Two plans: 9 and 29."}]
     failed, out = _tool(client, run, "set_details", title="Site helper: pricing")
     assert not failed and out["title"] == "Site helper: pricing"
     # What the copy was set up with stays out of the jam; a bad id is said plainly.
     failed, out = _tool(client, run, "add_topic", title="Notes", summary=KNOWLEDGE)
     assert failed and "stays private" in out
     failed, out = _tool(client, run, "remove_topic", id="nope")
-    assert failed and "no topic with id" in out
-    assert any(text == "site-helper added 1 topic." for _, text in _texts(client, data["jam"]))
+    assert failed and "no note with id" in out
+    assert any(text == "site-helper added 1 note." for _, text in _texts(client, data["jam"]))
     # Nothing is rebuilt in the middle of the run; when it ends, the pack catches up, quietly.
     db.expire_all()
     copy = db.query(JamCopy).filter_by(workspace_id=network).one()

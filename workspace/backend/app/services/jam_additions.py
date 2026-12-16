@@ -139,13 +139,15 @@ prepared and click "Add to jam".
 
 ## 1. Prepare what to add
 
-Write down the new results of this session as **topics**, the same way a jam is started:
+Write down the new results of this session as **notes**, the same way a jam is started:
 
-- One topic per question that got an answer. A topic carries the result itself, not a
+- One note per question that got an answer. A note carries the result itself, not a
   description of it: one or two sentences on what was asked, then the answer as you gave it in
   the conversation. If the session produced a table, the table goes here, with its rows; lists,
   identifiers, links and code too.
-- Write in the language the session was held in. Up to {max_topics} topics, each up to 7,000 characters.
+- To show a file inside a note, give it a line of its own: `![a caption](file name)`, naming a
+  file from `files` or one already in the jam. It shows at that place when the note is read.
+- Write in the language the session was held in. Up to {max_topics} notes, each up to 7,000 characters.
 - Leave out real secrets (passwords, keys, tokens, private paths). A safety check reads
   everything before it is added, and blocks an addition that holds one.
 - `files`: names of files this session produced that the person may want in the jam (names
@@ -155,7 +157,7 @@ Save it as `addition.json`:
 
 ```json
 {{
-  "topics": [
+  "notes": [
     {{"title": "A few words that name the thing", "summary": "What was asked, then the result itself (markdown).", "files": ["report.html"]}}
   ],
   "files": ["report.html"]{knowledge_example}
@@ -226,7 +228,7 @@ def new_addition(db: Session, code: str, body: dict):
     if knowledge is not None and len(knowledge) > packs.MAX_KNOWLEDGE_CHARS:
         raise LinkError(400, "The knowledge is too long.")
     if not topics and not files and not (knowledge or "").strip():
-        raise LinkError(400, "Send at least one topic, one file, or (for the owner of a cloud copy) the knowledge.")
+        raise LinkError(400, "Send at least one note, one file, or (for the owner of a cloud copy) the knowledge.")
     draft_files.purge_expired(db)
     channel = ctx["channel"]
     draft = {
