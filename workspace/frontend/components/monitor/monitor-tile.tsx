@@ -143,6 +143,10 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
       className={cn(
         'flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card p-3 text-left text-card-foreground ring-1 ring-foreground/10 transition-colors outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50',
         isActive && 'thread-wip',
+        // Finished and not yet opened: glow green, as the thread list does, so
+        // a wall of tiles shows at a glance which ones are done. Opening the
+        // tile acknowledges it and the glow stops.
+        isCompleted && !isActive && 'monitor-tile-done',
       )}
     >
       {/* Header: avatars + title + time */}

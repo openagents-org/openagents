@@ -211,6 +211,38 @@
   50% { box-shadow: 0 0 8px 2px color-mix(in oklab, var(--success) 40%, transparent); }
 }
 
+/** Monitor tile whose thread finished: the same green as a finished row in
+    the thread list, sized for a tile. A tile is far larger than a row, so it
+    carries its own outline (the row's glow replaces the ring, which is fine at
+    row height but leaves a tile with no edge) and a wider halo. **/
+@keyframes tile-done-glow {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 45%, transparent),
+      0 0 6px 0 color-mix(in oklab, var(--success) 25%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 70%, transparent),
+      0 0 16px 2px color-mix(in oklab, var(--success) 45%, transparent);
+  }
+}
+.monitor-tile-done {
+  background-color: color-mix(in oklab, var(--success) 10%, var(--card));
+  animation: tile-done-glow 2s ease-in-out infinite;
+}
+.monitor-tile-done:hover {
+  background-color: color-mix(in oklab, var(--success) 15%, var(--card));
+}
+@media (prefers-reduced-motion: reduce) {
+  .monitor-tile-done {
+    animation: none;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 60%, transparent),
+      0 0 10px 1px color-mix(in oklab, var(--success) 35%, transparent);
+  }
+}
+
 /** Shared thread/issue activity: a visible band sweeps across the row. **/
 @keyframes work-sweep {
   from { background-position: 100% 0; }
