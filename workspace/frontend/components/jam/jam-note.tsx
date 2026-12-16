@@ -131,8 +131,7 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
       const tops = [...desk.querySelectorAll<HTMLElement>('[data-jam-note-section]')].map((el) => ({ id: el.id.replace(/^jam-note-/, ''), top: el.getBoundingClientRect().top - edge }));
       const at = noteInView(tops, 80, desk.scrollTop > 0 && desk.scrollTop + desk.clientHeight >= desk.scrollHeight - 4);
       if (at) reading.current?.(at);
-      const index = desk.querySelector<HTMLElement>('[data-jam-note-index="top"]');
-      const gone = !!index && index.getBoundingClientRect().bottom - edge < 8;
+      const gone = desk.scrollTop > 200;
       setAway(gone);
       if (!gone) setOpen(false);
     };
@@ -142,11 +141,21 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
   }, [ids]);
   const at = sections.findIndex((s) => s.id === active);
   return (
-    // Wide enough, the contents stand beside the page, at its top right, and stay there while it is read.
-    // Narrower (a phone's sheet, a wide conversation), they open the page and a button in the corner keeps them at hand.
+    // Where the contents go depends on the room. With empty space beside a full-width page (1164px and up) they
+    // stand in it, at the page's top right, and stay while it is read. With less, the page keeps its full width
+    // and the contents lie over its top right corner, staying there as it scrolls under them (840px and up: beside
+    // the text column, which is narrower than the page). Narrower still (a phone's sheet), they open the page,
+    // and a button in the corner keeps them at hand once they have scrolled away.
     <div className="@container relative mx-auto w-full max-w-[1200px]" data-jam-note-layout="">
+      {indexed && (
+        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 @[840px]:block @[1164px]:hidden">
+          <div className="pointer-events-auto absolute top-3 right-3 w-[200px] rounded-md border bg-[var(--jam-paper,var(--card))]/95 px-3.5 py-3 shadow-[0_6px_22px_-12px_rgba(0,0,0,0.45)] backdrop-blur-sm" data-jam-note-index="over">
+            <NoteIndex sections={sections} active={active} onPick={onPick!} label={indexLabel || ''} />
+          </div>
+        </div>
+      )}
       {indexed && away && (
-        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 sm:block @[800px]:hidden" data-jam-note-index-corner="">
+        <div className="pointer-events-none sticky top-0 z-10 hidden h-0 sm:block @[840px]:hidden" data-jam-note-index-corner="">
           <div className="pointer-events-auto absolute top-2 right-2 flex flex-col items-end gap-1.5">
             <button type="button" aria-expanded={open} title={indexLabel} onClick={() => setOpen((now) => !now)} data-jam-note-index-button=""
               className="inline-flex items-center gap-1.5 rounded-full border bg-[var(--jam-paper,var(--card))] px-2.5 py-1 font-mono text-[11.5px] text-muted-foreground shadow-sm outline-none hover:border-violet-700 hover:text-foreground focus-visible:ring-2 focus-visible:ring-violet-600/60 dark:hover:border-violet-400">
@@ -163,13 +172,14 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
       <div className="flex items-start justify-center gap-6">
       <JamPaper data-jam-note-page="" className={cn('mx-0 min-w-0 max-w-[940px] flex-1', className)}>
         {indexed && (
-          <div className="mb-5 border-b pb-4 sm:float-right sm:mb-4 sm:ml-7 sm:w-[220px] sm:border-b-0 sm:border-l sm:pb-0 sm:pl-4 @[800px]:hidden" data-jam-note-index="top">
+          <div className="mb-5 border-b pb-4 sm:float-right sm:mb-4 sm:ml-7 sm:w-[220px] sm:border-b-0 sm:border-l sm:pb-0 sm:pl-4 @[840px]:hidden" data-jam-note-index="top">
             <NoteIndex sections={sections} active={active} onPick={onPick!} label={indexLabel || ''} />
           </div>
         )}
         {sections.map((section, at) => (
           <section key={section.id} id={`jam-note-${section.id}`} className={cn('scroll-mt-6', at > 0 && 'clear-both mt-10 border-t pt-9')} data-jam-note-section="">
-            <h2 className="font-serif text-[29px] leading-[1.15] font-medium tracking-[-0.01em] break-words">{section.title}</h2>
+            {/* (The first title keeps clear of the contents lying on the page's corner.) */}
+            <h2 className={cn('font-serif text-[29px] leading-[1.15] font-medium tracking-[-0.01em] break-words', indexed && at === 0 && '@[840px]:pr-[190px] @[1164px]:pr-0')}>{section.title}</h2>
             {section.byline && <p className="mt-1.5 text-[13px] text-muted-foreground">{section.byline}</p>}
             <div className="mt-4 break-words text-[15.5px] leading-[1.6] [&_.markdown-content]:max-w-[38em] [&_.markdown-content]:text-[length:inherit] [&_.markdown-content]:leading-[inherit]" data-jam-topic-text="">{section.body}</div>
             {section.actions && <div className="mt-5">{section.actions}</div>}
@@ -177,7 +187,7 @@ export function JamNotePage({ sections, className, onReading, active, onPick, in
         ))}
       </JamPaper>
       {indexed && (
-        <aside className="sticky top-0 hidden max-h-[calc(100dvh-220px)] w-[200px] shrink-0 overflow-y-auto border-l py-1 pl-4 @[800px]:block" data-jam-note-index="side">
+        <aside className="sticky top-0 hidden max-h-[calc(100dvh-220px)] w-[200px] shrink-0 overflow-y-auto border-l py-1 pl-4 @[1164px]:block" data-jam-note-index="side">
           <NoteIndex sections={sections} active={active} onPick={onPick!} label={indexLabel || ''} />
         </aside>
       )}
