@@ -630,6 +630,36 @@ def free_payer(db, copy, event: dict) -> Optional[dict]:
     return {"user_id": None, "email": key, "name": payload.get("sender_display_name") or payload.get("sender_name") or "A guest", "free": True}
 
 
+def _account_key(user_id) -> str:
+    """The payer of an account's free questions: one count per account, over all jams."""
+    return FREE + "u:" + hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:22]
+
+
+def account_free_questions(db, user_id) -> Optional[dict]:
+    """The free questions this account still has ({"limit", "left"}), or None when accounts get none."""
+    limit = config.JAM_ACCOUNT_FREE_QUESTIONS
+    if limit <= 0 or not user_id or not ensure_tables(db):
+        return None
+    used = db.execute(select(func.count()).select_from(JamCopyRun).where(
+        JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.payer_email == _account_key(user_id))).scalar() or 0
+    return {"limit": limit, "left": max(0, limit - used)}
+
+
+def account_free_payer(db, copy, payer: dict) -> Optional[dict]:
+    """This signed-in person's question as one of their account's free ones, or None when those
+    (or the jam's, or the day's) are used up: the run is then paid from their credits."""
+    free = account_free_questions(db, payer.get("user_id"))
+    if not free or free["left"] <= 0:
+        return None
+    day = _now() - timedelta(days=1)
+    count = lambda *where: db.execute(select(func.count()).select_from(JamCopyRun).where(  # noqa: E731
+        JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.payer_email.like(FREE + "%"), JamCopyRun.created_at >= day, *where)).scalar() or 0
+    if count(JamCopyRun.copy_id == copy.id) >= config.JAM_FREE_QUESTIONS_PER_JAM_DAY or count() >= config.JAM_FREE_QUESTIONS_PER_DAY:
+        return None
+    # The run's payer is the free count; the account stays on it (`payer_user_id`, `account_email`) for who asked.
+    return {**payer, "email": _account_key(payer["user_id"]), "account_email": payer.get("email"), "free": True}
+
+
 def owner_free_questions(db, copy) -> Optional[dict]:
     """For the owner page of a jam nobody signed in to: the free questions its owner link still has."""
     if config.JAM_FREE_QUESTIONS <= 0 or copy is None:
@@ -642,6 +672,9 @@ def owner_free_questions(db, copy) -> Optional[dict]:
 
 def _free_view(db, run) -> dict:
     """On a free answer: that it was free, and how many this person has left in this jam."""
+    if run.payer_user_id and (run.payer_email or "").startswith(FREE + "u:"):
+        left = (account_free_questions(db, run.payer_user_id) or {}).get("left", 0)
+        return {"free": True, "freeLeft": left, "freeOf": "account"}
     used = db.execute(select(func.count()).select_from(JamCopyRun).where(
         JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == run.copy_id, JamCopyRun.payer_email == run.payer_email)).scalar() or 0
     limit = config.JAM_FREE_QUESTIONS if run.payer_email == _free_key({"source": "human:owner"}) else config.JAM_GUEST_FREE_QUESTIONS
@@ -666,6 +699,8 @@ def credits_for(db, user: User) -> dict:
             "trialGranted": bool(view.get("trial_granted")), "free": bool(view.get("free")), "topUpUrl": view.get("topup_url"),
             # Trial credits ($20, once) go to accounts with a verified email: the page asks for that instead of saying "out of credits".
             "needsVerification": not user.email_verified_at,
+            # The account's free questions, used before any of the above.
+            **({"freeQuestions": free} if (free := account_free_questions(db, str(user.id))) else {}),
             "pricesPerMillion": view.get("prices_per_million")}
 
 
@@ -759,12 +794,15 @@ async def handle_message(db, workspace_id: str, event: dict, cloud_config) -> No
                 "off": f"{copy.agent_name} is switched off by its owner."}.get(copy.status, f"{copy.agent_name} couldn't be set up, so it can't answer yet. Its owner can retry from the owner page.")
         return _notice(db, workspace, copy, text + " Your message was posted as a comment.")
     payer = payer_of(db, event)
-    if payer is None:
+    if payer is not None:
+        payer = account_free_payer(db, copy, payer) or payer   # an account's first questions are free
+    else:
         payer = free_payer(db, copy, event)
     if payer is None:
         had = _free_limit(db, copy, event)
         used = f"You've used your {had} free questions. " if had > 0 else ""
-        return _notice(db, workspace, copy, f"{used}Sign up or sign in to OpenAgents to ask {copy.agent_name}: its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
+        first = f"your first {config.JAM_ACCOUNT_FREE_QUESTIONS} questions are free, and after that " if config.JAM_ACCOUNT_FREE_QUESTIONS > 0 else ""
+        return _notice(db, workspace, copy, f"{used}Sign up or sign in to OpenAgents to ask {copy.agent_name}: {first}its answers run on your credits (new accounts get $20 in trial credits once their email is verified). Your message was posted as a comment.")
     original = (event.get("payload") or {}).get("content") or ""
     content = _strip_mention(original, copy.agent_name)
     run = JamCopyRun(copy_id=copy.id, workspace_id=copy.workspace_id, channel_name=copy.channel_name, kind="request",
