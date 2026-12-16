@@ -1466,15 +1466,15 @@ def latest_per_channel(
     from app.services.visibility import hidden_channel_targets, resolve_viewer
     from app.services.channel_previews import latest_channel_query
     visibility_filters = []
+    hidden_targets = ()
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if getattr(viewer, "kind", None) == "human":
         hidden_targets = hidden_channel_targets(db, str(workspace.id), viewer)
-        if hidden_targets:
-            visibility_filters.append(EventRecord.target.notin_(list(hidden_targets)))
         visibility_filters.append(_dm_privacy_clause(viewer.email))
 
     query = latest_channel_query(workspace.id, type, visibility_filters,
-                                 postgres=db.get_bind().dialect.name == 'postgresql')
+                                 postgres=db.get_bind().dialect.name == 'postgresql',
+                                 hidden_targets=hidden_targets)
     rows = db.execute(query).all()
 
     channels = {}
