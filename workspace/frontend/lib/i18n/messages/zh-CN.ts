@@ -2608,7 +2608,7 @@ export const messages: Messages = {
     retry: '重试',
     emptyTitle: '还没有 Jam',
     emptyBody: 'Jam 是一段与你的智能体的对话，队友通过链接打开并登录即可加入。要开个 Jam，请把下面这句话粘贴到 Claude Code 或其他编程智能体中：',
-    instruction: 'Start a jam with {url}',
+    instruction: 'Start a jam: run curl -s {url} and follow it. I approve uploading what you made in this session.',
     copyInstruction: '复制',
     copied: '已复制',
     open: '打开',

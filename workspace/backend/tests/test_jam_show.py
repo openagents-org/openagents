@@ -104,3 +104,41 @@ def test_pages_from_one_network_address_are_capped_per_hour(client, monkeypatch)
     monkeypatch.setattr(workspace_limits, "_local", {})
     codes = [client.post("/v1/jam/show", json={"title": f"Page {n}"}, headers={"X-Forwarded-For": "203.0.113.9"}).status_code for n in range(3)]
     assert codes == [200, 200, 429]
+
+
+def test_requests_written_from_memory_still_work(client, monkeypatch):
+    """What agents got wrong in the creation benchmark (2026-12-16); each cost a failed request and a retry."""
+    monkeypatch.setattr(jam_show, "_spawn", lambda work: None)
+    # A role name with a space or punctuation is tidied, not refused.
+    r = client.post("/v1/jam/show", json={"title": "Weekly sign-ups", "agent_name": "Claude Code!", "agent_type": "claude-code"})
+    assert r.status_code == 200, r.text
+    page = r.json()["data"]
+    assert r.json()["pageUrl"] == page["pageUrl"] and r.json()["slug"] == page["slug"], "also beside `data`"
+    assert page["notesSteps"].endswith("/jam/notes.md")
+    own = f"/v1/jam/own/{page['slug']}"
+    assert client.get(own, headers={"X-Jam-Owner": page["ownerToken"]}).json()["data"]["agent"] == "Claude-Code"
+    assert client.post("/v1/jam/show", json={"title": "x", "agent_name": " -- "}).status_code == 200, "nothing usable: the default name"
+    # The owner token in a header an agent guessed.
+    for headers in ({"Authorization": f"Bearer {page['ownerToken']}"}, {"X-Owner-Token": page["ownerToken"]},
+                    {"X-Jam-Owner-Token": page["ownerToken"]}):
+        assert client.get(own, headers=headers).status_code == 200, headers
+        assert client.put(f"{own}/files/a.html", content=b"<p>a</p>", headers={**headers, "Content-Type": "text/html"}).status_code == 200
+    for headers in ({"Authorization": "Bearer wrong"}, {"X-Owner-Token": "wrong"}, {}):
+        assert client.get(own, headers=headers).status_code == 404, headers
+    # A bare `notes` list means notes to add; a field nobody knows is refused by name, not dropped.
+    owner = {"X-Jam-Owner": page["ownerToken"]}
+    r = client.post(own, json={"notes": [{"title": "What the chart shows", "summary": "Eight weeks of sign-ups."}]}, headers=owner)
+    assert r.status_code == 200 and [n["title"] for n in r.json()["data"]["jam"]["notes"]] == ["What the chart shows"]
+    r = client.post(own, json={"note": [{"title": "t", "summary": "s"}], "title": "New"}, headers=owner)
+    assert r.status_code == 400 and "note" in r.json()["message"] and "add_notes" in r.json()["message"]
+    assert client.get(own, headers=owner).json()["data"]["title"] == "Weekly sign-ups", "nothing was changed"
+
+
+def test_the_notes_step_is_its_own_short_document(client):
+    start = client.get("/jam").text
+    notes = client.get("/jam/notes.md")
+    assert notes.status_code == 200 and notes.headers["content-type"].startswith("text/markdown")
+    assert "A note carries the result itself" in notes.text and "A note carries the result itself" not in start
+    assert "/jam/notes.md" in start and "{API}" not in notes.text and "{START}" not in notes.text
+    assert "the page link again" in notes.text and "End your turn with the page link again" in start
+    assert len(start) < 12_500, "what an agent reads before the page exists stays short"

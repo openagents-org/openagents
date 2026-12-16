@@ -749,7 +749,8 @@ def test_a_run_this_server_never_sent_is_cleared_and_one_it_did_send_is_kept(cli
 def test_the_start_instructions_put_a_cloud_agent_on_the_page_with_the_topics(client, cloud, monkeypatch):
     text = client.get("/jam").text
     # The agent's own part: the page, the link at once, then topics and knowledge, which bring the page's agent.
-    assert "## 2. Give the link, at once" in text and '"knowledge"' in text and "a cloud agent is built from" in text
+    notes = client.get("/jam/notes.md").text   # step 3 is its own document, printed by the script in step 1
+    assert "## 2. Give the link, at once" in text and '"knowledge"' in notes and "a cloud agent is built from" in notes
     for gone in ("/v1/jam/copy/pack", "seq 1 ", "sleep 5", "## 4.", "## 5.", " create <agentName>", "I'll connect", '"hosting"', "/v1/jam/setup"):
         assert gone not in text, gone
     assert "{CLOUD" not in text and "{API}" not in text and "{DRAFT" not in text
@@ -1327,7 +1328,7 @@ def test_a_thin_draft_gets_advice_and_still_goes_through(client, cloud, no_push)
     state = client.get("/v1/jam/setup", headers={"X-Jam-Setup": r.json()["data"]["setupToken"]}).json()["data"]
     assert state["draft"]["knowledge_summary"].startswith("How the page is built")
     text = client.get("/v1/share/instructions").text
-    assert "150 to 600 words" in text   # the fast path's instructions ask for the same fullness of a topic
+    assert "150 to 600 words" in client.get("/jam/notes.md").text   # the fast path's instructions ask for the same fullness of a topic
 
 
 def test_a_request_sent_the_way_the_page_sends_it_is_paid_by_the_sender(client, db, cloud, no_push):
@@ -1549,7 +1550,8 @@ def test_publishing_makes_a_cloud_jam_public_read_only_and_forkable(client, db, 
 def test_the_instructions_route_an_agent_by_what_it_can_do_and_ask_for_results_in_topics(client, cloud, no_push):
     text = client.get("/v1/share/instructions").text
     assert "## 0. Pick the way that works for you" in text and "prepare_jam" in text and "Do not use a web browser" in text and "Do not test the connection separately" in text and "Then stop." in text
-    assert "A note carries the result itself" in text and "![a caption](file name)" in text and "the table goes here" in text and "language the session was held in" in text
+    notes = client.get("/jam/notes.md").text
+    assert "A note carries the result itself" in notes and "![a caption](file name)" in notes and "the table goes here" in notes and "language the session was held in" in notes
     # An app that can't reach us (Claude on the web: its sandbox) hands the person a link that opens
     # Claude's "Add custom connector" dialog with this server's Jam MCP address filled in.
     assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=OpenAgents%20Jam&connectorUrl=https%3A%2F%2F" in text
