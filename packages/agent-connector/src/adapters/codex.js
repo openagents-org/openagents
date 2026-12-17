@@ -21,7 +21,7 @@ const { execSync } = require('child_process');
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
 const { codexPlanRefusedModel, codexPlanFallback } = require('../cli-models');
-const { spawn, resolveWslBinary } = require('../wsl');
+const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 const http = require('http');
 const https = require('https');
 
@@ -528,8 +528,15 @@ class CodexAdapter extends BaseAdapter {
       mode: this._mode,
       disabledModules: this.disabledModules,
       installedSkills: this._buildInstalledSkillsSection() || '',
+      // Native Codex on Windows runs its commands in PowerShell, where the
+      // bash form of a JSON body is rejected; a Codex inside WSL runs bash.
+      powershell: this._usesPowershell(),
       ...this.pinnedPromptOpts(channelName),
     });
+  }
+
+  _usesPowershell(isWindows = IS_WINDOWS) {
+    return isWindows && !isWslBinary(this._codexBin);
   }
 
   /**

@@ -382,3 +382,40 @@ describe('Codex: the reply does not wait for the process to exit', { skip: IS_WI
     await Promise.all([adapter._codexExiting.c1.exited, adapter._codexExiting.c2.exited]);
   });
 });
+
+describe('Codex on Windows: JSON bodies from PowerShell', () => {
+  const ref = (powershell) => prompts.buildCodexWorkspaceReference({ ...BASE, powershell });
+
+  it('gives the to-do update in a form PowerShell sends intact', () => {
+    const text = ref(true);
+    assert.match(text, /Windows PowerShell — JSON bodies/);
+    assert.match(text, /\$b = @\{todos=@\(@\{content='First task';status='in_progress'\}/);
+    assert.match(text, /Invoke-RestMethod -Method Put -Uri \S+\/v1\/todos /);
+    assert.match(text, /\[Text\.Encoding\]::UTF8\.GetBytes\(\$b\)/);
+    // the bash form of the to-do update is gone, so there is one way to do it
+    assert.ok(!/\/v1\/todos -d '\{"todos"/.test(text));
+    // each of the two commands stays on one line
+    for (const line of text.split('\n').filter((l) => l.includes('Invoke-RestMethod'))) {
+      assert.match(line, /^`\$b = @\{.*`$/);
+    }
+  });
+
+  it('leaves every other platform and adapter as it was', () => {
+    const text = ref(false);
+    assert.ok(!text.includes('Invoke-RestMethod'));
+    assert.match(text, /\/v1\/todos -d '\{"todos"/);
+    assert.strictEqual(prompts.buildCodexWorkspaceReference({ ...BASE }), text);
+    const openclaw = prompts.buildOpenclawSystemPrompt({ ...BASE, channelName: 'c1', isWindows: true });
+    assert.ok(!openclaw.includes('Invoke-RestMethod'));
+  });
+
+  it('is used for a native Codex on Windows only', () => {
+    const CodexAdapter = require('../src/adapters/codex');
+    const a = Object.create(CodexAdapter.prototype);
+    a._codexBin = 'C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd';
+    assert.strictEqual(a._usesPowershell(true), true);
+    assert.strictEqual(a._usesPowershell(false), false);
+    a._codexBin = 'wsl:/usr/bin/codex';
+    assert.strictEqual(a._usesPowershell(true), false);
+  });
+});

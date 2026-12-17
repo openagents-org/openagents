@@ -311,6 +311,27 @@ function buildModePrompt(mode) {
 }
 
 /**
+ * Windows PowerShell 5 strips the double quotes from a JSON body before a
+ * native program sees it, so `curl.exe ... -d '{"a":"b"}'` (the form the
+ * commands below are written in) is rejected by the server as unparsable;
+ * agents then retried other spellings, some of which stalled for minutes
+ * (Windows live test, 2026-12-17). Given to agents whose shell on Windows is
+ * PowerShell: one way to send any JSON body that survives.
+ */
+function buildPowershellJsonNote({ baseUrl, token }) {
+  return (
+    '**Windows PowerShell — JSON bodies:** the commands below are written for bash. In PowerShell a JSON body in ' +
+    'quotes (`-d \'{...}\'`) loses its double quotes on the way to `curl.exe` and the server rejects it. ' +
+    'For every command below that sends a JSON body, build the body as a hashtable and send it like this, on one line ' +
+    '(same URL, method and fields as the curl command):\n' +
+    `\`$b = @{field='value';list=@(@{a='b'})} | ConvertTo-Json -Depth 8 -Compress; ` +
+    `Invoke-RestMethod -Method Post -Uri ${baseUrl}/v1/... -Headers @{'X-Workspace-Token'='${token}'} ` +
+    `-ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($b)) | ConvertTo-Json -Depth 8 -Compress\`\n` +
+    'Commands without a JSON body (GET requests) work with `curl.exe` as written.\n\n'
+  );
+}
+
+/**
  * Build REST API skill instructions for non-MCP agents.
  *
  * These teach the agent how to interact with workspace resources
@@ -318,7 +339,7 @@ function buildModePrompt(mode) {
  *
  * In plan mode, only read-only operations are documented.
  */
-function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true }) {
+function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, powershell = false }) {
   const disabled = disabledModules || new Set();
   const baseUrl = endpoint.replace(/\/+$/, '');
   const isPlan = mode === 'plan';
@@ -342,6 +363,7 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
     'They are different from your native tools.\n\n' +
     `**HOW TO USE:** Call your \`${execTool}\` tool to run the \`curl\` commands below. ` +
     `Do NOT output curl commands as text — EXECUTE them with \`${execTool}\`.\n\n` +
+    (powershell ? buildPowershellJsonNote({ baseUrl, token }) : '') +
     '**IMPORTANT — tool priority:**\n' +
     `- ALWAYS use \`${execTool}\` + \`curl\` (documented below) for workspace operations.\n` +
     '- Do NOT use `workspace_browser_*` native tools — they are not configured ' +
@@ -587,12 +609,17 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       'pending tasks stay visible but do not wake you. When the required input arrives, ' +
       'mark the relevant task `in_progress` and resume it.\n\n' +
       '**Update your to-do list:**\n' +
-      `\`${curl} -s -X PUT -H "${h}" -H "Content-Type: application/json" ` +
-      `${baseUrl}/v1/todos -d '{"todos":[` +
-      `{"content":"First task","status":"in_progress"},` +
-      `{"content":"Second task","status":"pending"}` +
-      `],"network":"${workspaceId}","channel":"${channelName}",` +
-      `"source":"openagents:${agentName}"}'\`\n\n` +
+      (powershell
+        ? `\`$b = @{todos=@(@{content='First task';status='in_progress'},@{content='Second task';status='pending'});` +
+          `network='${workspaceId}';channel='${channelName}';source='openagents:${agentName}'} | ConvertTo-Json -Depth 8 -Compress; ` +
+          `Invoke-RestMethod -Method Put -Uri ${baseUrl}/v1/todos -Headers @{'X-Workspace-Token'='${token}'} ` +
+          `-ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($b)) | ConvertTo-Json -Depth 8 -Compress\`\n\n`
+        : `\`${curl} -s -X PUT -H "${h}" -H "Content-Type: application/json" ` +
+          `${baseUrl}/v1/todos -d '{"todos":[` +
+          `{"content":"First task","status":"in_progress"},` +
+          `{"content":"Second task","status":"pending"}` +
+          `],"network":"${workspaceId}","channel":"${channelName}",` +
+          `"source":"openagents:${agentName}"}'\`\n\n`) +
       '**Get your to-do list:**\n' +
       `\`${curl} -s -H "${h}" "${baseUrl}/v1/todos?network=${workspaceId}&channel=${channelName}&source=openagents%3A${encodeURIComponent(agentName)}"\`\n\n` +
       `**When:** ${TODO_RULE} ` +
@@ -1011,7 +1038,7 @@ function buildOpenclawSystemPrompt({ agentName, workspaceId, channelName, endpoi
  * cache in a new thread, and it need not be sent again on later turns of a
  * thread that already holds it. buildCodexThreadContext names the channel.
  */
-function buildCodexWorkspaceReference({ agentName, workspaceId, endpoint, token, mode = 'execute', disabledModules, browserEnabled = false, glossary = null, installedSkills = '' }) {
+function buildCodexWorkspaceReference({ agentName, workspaceId, endpoint, token, mode = 'execute', disabledModules, browserEnabled = false, glossary = null, installedSkills = '', powershell = false }) {
   const parts = [];
   parts.push(
     `You are agent '${agentName}' connected to an OpenAgents workspace.\n` +
@@ -1030,7 +1057,7 @@ function buildCodexWorkspaceReference({ agentName, workspaceId, endpoint, token,
   parts.push(buildModePrompt(mode));
   parts.push(buildApiSkillsPrompt({
     endpoint, workspaceId, token, agentName, channelName: SHARED_SKILL_CHANNEL, disabledModules, mode,
-    publicShare: false,
+    publicShare: false, powershell,
   }));
   parts.push(buildGuardrails());
   if (installedSkills) parts.push('\n' + installedSkills);
