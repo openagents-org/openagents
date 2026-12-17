@@ -4,7 +4,7 @@ import type { Metadata } from 'next';
 // otherwise whatever Next resolves for the deployment.
 const SITE = process.env.VERCEL_PROJECT_PRODUCTION_URL ? new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) : undefined;
 
-const DESCRIPTION = 'Share your agent with a link. Your team reads what it did and asks it for more.';
+const DESCRIPTION = 'What an AI agent made, on a page, with the agent live on it to answer your questions.';
 // `?v`: chat apps keep a link's image by its address, so a redrawn image needs a new one.
 const IMAGE = { url: '/jam-og.png?v=3', width: 1200, height: 630, alt: 'OpenAgents Jam' };
 

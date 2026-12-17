@@ -1536,7 +1536,13 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     assert r.status_code == 302 and r.headers["location"] == "https://app.example.test/jams"
     llms = client.get("/llms.txt", headers=h)
     assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
-    assert llms.text.startswith("# OpenAgents Jam") and "Create jam" in llms.text and "read-only" in llms.text
+    assert llms.text.startswith("# OpenAgents Jam") and "live on the page" in llms.text and "read-only" in llms.text
+    assert "https://jam.example.test/chat.md" in llms.text, "chat apps are sent to their own steps"
+    # Search engines: a robots file that names the sitemap, and a sitemap (empty here: nothing is published).
+    robots = client.get("/robots.txt", headers=h)
+    assert robots.status_code == 200 and "Sitemap: https://jam.example.test/sitemap.xml" in robots.text
+    sitemap = client.get("/sitemap.xml", headers=h)
+    assert sitemap.status_code == 200 and sitemap.headers["content-type"].startswith("application/xml") and "<urlset" in sitemap.text
     assert "](https://jam.example.test/skill.md)" in llms.text and "](https://jam.example.test/skill-install.md)" in llms.text
     assert "](https://app.example.test)" in llms.text, "no JAM_LANDING_URL: the about link is this server's web app"
     # A person opening the jam host in a browser lands on the page about Jam; agents still get the text.

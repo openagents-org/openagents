@@ -750,6 +750,7 @@ class JamHostMiddleware:
                            (/v1/jam/show/by-address); a browser is forwarded to the page, an
                            agent gets its link
       /llms.txt         -> a short overview for LLMs, linking to the above
+      /sitemap.xml      -> the published jams, for search engines; /robots.txt names it
       /setup            -> the private setup page, shown here: the link is
                            /setup#<secret> and the web app's page (with the files it
                            loads) is passed through, so the address stays on this host
@@ -780,6 +781,7 @@ class JamHostMiddleware:
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
                 "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt", "/notes.md": "/jam/notes.md",
+                "/sitemap.xml": "/jam/sitemap.xml", "/robots.txt": "/jam/robots.txt",
                 "/mcp": "/jam/mcp", "/new": "/v1/jam/show/by-address", "/new-beta": "/v1/jam/show/by-address",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",

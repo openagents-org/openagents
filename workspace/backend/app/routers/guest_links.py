@@ -232,6 +232,38 @@ root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
 root_router.add_api_route("/jam/notes.md", share_notes, methods=["GET"])
 
 
+@root_router.get("/jam/sitemap.xml", include_in_schema=False)
+def jam_sitemap(db: Session = Depends(get_db)):
+    """Sitemap of the Jam host: every published jam with enough written in its notes to be
+    worth a search result (its summary comes from the first note). Unpublished jams, token
+    addresses and owner pages are never listed."""
+    from xml.sax.saxutils import escape
+    from app.services import jam_public as public
+    entries, offset = [], 0
+    while offset < 3000:
+        page = public.listing(db, None, public.MAX_LISTED, offset)
+        for jam in page["jams"]:
+            if len((jam.get("summary") or "").strip()) < 80 or not jam.get("url"):
+                continue
+            changed = (jam.get("updatedAt") or jam.get("publishedAt") or "")[:10]
+            entries.append(f"<url><loc>{escape(jam['url'])}</loc>" + (f"<lastmod>{changed}</lastmod>" if changed else "") + "</url>")
+        if not page["more"]:
+            break
+        offset += public.MAX_LISTED
+    body = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(entries) + "\n</urlset>\n")
+    return Response(content=body, media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@root_router.get("/jam/robots.txt", include_in_schema=False)
+def jam_robots():
+    """robots.txt of the Jam host: everything may be fetched (pages that must stay out of
+    search say so themselves), and the sitemap of published jams is named."""
+    host = svc.jam_host()
+    lines = ["User-agent: *", "Allow: /"] + ([f"Sitemap: https://{host}/sitemap.xml"] if host else [])
+    return PlainTextResponse("\n".join(lines) + "\n", headers={"Cache-Control": "public, max-age=3600"})
+
+
 # ---------------------------------------------------------------------------
 # Publish
 # ---------------------------------------------------------------------------
