@@ -134,11 +134,12 @@ const SHARED_SKILL_CHANNEL = 'CURRENT_CHANNEL';
 // exceptions, even for simple tasks") made an agent read its skill file and
 // call the workspace before answering two one-line questions: 6 to 8 s on a
 // request the CLI alone answers in 3 (latency benchmark, 2026-12-17; #1499).
+// Kept no longer than the rule it replaces: Copilot takes this prompt on its
+// command line, and on Windows that is just under the length that fits.
 const TODO_RULE =
-  'Create a to-do list when the work has three or more separate steps that each take real work ' +
-  '(several commands, edits or searches), so the user can follow your progress. ' +
-  'Do not create one for a request you can answer in a single reply or with a few quick commands, ' +
-  'even when it is written as a numbered or bulleted list: answer it directly.';
+  'Create a to-do list only for work with three or more steps that each take real work, ' +
+  'so the user can follow progress. Skip it for anything you can answer in one reply or a few ' +
+  'quick commands, even if written as a list.';
 
 function buildSharedChannelNote() {
   return (
@@ -594,7 +595,7 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       `"source":"openagents:${agentName}"}'\`\n\n` +
       '**Get your to-do list:**\n' +
       `\`${curl} -s -H "${h}" "${baseUrl}/v1/todos?network=${workspaceId}&channel=${channelName}&source=openagents%3A${encodeURIComponent(agentName)}"\`\n\n` +
-      `**When to use it:** ${TODO_RULE} ` +
+      `**When:** ${TODO_RULE} ` +
       'Update statuses as you work through each item.\n' +
       'You can assign items to other agents: `"assignee": "other-agent-name"`\n'
     );

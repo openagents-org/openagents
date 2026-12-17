@@ -40,11 +40,27 @@ describe('to-do rule', () => {
     });
   }
   it('says when a list is wanted and when it is not', () => {
-    assert.match(prompts.TODO_RULE, /three or more separate steps/);
-    assert.match(prompts.TODO_RULE, /Do not create one for a request you can answer in a single reply/);
+    assert.match(prompts.TODO_RULE, /only for work with three or more steps that each take real work/);
+    assert.match(prompts.TODO_RULE, /Skip it for anything you can answer in one reply/);
     assert.ok(prompts.buildGuardrails().includes(prompts.TODO_RULE));
     assert.ok(texts['Codex reference'].includes(prompts.TODO_RULE));
     assert.ok(texts['Claude prompt (mcp)'].includes(prompts.TODO_RULE));
+  });
+});
+
+describe('prompt length', () => {
+  // Copilot takes the OpenClaw prompt on its command line; on Windows it sat
+  // just under the limit before (15,553 characters with these options).
+  it('the new to-do rule does not make the command-line prompt longer', () => {
+    const text = prompts.buildOpenclawSystemPrompt({ ...BASE, channelName: 'c1', isWindows: true });
+    const old = 'IMPORTANT: When the user gives you a numbered list, bulleted list, or multiple tasks in a single message, '
+      + 'you MUST create a to-do list BEFORE doing any work. This is mandatory — no exceptions, even for simple tasks. '
+      + 'The to-do list lets the user track your progress in real time.'
+      + '**IMPORTANT:** When you receive a task with multiple steps or a list of things to do, '
+      + 'ALWAYS create a to-do list first before starting work. This lets the user see your progress in real time.';
+    const now = `To-do lists: ${prompts.TODO_RULE}**When:** ${prompts.TODO_RULE}`;
+    assert.ok(now.length <= old.length, `${now.length} > ${old.length}`);
+    assert.ok(text.includes(prompts.TODO_RULE));
   });
 });
 
