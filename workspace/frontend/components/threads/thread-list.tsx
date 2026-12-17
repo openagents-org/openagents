@@ -34,7 +34,7 @@ export function ThreadList() {
   const {
     workspace, sessions, currentSessionId, setCurrentSessionId, agents, lastMessageBySession,
     activeSessionIds, completedSessionIds, dmConversations,
-    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers,
+    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers, setMonitorMode,
   } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -245,6 +245,8 @@ export function ThreadList() {
     <div className="flex h-full flex-col bg-background">
       <ThreadListHeader
         onNewThread={openNewThread}
+        // The monitor grid is a desktop view; the phone layout has no place for it.
+        onMonitor={isMobile ? undefined : () => setMonitorMode(true)}
         onRefresh={() => { refreshAgents(); refreshDMConversations(); }}
         onSort={setSortOrder}
         sortOrder={sortOrder}

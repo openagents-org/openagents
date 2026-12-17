@@ -874,17 +874,40 @@ class ClaudeAdapter extends BaseAdapter {
   }
 
   /**
-   * Reset the idle timer for a persistent process. Kills the process
+   * Reset the idle timer for a persistent process. Releases the process
    * after _IDLE_TIMEOUT_MS of inactivity.
+   *
+   * The timer is only reset when a message arrives and when a reply is
+   * posted, so one reply that runs longer than the timeout reaches it while
+   * the agent is still working. Idle therefore means: no turn in flight, no
+   * background task running, and no output for the whole timeout. Anything
+   * else re-arms the timer instead of stopping the process.
    */
-  _resetIdleTimer(channel) {
+  _resetIdleTimer(channel, delayMs = this._IDLE_TIMEOUT_MS) {
     const pp = this._persistentProcs[channel];
     if (!pp) return;
     if (pp.idleTimer) clearTimeout(pp.idleTimer);
     pp.idleTimer = setTimeout(() => {
+      if (this._persistentProcs[channel] !== pp) return;
+      const wait = this._idleWaitMs(pp);
+      if (wait > 0) {
+        this._resetIdleTimer(channel, wait);
+        return;
+      }
       this._log(`Persistent process idle for ${this._IDLE_TIMEOUT_MS / 60000}min, releasing ${channel}`);
       this._killPersistentProc(channel);
-    }, this._IDLE_TIMEOUT_MS);
+    }, delayMs);
+    if (typeof pp.idleTimer.unref === 'function') pp.idleTimer.unref();
+  }
+
+  /**
+   * How much longer the idle timer has to wait before the process counts as
+   * idle; 0 when it is idle now.
+   */
+  _idleWaitMs(pp) {
+    if (pp.messageResolve || pp.backgroundTasks > 0) return this._IDLE_TIMEOUT_MS;
+    const quietFor = Date.now() - (pp.lastStdoutTime || 0);
+    return Math.max(0, this._IDLE_TIMEOUT_MS - quietFor);
   }
 
   /**

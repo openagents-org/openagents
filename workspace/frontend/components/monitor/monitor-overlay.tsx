@@ -28,6 +28,8 @@ import { usePendingQueue } from '@/components/chat/use-pending-queue';
 import { agentBusyInThread, arrangeQueuedMessages, queueHolder, useQueuedMessages } from '@/components/chat/use-queued-messages';
 import { QueuedMessageCards } from '@/components/chat/queued-message-cards';
 import { ArtifactContent } from '@/components/artifacts/artifact-content';
+import { ArtifactFileActions } from '@/components/artifacts/artifact-file-actions';
+import { ArtifactShareButton, type ShareableArtifact } from '@/components/artifacts/artifact-share-button';
 import { takeArtifactOpens, type ArtifactReference } from '@/lib/thread-artifacts';
 import { projectDisplayName } from '@/lib/web-projects';
 import { basename } from '@/components/files/file-utils';
@@ -48,7 +50,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const { messages, loading, forceRefresh, generation } = useMessagePolling({
+  const { messages, loading, forceRefresh, generation, loadOlder, hasOlder, loadingOlder } = useMessagePolling({
     sessionId: open ? sessionId : null,
     initialMessages,
   });
@@ -82,6 +84,18 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
     if (generation > 0) setScrollKey((k) => k + 1);
   }, [generation]);
   const displayMessages = useMemo(() => [...messages, ...optimisticMessages], [messages, optimisticMessages]);
+
+  // The thread opens on what its tile had: the last 50 events, steps
+  // included, which is often a single reply. Fetch one page of earlier
+  // messages straight away so there is a conversation to scroll through;
+  // scrolling up (or "Load older messages") fetches the rest.
+  const backfilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) { backfilledRef.current = null; return; }
+    if (!hasOlder || loadingOlder || backfilledRef.current === sessionId) return;
+    backfilledRef.current = sessionId;
+    void loadOlder().then(() => setScrollKey((k) => k + 1));
+  }, [open, sessionId, hasOlder, loadingOlder, loadOlder]);
 
   // The message queue, exactly as the chat window keeps it: a message sent
   // while an agent here is busy waits in the queue row above the composer
@@ -320,6 +334,9 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
               messages={chatLogMessages}
               agents={agents}
               scrollKey={scrollKey}
+              loadOlder={loadOlder}
+              hasOlder={hasOlder}
+              loadingOlder={loadingOlder}
               className="flex-1 overflow-y-auto px-5 py-3"
             />
           )}
@@ -347,6 +364,12 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
           <aside data-artifact-preview aria-label={t('artifactPanel.title')} className="flex min-h-0 min-w-0 flex-1 flex-col border-l bg-background">
             <header className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
               <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={artifactTitle}>{artifactTitle || t('artifactPanel.title')}</span>
+              {/* Download and Share, as the thread's own artifact panel offers:
+                  a file an agent produced can leave the conversation from here. */}
+              <ArtifactFileActions artifact={artifact} />
+              {artifact.kind !== 'browser' && (
+                <ArtifactShareButton choices={[{ ref: artifact as ShareableArtifact['ref'], title: artifactTitle || t('artifactPanel.title') }]} selected={artifact} />
+              )}
               <WithTooltip label={t('artifactPanel.close')}>
                 <Button variant="ghost" size="icon-sm" aria-label={t('artifactPanel.close')} onClick={() => setArtifact(null)}>
                   <X />
