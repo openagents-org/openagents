@@ -1,6 +1,6 @@
 'use client';
 
-import { ChevronDown, Filter, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Filter, LayoutGrid, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useT } from '@/lib/i18n';
 import { ListToggleButton } from '@/components/layout/list-collapse-button';
 import { Button } from '@/components/ui/button';
@@ -14,12 +14,14 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 
 interface ThreadListHeaderProps {
   onNewThread: () => void;
+  /** Opens the monitor view; absent where it is not offered (phones). */
+  onMonitor?: () => void;
   onRefresh: () => void;
   onSort: (order: SortOrder) => void;
   sortOrder: SortOrder;
 }
 
-export function ThreadListHeader({ onNewThread, onRefresh, onSort, sortOrder }: ThreadListHeaderProps) {
+export function ThreadListHeader({ onNewThread, onMonitor, onRefresh, onSort, sortOrder }: ThreadListHeaderProps) {
   const t = useT();
   return (
     <div className="flex h-(--header-height) shrink-0 items-center justify-between gap-2 border-b border-border px-3">
@@ -33,6 +35,12 @@ export function ThreadListHeader({ onNewThread, onRefresh, onSort, sortOrder }: 
           <Plus data-icon="inline-start" />
           {t('threads.newThread')}
         </Button>
+        {/* Opens the monitor view: the newest threads as a grid of live tiles, in place of the list. */}
+        {onMonitor && (
+          <WithTooltip label={t('monitor.open')}>
+            <Button variant="ghost" size="icon-sm" aria-label={t('monitor.open')} onClick={onMonitor} className="text-muted-foreground"><LayoutGrid /></Button>
+          </WithTooltip>
+        )}
         <DropdownMenu>
           <WithTooltip label={t('threadProjects.viewOptions')}>
             <DropdownMenuTrigger asChild>
