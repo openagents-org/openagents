@@ -34,8 +34,10 @@ if (args[0] === '--version') {
 }
 const w = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const sid = process.env.FAKE_SESSION_ID || 'sess-abc';
+const pm = args.indexOf('--permission-mode');
+const mode = process.env.FAKE_REPORTED_MODE || (pm !== -1 ? args[pm + 1] : 'bypassPermissions');
 const init = () => w({ type: 'system', subtype: 'init', session_id: sid, model: 'default-model',
-                       permissionMode: 'bypassPermissions', mcp_servers: [], tools: [] });
+                       permissionMode: mode, mcp_servers: [], tools: [] });
 
 let stdin = '';
 process.stdin.on('data', (c) => { stdin += c; });
@@ -93,6 +95,145 @@ process.stdin.on('end', () => {
     w({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: sid });
     process.exit(0);
   }
+  if (scenario === 'denied') {
+    // What a field run looks like: two refused calls, then an answer that
+    // reads as if the work was done, on a run that ends "success".
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c1', name: 'Write', input: { file_path: 'ip.xlsx' } }] } });
+    w({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: [{ type: 'text',
+        text: 'Permission to use Write has been denied because this tool requires approval but permission prompts are not available in non-interactive mode.' }] }] },
+        parent_tool_use_id: null, session_id: sid });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c2', name: 'PowerShell', input: { command: 'Get-Item ip.xlsx' } }] } });
+    w({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: [{ type: 'text',
+        text: 'Permission to use PowerShell has been denied because this tool requires approval but permission prompts are not available in non-interactive mode.' }] }] },
+        parent_tool_use_id: null, session_id: sid });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'I have updated the sheet.', session_id: sid,
+        permission_denials: [] });
+    process.exit(0);
+  }
+  if (scenario === 'denied_then_retried') {
+    // The sheet refused by a file rule, then written on a second try.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'C:\\\\work\\\\ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1',
+        content: [{ type: 'text', text: 'Permission to edit C:\\\\work\\\\ip.xlsx has been denied.' }] }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w2', name: 'Write', input: { file_path: 'C:/work/ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w2',
+        content: [{ type: 'text', text: 'File created successfully at C:/work/ip.xlsx' }] }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Updated ip.xlsx.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'denied_then_other_file') {
+    // The sheet refused, a copy written somewhere else, and an answer that
+    // calls it done.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'C:/locked/ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1',
+        content: [{ type: 'text', text: 'Permission to edit C:/locked/ip.xlsx has been denied.' }] }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w2', name: 'Write', input: { file_path: 'D:/work/ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w2',
+        content: [{ type: 'text', text: 'File created successfully at D:/work/ip.xlsx' }] }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Updated the sheet.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'retry_failed') {
+    // A command refused, then run again and failing (exit 1): the outer
+    // is_error stays false, as CodeBuddy 2.188.1 sends it.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'PowerShell', input: { command: 'Set-Content ip.csv x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p1',
+        content: 'Permission to use PowerShell has been denied because this tool requires approval.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p2', name: 'PowerShell', input: { command: 'Set-Content ip.csv x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p2', is_error: false, content: 'Access to the path is denied.',
+        _meta: { rawResponse: { exitCode: 1, signal: null, interrupted: false, is_error: true, error: 'Command exited with code 1' } } }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Wrote ip.csv.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'edit_other_passage') {
+    // One edit refused, a different edit of the same file made instead.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/srv/a.md', old_string: 'intro', new_string: 'Intro' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'Permission to edit /srv/a.md has been denied.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'e2', name: 'Edit', input: { file_path: '/srv/a.md', old_string: 'outro', new_string: 'Outro' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'The file /srv/a.md has been updated.' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Capitalized the intro.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'other_case_path') {
+    // Report.md refused; report.md (another file on Linux) written.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: '/srv/Report.md', content: 'x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'Permission to edit /srv/Report.md has been denied.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w2', name: 'Write', input: { file_path: '/srv/report.md', content: 'x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w2', content: 'File created successfully at /srv/report.md' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Wrote Report.md.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'retry_progress_then_failed') {
+    // ViewImage refused, retried, reporting progress first and failing last.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'v1', name: 'ViewImage', input: { file_path: '/srv/chart.png' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v1', content: 'Permission to read /srv/chart.png has been denied.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'v2', name: 'ViewImage', input: { file_path: '/srv/chart.png' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v2', is_error: false, content: 'Loading image…' }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v2', is_error: true, content: 'Could not decode image' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'The chart shows growth.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'windows_case_path') {
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'C:/Work/Report.md', content: 'x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'Permission to edit C:/Work/Report.md has been denied.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w2', name: 'Write', input: { file_path: 'C:/Work/report.md', content: 'x' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w2', content: 'File created successfully at C:/Work/report.md' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Wrote Report.md.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'robocopy_retry') {
+    // A copy refused, then run again: Robocopy exits 1 for "files copied",
+    // which CodeBuddy reports as success (tool_error_code "0").
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r1', name: 'PowerShell', input: { command: 'robocopy C:\\\\src D:\\\\dst ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1',
+        content: 'Permission to use PowerShell has been denied because this tool requires approval.' }] } });
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r2', name: 'PowerShell', input: { command: 'robocopy C:\\\\src D:\\\\dst ip.xlsx' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r2', is_error: false, content: 'Files : 1 1',
+        _meta: { rawResponse: { exitCode: 1, signal: null, interrupted: false, tool_error_code: '0' } } }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Copied ip.xlsx.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'shell_reads_old_log') {
+    // PowerShell printing a log that opens with an old PowerShell refusal. It
+    // ran (exit code 0), so it is output.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'PowerShell', input: { command: 'Get-Content agent.log' } }] } });
+    w({ type: 'user', _meta: { title: 'PowerShell', rawResponse: { exitCode: 0, signal: null, interrupted: false } },
+        message: { content: [{ type: 'tool_result', tool_use_id: 'p1',
+        content: [{ type: 'text', text: 'Permission to use PowerShell has been denied because this tool requires approval.' }],
+        _meta: { rawResponse: { exitCode: 0, signal: null, interrupted: false } } }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'The log has one old refusal.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'reads_old_log') {
+    // A Read of a log whose first line is an old refusal: not a refusal now.
+    init();
+    w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'agent.log' } }] } });
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1',
+        content: 'Permission to use PowerShell has been denied because this tool requires approval.\\nretrying' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'The log shows one old refusal.', session_id: sid });
+    process.exit(0);
+  }
+  if (scenario === 'denied_by_host') {
+    // The list the result frame carries when an SDK host refused the call,
+    // and the same call seen in its tool result: counted once.
+    init();
+    w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'h1',
+        content: 'Permission to use Write has been denied.' }] } });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Saved.', session_id: sid,
+        permission_denials: [{ tool_name: 'Write', tool_use_id: 'h1', tool_input: {} },
+                             { tool_name: 'ImageGen', tool_use_id: 'h2', tool_input: {} }] });
+    process.exit(0);
+  }
   if (scenario === 'unknown_frames') {
     init();
     w({ type: 'brand_new_frame', payload: { a: 1 } });
@@ -136,13 +277,17 @@ function makeAdapter(extra = {}) {
       FAKE_CAPTURE: capturePath,
       FAKE_SCENARIO: extra.scenario || 'success',
       ...(extra.fakeVersion ? { FAKE_VERSION: extra.fakeVersion } : {}),
+      ...(extra.reportedMode ? { FAKE_REPORTED_MODE: extra.reportedMode } : {}),
     },
     workingDir: extra.workingDir || tmpRoot,
   });
-  a._captured = { thinking: [], status: [], response: [], error: [], todos: [], logs: [] };
+  a._captured = { thinking: [], status: [], response: [], statusKinds: [], error: [], todos: [], logs: [] };
   a.sendThinking = async (_c, t) => { a._captured.thinking.push(t); };
   a.sendStatus = async (_c, t) => { a._captured.status.push(t); };
-  a.sendResponse = async (_c, t) => { a._captured.response.push(t); };
+  a.sendResponse = async (_c, t, o = {}) => {
+    a._captured.response.push(t);
+    a._captured.statusKinds.push(o.statusKind || 'completed');
+  };
   a.sendError = async (_c, t) => { a._captured.error.push(t); };
   a.sendTodos = async (_c, t) => { a._captured.todos.push(t); };
   a._log = (m) => { a._captured.logs.push(String(m)); };
@@ -392,11 +537,13 @@ describe('CodeBuddyAdapter — replies', () => {
   });
 
   it('delivers a partial answer with the reason appended rather than dropping it', async () => {
+    // Posted as an error: the run failed even though it said something.
     const a = makeAdapter({ scenario: 'text_then_failure' });
     await send(a);
     assert.equal(a._captured.error.length, 0);
     assert.match(a._captured.response[0], /Half an answer\./);
     assert.match(a._captured.response[0], /rate limited|out of credits/i);
+    assert.deepEqual(a._captured.statusKinds, ['error']);
   });
 
   it('falls back to the streamed text when a clean run summarizes nothing', async () => {
@@ -405,6 +552,104 @@ describe('CodeBuddyAdapter — replies', () => {
     const a = makeAdapter({ scenario: 'empty_result' });
     await send(a);
     assert.deepEqual(a._captured.response, ['The answer is 42.']);
+  });
+
+  it('puts refused tools ahead of an answer that reads as done, and does not report it completed', async () => {
+    const a = makeAdapter({ scenario: 'denied' });
+    await a._handleMessage({ content: 'update the sheet', sessionId: 'thread' });
+    assert.equal(a._captured.error.length, 0);
+    assert.equal(a._captured.response.length, 1);
+    const reply = a._captured.response[0];
+    assert.match(reply, /^_CodeBuddy's permission checks blocked Write, PowerShell in this run, so those steps did not happen/);
+    assert.match(reply, /no one to ask/);
+    assert.match(reply, /\n\nI have updated the sheet\.$/);
+    // Not `completed`: that fires the "task finished" push and lets the
+    // workspace hand the request on as done.
+    assert.deepEqual(a._captured.statusKinds, ['error']);
+    assert.ok(a._captured.logs.some((l) => /CodeBuddy refused Write \(needs approval/.test(l)));
+  });
+
+  it('reports a run complete when the refused target was written on a later try', async () => {
+    const a = makeAdapter({ scenario: 'denied_then_retried' });
+    await a._handleMessage({ content: 'update ip.xlsx', sessionId: 'thread' });
+    assert.equal(a._captured.response[0], 'Updated ip.xlsx.');
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+    assert.ok(a._captured.logs.some((l) => /CodeBuddy refused Write/.test(l)));
+    assert.ok(a._captured.logs.some((l) => /1 refused call\(s\) were made up for/.test(l)));
+  });
+
+  it('does not report a run complete because some other file was written instead', async () => {
+    const a = makeAdapter({ scenario: 'denied_then_other_file' });
+    await a._handleMessage({ content: 'update the sheet', sessionId: 'thread' });
+    assert.match(a._captured.response[0], /^_CodeBuddy's permission checks blocked Write in this run/);
+    assert.deepEqual(a._captured.statusKinds, ['error']);
+  });
+
+  for (const [scenario, what] of [
+    ['retry_failed', 'a retry of the refused command failed'],
+    ['edit_other_passage', 'another passage of the same file was edited'],
+    ['other_case_path', 'a file whose name differs only in case was written'],
+    ['windows_case_path', 'a Windows file whose name differs only in case was written'],
+    ['retry_progress_then_failed', 'a retry reported progress and then failed'],
+  ]) {
+    it(`does not report a run complete when ${what}`, async () => {
+      const a = makeAdapter({ scenario });
+      await a._handleMessage({ content: 'do it', sessionId: 'thread' });
+      assert.match(a._captured.response[0], /^_CodeBuddy's permission checks blocked /);
+      assert.deepEqual(a._captured.statusKinds, ['error']);
+    });
+  }
+
+  it('reports a run complete when the CLI calls a retried command a success despite its exit code', async () => {
+    const a = makeAdapter({ scenario: 'robocopy_retry' });
+    await a._handleMessage({ content: 'copy it', sessionId: 'thread' });
+    assert.equal(a._captured.response[0], 'Copied ip.xlsx.');
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+  });
+
+  it('does not take a command that ran for a refusal because its output quotes one', async () => {
+    const a = makeAdapter({ scenario: 'shell_reads_old_log' });
+    await a._handleMessage({ content: 'show the log', sessionId: 'thread' });
+    assert.equal(a._captured.response[0], 'The log has one old refusal.');
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+  });
+
+  it('does not take an old refusal in a file the agent read for a new one', async () => {
+    const a = makeAdapter({ scenario: 'reads_old_log' });
+    await a._handleMessage({ content: 'what is in the log', sessionId: 'thread' });
+    assert.equal(a._captured.response[0], 'The log shows one old refusal.');
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+  });
+
+  it('counts a refusal once when both the tool result and the result frame report it', async () => {
+    const a = makeAdapter({ scenario: 'denied_by_host' });
+    await a._handleMessage({ content: 'save it', sessionId: 'thread' });
+    const reply = a._captured.response[0];
+    assert.match(reply, /blocked Write, ImageGen in this run/);
+    assert.doesNotMatch(reply, /×/);
+    assert.deepEqual(a._captured.statusKinds, ['error']);
+  });
+
+  it('leaves a clean run\'s answer untouched and logs the mode asked for beside the one reported', async () => {
+    const a = makeAdapter({ scenario: 'success' });
+    await a._handleMessage({ content: 'read it', sessionId: 'thread' });
+    assert.equal(a._captured.response[0], 'Done - read src/app.js.');
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+    assert.ok(a._captured.logs.some((l) => /requested=bypassPermissions reported=bypassPermissions/.test(l)));
+    assert.ok(!a._captured.logs.some((l) => /overrode it/.test(l)));
+  });
+
+  it('treats plan mode reported as plan as asked for, not as an override', async () => {
+    const a = makeAdapter({ scenario: 'success', mode: 'plan' });
+    await a._handleMessage({ content: 'look into it', sessionId: 'thread' });
+    assert.ok(a._captured.logs.some((l) => /requested=plan reported=plan/.test(l)));
+    assert.ok(!a._captured.logs.some((l) => /overrode it/.test(l)));
+  });
+
+  it('warns when the CLI ran in another mode than the one asked for', async () => {
+    const a = makeAdapter({ scenario: 'success', reportedMode: 'default' });
+    await a._handleMessage({ content: 'read it', sessionId: 'thread' });
+    assert.ok(a._captured.logs.some((l) => /running in default, not the requested bypassPermissions/.test(l)));
   });
 
   it('keeps answering when the CLI emits a frame type it has never seen', async () => {

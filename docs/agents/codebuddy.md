@@ -122,6 +122,33 @@ which the agent reaches over MCP.
 In plan mode the run is `--permission-mode plan`; otherwise it is `-y`
 (`bypassPermissions`), because nobody is at the keyboard to approve a tool call.
 
+### When a tool is refused anyway
+
+`-y` is not the last word. A `permissions.deny` or `permissions.ask` rule in any
+CodeBuddy settings layer, `disableBypassPermissionsMode`, or WorkBuddy's own
+policy still stops a call, and with nobody to ask, a call that needs approval is
+refused. The run does not fail — the model gets the refusal as an ordinary tool
+result and may still write "done". So the adapter reads the tool results (the
+CLI's `Permission to use <tool> …` and `Permission to read|edit <path> …` text,
+checked against the tool that was actually called; a result that carries the
+CLI's record of the tool running — `rawResponse`, a shell's exit code — is
+output, so a log that quotes a refusal is not taken for one) and the result
+frame's `permission_denials`.
+
+A refusal counts as made up for only when the same call later went through:
+the same tool with the same input — the same file and the same change, the same
+command — not a copy saved somewhere else or another edit of that file. Paths
+keep their case (Windows can be case-sensitive per directory); a Windows path
+only has its slashes and drive letter folded. "Went through" is judged on the
+call's last result (a tool can report progress first) and means neither refused
+nor failed. A shell command's failure is only in its `rawResponse`: the CLI's
+`tool_error_code` decides (`"0"` is success, so a Robocopy exit 1 that copied
+files is fine), and the exit code only when that is missing. Any other refusal puts a line naming the blocked tools at the
+**top** of the reply, and the reply goes out as `status_kind: error` instead of
+`completed` — no "task finished" push, and the workspace does not hand the
+request on as done. The daemon log records each refusal, and the permission
+mode the run asked for beside the one the CLI reported.
+
 ## Storage
 
 | Path | Contents |
@@ -137,6 +164,7 @@ In plan mode the run is `--permission-mode plan`; otherwise it is `-y`
 | "below the minimum supported version 2.0.0" | Older releases have no `stream-json` contract to parse. Upgrade. |
 | "CodeBuddy rejected the credentials (401/403)" | The key is wrong or expired, **or** the CLI is signed out — the two are indistinguishable from outside. Check the site setting first; a valid key on the wrong site fails this way. |
 | "rate limited or out of credits" | The account's quota. CodeBuddy bills in credits. |
+| The reply starts with "CodeBuddy's permission checks blocked …" | A rule on that machine refused the tool (see "When a tool is refused anyway"). The daemon log line `permissionMode requested=… reported=…` shows whether a setting overrode the mode: `bypassPermissions` is asked for normally, `plan` in plan mode, and a warning is logged when the two differ. |
 | Answers arrive but tools do nothing | The MCP config could not be written or the `openagents` binary was not found; the run proceeds without workspace tools and says so in the daemon log. |
 
 ## Not supported yet
