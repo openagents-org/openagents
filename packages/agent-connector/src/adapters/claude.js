@@ -566,6 +566,9 @@ class ClaudeAdapter extends BaseAdapter {
     if (this.workspaceModel) {
       cmd.push('--model', this.workspaceModel);
     }
+    if (this.workspaceEffort) {
+      cmd.push('--effort', this.workspaceEffort);
+    }
     const disallowedTools = ['AskUserQuestion', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup'];
     if (runMode === 'guest') {
       disallowedTools.push(...GUEST_DISALLOWED_TOOLS);
@@ -1666,13 +1669,16 @@ class ClaudeAdapter extends BaseAdapter {
       const modeStale = existingPP.spawnMode !== this._effectiveMode(msgChannel);
       const pinnedStale = pinnedHash !== null && existingPP.pinnedHash !== pinnedHash;
       const modelStale = (existingPP.spawnModel || null) !== (this.workspaceModel || null);
-      if (modeStale || modelStale) {
+      const effortStale = (existingPP.spawnEffort || null) !== (this.workspaceEffort || null);
+      if (modeStale || modelStale || effortStale) {
         // Kill it and fall through to a fresh spawn: --resume keeps the
         // conversation (it lives in the CLI transcript), while the new spawn
         // carries the current mode / model flags (and the current pins).
         this._log(modeStale
           ? `Mode changed to ${this._effectiveMode(msgChannel)} for ${msgChannel} — respawning with resume`
-          : `Model changed to ${this.workspaceModel || '(default)'} for ${msgChannel} — respawning with resume`);
+          : modelStale
+            ? `Model changed to ${this.workspaceModel || '(default)'} for ${msgChannel} — respawning with resume`
+            : `Reasoning effort changed to ${this.workspaceEffort || '(default)'} for ${msgChannel} — respawning with resume`);
         await this._killPersistentProc(msgChannel);
       } else {
         // A pinned-knowledge change no longer restarts the process. The
@@ -1794,6 +1800,7 @@ class ClaudeAdapter extends BaseAdapter {
         ]);
         pp.spawnMode = this._effectiveMode(msgChannel);
         pp.spawnModel = this.workspaceModel || null;
+        pp.spawnEffort = this.workspaceEffort || null;
         const resumed = attempt === 0 && (!!this._channelSessions[msgChannel] || !!forkSourceId);
         this._log(`Spawned persistent process for ${msgChannel} (attempt ${attempt + 1})`);
 

@@ -838,6 +838,7 @@ class WorkspaceClient {
       status: a.status || 'offline',
       enabledSkills: a.enabled_skills || null,
       model: a.model || null,
+      reasoningEffort: a.reasoning_effort || null,
     }));
   }
 
