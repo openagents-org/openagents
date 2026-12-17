@@ -40,7 +40,11 @@ export function AddIssueParticipants({ issueId, existing, onAdded }: {
     return () => { active = false; };
   }, [open, attempt, t]);
 
-  const available = (options || []).filter((p) => !existing.includes(`${p.kind === 'human' ? 'human' : 'openagents'}:${p.id}`));
+  const onIssue = (p: ParticipantOption) => existing.includes(`${p.kind === 'human' ? 'human' : 'openagents'}:${p.id}`);
+  const available = (options || []).filter((p) => !onIssue(p));
+  // Already on the issue: listed greyed out rather than hidden, so an empty
+  // picker never suggests the workspace has nobody to add.
+  const joined = (options || []).filter(onIssue).map((p) => ({ ...p, disabledReason: t('issues.alreadyOnIssue') }));
   const selected = picks.filter((p) => available.some((a) => a.kind === p.kind && a.id === p.id));
   async function add() {
     if (saving || !selected.length) return;
@@ -65,7 +69,7 @@ export function AddIssueParticipants({ issueId, existing, onAdded }: {
           <DialogDescription>{t('issues.addParticipantsHint')}</DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
-          {options ? <ParticipantPicker options={available} value={selected} onChange={setPicks} disabled={saving} />
+          {options ? <ParticipantPicker options={[...available, ...joined]} value={selected} onChange={setPicks} disabled={saving} />
             : !error && <Spinner />}
           {error && <ErrorNotice message={error} />}
           {!options && error && <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>{t('common.retry')}</Button>}
