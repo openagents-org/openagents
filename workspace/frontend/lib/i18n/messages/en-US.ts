@@ -2251,6 +2251,7 @@ export const messages = {
     acentaBalance: 'Balance',
     acentaOfferBlackFriday: 'Black Friday:',
     acentaOfferCyberMonday: 'Cyber Monday:',
+    acentaOfferChristmas: 'Christmas Special:',
     acentaOfferNamed: '{name}:',
     acentaOffer: '{percent}% off your first {months} months of Standard or Smart, applied automatically at checkout. Until {date}.',
     acentaOfferPrices: 'See prices',
