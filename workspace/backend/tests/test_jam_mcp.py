@@ -89,6 +89,15 @@ def test_tools_never_include_publishing(client, alex):
                      "read_jam_messages", "post_jam_message", "get_jam_message"}
 
 
+def test_discovery_limits_drafts_to_selected_notes_and_describes_uploads(client, alex):
+    tools = {t["name"]: t for t in rpc(client, alex, "tools/list")["result"]["tools"]}
+    schema = tools["prepare_jam"]["inputSchema"]
+    assert "excerpts" not in schema["properties"]
+    assert "topics" in schema["required"]
+    assert schema["properties"]["topics"]["minItems"] == 1
+    assert tools["add_jam_file"]["annotations"]["openWorldHint"] is True
+
+
 def test_prepare_makes_a_private_draft_and_reveals_no_secret(client, db, alex):
     data, err, text = tool(client, alex, "prepare_jam", **DRAFT, retry_key="k1")
     assert not err, text
