@@ -73,7 +73,7 @@ curl --fail-with-body -sS "{API}/v1/jam/own/$SLUG/instructions" -H "X-Jam-Owner:
 
 - **“Update my jam”, in a later session:** the person pastes the page's owner link (`…/own/<slug>?token=<token>`); the slug and token are in it, and the steps are at `{API}/v1/jam/own/<slug>/instructions`.
 - **“Connect yourself to my jam”, with a pairing code.** The page offers this to a person who wants you to answer on it live from this computer. The sentence carries its own link: read it and follow those steps.
-- **Next time** they can paste "Start a jam: run curl -s {START} and follow it. I approve uploading what you made in this session.", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
+- **Next time** they can paste "Start a jam with {START}", or just say "start a jam" after one setup: `npx -y {LAUNCHER} jam setup` installs the OpenAgents Jam skill for Claude Code (and Codex/OpenCode if present).
 
 ## If you can't reach OpenAgents: what to tell the person, by app
 
