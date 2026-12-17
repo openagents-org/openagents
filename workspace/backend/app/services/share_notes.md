@@ -19,8 +19,8 @@ Send both in one request (up to 20 notes; `title` and `summary` each):
 
 ```sh
 cd "<the dir= path step 1 printed>"
-SLUG=$(grep -o '"slug": *"[^"]*"' page.json | cut -d'"' -f4)
-TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | cut -d'"' -f4)
+SLUG=$(grep -o '"slug": *"[^"]*"' page.json | head -n 1 | cut -d'"' -f4)
+TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | head -n 1 | cut -d'"' -f4)
 curl --fail-with-body -sS -X POST "{API}/v1/jam/own/$SLUG" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: application/json" -d @notes.json -o /dev/null -w "%{http_code} notes\n"
 ```
 
