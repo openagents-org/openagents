@@ -119,17 +119,33 @@ describe('thread excerpt for a resumed session', () => {
   ];
   const current = msg('m7', 'ann', 'human', 'third request', '07');
 
-  it('keeps only what others wrote after the last request the session handled', () => {
+  it('keeps only what was written after the last request the session handled, less its reply to it', () => {
     const block = buildThreadHistory(messages, 'c1', current, { messageId: 'm3', agentName: 'bot' });
     assert.ok(block.includes('a remark while it worked'));
     assert.ok(block.includes('another agent speaks'));
     assert.ok(!block.includes('second answer'), 'its own reply is already in its session');
     assert.ok(!block.includes('second request'));
     assert.ok(!block.includes('first request'));
+    assert.ok(block.endsWith('CURRENT REQUEST from "ann":\n'));
   });
 
-  it('is empty when nobody else wrote since', () => {
-    assert.strictEqual(buildThreadHistory(messages.slice(0, 3).concat(messages[4]), 'c1', current, { messageId: 'm3', agentName: 'bot' }), '');
+  it('still says who is asking when nobody else wrote since', () => {
+    // Two people in one thread: without this line a resumed session could not tell them apart.
+    assert.strictEqual(
+      buildThreadHistory(messages.slice(0, 3).concat(messages[4]), 'c1', current, { messageId: 'm3', agentName: 'bot' }),
+      'CURRENT REQUEST from "ann":\n',
+    );
+  });
+
+  it('keeps what the agent itself said later, outside that session (a guest\'s turn)', () => {
+    const withGuest = messages.concat([
+      msg('g1', 'guest', 'human', 'a guest asks', '06'),
+      msg('g2', 'bot', 'agent', 'the answer the guest got', '06'),
+    ]);
+    const block = buildThreadHistory(withGuest, 'c1', current, { messageId: 'm3', agentName: 'bot' });
+    assert.ok(!block.includes('second answer'));
+    assert.ok(block.includes('a guest asks'));
+    assert.ok(block.includes('the answer the guest got'));
   });
 
   it('is the whole excerpt when that request is no longer among the messages', () => {
@@ -149,6 +165,15 @@ describe('thread excerpt for a resumed session', () => {
     await make(null)._applyThreadHistory('c1', plain);
     assert.ok(plain.content.includes('first request'));
     assert.strictEqual(plain._threadHistory, undefined);
+    assert.strictEqual(plain._threadHistoryFetched, true);
+
+    // Excerpt not available: the request is not marked as carrying it.
+    const failed = { ...current };
+    const offline = make('m3');
+    offline.client = { getRecentMessages: async () => { throw new Error('timeout'); } };
+    await offline._applyThreadHistory('c1', failed);
+    assert.strictEqual(failed._threadHistoryFetched, undefined);
+    assert.strictEqual(failed.content, 'third request');
 
     const narrowed = { ...current };
     await make('m3')._applyThreadHistory('c1', narrowed);
@@ -158,6 +183,16 @@ describe('thread excerpt for a resumed session', () => {
     const later = `SHARED CONTEXT\n${narrowed.content}`;
     assert.strictEqual(BaseAdapter.withFullThreadHistory(later, narrowed), `SHARED CONTEXT\n${plain.content}`);
     assert.strictEqual(BaseAdapter.withFullThreadHistory('hi', {}), 'hi');
+    // The Codex adapter trims the request before it builds the prompt.
+    const padded = { ...current, content: 'third request \n' };
+    await make('m3')._applyThreadHistory('c1', padded);
+    assert.strictEqual(BaseAdapter.withFullThreadHistory(padded.content.trim(), padded), plain.content);
+    // A file sent with no text: the request ends right after the block.
+    const empty = { ...current, content: '' };
+    const emptyPlain = { ...current, content: '' };
+    await make('m3')._applyThreadHistory('c1', empty);
+    await make(null)._applyThreadHistory('c1', emptyPlain);
+    assert.strictEqual(BaseAdapter.withFullThreadHistory(empty.content.trim(), empty), emptyPlain.content.trim());
   });
 });
 
@@ -187,8 +222,8 @@ describe('Codex: the reference once per thread', () => {
 
   it('sends it on the first turn and a short pointer on the turns that resume the thread', async () => {
     const { adapter, prompts: sent, cmds } = make();
-    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1' } });
-    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2' } });
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
+    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2', _threadHistoryFetched: true } });
     assert.ok(sent[0].startsWith('REFERENCE-TEXT\n\n---\n\n[OpenAgents workspace] channel: c1\n'));
     assert.ok(sent[0].endsWith('User message:\none'));
     assert.ok(cmds[1].includes('resume'));
@@ -201,15 +236,15 @@ describe('Codex: the reference once per thread', () => {
   it('sends it to a thread this process has not run a turn in (after a restart, or an imported thread)', async () => {
     const { adapter, prompts: sent } = make({ threadId: 'thread-old' });
     assert.strictEqual(adapter._threadHistorySeenThrough('c1'), null);
-    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1' } });
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
     assert.ok(sent[0].startsWith('REFERENCE-TEXT'));
   });
 
   it('sends it again when it changed (mode, pinned knowledge, installed skills)', async () => {
     const { adapter, prompts: sent, setReference } = make();
-    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1' } });
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
     setReference('REFERENCE-CHANGED');
-    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2' } });
+    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2', _threadHistoryFetched: true } });
     await adapter._handleViaSubprocess('three', 'c1', [], { msg: { messageId: 'm3' } });
     assert.ok(sent[1].startsWith('REFERENCE-CHANGED'));
     assert.ok(!sent[2].includes('REFERENCE-CHANGED'));
@@ -224,7 +259,7 @@ describe('Codex: the reference once per thread', () => {
 
   it('a turn that falls back to a new thread gets the reference and the full thread excerpt', async () => {
     const { adapter, prompts: sent, cmds } = make();
-    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1' } });
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
     adapter._spawnCodex = (function (orig) {
       let n = 0;
       return async function (...args) {
@@ -232,7 +267,7 @@ describe('Codex: the reference once per thread', () => {
         return orig.apply(this, args);
       };
     }(adapter._spawnCodex));
-    const msg = { messageId: 'm2', _threadHistory: { applied: 'NEW-ONLY two', full: 'WHOLE-EXCERPT two' } };
+    const msg = { messageId: 'm2', _threadHistory: { applied: 'NEW-ONLY ', full: 'WHOLE-EXCERPT ' } };
     await adapter._handleViaSubprocess('NEW-ONLY two', 'c1', [], { msg });
     assert.ok(cmds[1].includes('resume'));
     assert.ok(!sent[1].includes('REFERENCE-TEXT') && sent[1].endsWith('User message:\nNEW-ONLY two'));
@@ -241,11 +276,35 @@ describe('Codex: the reference once per thread', () => {
     assert.ok(sent[2].endsWith('User message:\nWHOLE-EXCERPT two'));
   });
 
+  it('a turn whose thread excerpt could not be fetched does not move the mark of what the thread has seen', async () => {
+    const { adapter } = make();
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
+    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2' } });
+    assert.strictEqual(adapter._threadHistorySeenThrough('c1'), 'm1');
+  });
+
+  it('a resumed turn that Codex continued in another thread leaves nothing recorded for it', async () => {
+    const { adapter, prompts: sent } = make();
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
+    const orig = adapter._spawnCodex;
+    adapter._spawnCodex = async function (...args) {
+      const r = await orig.apply(this, args);
+      this._channelThreads.c1 = 'thread-other';       // thread.started named a different thread
+      return r;
+    };
+    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2', _threadHistoryFetched: true } });
+    adapter._spawnCodex = orig;
+    assert.ok(!sent[1].includes('REFERENCE-TEXT'));
+    assert.strictEqual(adapter._threadHistorySeenThrough('c1'), null);
+    await adapter._handleViaSubprocess('three', 'c1', [], { msg: { messageId: 'm3', _threadHistoryFetched: true } });
+    assert.ok(sent[2].startsWith('REFERENCE-TEXT'), 'the other thread gets the reference');
+  });
+
   it('a turn with no reply leaves what the thread is known to hold unchanged', async () => {
     const { adapter, prompts: sent } = make({ results: [{ responseText: '', exitCode: 1, errorMessage: 'boom' }] });
     adapter._sendRunFailure = async () => {};
-    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1' } });
-    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2' } });
+    await adapter._handleViaSubprocess('one', 'c1', [], { msg: { messageId: 'm1', _threadHistoryFetched: true } });
+    await adapter._handleViaSubprocess('two', 'c1', [], { msg: { messageId: 'm2', _threadHistoryFetched: true } });
     assert.ok(sent[1].startsWith('REFERENCE-TEXT'));
   });
 });
@@ -299,14 +358,18 @@ describe('Codex: the reply does not wait for the process to exit', { skip: IS_WI
     await adapter._codexExiting.c1.exited;
   });
 
-  it('a previous run that will not exit is ended, not waited for', async () => {
+  it('a previous run that will not exit is ended (the whole process tree), not waited for', async () => {
     const adapter = make();
     adapter._exitWaitMs = 100;
+    let stopped = 0;
+    const stop = adapter._stopProcess;
+    adapter._stopProcess = function (proc) { stopped++; return stop.call(this, proc); };
     const t0 = Date.now();
     await adapter._spawnCodex([bin, 'exec', '--json'], adapter.agentEnv, 'c1', 'hi');
     const second = await adapter._spawnCodex([bin, 'exec', '--json'], adapter.agentEnv, 'c1', 'again');
     assert.strictEqual(second.responseText, 'the answer');
     assert.ok(Date.now() - t0 < 1200, 'the second run did not wait the full shutdown');
+    assert.strictEqual(stopped, 1);
     await adapter._codexExiting.c1.exited;
   });
 

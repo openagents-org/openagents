@@ -790,12 +790,23 @@ class CodexAdapter extends BaseAdapter {
         const result = await this._spawnCodex(cmd, env, msgChannel, turn.prompt);
         if (!guest && result.responseText && this._channelThreads[msgChannel]) {
           if (!this._threadHeld) this._threadHeld = {};
-          this._threadHeld[msgChannel] = {
-            threadId: this._channelThreads[msgChannel],
-            hash: referenceHash,
-            turns: turn.sendReference ? 1 : turn.held.turns + 1,
-            messageId: (msg && msg.messageId) || (turn.held && turn.held.messageId) || null,
-          };
+          const ranIn = this._channelThreads[msgChannel];
+          if (!turn.sendReference && ranIn !== turn.held.threadId) {
+            // Codex continued in another thread than the one resumed, and
+            // this turn carried only the pointer: nothing is known about it.
+            delete this._threadHeld[msgChannel];
+          } else {
+            // The request counts as seen with all before it only when the
+            // excerpt was really fetched for this turn; otherwise the mark
+            // stays where it was and the next excerpt reaches back to it.
+            const seen = msg && msg.messageId && msg._threadHistoryFetched ? msg.messageId : null;
+            this._threadHeld[msgChannel] = {
+              threadId: ranIn,
+              hash: referenceHash,
+              turns: turn.sendReference ? 1 : turn.held.turns + 1,
+              messageId: seen || (turn.held && turn.held.threadId === ranIn && turn.held.messageId) || null,
+            };
+          }
         }
 
         if (dropped) {
@@ -955,9 +966,12 @@ class CodexAdapter extends BaseAdapter {
       clearTimeout(timer);
       if (!exitedInTime) {
         // Its turn is complete and its reply posted; it is only failing to leave.
+        // _stopProcess ends the whole tree (the launcher is not Codex itself)
+        // and gives up by itself; a process that survives even that must not
+        // hold the channel, so the wait on it is bounded too.
         this._log(`The previous codex run for ${msgChannel} has not exited; ending it`);
-        try { previous.proc.kill('SIGKILL'); } catch {}
-        await previous.exited;
+        try { await this._stopProcess(previous.proc); } catch {}
+        await Promise.race([previous.exited, new Promise((r) => setTimeout(r, 2000))]);
       }
     }
     if (this._stoppedBeforeStart(msgChannel)) return { stopped: true, responseText: '', exitCode: null };

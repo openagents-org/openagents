@@ -1992,9 +1992,12 @@ class BaseAdapter {
   static withFullThreadHistory(content, msg) {
     const h = msg && msg._threadHistory;
     if (!h) return content;
-    const at = String(content).lastIndexOf(h.applied);
+    // Matched without its closing line break: an adapter may have trimmed the
+    // request, and a request with no text ends right after the block.
+    const applied = h.applied.trimEnd();
+    const at = String(content).lastIndexOf(applied);
     if (at < 0) return content;
-    return content.slice(0, at) + h.full + content.slice(at + h.applied.length);
+    return content.slice(0, at) + h.full.trimEnd() + content.slice(at + applied.length);
   }
 
   async _applyThreadHistory(channel, msg) {
@@ -2005,6 +2008,7 @@ class BaseAdapter {
       const messages = await this.client.getRecentMessages(this.workspaceId, channel, this.token, 100, {
         before: msg.messageId, timeout: 5000, throwOnError: true,
       });
+      msg._threadHistoryFetched = true;
       const full = buildThreadHistory(messages, channel, msg);
       if (!full) return;
       // An agent that resumes its own session for this thread already holds
@@ -2015,11 +2019,10 @@ class BaseAdapter {
       const block = seenThrough
         ? buildThreadHistory(messages, channel, msg, { messageId: seenThrough, agentName: this.agentName })
         : full;
-      const request = msg.content || '';
       if (msg.originalContent === undefined) msg.originalContent = msg.content;
-      msg.content = block + request;
+      msg.content = block + (msg.content || '');
       msg._threadHistoryApplied = true;
-      if (block !== full) msg._threadHistory = { applied: block + request, full: full + request };
+      if (block !== full) msg._threadHistory = { applied: block, full };
     } catch (e) {
       this._log(`Recent thread history unavailable for ${channel}: ${e.message}`);
     }
