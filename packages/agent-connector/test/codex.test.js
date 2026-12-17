@@ -52,7 +52,7 @@ describe('Codex — live workspace model selection', () => {
       _directApiKey: 'test-secret', _directBaseUrl: 'https://relay.example/v1',
       _customProvider: { baseUrl: 'https://relay.example/v1', reasoningEffort: 'low' },
       _codexBin: 'codex', _channelThreads: {}, workingDir: '',
-      _buildSystemContext: () => 'system context', _log: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {},
       _spawnCodex: async (cmd, env) => { invocation = { cmd, env }; return { responseText: 'ok', exitCode: 0 }; },
       sendResponse: async () => {},
     });
@@ -74,7 +74,7 @@ describe('Codex — live workspace model selection', () => {
       _codexBin: 'codex',
       _channelThreads: {},
       workingDir: '',
-      _buildSystemContext: () => 'system context',
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context',
       _log: () => {},
       _spawnCodex: async (cmd, env) => {
         invocation = { cmd, env };
@@ -630,7 +630,7 @@ describe('Codex — partial run that then failed', () => {
       _codexBin: 'codex',
       _channelThreads: {},
       workingDir: '',
-      _buildSystemContext: () => 'system context',
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context',
       _log: () => {},
       _spawnCodex: async () => result,
       sendResponse: async (channel, content, options) => { sent.push({ kind: 'response', content, options }); },
@@ -841,7 +841,7 @@ describe('Codex — a device that cannot reach the model service', () => {
       const adapter = Object.assign(Object.create(CodexAdapter.prototype), {
         agentEnv: { ...process.env }, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
         _codexBin: bin, _channelThreads: {}, _channelProcesses: {}, workingDir: root,
-        _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
+        _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => {},
         _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
         sendThinking: async () => {},
         sendStatus: async (ch, m) => { posted.push({ kind: 'status', m }); },
@@ -866,7 +866,7 @@ describe('Codex — a device that cannot reach the model service', () => {
       const adapter = Object.assign(Object.create(CodexAdapter.prototype), {
         agentEnv: { ...process.env }, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
         _codexBin: bin, _channelThreads: { general: 't-1' }, _channelProcesses: {}, workingDir: root,
-        _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => { saved++; },
+        _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => { saved++; },
         _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
         sendThinking: async () => {},
         sendStatus: async (ch, m) => { posted.push({ kind: 'status', m }); },
@@ -889,7 +889,7 @@ describe('Codex — what counts as a stale thread', () => {
     const fake = Object.assign(Object.create(CodexAdapter.prototype), {
       agentEnv: {}, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
       _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '', _busyRetryMs: 0,
-      _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => {},
       _spawnCodex: async (cmd) => { calls.push(cmd); return results[calls.length - 1]; },
       sendStatus: async (ch, m) => { sent.push({ kind: 'status', m }); },
       sendResponse: async (ch, m) => { sent.push({ kind: 'response', m }); },
@@ -1136,7 +1136,7 @@ describe('Codex — a turn another agent started may end without a reply', () =>
       agentEnv: {}, workspaceModel: null, _directModel: 'gpt-test',
       _directApiKey: '', _directBaseUrl: '', _codexBin: 'codex',
       _channelThreads: {}, workingDir: '',
-      _buildSystemContext: () => 'system context', _log: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {},
       _spawnCodex: async () => result,
       sendError: async (c, content) => { errors.push(content); },
       sendStatus: async (c, content) => { statuses.push(content); },
