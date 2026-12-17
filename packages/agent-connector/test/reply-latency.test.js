@@ -34,13 +34,13 @@ describe('to-do rule', () => {
   };
   for (const [name, text] of Object.entries(texts)) {
     it(`${name}: no list for a request answered in one reply`, () => {
-      assert.ok(!/MUST create a to-do list/.test(text));
+      assert.ok(!/MUST create a to-do list BEFORE doing any work/.test(text));
       assert.ok(!/even for simple tasks/.test(text));
       assert.ok(!/ALWAYS create a to-do list/.test(text));
     });
   }
   it('says when a list is wanted and when it is not', () => {
-    assert.match(prompts.TODO_RULE, /only for work with three or more steps that each take real work/);
+    assert.match(prompts.TODO_RULE, /three or more steps that each take real work, you MUST create a to-do list/);
     assert.match(prompts.TODO_RULE, /Skip it for anything you can answer in one reply/);
     assert.ok(prompts.buildGuardrails().includes(prompts.TODO_RULE));
     assert.ok(texts['Codex reference'].includes(prompts.TODO_RULE));

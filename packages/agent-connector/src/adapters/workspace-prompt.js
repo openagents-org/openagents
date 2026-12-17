@@ -137,8 +137,8 @@ const SHARED_SKILL_CHANNEL = 'CURRENT_CHANNEL';
 // Kept no longer than the rule it replaces: Copilot takes this prompt on its
 // command line, and on Windows that is just under the length that fits.
 const TODO_RULE =
-  'Create a to-do list only for work with three or more steps that each take real work, ' +
-  'so the user can follow progress. Skip it for anything you can answer in one reply or a few ' +
+  'For work with three or more steps that each take real work, you MUST create a to-do list ' +
+  'first, so the user sees progress. Skip it for anything you can answer in one reply or a few ' +
   'quick commands, even if written as a list.';
 
 function buildSharedChannelNote() {
