@@ -2643,6 +2643,7 @@ def test_the_jam_host_has_the_beta_chat_app_addresses(client, cloud, no_push, mo
     steps = client.get("/skill-beta.md", headers=h)
     assert steps.status_code == 200 and steps.text == "steps" and steps.headers["x-robots-tag"] == "noindex"
     assert seen == [("/jam/chat", "jam.example.test")]
+    assert client.get("/chat.md", headers=h).text == "steps" and len(seen) == 2
 
     class Store(dict):
         def set(self, key, value, nx=False, ex=None):
@@ -2672,4 +2673,5 @@ def test_the_jam_host_has_the_beta_chat_app_addresses(client, cloud, no_push, mo
     assert not [k for k in store if k.endswith(":making")]
     other = client.get("/new-beta?title=Another%20plan", headers={**h, **browser}, follow_redirects=False)
     assert other.status_code == 302 and other.headers["location"] != link
-    assert client.get("/new-beta", headers=h).status_code == 400
+    assert client.get("/new-beta", headers=h).status_code == 400 and client.get("/new", headers=h).status_code == 400
+    assert link in client.get(address.replace("/new-beta", "/new"), headers={**h, "user-agent": "ChatGPT-User/1.0"}).text

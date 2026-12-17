@@ -355,7 +355,7 @@ def test_instructions_name_this_servers_own_endpoints(client, monkeypatch):
     monkeypatch.setattr(config, "FRONTEND_BASE_URL", "https://app.example.test")
     r = client.get("/v1/share/instructions")
     assert r.status_code == 200
-    assert r.headers["content-type"].startswith("text/markdown")
+    assert r.headers["content-type"].startswith("text/plain")
     assert "https://api.example.test/v1/jam/show" in r.text and "https://api.example.test/v1/jam/own/$SLUG" in r.text
     assert "/v1/share/publish" not in r.text
     assert "{API}" not in r.text and "{APP}" not in r.text
@@ -1512,7 +1512,7 @@ def test_links_are_short_and_live_on_the_jam_host(client, monkeypatch, no_push):
     # every step, so an agent needs one request. / and /agents keep giving the same steps.
     skill = client.get("/skill.md", headers=h)
     assert skill.status_code == 200
-    assert skill.headers["content-type"].startswith("text/markdown")
+    assert skill.headers["content-type"].startswith("text/plain")
     assert skill.text.startswith("---\nname: openagents-jam\n")
     assert skill.text.split("\n---\n", 1)[1].lstrip("\n") == start.text
     assert "This document: `https://jam.example.test/skill.md`" in start.text

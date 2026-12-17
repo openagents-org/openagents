@@ -743,9 +743,10 @@ class JamHostMiddleware:
                            address in "Start a jam with https://<this host>/skill.md"
                            (/skills.md is an alias)
       /skill-install.md -> the short skill `agn jam setup` installs, which points here
-      /skill-beta.md    -> BETA, linked from nowhere: the steps for an assistant in a chat app
-                           (the web app's /jam/chat)
-      /new-beta?title=… -> BETA: makes a jam from what the address carries
+      /chat.md          -> the steps for an assistant in a chat app, which can open addresses but
+                           not run commands (the web app's /jam/chat); /skill-beta.md is its
+                           earlier address
+      /new?title=…     -> makes a jam from what the address carries
                            (/v1/jam/show/by-address); a browser is forwarded to the page, an
                            agent gets its link
       /llms.txt         -> a short overview for LLMs, linking to the above
@@ -774,12 +775,12 @@ class JamHostMiddleware:
     _PUBLISHED = re.compile(rf"^/{_PERSON}/([a-z0-9]+(?:-[a-z0-9]+)*)/?$")
     _PROFILE = re.compile(rf"^/{_PERSON}/?$")
     # First parts of this host's own addresses, never a person.
-    _NOT_A_PERSON = frozenset({"own", "setup", "add", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
+    _NOT_A_PERSON = frozenset({"new", "own", "setup", "add", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
                 "/skill-install.md": "/jam/skill.md", "/llms.txt": "/jam/llms.txt", "/notes.md": "/jam/notes.md",
-                "/mcp": "/jam/mcp", "/new-beta": "/v1/jam/show/by-address",
+                "/mcp": "/jam/mcp", "/new": "/v1/jam/show/by-address", "/new-beta": "/v1/jam/show/by-address",
                 "/.well-known/oauth-protected-resource": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-protected-resource/mcp": "/.well-known/oauth-protected-resource/jam/mcp",
                 "/.well-known/oauth-authorization-server": "/.well-known/oauth-authorization-server"}
@@ -814,7 +815,7 @@ class JamHostMiddleware:
     # Web app pages shown on this host, and what those pages load from their own origin.
     _WEB_PAGES = {"/setup": "/jam/setup"}
     # Beta address for chat apps that the web app answers (app/jam/chat). /new-beta is in _REWRITE.
-    _BETA = {"/skill-beta.md": "/jam/chat"}
+    _BETA = {"/skill-beta.md": "/jam/chat", "/chat.md": "/jam/chat"}
     _WEB_PREFIXES = ("/_next/", "/icons/", "/images/", "/fonts/")
     _WEB_FILES = frozenset({"/favicon.ico", "/favicon-16x16.png", "/favicon-32x32.png", "/apple-touch-icon.png",
                             "/android-chrome-192x192.png", "/android-chrome-512x512.png", "/site.webmanifest",

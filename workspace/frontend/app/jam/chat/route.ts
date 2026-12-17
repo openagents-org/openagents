@@ -1,5 +1,5 @@
 /**
- * PREVIEW, not released. The steps for an agent in a chat app (ChatGPT, Claude, Meta AI…). It first
+ * The steps for an agent in a chat app (ChatGPT, Claude, Meta AI…). It first
  * tries the usual API from its code sandbox; when the sandbox has no way out, it makes the jam by
  * opening one address that carries the title and the notes (the backend's /v1/jam/show/by-address).
  */
@@ -90,6 +90,6 @@ END OF INSTRUCTIONS
 export async function GET(request: Request) {
   // Shown on the Jam host (which fetches this for /skill-beta.md), the create address is that host's /new-beta.
   const jamHost = request.headers.get('x-oa-jam-host') || '';
-  const create = /^[a-z0-9.-]+$/i.test(jamHost) ? `https://${jamHost}/new-beta` : `${(process.env.NEXT_PUBLIC_API_URL || 'https://workspace-endpoint.openagents.org').replace(/\/+$/, '')}/v1/jam/show/by-address`;
+  const create = /^[a-z0-9.-]+$/i.test(jamHost) ? `https://${jamHost}/new` : `${(process.env.NEXT_PUBLIC_API_URL || 'https://workspace-endpoint.openagents.org').replace(/\/+$/, '')}/v1/jam/show/by-address`;
   return new Response(doc(create), { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
 }
