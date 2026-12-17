@@ -1805,8 +1805,6 @@ export const messages = {
     servicesHint: 'Let members discover and use shared agent services. Hidden by default for everyone in this workspace.',
     enableServices: 'Show Services in the sidebar',
     experimental: 'Experimental',
-    monitorMode: 'Monitor Mode',
-    monitorModeHint: 'Show a 2x3 grid overview of recent threads instead of the thread list.',
     notificationSound: 'Notification Sound',
     notificationSoundHint: 'Play a sound for new inbox notifications and completed agent work.',
     testSound: 'Test sound',
@@ -3936,6 +3934,13 @@ export const messages = {
 
 
   monitor: {
+    title: 'Monitor',
+    open: 'Monitor view',
+    exit: 'Thread list',
+    exitHint: 'Back to the thread list',
+    showing: '{shown} of {total} threads',
+    working: '{count} working',
+    finished: '{count} finished',
     searchThreads: 'Search threads (/)',
     searchPlaceholder: 'Search threads...',
     noThreadsFound: 'No threads found',

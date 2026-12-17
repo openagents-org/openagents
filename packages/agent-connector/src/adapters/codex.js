@@ -438,7 +438,17 @@ class CodexAdapter extends BaseAdapter {
       }
       const exe = content.match(/%~?dp0%?\\([^\s"*?]+\.exe)/i);
       if (exe) return { file: path.resolve(path.dirname(bin), exe[1]), args: [], shell: false };
-    } catch {}
+    } catch (e) {
+      // The shim found at startup is gone (Codex reinstalled, updated or
+      // removed since). Handed to cmd.exe it only failed every turn with
+      // "'…\npm\codex.cmd' is not recognized", which the caller's ENOENT
+      // re-lookup never saw. Fail the way a missing binary does instead.
+      if (e && e.code === 'ENOENT') {
+        const missing = new Error(`spawn ${bin} ENOENT`);
+        missing.code = 'ENOENT';
+        throw missing;
+      }
+    }
     // A shim we can't read through still has to run under cmd.exe. Build that
     // command line here (see _spawnArgv): `shell: true` would join the
     // arguments unquoted, cutting a working dir or relay flag at a space.

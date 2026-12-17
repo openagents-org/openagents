@@ -788,6 +788,14 @@ class PiAdapter extends BaseAdapter {
     if (!pp) return;
     if (pp.idleTimer) clearTimeout(pp.idleTimer);
     pp.idleTimer = setTimeout(() => {
+      if (this._persistentProcs[channel] !== pp) return;
+      // The timer is reset when a message arrives and when a reply is posted,
+      // so a reply that runs longer than the timeout reaches it mid-turn.
+      // A process with a turn in flight is not idle: wait another round.
+      if (pp.turnInFlight) {
+        this._resetIdleTimer(channel);
+        return;
+      }
       this._log(`Pi process idle for ${IDLE_TIMEOUT_MS / 60000}min, releasing ${channel}`);
       this._killPersistentProc(channel, 'idle timeout');
     }, IDLE_TIMEOUT_MS);

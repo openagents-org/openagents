@@ -66,6 +66,7 @@ env:
     workspace/backend/app/services/room_agents.py
     workspace/backend/app/services/share_instructions.md
     workspace/backend/app/services/share_llms.md
+    workspace/backend/app/services/share_notes.md
     workspace/backend/app/services/share_skill.md
     workspace/backend/tests/test_share_links.py
     workspace/frontend/app/jam/[token]/layout.tsx

@@ -182,6 +182,8 @@ interface WorkspaceContextValue {
   stoppingSessionIds: Set<string>;
   completedSessionIds: Set<string>;
   monitorMode: boolean;
+  /** Switch the threads view between the thread list and the monitor grid (kept per browser). */
+  setMonitorMode: (on: boolean) => void;
   acknowledgeCompletion: (sessionId: string) => void;
   agentModes: Record<string, string>;
   updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => void;
@@ -344,6 +346,9 @@ interface WorkspaceContextValue {
  * clickable again rather than staying disabled forever.
  */
 const STOP_ACK_TIMEOUT_MS = 12_000;
+
+/** localStorage key (per workspace) for the monitor view choice. */
+const MONITOR_MODE_KEY = 'oa.monitorMode';
 
 /** localStorage key for the DM / mention sound (next to `oa_notification_sound`). */
 export const SIGNAL_SOUND_KEY = 'oa_signal_sound';
@@ -2307,7 +2312,24 @@ export function WorkspaceProvider({
     }
   }, []);
 
-  const monitorMode = !!(workspace?.settings?.monitorMode);
+  // Monitor view is each person's own choice of how to look at their threads,
+  // kept in this browser. It used to be a workspace setting only an admin
+  // could change (under Experimental); that setting is still the starting
+  // point for someone who has not chosen yet.
+  const monitorKey = workspace?.workspaceId ? `${MONITOR_MODE_KEY}:${workspace.workspaceId}` : null;
+  const [monitorChoice, setMonitorChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!monitorKey) { setMonitorChoice(null); return; }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(monitorKey); } catch { /* storage unavailable */ }
+    setMonitorChoice(stored === null ? null : stored === '1');
+  }, [monitorKey]);
+  const monitorMode = monitorChoice ?? !!(workspace?.settings?.monitorMode);
+  const setMonitorMode = useCallback((on: boolean) => {
+    setMonitorChoice(on);
+    if (!monitorKey) return;
+    try { localStorage.setItem(monitorKey, on ? '1' : '0'); } catch { /* storage unavailable */ }
+  }, [monitorKey]);
 
   const acknowledgeCompletion = useCallback((sessionId: string) => {
     markSessionRead(sessionId);
@@ -2374,6 +2396,7 @@ export function WorkspaceProvider({
         stoppingSessionIds,
         completedSessionIds,
         monitorMode,
+        setMonitorMode,
         acknowledgeCompletion,
         agentModes,
         updateLastMessage,
