@@ -10,14 +10,17 @@ export const JAM_ICONS = {
 };
 
 /**
- * The Jam mark: three round-ended segments of the OpenAgents ring in white on a violet tile, the same in
- * light and dark. Plain <img>, not next/image, so it also loads where the page is shown on the Jam host.
+ * The Jam mark: three segments of the OpenAgents ring with an amber dot seated in the gap, someone
+ * joining the circle. No tile behind it, so dark mode has its own lighter file. Plain <img>, not
+ * next/image, so it also loads where the page is shown on the Jam host.
  */
 export function JamMark({ size = 24, className }: { size?: number; className?: string }) {
   return (
     <span className={cn('inline-flex shrink-0', className)} style={{ width: size, height: size }} data-jam-mark="">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/jam-logo-icon.png" alt="" width={size} height={size} className="size-full object-contain" />
+      <img src="/jam-logo-icon.png" alt="" width={size} height={size} className="size-full object-contain dark:hidden" />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/jam-logo-icon-dark.png" alt="" width={size} height={size} className="hidden size-full object-contain dark:block" />
     </span>
   );
 }
@@ -26,7 +29,7 @@ export function JamMark({ size = 24, className }: { size?: number; className?: s
 export function JamLogo({ size = 28, className }: { size?: number; className?: string }) {
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-2', className)} role="img" aria-label="OpenAgents Jam" data-jam-logo="">
-      <JamMark size={size} className="drop-shadow-[0_2px_6px_rgba(109,40,217,0.28)]" />
+      <JamMark size={size} />
       <span aria-hidden="true" className="text-[19px] leading-none font-bold tracking-[-0.03em] text-foreground">Jam</span>
     </span>
   );

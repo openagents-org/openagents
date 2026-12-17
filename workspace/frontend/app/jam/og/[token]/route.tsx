@@ -9,7 +9,7 @@ import { fetchJamCard } from '@/components/jam/jam-metadata';
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const card = await fetchJamCard(token, { avatar: true });
-  if (!card) return Response.redirect(new URL('/jam-og.png?v=2', request.url), 302);
+  if (!card) return Response.redirect(new URL('/jam-og.png?v=3', request.url), 302);
   // The owner's own cover image replaces the drawn card.
   if (card.cover && /^https:\/\//.test(card.cover)) return Response.redirect(card.cover, 302);
   const title = card.title.length > 90 ? `${card.title.slice(0, 88)}…` : card.title;
