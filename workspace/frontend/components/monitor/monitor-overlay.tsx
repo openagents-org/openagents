@@ -48,7 +48,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const { messages, loading, forceRefresh, generation } = useMessagePolling({
+  const { messages, loading, forceRefresh, generation, loadOlder, hasOlder, loadingOlder } = useMessagePolling({
     sessionId: open ? sessionId : null,
     initialMessages,
   });
@@ -82,6 +82,18 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
     if (generation > 0) setScrollKey((k) => k + 1);
   }, [generation]);
   const displayMessages = useMemo(() => [...messages, ...optimisticMessages], [messages, optimisticMessages]);
+
+  // The thread opens on what its tile had: the last 50 events, steps
+  // included, which is often a single reply. Fetch one page of earlier
+  // messages straight away so there is a conversation to scroll through;
+  // scrolling up (or "Load older messages") fetches the rest.
+  const backfilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) { backfilledRef.current = null; return; }
+    if (!hasOlder || loadingOlder || backfilledRef.current === sessionId) return;
+    backfilledRef.current = sessionId;
+    void loadOlder().then(() => setScrollKey((k) => k + 1));
+  }, [open, sessionId, hasOlder, loadingOlder, loadOlder]);
 
   // The message queue, exactly as the chat window keeps it: a message sent
   // while an agent here is busy waits in the queue row above the composer
@@ -320,6 +332,9 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
               messages={chatLogMessages}
               agents={agents}
               scrollKey={scrollKey}
+              loadOlder={loadOlder}
+              hasOlder={hasOlder}
+              loadingOlder={loadingOlder}
               className="flex-1 overflow-y-auto px-5 py-3"
             />
           )}
