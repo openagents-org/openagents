@@ -7,7 +7,7 @@ import {
   BookOpen, Bot, CalendarClock, CircleDot, FileText, Globe, Inbox, MessageSquare, Search, Sparkles, Users, Waypoints,
 } from 'lucide-react';
 import { useMe } from '@/hooks/use-me';
-import { canAccessSettingsSection } from '@/components/settings/admin-context';
+import { canOpenSettingsSection } from '@/components/settings/admin-context';
 import { SETTINGS_GROUPS } from '@/components/settings/settings-nav';
 import { currentRouteSearch } from '@/lib/route-search';
 import { useOpenConnect } from './onboarding-surface';
@@ -85,7 +85,7 @@ export function SearchMenu({ iconOnly = false }: { iconOnly?: boolean } = {}) {
       : []),
   ];
   const settings = SETTINGS_GROUPS.flatMap((group) => group.sections)
-    .filter(({ slug }) => canAccessSettingsSection(me, slug));
+    .filter(({ slug }) => canOpenSettingsSection(me, slug));
 
   const run = (fn: () => void) => {
     fn();
