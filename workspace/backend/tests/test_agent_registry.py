@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_nodecode_provider_in_catalog():
+    """Nodecode is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    nodecode = PROVIDERS["nodecode"]
+    assert nodecode.base_url == "https://api.nodecode.ai/v1"
+    assert nodecode.key_url and nodecode.key_url.startswith("https://nodecode.ai/")
+    assert nodecode.models and all(m.category == "chat" for m in nodecode.models)
+    assert any(m.id == "nodecode-cyber-v1" for m in nodecode.models)
