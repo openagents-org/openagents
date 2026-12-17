@@ -62,6 +62,31 @@ def _authed_email(authorization: Optional[str]) -> Optional[str]:
     return email.strip().lower() if email else None
 
 
+@router.get("/account/workspace-quota")
+def workspace_quota(
+    db: Session = Depends(get_db),
+    authorization: Optional[str] = Header(None),
+):
+    """How many workspaces the signed-in user owns against the per-user cap.
+
+    Read before offering "New workspace", so a client can say the account is
+    full up front instead of after the name is typed. ``limit`` 0 means no cap;
+    ``canCreate`` is the same test POST /v1/workspaces applies.
+    """
+    from app.services import workspace_limits
+
+    user = resolve_current_user(db, authorization)
+    if not user:
+        return json_response(ResponseCode.UNAUTHORIZED, "Invalid identity token")
+    owned = workspace_limits.owned_count(db, user.email)
+    limit = workspace_limits.MAX_WORKSPACES_PER_USER
+    return success_response({
+        "owned": owned,
+        "limit": max(limit, 0),
+        "canCreate": not workspace_limits.user_limit_reached(db, user.email),
+    })
+
+
 @router.get("/account/workspaces")
 def list_account_workspaces(
     db: Session = Depends(get_db),

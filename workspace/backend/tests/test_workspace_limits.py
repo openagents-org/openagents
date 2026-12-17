@@ -62,3 +62,20 @@ def test_zero_turns_limits_off(client, monkeypatch):
     monkeypatch.setattr(workspace_limits, "ANON_WORKSPACES_PER_HOUR", 0)
     for _ in range(5):
         assert create(client, {"X-Forwarded-For": "203.0.113.5"}).status_code == 200
+
+
+def test_quota_reports_owned_against_the_cap(client, db, workspace, people, limits):
+    headers = {"Authorization": "Bearer adam"}
+    quota = client.get("/v1/account/workspace-quota", headers=headers).json()["data"]
+    assert quota["limit"] == 2
+    assert quota["canCreate"] is True
+    for _ in range(2 - quota["owned"]):
+        assert create(client, headers).status_code == 200
+    full = client.get("/v1/account/workspace-quota", headers=headers).json()["data"]
+    assert full == {"owned": 2, "limit": 2, "canCreate": False}
+    # The same test the create applies.
+    assert create(client, headers).status_code == 403
+
+
+def test_quota_needs_a_sign_in(client):
+    assert client.get("/v1/account/workspace-quota").status_code == 401
