@@ -42,3 +42,21 @@ export function identify(userId: string, properties?: Record<string, unknown>): 
 export function group(groupType: string, groupKey: string, properties?: Record<string, unknown>): void {
   window.posthog?.group(groupType, groupKey, properties);
 }
+
+// `workspace_opened` means someone opened a workspace, once per page load.
+// The load that reports it also reruns whenever the sign-in token is renewed
+// (hourly), and a tab left open sent the event every hour, day and night. Each
+// one began a new session, and so a new recording of a page nobody was using:
+// most of the month's recordings were those.
+let openedWorkspaceId: string | null = null;
+
+export function captureWorkspaceOpened(workspaceId: string, properties?: Record<string, unknown>): void {
+  if (openedWorkspaceId === workspaceId) return;
+  openedWorkspaceId = workspaceId;
+  capture('workspace_opened', { workspace_id: workspaceId, ...properties });
+}
+
+/** Test hook: forget which workspace this page load has reported. */
+export function resetWorkspaceOpenedForTests(): void {
+  openedWorkspaceId = null;
+}

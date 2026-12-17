@@ -6,7 +6,7 @@ import React, { createContext, useContext, useCallback, useEffect, useMemo, useR
 import { useMe } from '@/hooks/use-me';
 import { ApiError, workspaceApi } from './api';
 import { StopRequestTracker, confirmsStop } from './stop-requests';
-import { capture, group } from './analytics';
+import { capture, captureWorkspaceOpened, group } from './analytics';
 import { useOpenAgentsAuth } from './openagents-auth-context';
 import { generateUserId, getStoredIdentity, storeIdentity } from './identity';
 import { networkAgentToWorkspaceAgent, networkChannelToSession } from './types';
@@ -1826,8 +1826,8 @@ export function WorkspaceProvider({
         if (cancelled) return;
         writeWorkspaceSnapshot(key, { workspace: ws, discovery });
         const channelSessions = applyRoster({ workspace: ws, discovery });
-        capture('workspace_opened', {
-          workspace_id: workspaceId,
+        // Once per page load: this load reruns on every token renewal.
+        captureWorkspaceOpened(workspaceId, {
           agent_count: discovery.agents.length,
           agent_types: discovery.agents.map((a) => networkAgentToWorkspaceAgent(a).agentName),
         });
