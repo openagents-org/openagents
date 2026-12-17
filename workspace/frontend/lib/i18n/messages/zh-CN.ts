@@ -1376,8 +1376,6 @@ export const messages: Messages = {
     servicesHint: '让成员发现和使用共享智能体服务。默认对工作区中的所有人隐藏。',
     enableServices: '在侧边栏显示服务',
     experimental: '实验功能',
-    monitorMode: '监控模式',
-    monitorModeHint: '以 2x3 网格概览最近的会话,替代会话列表。',
     notificationSound: '通知提示音',
     notificationSoundHint: '收到新通知或智能体完成工作时播放提示音。',
     testSound: '测试提示音',
@@ -2699,6 +2697,13 @@ export const messages: Messages = {
 
 
   monitor: {
+    title: '监控',
+    open: '监控视图',
+    exit: '会话列表',
+    exitHint: '返回会话列表',
+    showing: '{total} 个会话中的 {shown} 个',
+    working: '{count} 个进行中',
+    finished: '{count} 个已完成',
     searchThreads: '搜索会话(/)',
     searchPlaceholder: '搜索会话…',
     noThreadsFound: '没有找到会话',
