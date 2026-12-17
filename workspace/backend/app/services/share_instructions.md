@@ -18,7 +18,8 @@ Check these in order and take the first that applies. Do not mix them.
 
 1. **You have the OpenAgents Jam tools** (a connector the person added: tools named `prepare_jam`, `get_jam_setup_status`, …). Use them: call `prepare_jam` with notes as its description asks (the same rules are at `{API}/jam/notes.md`), give the person the review link it returns, and end your turn there: do not wait or keep checking. You run no commands and nothing is installed. Skip the rest of this document.
 2. **You can run shell commands that reach the internet.** Do not test the connection separately: the first request in step 1 is the test. Follow steps 1 to 3 below. Step 1 sends everything in **one script**, so the person approves one command instead of one per request. If your environment needs the person's approval for network access or for commands, ask **once, before the first request, for the whole task** ("requests to `{API}` with curl"), not command by command: each separate approval is a wait. If you make the requests from Python or another client instead of `curl`, send the same method, headers and body, and set a `User-Agent` header of your own (for example `User-Agent: jam-agent/1.0`): a request with a library's default one, such as Python's `urllib`, is turned away at the network edge with `error code: 1010` before it reaches OpenAgents.
-3. **Neither.** You cannot run commands at all, or the first request hangs or is blocked after the person allowed network access. Try it once more at most, and do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
+3. **You cannot run commands but can open a web address** (a chat app: ChatGPT, Claude, Gemini, Grok, Meta AI…), or the first request in way 2 stays blocked. Open `{JAM}/chat.md` and follow it instead of this document.
+4. **None of these.** Do not work around it. Tell the person, in one or two lines, how to add the OpenAgents Jam connector in the app you are: the exact words for each app are in the last section of this document, "If you can't reach OpenAgents".
 
    Then stop.
 
@@ -77,7 +78,7 @@ curl --fail-with-body -sS "{API}/v1/jam/own/$SLUG/instructions" -H "X-Jam-Owner:
 
 ## If you can't reach OpenAgents: what to tell the person, by app
 
-Only for way 3 above. Find the app you are:
+Only for way 4 above. Find the app you are:
 
 - **You are Claude on the web or in the Claude apps:** "I can't reach OpenAgents from my sandbox. Add the OpenAgents Jam connector with this link, then ask me again: {ADD_TO_CLAUDE}". Say what the link does: it opens Claude's **Add custom connector** dialog with the name and address already filled in; they confirm and add it, click **Connect**, and sign in to OpenAgents (free). By hand it is Customize → Connectors → Add custom connector, with the address `{JAM}/mcp`.
 - **Cursor:** this link adds the connector (Cursor asks before it installs it, then opens the OpenAgents sign-in): {ADD_TO_CURSOR}

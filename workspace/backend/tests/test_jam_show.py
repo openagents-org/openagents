@@ -137,7 +137,7 @@ def test_requests_written_from_memory_still_work(client, monkeypatch):
 def test_the_notes_step_is_its_own_short_document(client):
     start = client.get("/jam").text
     notes = client.get("/jam/notes.md")
-    assert notes.status_code == 200 and notes.headers["content-type"].startswith("text/markdown")
+    assert notes.status_code == 200 and notes.headers["content-type"].startswith("text/plain")
     assert "A note carries the result itself" in notes.text and "A note carries the result itself" not in start
     assert "/jam/notes.md" in start and "{API}" not in notes.text and "{START}" not in notes.text
     assert "the page link again" in notes.text and "End your turn with the page link again" in start

@@ -153,12 +153,17 @@ def _fill_markdown(text: str) -> str:
             .replace("{ADD_TO_VSCODE}", add_to_vscode_url(jam)))
 
 
-def _markdown_response(text: str, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
+# The instructions are Markdown, served as plain text: chat apps (ChatGPT) read an address with a real
+# browser, which shows plain text but downloads a `text/markdown` file, and the download is blocked there.
+_TEXT = "text/plain; charset=utf-8"
+
+
+def _markdown_response(text: str, media_type: str = _TEXT) -> PlainTextResponse:
     return PlainTextResponse(text, media_type=media_type,
                              headers={"Cache-Control": "public, max-age=300"})
 
 
-def _render_markdown(path: Path, media_type: str = "text/markdown; charset=utf-8") -> PlainTextResponse:
+def _render_markdown(path: Path, media_type: str = _TEXT) -> PlainTextResponse:
     return _markdown_response(_fill_markdown(path.read_text(encoding="utf-8")), media_type)
 
 
