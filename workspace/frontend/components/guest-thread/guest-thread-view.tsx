@@ -38,6 +38,7 @@ import { isControlMessage } from '@/lib/control-messages';
 import { useFormatters, useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
+import { JamNotifyOffer, JamNotifyToggle, useJamNotifications } from '@/components/jam/jam-notifications';
 import { GuestThreadError, type GuestIdentity, type GuestThreadAgent, type GuestThreadInfo, type PinnedArtifact } from '@/lib/guest-thread-api';
 import { AgentPlacePopover, type AgentPlaceKind } from './agent-place-popover';
 import { Clamped } from '@/components/share/clamped';
@@ -347,6 +348,10 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   const [selection, setSelection] = useState<ShareSelection | null>(null);
   const openSelection = useFreshSelection(selection, resources);
   const wide = useWideLayout();
+  // Desktop notifications when an agent answers or someone posts while the page is in the background.
+  const isOwnMessage = useCallback((m: WorkspaceMessage) => (isOwner ? isOwnerMessage(m) : !!guestOf(m)?.id && guestOf(m)?.id === guest?.id), [isOwner, guest?.id]);
+  const notifications = useJamNotifications({ messages, isOwn: isOwnMessage, title: info.thread.title || info.workspace.name, disabled: preview });
+  const notifyMenu = !preview && wide && notifications.supported;
   // What opens by itself: the artifact the owner put up, or else the jam's main one (its "lead"),
   // so a jam shows what was made in it and not only the conversation.
   const ownerPin = info.pinnedArtifact ?? null;
@@ -690,7 +695,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
         </div>
         <JamPageActions comments={commentCount} onComment={commentsTab ? showComments : undefined}
           onShare={preview ? undefined : onShare} url={info.publicUrl || info.url || (typeof window === 'undefined' ? '' : `${window.location.origin}${window.location.pathname}`)}
-          onContinue={isOwner && !preview ? onUpdateWithAgent : undefined} primary={headerPrimary} more={headerActions}
+          onContinue={isOwner && !preview ? onUpdateWithAgent : undefined} primary={headerPrimary} more={notifyMenu ? <>{headerActions}<JamNotifyToggle state={notifications} /></> : headerActions}
           panelOpen={panelOpen} onTogglePanel={twoSides ? () => setPanelOpen((now) => !now) : undefined} />
         {/* Who is signed in, on every tab: their picture and what they have left for cloud copies. The same menu as the People tab's row. */}
         {account && identity && (
@@ -847,6 +852,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
               </Alert>
             ) : info.canPost ? (
               <>
+              {/* After a first message: the offer to be told when the answer comes (a desktop browser only). */}
+              {wide && sendTick > 0 && <JamNotifyOffer state={notifications} agent={statusAgent ? agentDisplayName(statusAgent) : undefined} />}
               {/* Signed out: what asking costs and the way in, as a thin box over the message box. */}
               {askingCopy && loadCredits && statusAgent && credits.kind === 'signed_out' && !((info.freeQuestions?.left ?? 0) > 0) && <CopyCreditsLine agent={agentDisplayName(statusAgent)} state={credits} inAccountRow={!!account && !!accountCredits && accountCredits.level !== 'free'} onSignIn={signInKeepingDraft} onResendVerification={onResendVerification} />}
               <GuestComposer
