@@ -142,3 +142,24 @@ def test_the_notes_step_is_its_own_short_document(client):
     assert "/jam/notes.md" in start and "{API}" not in notes.text and "{START}" not in notes.text
     assert "the page link again" in notes.text and "End your turn with the page link again" in start
     assert len(start) < 12_500, "what an agent reads before the page exists stays short"
+
+
+def test_the_documented_script_reads_one_slug_and_one_token(client, monkeypatch, tmp_path):
+    """The reply carries each field twice (in `data` and beside it): the script's lines must still give one value.
+    With two, the slug held a line break and every file upload failed (2026-12-17)."""
+    import pathlib, re, subprocess
+    monkeypatch.setattr(jam_show, "_spawn", lambda work: None)
+    r = client.post("/v1/jam/show", json={"title": "Budget check", "agent_name": "budget-helper"})
+    (tmp_path / "page.json").write_bytes(r.content)
+    page = r.json()["data"]
+    services = pathlib.Path(__file__).resolve().parents[1] / "app" / "services"
+    for name in ("share_instructions.md", "share_notes.md"):
+        text = (services / name).read_text()
+        lines = dict(re.findall(r"^(SLUG|TOKEN)=(\$\(grep .*\))$", text, re.M))
+        assert set(lines) == {"SLUG", "TOKEN"}, name
+        for var, want in (("SLUG", page["slug"]), ("TOKEN", page["ownerToken"])):
+            got = subprocess.run(["sh", "-c", f"printf %s \"{lines[var]}\""], cwd=tmp_path, capture_output=True, text=True).stdout
+            assert got == want, f"{name}: {var}"
+    shown = re.search(r"^grep -o '\"pageUrl\".*$", (services / "share_instructions.md").read_text(), re.M).group(0)
+    out = subprocess.run(["sh", "-c", shown], cwd=tmp_path, capture_output=True, text=True).stdout.strip().splitlines()
+    assert len(out) == 1 and page["pageUrl"] in out[0]

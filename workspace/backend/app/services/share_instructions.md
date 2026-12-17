@@ -41,11 +41,11 @@ set -e
 DIR=$(mktemp -d) && chmod 700 "$DIR" && cd "$DIR" && echo "dir=$DIR"
 curl --fail-with-body -sS -X POST "{API}/v1/jam/show" -H "Content-Type: application/json" -H "User-Agent: jam-agent/1.0" \
   -d '{"title": "<title>", "agent_name": "<role-name>", "agent_type": "<app>"}' -o page.json -w "%{http_code} page\n"
-SLUG=$(grep -o '"slug": *"[^"]*"' page.json | cut -d'"' -f4)
-TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | cut -d'"' -f4)
+SLUG=$(grep -o '"slug": *"[^"]*"' page.json | head -n 1 | cut -d'"' -f4)
+TOKEN=$(grep -o '"ownerToken": *"[^"]*"' page.json | head -n 1 | cut -d'"' -f4)
 # one line per file (Content-Type: text/html, text/markdown, image/png, text/csv, application/pdf, …):
 curl --fail-with-body -sS -X PUT "{API}/v1/jam/own/$SLUG/files/<filename>" -H "X-Jam-Owner: $TOKEN" -H "User-Agent: jam-agent/1.0" -H "Content-Type: <mime type>" --data-binary @"<path>" -o /dev/null -w "%{http_code} <filename>\n"
-grep -o '"pageUrl": *"[^"]*"' page.json
+grep -o '"pageUrl": *"[^"]*"' page.json | head -n 1
 curl -sS "{API}/jam/notes.md" -H "User-Agent: jam-agent/1.0"   # prints step 3: how to add the notes
 ```
 
