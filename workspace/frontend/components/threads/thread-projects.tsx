@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, LayoutGrid, Check, ChevronDown, ChevronRight, Folder, FolderInput, FolderOpen, FolderPlus, Folders, Info, List, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Check, ChevronDown, ChevronRight, Folder, FolderInput, FolderOpen, FolderPlus, Folders, Info, List, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { WithTooltip } from '@/components/ui/with-tooltip';
@@ -42,12 +42,6 @@ export function ThreadProjectLayoutToggle({ grouped, onChange }: { grouped: bool
     <WithTooltip label={t('threadProjects.grouped')}><ToggleGroupItem value="grouped" className="text-xs"><Folders data-icon="inline-start" />{t('threadProjects.projectsView')}</ToggleGroupItem></WithTooltip>
     <WithTooltip label={t('threadProjects.flat')}><ToggleGroupItem value="flat" className="text-xs"><List data-icon="inline-start" />{t('threads.title')}</ToggleGroupItem></WithTooltip>
   </ToggleGroup>;
-}
-
-/** Opens the monitor view: the newest threads as a grid of live tiles, in place of the list. */
-export function MonitorViewButton({ onOpen }: { onOpen: () => void }) {
-  const t = useT();
-  return <WithTooltip label={t('monitor.open')}><Button variant="outline" size="icon-sm" onClick={onOpen} aria-label={t('monitor.open')} className="shrink-0"><LayoutGrid /></Button></WithTooltip>;
 }
 
 export function ThreadProjectGroup({ project, count, unread, collapsed, onToggle, onDrop, onRename, onRemove, onReorder, onMoveUp, onMoveDown, children }: {

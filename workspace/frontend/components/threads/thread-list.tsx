@@ -24,7 +24,7 @@ import { buildThreadPreview } from './thread-preview';
 import { ThreadRow } from './thread-row';
 import { ThreadRowMenu } from './thread-row-menu';
 import { useThreadProjectActions } from './use-thread-project-actions';
-import { MoveToProjectMenu, ProjectPersonalHint, startThreadDrag, MonitorViewButton, ThreadProjectBar, ThreadProjectGroup, ThreadProjectLayoutToggle } from './thread-projects';
+import { MoveToProjectMenu, ProjectPersonalHint, startThreadDrag, ThreadProjectBar, ThreadProjectGroup, ThreadProjectLayoutToggle } from './thread-projects';
 import { useThreadSearch, useThreadShortcuts } from './use-thread-list-input';
 import { TABS, dmDedupKey, dmDisplayTitle, dmRowId, highlightMatch, type FilterTab, type SortOrder } from './thread-list-utils';
 import { threadPrivacyApplies } from '@/components/chat/thread-privacy-control';
@@ -245,6 +245,8 @@ export function ThreadList() {
     <div className="flex h-full flex-col bg-background">
       <ThreadListHeader
         onNewThread={openNewThread}
+        // The monitor grid is a desktop view; the phone layout has no place for it.
+        onMonitor={isMobile ? undefined : () => setMonitorMode(true)}
         onRefresh={() => { refreshAgents(); refreshDMConversations(); }}
         onSort={setSortOrder}
         sortOrder={sortOrder}
@@ -259,8 +261,6 @@ export function ThreadList() {
       <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-3 pt-0.5 pb-2">
         <ThreadProjectBar model={{ ...projectModel, select: id => { projectModel.select(id); if (filter === 'dms') setFilter('all'); } }} counts={projectCounts} onCreate={() => void createProject()} />
         <ThreadProjectLayoutToggle grouped={projectModel.grouped} onChange={projectModel.setGrouped} />
-        {/* The monitor grid is a desktop view; the phone layout has no place for it. */}
-        {!isMobile && <MonitorViewButton onOpen={() => setMonitorMode(true)} />}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col">
