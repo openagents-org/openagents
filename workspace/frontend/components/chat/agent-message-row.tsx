@@ -23,6 +23,7 @@ import { ReplyCitation, type ReplyCitationData } from './reply-citation';
 import { YumiAgentLocation } from './yumi-agent-location';
 import { YumiSetupCards, yumiSetupCards } from './yumi-setup-cards';
 import { messageModel } from './message-model';
+import { ReplyUsage } from './reply-usage';
 
 export interface AgentMessageRowProps {
   message: WorkspaceMessage;
@@ -70,6 +71,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
           </span>
           {agent && <AgentOwnershipBadge agent={agent} model={messageModel(message, agent)} />}
           {timestamp && <span className="font-normal">{timestamp}</span>}
+          <ReplyUsage usage={message.metadata?.usage} />
         </MessageHeader>
         <Bubble variant="ghost" className="w-full">
           <BubbleContent className="w-full overflow-visible">

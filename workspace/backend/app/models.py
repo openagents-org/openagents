@@ -20,6 +20,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -1694,6 +1695,35 @@ class ModelAccess(Base):
     created_by = Column(Text, nullable=True)           # email or identity of the creator
     status = Column(Text, default="active")            # active | disabled
     created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+
+class TokenUsage(Base):
+    """Tokens one agent reply cost, as the agent's own CLI reported them.
+
+    One row per final reply that carried ``metadata.usage`` (see
+    services/token_usage). Kept apart from ``events`` so the usage page sums a
+    small table by day instead of reading message metadata.
+    """
+    __tablename__ = "token_usage"
+
+    id = Column(Text, primary_key=True)                  # the reply's event id
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    channel = Column(Text, nullable=False)               # channel name the reply was posted in
+    requester_email = Column(Text, nullable=True)        # who asked; NULL when unknown (routines, agent hand-offs)
+    model = Column(Text, nullable=True)
+    day = Column(Text, nullable=False)                   # UTC date "YYYY-MM-DD", what the page groups by
+    input_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))        # not cached
+    output_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cache_read_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cache_write_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    total_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cost_usd = Column(Float, nullable=True)              # the CLI's own estimate; NULL when it gives none
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("idx_token_usage_workspace_day", "workspace_id", "day"),
+    )
 
 
 class Feedback(Base):
