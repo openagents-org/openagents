@@ -59,6 +59,7 @@ export interface UsageAgentRow extends UsageRow { agent: string; displayName: st
 export interface UsageThreadRow extends UsageRow { channel: string | null; title: string | null; private: boolean; deleted: boolean }
 export interface UsagePersonRow extends UsageRow { email: string | null; displayName: string | null }
 export interface UsageModelRow extends UsageRow { model: string | null }
+export interface UsageMissingAgent { agent: string; displayName: string | null; agentType: string | null; reason: 'unsupported' | 'no_counts' }
 export interface UsageDay { date: string; total: number; agents: Record<string, number> }
 
 export interface UsageSummary {
@@ -72,6 +73,8 @@ export interface UsageSummary {
   threads: UsageThreadRow[];
   people: UsagePersonRow[];
   models: UsageModelRow[];
+  /** Agents in view that were connected in the period but reported no tokens. */
+  notReporting: UsageMissingAgent[];
 }
 
 type Raw = Record<string, unknown>;
@@ -100,6 +103,7 @@ export function parseUsageSummary(raw: Raw): UsageSummary {
     threads: list(raw.threads).map((r) => ({ ...row(r), channel: text(r.channel), title: text(r.title), private: r.private === true, deleted: r.deleted === true })),
     people: list(raw.people).map((r) => ({ ...row(r), email: text(r.email), displayName: text(r.display_name) })),
     models: list(raw.models).map((r) => ({ ...row(r), model: text(r.model) })),
+    notReporting: list(raw.not_reporting).map((r) => ({ agent: String(r.agent), displayName: text(r.display_name), agentType: text(r.agent_type), reason: r.reason === 'no_counts' ? 'no_counts' : 'unsupported' })),
   };
 }
 

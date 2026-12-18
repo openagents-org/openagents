@@ -12,10 +12,13 @@ Who sees what:
 - Everyone else sees their own part: replies they asked for, and every reply
   of an agent they own, since that agent spends their account.
 - A thread the viewer cannot open is counted, but not named.
+- Agents in view that were connected in the period but reported nothing are
+  listed with the reason (``not_reporting``).
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query
@@ -27,7 +30,7 @@ from app.models import Channel, TokenUsage, User, WorkspaceMember
 from app.response import ResponseCode, json_response, success_response
 from app.routers.network import _resolve_workspace, _verify_workspace_access
 from app.services.access_model import can_view_channel, resolve_principal
-from app.services.token_usage import RANGES_DAYS, summarize
+from app.services.token_usage import MAX_ROWS, RANGES_DAYS, REPORTING_AGENT_TYPES, summarize
 
 router = APIRouter(prefix="/v1", tags=["Usage"])
 
@@ -97,7 +100,32 @@ def token_usage(
     for row in data["people"]:
         row["display_name"] = display.get((row["email"] or "").lower())
 
+    # Agents in view that were connected in the period but have no counts, and
+    # why: the page says so instead of leaving them out silently.
+    counted = {row["agent"] for row in data["agents"]}
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    missing = []
+    for member in members:
+        if member.agent_name in counted:
+            continue
+        if not whole and (member.owner_email or "").strip().lower() != email:
+            continue
+        seen = member.last_heartbeat
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        if member.status != "online" and (seen is None or seen < since):
+            continue
+        agent_type = (member.agent_type or "").strip().lower()
+        missing.append({
+            "agent": member.agent_name,
+            "display_name": member.display_name,
+            "agent_type": member.agent_type,
+            "reason": "no_counts" if agent_type in REPORTING_AGENT_TYPES else "unsupported",
+        })
+    missing.sort(key=lambda row: (row["reason"], row["agent"]))
+    data["not_reporting"] = missing[:MAX_ROWS]
+
     data["scope"] = "workspace" if whole else "mine"
     data["can_see_workspace"] = bool(principal.is_admin)
-    data["reporting_agent_types"] = ["claude", "codex"]
+    data["reporting_agent_types"] = sorted(REPORTING_AGENT_TYPES)
     return success_response(data)

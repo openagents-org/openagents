@@ -37,7 +37,7 @@ export function ReplyUsage({ usage }: { usage: unknown }) {
           ))}
           {counts.costUsd !== null && (
             <span className="contents">
-              <span className="opacity-70">{t('usage.estimatedCost')}</span>
+              <span className="opacity-70">{t('usage.costAtApiPrices')}</span>
               <span className="text-right">{formatCost(counts.costUsd, locale)}</span>
             </span>
           )}

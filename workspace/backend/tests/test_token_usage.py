@@ -145,3 +145,25 @@ def test_a_thread_the_viewer_cannot_open_is_counted_but_not_named(client, worksp
         (None, None, True, False, 40), (None, None, False, True, 2)]
     own = _usage(client, workspace, "ned")["data"]["threads"]
     assert own[0]["channel"] == "secret" and own[0]["private"] is False
+
+
+def test_connected_agents_without_counts_are_listed_with_the_reason(client, workspace, db, people):
+    now = datetime.now(timezone.utc)
+    db.add_all([
+        WorkspaceMember(workspace_id=workspace["id"], agent_name="gem", agent_type="gemini", status="online"),
+        WorkspaceMember(workspace_id=workspace["id"], agent_name="old-codex", agent_type="codex", status="offline",
+                        last_heartbeat=now - timedelta(days=2), owner_email="mia@acme.test"),
+        WorkspaceMember(workspace_id=workspace["id"], agent_name="gone", agent_type="claude", status="offline",
+                        last_heartbeat=now - timedelta(days=60)),
+        WorkspaceMember(workspace_id=workspace["id"], agent_name="counted", agent_type="claude", status="online"),
+    ])
+    _row(db, workspace, 1, agent="counted", total=10)
+    db.commit()
+
+    rows = _usage(client, workspace, "adam", days=7)["data"]["not_reporting"]
+    listed = {r["agent"]: r["reason"] for r in rows}
+    assert listed["gem"] == "unsupported" and listed["old-codex"] == "no_counts"
+    assert "gone" not in listed and "counted" not in listed
+
+    mine = _usage(client, workspace, "mia", days=7)["data"]["not_reporting"]
+    assert [r["agent"] for r in mine] == ["old-codex"]

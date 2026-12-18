@@ -17,37 +17,80 @@ require('./helpers/temp-home').useTempHome();
 const { buildUsage, usageFromClaudeResult, codexTotals, usageFromCodexTotals } = require('../src/usage');
 const CodexAdapter = require('../src/adapters/codex');
 const BaseAdapter = require('../src/adapters/base');
+const ClaudeAdapter = require('../src/adapters/claude');
 
 describe('usage of a Claude turn', () => {
+  // Two turns of one process; the second handed a sum to a sub-agent.
   const first = {
-    usage: { input_tokens: 2, output_tokens: 3, cache_creation_input_tokens: 19268, cache_read_input_tokens: 0 },
-    total_cost_usd: 0.0964,
+    usage: { input_tokens: 6, output_tokens: 147, cache_read_input_tokens: 20831, cache_creation_input_tokens: 40259 },
+    modelUsage: { 'claude-opus-5-5': { inputTokens: 6, outputTokens: 147, cacheReadInputTokens: 20831, cacheCreationInputTokens: 40259 } },
+    total_cost_usd: 0.2084,
   };
   const second = {
-    usage: { input_tokens: 2, output_tokens: 3, cache_creation_input_tokens: 1827, cache_read_input_tokens: 19268 },
-    total_cost_usd: 0.2020,
+    usage: { input_tokens: 6, output_tokens: 192, cache_read_input_tokens: 41869, cache_creation_input_tokens: 1129 },
+    modelUsage: {
+      'claude-opus-5-5': { inputTokens: 12, outputTokens: 339, cacheReadInputTokens: 62700, cacheCreationInputTokens: 41388 },
+      'claude-haiku-5-5': { inputTokens: 2, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 14839 },
+    },
+    total_cost_usd: 0.3006,
   };
 
-  it('adds the four counts up', () => {
-    assert.deepEqual(usageFromClaudeResult(first), {
-      input_tokens: 2, output_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 19268,
-      total_tokens: 19273, cost_usd: 0.0964,
+  it('counts a new session\'s first turn, whose two counts agree, with its cost', () => {
+    const { usage, totals } = usageFromClaudeResult(first);
+    assert.deepEqual(usage, {
+      input_tokens: 6, output_tokens: 147, cache_read_tokens: 20831, cache_write_tokens: 40259,
+      total_tokens: 61243, cost_usd: 0.2084,
+    });
+    assert.equal(totals.cacheCreationInputTokens, 40259);
+  });
+
+  it('counts a later turn as the growth, with the sub-agent\'s tokens', () => {
+    const { usage } = usageFromClaudeResult(second, usageFromClaudeResult(first).totals);
+    assert.deepEqual(usage, {
+      input_tokens: 8, output_tokens: 195, cache_read_tokens: 41869, cache_write_tokens: 15968,
+      total_tokens: 58040, cost_usd: 0.0922,
     });
   });
 
-  it('books only the growth in cost to a later turn', () => {
-    const usage = usageFromClaudeResult(second, first.total_cost_usd);
-    assert.equal(usage.cost_usd, 0.1056);
-    assert.equal(usage.total_tokens, 21100);
+  it('does not book a resumed session\'s history to the first turn seen of it', () => {
+    // No totals on record: the running counts hold both turns, the turn's own only the second.
+    const { usage, totals } = usageFromClaudeResult(second);
+    assert.deepEqual(usage, {
+      input_tokens: 6, output_tokens: 192, cache_read_tokens: 41869, cache_write_tokens: 1129, total_tokens: 43196,
+    });
+    assert.equal(totals.cacheCreationInputTokens, 56227, 'and the next turn has a base');
   });
 
-  it('leaves the cost out when the running cost went backwards', () => {
-    assert.equal(usageFromClaudeResult(first, 5).cost_usd, undefined);
+  it('falls back to the turn\'s own counts, without a cost, when the running counts went backwards', () => {
+    const { usage } = usageFromClaudeResult(first, usageFromClaudeResult(second).totals);
+    assert.deepEqual(usage, {
+      input_tokens: 6, output_tokens: 147, cache_read_tokens: 20831, cache_write_tokens: 40259, total_tokens: 61243,
+    });
+  });
+
+  it('uses the turn\'s own counts when the CLI gives no per-model totals', () => {
+    const { usage, totals } = usageFromClaudeResult({ usage: first.usage, total_cost_usd: 1 });
+    assert.equal(usage.total_tokens, 61243);
+    assert.equal(usage.cost_usd, undefined);
+    assert.equal(totals, null);
   });
 
   it('reports nothing for a result without counts', () => {
-    assert.equal(usageFromClaudeResult({}), null);
-    assert.equal(usageFromClaudeResult({ usage: { input_tokens: 0, output_tokens: 0 } }), null);
+    assert.equal(usageFromClaudeResult({}).usage, null);
+    assert.equal(usageFromClaudeResult(null).usage, null);
+    assert.equal(usageFromClaudeResult({ usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {} }).usage, null);
+    assert.equal(usageFromClaudeResult({ usage: 'x', modelUsage: { m: null }, total_cost_usd: 'y' }).usage, null);
+  });
+});
+
+describe('Claude session totals', () => {
+  it('are kept per session and survive a restart', () => {
+    const options = { workspaceId: `test-ws-${Math.random().toString(36).slice(2)}`, channelName: 'general', token: 'tok', agentName: 'agent' };
+    const a = new ClaudeAdapter(options);
+    a._saveSessionUsage('s1', { inputTokens: 5, costUsd: 0.1 });
+    const b = new ClaudeAdapter(options);
+    assert.deepEqual(b._sessionUsage().s1, { inputTokens: 5, costUsd: 0.1 });
+    assert.equal(b._sessionUsage().other, undefined);
   });
 });
 
@@ -102,6 +145,12 @@ describe('usage of a Codex turn', () => {
     a._threadUsage.t1 = codexTotals(turn2);
     assert.equal(a._replyUsage(turn1, 't1', 't2').total_tokens, 13350);
     assert.equal(a._threadUsage.t1, undefined, 'totals of a thread no channel uses are dropped');
+  });
+
+  it('gives no number, and does not throw, when counting fails', () => {
+    const a = adapter();
+    a._countReplyUsage = () => { throw new Error('boom'); };
+    assert.equal(a._replyUsage(turn1, null, 't1'), null);
   });
 
   it('counts a guest turn, which never resumes', () => {

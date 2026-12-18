@@ -525,6 +525,38 @@ class ClaudeAdapter extends BaseAdapter {
   }
 
   /** Save a channel's CLI session — never one a guest's turn ran in. */
+  /**
+   * Running token totals per Claude session id, kept across restarts: the
+   * CLI's totals run on for the whole session (see usageFromClaudeResult).
+   */
+  _sessionUsage() {
+    if (!this._sessionUsageTotals) {
+      this._sessionUsageTotals = {};
+      try {
+        const saved = JSON.parse(fs.readFileSync(this._sessionUsageFile(), 'utf-8'));
+        if (saved && typeof saved === 'object') this._sessionUsageTotals = saved;
+      } catch {}
+    }
+    return this._sessionUsageTotals;
+  }
+
+  _sessionUsageFile() {
+    return this._sessionsFile.replace(/\.json$/, '.usage.json');
+  }
+
+  _saveSessionUsage(sessionId, totals) {
+    const all = this._sessionUsage();
+    delete all[sessionId];
+    all[sessionId] = totals;
+    // Sessions come and go (guest runs, resets); keep the most recent ones.
+    const ids = Object.keys(all);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 300))) delete all[id];
+    try {
+      fs.mkdirSync(path.dirname(this._sessionUsageFile()), { recursive: true });
+      fs.writeFileSync(this._sessionUsageFile(), JSON.stringify(all));
+    } catch {}
+  }
+
   _rememberSession(pp, sessionId) {
     if (!sessionId || pp.spawnMode === 'guest' || this._effectiveMode(pp.msgChannel) === 'guest') return;
     this._channelSessions[pp.msgChannel] = sessionId;
@@ -1158,10 +1190,15 @@ class ClaudeAdapter extends BaseAdapter {
         }
       } else if (eventType === 'result') {
         pp.awaitingToolResult = false;
-        // The cost runs on for the life of the process; the token counts are
-        // this turn's own (see usageFromClaudeResult).
-        pp.turnUsage = usageFromClaudeResult(event, pp.costSoFarUsd);
-        if (Number.isFinite(Number(event.total_cost_usd))) pp.costSoFarUsd = Number(event.total_cost_usd);
+        // The tokens this turn cost, sub-agents included (see usageFromClaudeResult).
+        // Counting must never get in the way of the reply itself.
+        try {
+          const counted = usageFromClaudeResult(event, sessionId ? this._sessionUsage()[sessionId] : null);
+          pp.turnUsage = counted.usage;
+          if (counted.totals && sessionId) this._saveSessionUsage(sessionId, counted.totals);
+        } catch {
+          pp.turnUsage = null;
+        }
         if (event.is_error) {
           // Capture the error so _handleMessage can surface it to the user.
           // Without this, an auth/API failure (e.g. 401 invalid token) is only

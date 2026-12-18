@@ -344,6 +344,15 @@ class CodexAdapter extends BaseAdapter {
    * whole thread's history booked to one reply.
    */
   _replyUsage(raw, resumedId, ranId) {
+    // Counting must never get in the way of the reply itself.
+    try {
+      return this._countReplyUsage(raw, resumedId, ranId);
+    } catch {
+      return null;
+    }
+  }
+
+  _countReplyUsage(raw, resumedId, ranId) {
     const totals = codexTotals(raw);
     if (!totals) return null;
     const continued = resumedId && (!ranId || ranId === resumedId);
