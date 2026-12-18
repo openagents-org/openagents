@@ -31,7 +31,7 @@ const { createCliEventQueue } = require('./cli-event-queue');
 const { diskFullNotice } = require('./run-failure');
 const { pendingImport } = require('../session-imports');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
-const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext } = require('./workspace-prompt');
+const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext, buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
 
 const IS_WINDOWS = process.platform === 'win32';
 const MAX_HISTORY_ENTRIES = 50;
@@ -520,7 +520,9 @@ class CodexAdapter extends BaseAdapter {
    * _buildSystemContext, where it is a system message.
    */
   _buildWorkspaceReference(channelName) {
+    const skillName = this._syncWorkspaceSkill();
     return buildCodexWorkspaceReference({
+      skillName,
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       endpoint: this.endpoint,
@@ -533,6 +535,60 @@ class CodexAdapter extends BaseAdapter {
       powershell: this._usesPowershell(),
       ...this.pinnedPromptOpts(channelName),
     });
+  }
+
+  /**
+   * Whether the workspace commands go into a skill file instead of the first
+   * request of every thread. Off unless asked for: OPENAGENTS_CODEX_WORKSPACE_SKILL=1
+   * in the agent's environment (or the connector's).
+   */
+  _workspaceSkillEnabled() {
+    const env = this.agentEnv || process.env;
+    const v = String(env.OPENAGENTS_CODEX_WORKSPACE_SKILL || process.env.OPENAGENTS_CODEX_WORKSPACE_SKILL || '').trim().toLowerCase();
+    return v === '1' || v === 'true';
+  }
+
+  /**
+   * Write (or, with the setting off, remove) the workspace skill file in the
+   * agent's working folder. Returns the skill's name when the file is in
+   * place, '' when the commands must travel in the request as before: the
+   * setting is off, there is no working folder, or the file cannot be written.
+   */
+  _syncWorkspaceSkill() {
+    if (!this.workingDir) return '';
+    const skillName = workspaceSkillName(this.agentName);
+    const skillDir = path.join(this.workingDir, '.codex', 'skills', skillName);
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    if (!this._workspaceSkillEnabled()) {
+      // A file left by an earlier run would still be listed by Codex, with a
+      // token that may since have changed.
+      try { fs.rmSync(skillDir, { recursive: true, force: true }); } catch {}
+      return '';
+    }
+    try {
+      const content = buildCodexSkillMd({
+        endpoint: this.endpoint,
+        workspaceId: this.workspaceId,
+        token: this.token,
+        agentName: this.agentName,
+        disabledModules: this.disabledModules,
+        mode: this._mode,
+        powershell: this._usesPowershell(),
+      });
+      let current = null;
+      try { current = fs.readFileSync(skillFile, 'utf-8'); } catch {}
+      if (current !== content) {
+        fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+        // The file holds the workspace token: owner-only, like Claude's.
+        fs.writeFileSync(skillFile, content, { encoding: 'utf-8', mode: 0o600 });
+        try { fs.chmodSync(skillFile, 0o600); } catch {}
+        this._log(`Wrote workspace skill to ${skillFile}`);
+      }
+      return skillName;
+    } catch (e) {
+      this._log(`Could not write the workspace skill (${e.message}); sending the commands in the request`);
+      return '';
+    }
   }
 
   _usesPowershell(isWindows = IS_WINDOWS) {
@@ -585,10 +641,11 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /**
-   * Codex has no native skills-directory discovery (unlike Claude Code), so
-   * we inject installed Skill Hub skills directly into its context. Each
+   * Older Codex CLIs had no skills-directory discovery (unlike Claude Code),
+   * so installed Skill Hub skills are named in the request itself. Each
    * skill's SKILL.md lives at <workingDir>/.codex/skills/<id>/SKILL.md and
    * Codex (running with cwd=workingDir, full file access) can read it.
+   * codex-cli 0.175.0 lists that folder on its own as well.
    */
   _buildInstalledSkillsSection() {
     let skills = [];

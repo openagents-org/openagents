@@ -419,3 +419,81 @@ describe('Codex on Windows: JSON bodies from PowerShell', () => {
     assert.strictEqual(a._usesPowershell(true), false);
   });
 });
+
+describe('Codex workspace skill (OPENAGENTS_CODEX_WORKSPACE_SKILL)', () => {
+  const skillName = prompts.workspaceSkillName('bot');
+  let dir;
+  before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-codex-skill-')); });
+  after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const adapterIn = (env) => {
+    const a = Object.create(CodexAdapter.prototype);
+    Object.assign(a, {
+      agentName: 'bot', workspaceId: 'ws1', endpoint: 'https://ws.example', token: 'tok',
+      workingDir: dir, agentEnv: env, disabledModules: new Set(), _mode: 'execute', _codexBin: 'codex',
+      _log: () => {}, pinnedPromptOpts: () => ({}),
+    });
+    return a;
+  };
+  const skillFile = () => path.join(dir, '.codex', 'skills', skillName, 'SKILL.md');
+
+  it('the first request carries a pointer, the file carries the commands', () => {
+    const full = prompts.buildCodexWorkspaceReference(BASE);
+    const short = prompts.buildCodexWorkspaceReference({ ...BASE, skillName });
+    assert.ok(short.length < full.length / 4, `${short.length} of ${full.length}`);
+    assert.ok(!short.includes('X-Workspace-Token'));
+    assert.ok(!short.includes('/v1/todos'));
+    assert.match(short, new RegExp(`\\.codex/skills/${skillName}/SKILL\\.md`));
+    // what must hold without reading the file: the to-do rule, the mode, the channel rule
+    assert.ok(short.includes(prompts.TODO_RULE));
+    assert.match(short, /Mode: EXECUTE/);
+    assert.match(short, /CURRENT_CHANNEL/);
+    const file = prompts.buildCodexSkillMd(BASE);
+    assert.match(file, new RegExp(`^---\\nname: ${skillName}\\ndescription: "[^"\\n]+"\\n---\\n`));
+    assert.ok(file.includes('X-Workspace-Token: tok'));
+    assert.match(file, /\/v1\/todos/);
+    assert.ok(!file.includes('channel-aaa'));
+  });
+
+  it('the file gets the PowerShell form when the reference would', () => {
+    assert.ok(prompts.buildCodexSkillMd({ ...BASE, powershell: true }).includes('Invoke-RestMethod'));
+    assert.ok(!prompts.buildCodexSkillMd(BASE).includes('Invoke-RestMethod'));
+  });
+
+  it('off by default: the commands stay in the request and no file is written', () => {
+    const a = adapterIn({});
+    const ref = a._buildWorkspaceReference('channel-aaa');
+    assert.match(ref, /\/v1\/todos/);
+    assert.ok(!fs.existsSync(skillFile()));
+  });
+
+  it('on: writes the file owner-only and sends the pointer', () => {
+    const a = adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' });
+    const ref = a._buildWorkspaceReference('channel-aaa');
+    assert.ok(!ref.includes('/v1/todos'));
+    assert.ok(fs.readFileSync(skillFile(), 'utf-8').includes('X-Workspace-Token: tok'));
+    if (!IS_WINDOWS) assert.strictEqual(fs.statSync(skillFile()).mode & 0o777, 0o600);
+    // same text for every thread of the agent, and the file is not rewritten when unchanged
+    const mtime = fs.statSync(skillFile()).mtimeMs;
+    assert.strictEqual(a._buildWorkspaceReference('channel-bbb'), ref);
+    assert.strictEqual(fs.statSync(skillFile()).mtimeMs, mtime);
+  });
+
+  it('switched off again: the file with its token is removed', () => {
+    adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' })._buildWorkspaceReference('c');
+    assert.ok(fs.existsSync(skillFile()));
+    const ref = adapterIn({})._buildWorkspaceReference('c');
+    assert.ok(!fs.existsSync(skillFile()));
+    assert.match(ref, /\/v1\/todos/);
+  });
+
+  it('falls back to the full request when the file cannot be written', () => {
+    const a = adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' });
+    fs.rmSync(path.join(dir, '.codex'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(dir, '.codex'), 'not a folder');
+    assert.match(a._buildWorkspaceReference('c'), /\/v1\/todos/);
+    fs.rmSync(path.join(dir, '.codex'), { force: true });
+    a.workingDir = '';
+    assert.match(a._buildWorkspaceReference('c'), /\/v1\/todos/);
+  });
+});
