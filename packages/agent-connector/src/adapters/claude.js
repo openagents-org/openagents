@@ -23,7 +23,7 @@ const { spawn } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise, CREDIT_EXHAUSTED, REGION_BLOCKED } = require('./utils');
-const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName } = require('./workspace-prompt');
+const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName, buildChannelHeader } = require('./workspace-prompt');
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
 const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
@@ -557,6 +557,12 @@ class ClaudeAdapter extends BaseAdapter {
       browserEnabled,
       toolMode: this.toolMode,
       glossary,
+      // The channel goes in front of each request (_sendToPersistentProc)
+      // rather than in here: these instructions are then the same for every
+      // thread of the agent, and the model service reads them from its cache
+      // in a new thread instead of writing them again (about 2,600 tokens per
+      // new thread; latency benchmark, 2026-12-17).
+      channelInMessage: true,
     });
 
     const cmd = [claudeBin, '-p', prompt, '--output-format', 'stream-json', '--verbose'];
@@ -1274,7 +1280,7 @@ class ClaudeAdapter extends BaseAdapter {
       type: 'user',
       message: {
         role: 'user',
-        content: [{ type: 'text', text: content }],
+        content: [{ type: 'text', text: `${buildChannelHeader(pp.msgChannel)}\n\n${content}` }],
       },
     }) + '\n';
 

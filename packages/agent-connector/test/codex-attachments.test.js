@@ -52,7 +52,7 @@ function fakeAdapter(overrides = {}) {
     _log() {},
     _saveSessions() {},
     _autoTitleChannel: async () => {},
-    _buildSystemContext: () => 'SYSTEM',
+    _buildSystemContext: () => 'SYSTEM', _buildWorkspaceReference: () => 'SYSTEM',
     sendStatus: async () => {},
     sendResponse: async (channel, content) => { sent.push({ kind: 'response', channel, content }); },
     sendError: async (channel, content) => { sent.push({ kind: 'error', channel, content }); },

@@ -1979,6 +1979,27 @@ class BaseAdapter {
     return true;
   }
 
+  /**
+   * The id of the last request this agent's own session for `channel` holds,
+   * or null when the thread excerpt must carry the whole recent thread (no
+   * session, or the adapter does not track it).
+   */
+  _threadHistorySeenThrough(_channel) {
+    return null;
+  }
+
+  /** `content` with the narrowed thread excerpt (see _applyThreadHistory) widened back to the full one. */
+  static withFullThreadHistory(content, msg) {
+    const h = msg && msg._threadHistory;
+    if (!h) return content;
+    // Matched without its closing line break: an adapter may have trimmed the
+    // request, and a request with no text ends right after the block.
+    const applied = h.applied.trimEnd();
+    const at = String(content).lastIndexOf(applied);
+    if (at < 0) return content;
+    return content.slice(0, at) + h.full.trimEnd() + content.slice(at + applied.length);
+  }
+
   async _applyThreadHistory(channel, msg) {
     // DMs have separate peer sessions. Synthetic nudges have no event boundary.
     if (!channel || channel.startsWith('dm:') || !msg.messageId || msg._threadHistoryApplied) return;
@@ -1987,11 +2008,21 @@ class BaseAdapter {
       const messages = await this.client.getRecentMessages(this.workspaceId, channel, this.token, 100, {
         before: msg.messageId, timeout: 5000, throwOnError: true,
       });
-      const block = buildThreadHistory(messages, channel, msg);
-      if (!block) return;
+      msg._threadHistoryFetched = true;
+      const full = buildThreadHistory(messages, channel, msg);
+      if (!full) return;
+      // An agent that resumes its own session for this thread already holds
+      // everything up to the last request it handled there; sending that
+      // again costs input the model service has not cached. The full excerpt
+      // is kept beside it for a turn that ends up in a new session after all.
+      const seenThrough = this._threadHistorySeenThrough(channel);
+      const block = seenThrough
+        ? buildThreadHistory(messages, channel, msg, { messageId: seenThrough, agentName: this.agentName })
+        : full;
       if (msg.originalContent === undefined) msg.originalContent = msg.content;
       msg.content = block + (msg.content || '');
       msg._threadHistoryApplied = true;
+      if (block !== full) msg._threadHistory = { applied: block, full };
     } catch (e) {
       this._log(`Recent thread history unavailable for ${channel}: ${e.message}`);
     }
