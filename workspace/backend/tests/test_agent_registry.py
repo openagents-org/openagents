@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_hopscotch_provider_in_catalog():
+    """Hopscotch is an OpenAI-compatible provider with chat models."""
+    from app.services.cloud_providers import PROVIDERS
+
+    hopscotch = PROVIDERS["hopscotch"]
+    assert hopscotch.base_url == "https://api.hopscotchlabs.ai/v1"
+    assert hopscotch.models and all(m.category == "chat" for m in hopscotch.models)
+    assert any(m.id == "google-aistudio/gemini-4-neon" for m in hopscotch.models)

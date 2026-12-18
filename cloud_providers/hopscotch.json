@@ -1,0 +1,25 @@
+{
+  "name": "hopscotch",
+  "label": "Hopscotch",
+  "description": "OpenAI-compatible LLM router with 500+ models at provider rate-card prices",
+  "description_zh": "OpenAI 兼容的 LLM 路由，提供 500+ 模型，按各提供商的官方价格计费",
+  "base_url": "https://api.hopscotchlabs.ai/v1",
+  "order": 145,
+  "models": [
+    {
+      "id": "google-aistudio/gemini-4-neon",
+      "category": "chat",
+      "label": "Gemini 4 Neon"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-5",
+      "category": "chat",
+      "label": "Claude Sonnet 5.5"
+    },
+    {
+      "id": "moonshot-kimi/kimi-k3.1-pro",
+      "category": "chat",
+      "label": "Kimi K3.1 Pro"
+    }
+  ]
+}
