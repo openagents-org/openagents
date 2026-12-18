@@ -27,6 +27,13 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const args = process.argv.slice(2);
 const scenario = process.env.FAKE_SCENARIO || 'success';
+const model = args.includes('--model') ? args[args.indexOf('--model') + 1] : null;
+// The account's model list, as a session answer carries it. 'model_unavailable'
+// offers a model the agent is NOT configured with; 'prompt_model_error' offers
+// the configured one and still refuses the prompt (a CLI that checks later).
+const OFFERED = { currentModelId: 'gpt-5.6-sol', availableModels: [{ modelId: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' }] };
+const models = scenario === 'model_unavailable' ? OFFERED
+  : (scenario === 'prompt_model_error' ? { currentModelId: model, availableModels: [{ modelId: model, name: model }] } : null);
 const cap = (o) => { if (process.env.FAKE_CAPTURE) fs.appendFileSync(process.env.FAKE_CAPTURE, JSON.stringify({ pid: process.pid, args, cwd: process.cwd(), ...o }) + '\\n'); };
 const w = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const note = (method, params) => w({ jsonrpc: '2.0', method, params });
@@ -87,6 +94,10 @@ async function prompt(msg) {
     fail(msg.id, -32603, 'Internal error', 'throttling: too many requests for ' + process.env.ACME_SERVICE_KEY);
     return;
   }
+  if (scenario === 'prompt_model_error') {
+    fail(msg.id, -32603, 'Internal error', "The model '" + model + "' is not available. Please use '/model' to select a different model.");
+    return;
+  }
   // success: narration, an MCP tool call, then the answer.
   note('_kiro.dev/metadata', { sessionId: sid, contextUsagePercentage: 9 });
   upd(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Need the codeword.' } });
@@ -133,7 +144,7 @@ process.stdin.on('data', (c) => {
       if (scenario === 'agent_not_found') {
         note('_kiro.dev/agent/not_found', { sessionId: SID, requestedAgent: args[args.indexOf('--agent') + 1], fallbackAgent: 'kiro_default' });
       }
-      ok(msg.id, { sessionId: SID, modes: { currentModeId: 'kiro_default', availableModes: [] } });
+      ok(msg.id, { sessionId: SID, modes: { currentModeId: 'kiro_default', availableModes: [] }, ...(models ? { models } : {}) });
     } else if (msg.method === 'session/load') {
       if (scenario === 'stale' && msg.params.sessionId !== SID) {
         fail(msg.id, -32603, 'Internal error', 'Failed to start session: Session not found: ' + msg.params.sessionId);
@@ -147,7 +158,7 @@ process.stdin.on('data', (c) => {
       upd(msg.params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' }, _meta: meta });
       upd(msg.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD ANSWER' }, _meta: meta });
       upd(msg.params.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'old', title: 'old_tool', _meta: meta });
-      ok(msg.id, { modes: { currentModeId: 'kiro_default', availableModes: [] } });
+      ok(msg.id, { modes: { currentModeId: 'kiro_default', availableModes: [] }, ...(models ? { models } : {}) });
     } else if (msg.method === 'session/prompt') {
       prompt(msg);
     } else if (msg.method === 'session/cancel') {
@@ -410,6 +421,52 @@ describe('KiroAdapter — refusals and failures', () => {
     assert.equal(requests('session/prompt').length, 0, 'no prompt is sent');
     assert.equal(a._captured.error.length, 1);
     assert.match(a._captured.error[0], /"researcher" was not found/);
+    assert.deepEqual(a._captured.response, []);
+  });
+
+  // #1132: the workspace model was one this Kiro account could not use, so the
+  // agent looked ready and only the first prompt failed.
+  it('refuses the turn before prompting when the account does not offer the configured model', async () => {
+    const a = makeAdapter({ scenario: 'model_unavailable' });
+    a.workspaceModel = 'claude-opus-5.5';
+    await send(a);
+    assert.equal(requests('session/new').length, 1);
+    assert.equal(requests('session/prompt').length, 0, 'no prompt is sent');
+    assert.equal(a._captured.error.length, 1);
+    assert.match(a._captured.error[0], /"claude-opus-5\.5"/);
+    assert.match(a._captured.error[0], /gpt-5\.6-sol/);
+    assert.deepEqual(a._captured.response, []);
+  });
+
+  it('refuses a resumed session the same way and leaves the remembered one alone', async () => {
+    fs.mkdirSync(path.dirname(sessionsFile()), { recursive: true });
+    fs.writeFileSync(sessionsFile(), JSON.stringify({
+      thread: { sessionId: 'b07c91e7-ebd7-4551-8651-7159b0a70331', workingDir: workDir, agent: null, briefing: 'x' },
+    }));
+    const a = makeAdapter({ scenario: 'model_unavailable' });
+    a.workspaceModel = 'claude-opus-5.5';
+    await send(a);
+    assert.equal(requests('session/load').length, 1);
+    assert.equal(requests('session/prompt').length, 0, 'no prompt is sent');
+    assert.match(a._captured.error[0], /"claude-opus-5\.5"/);
+    assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, 'b07c91e7-ebd7-4551-8651-7159b0a70331');
+  });
+
+  it('runs the turn when the session names no models at all', async () => {
+    const a = makeAdapter({ agentEnv: { KIRO_MODEL: 'claude-opus-5.5' } });
+    await send(a);
+    assert.equal(requests('session/prompt').length, 1);
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    assert.deepEqual(a._captured.error, []);
+  });
+
+  it('explains a prompt the account\'s model list refused', async () => {
+    const a = makeAdapter({ scenario: 'prompt_model_error' });
+    a.workspaceModel = 'claude-opus-5.5';
+    await send(a);
+    assert.equal(a._captured.error.length, 1);
+    assert.match(a._captured.error[0], /list-models/);
+    assert.match(a._captured.error[0], /is not available/);
     assert.deepEqual(a._captured.response, []);
   });
 
