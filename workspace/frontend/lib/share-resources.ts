@@ -6,6 +6,7 @@
 import { getApiBaseUrl } from '@/lib/api-base';
 import { guestHeaders, request, type GuestApiOptions } from '@/lib/guest-thread-api';
 import { jamHeaders, type JamCredentials } from '@/lib/jam-api';
+import { toNoteTranslation, type NoteTranslation } from '@/lib/jam-note-language';
 import type { RoutineItem } from '@/lib/types';
 
 export interface ShareFile {
@@ -136,6 +137,8 @@ export interface ShareResourceSource {
   fetchResources(): Promise<ShareResources>;
   fetchFile(id: string, signal?: AbortSignal): Promise<Response>;
   fetchScreenshot(id: string, signal?: AbortSignal): Promise<Response>;
+  /** The jam's notes in `lang` (hosted): a machine translation, made once per note and language. */
+  fetchNoteTranslation?(lang: string): Promise<NoteTranslation>;
 }
 
 async function bytes(url: string, headers: Record<string, string>, signal: AbortSignal | undefined, fetchImpl: typeof fetch): Promise<Response> {
@@ -153,6 +156,7 @@ export function guestResourceSource(token: string, options: GuestApiOptions = {}
     fetchResources: async () => toShareResources(await request(`${base()}/resources`, { method: 'GET', headers: guestHeaders(token) }, options)),
     fetchFile: (id, signal) => bytes(`${base()}/files/${encodeURIComponent(id)}`, guestHeaders(token) || {}, signal, fetchImpl),
     fetchScreenshot: (id, signal) => bytes(`${base()}/browsers/${encodeURIComponent(id)}/screenshot`, guestHeaders(token) || {}, signal, fetchImpl),
+    fetchNoteTranslation: async (lang) => toNoteTranslation(await request(`${base()}/notes/translation?lang=${encodeURIComponent(lang)}`, { method: 'GET', headers: guestHeaders(token) }, options)),
   };
 }
 
@@ -166,5 +170,6 @@ export function jamResourceSource(creds: JamCredentials, options: GuestApiOption
     fetchResources: async () => toShareResources(await request(`${base()}/resources?${query}`, { method: 'GET', headers: headersNow() }, options)),
     fetchFile: (id, signal) => bytes(`${base()}/files/${encodeURIComponent(id)}?${query}`, headersNow(), signal, fetchImpl),
     fetchScreenshot: (id, signal) => bytes(`${base()}/browsers/${encodeURIComponent(id)}/screenshot?${query}`, headersNow(), signal, fetchImpl),
+    fetchNoteTranslation: async (lang) => toNoteTranslation(await request(`${base()}/notes/translation?${query}&lang=${encodeURIComponent(lang)}`, { method: 'GET', headers: headersNow() }, options)),
   };
 }

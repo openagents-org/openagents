@@ -197,6 +197,14 @@ def test_choosing_a_cloud_copy_seals_it_at_once_from_what_the_draft_holds(client
     assert bare["copy"]["selected"] == {"files": [], "skills": [], "knowledge": False}
 
 
+def _asked(run) -> str:
+    """What the person wrote, without the line that asks the copy to reply in their language."""
+    from app.services.jam_cloud import copies
+    text = run["prompt"]["text"]
+    assert text.endswith(copies.LANGUAGE_RULE)
+    return text[:-len(copies.LANGUAGE_RULE)].rstrip()
+
+
 def test_the_pack_holds_only_what_the_owner_selected(client, db, cloud, no_push):
     data, owner, network, _ = _created(client)
     # Only the owner credential reaches the pack.
@@ -304,7 +312,7 @@ def test_a_guests_request_runs_at_the_provider_paid_by_the_guest(client, db, clo
     assert _post(client, token, guest["session"], "@site-helper make the title Hello").status_code == 200
     run = cloud.started[-1]
     assert run["payer"] == {"subject": "maya@guest-acct.test", "email": "maya@guest-acct.test", "display_name": "Maya", "trial_eligible": True}
-    assert run["prompt"]["text"] == "make the title Hello" and run["prompt"]["sender"] == "Maya"
+    assert _asked(run) == "make the title Hello" and run["prompt"]["sender"] == "Maya"
     kinds = [(m["kind"], m["text"]) for m in run["prompt"]["thread"]]
     assert ("agent_self", "Hi, I can edit this page.") in kinds and ("person", "Build me a landing page.") in kinds
     assert not any("make the title Hello" in text for _, text in kinds), "the request itself is not repeated in the thread"
@@ -396,7 +404,7 @@ def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push)
     first = cloud.started[-1]
     _finish(client, first, output="First done.")
     second = cloud.started[-1]
-    assert second["prompt"]["text"] == "second" and second["payer"]["email"] == "sam@guest-acct.test"
+    assert _asked(second) == "second" and second["payer"]["email"] == "sam@guest-acct.test"
     _callback(client, second, {"event": "started", "run_id": second["run_id"]})
     processed = [m for m in _messages(client, token) if (m["metadata"] or {}).get("queue_status") == "processed"]
     assert second["run_id"] in [m["metadata"]["queue_id"] for m in processed]
@@ -408,11 +416,11 @@ def test_requests_wait_their_turn_and_show_as_queued(client, db, cloud, no_push)
     _finish(client, second, output="Second done.")
     third = cloud.started[-1]
     seen = [m["text"] for m in third["prompt"]["thread"]]
-    assert third["prompt"]["text"] == "third" and not any("fourth" in text for text in seen)
+    assert _asked(third) == "third" and not any("fourth" in text for text in seen)
     assert any("second" in text for text in seen)            # answered requests are part of the conversation
     _finish(client, third, output="Third done.")
     fourth = cloud.started[-1]
-    assert fourth["prompt"]["text"] == "fourth" and any("third" in m["text"] for m in fourth["prompt"]["thread"])
+    assert _asked(fourth) == "fourth" and any("third" in m["text"] for m in fourth["prompt"]["thread"])
     _finish(client, fourth, output="Fourth done.")
     # Two people ask in the same moment: the later message is already posted when the earlier one's run
     # starts, but has no run of its own yet. It still isn't shown to the earlier run. A plain comment is.
@@ -439,7 +447,7 @@ def test_no_credits_is_explained_to_the_asker_and_nothing_runs(client, db, cloud
     assert db.query(JamCopyRun).filter_by(kind="request").one().state == "refused"
     # The next request is not stuck behind it.
     _post(client, token, guest["session"], "@site-helper again")
-    assert cloud.started[-1]["prompt"]["text"] == "again"
+    assert _asked(cloud.started[-1]) == "again"
     # The provider being down is said plainly too.
     _finish(client, cloud.started[-1], output="ok")
     cloud.answers.append(provider.ProviderError("down"))
@@ -666,7 +674,7 @@ def test_with_approval_on_a_request_runs_only_after_the_owner_approves_and_the_a
     assert len(cloud.started) == before + 1
     run = cloud.started[-1]
     assert run["payer"]["email"] == "maya@guest-acct.test"    # the asker pays, not the owner who approved
-    assert run["prompt"]["text"] == "make the title blue"
+    assert _asked(run) == "make the title blue"
     # The approved request is the prompt; it isn't repeated in the conversation the copy is shown.
     assert not any("make the title blue" in m["text"] for m in run["prompt"]["thread"])
     # A declined request never runs.
@@ -895,7 +903,7 @@ def test_the_owner_asks_their_own_copy_when_signed_in(client, db, cloud, no_push
     posted = db.get(EventRecord, r.json()["data"]["id"])
     assert posted.source == "human:owner" and r.json()["data"]["metadata"]["share_owner"] is True
     assert len(cloud.started) == before + 1
-    assert cloud.started[-1]["payer"]["email"] == "alex@acme.test" and cloud.started[-1]["prompt"]["text"] == "hi again"
+    assert cloud.started[-1]["payer"]["email"] == "alex@acme.test" and _asked(cloud.started[-1]) == "hi again"
     run = db.query(JamCopyRun).filter_by(id=cloud.started[-1]["run_id"]).one()
     assert run.payer_email == "alex@acme.test"
     # A sign-in that doesn't verify charges nobody.
@@ -1132,7 +1140,7 @@ def test_a_waiting_request_can_be_taken_back_by_its_sender_only(client, db, clou
     # The copy goes straight on to the next waiting request and never sees the cancelled one.
     _finish(client, cloud.started[-1], output="First done.")
     nxt = cloud.started[-1]
-    assert nxt["prompt"]["text"] == "third" and not any("second" in m["text"] for m in nxt["prompt"]["thread"])
+    assert _asked(nxt) == "third" and not any("second" in m["text"] for m in nxt["prompt"]["thread"])
     # Once the copy is on it, it can't be taken back.
     _callback(client, nxt, {"event": "started", "run_id": nxt["run_id"]})
     assert _cancel(client, token, maya["session"], third).status_code == 409
@@ -1194,7 +1202,7 @@ def test_the_copy_keeps_answering_until_the_owners_agent_connects(client, db, cl
     assert client.get(f"/v1/jam/copy?network={network}", headers=owner).json()["data"]["mode"] == "cloud"
     guest = _guest(client, token, "Maya")
     _post(client, token, guest["session"], "@site-helper still there?")
-    assert cloud.started[-1]["prompt"]["text"] == "still there?"
+    assert _asked(cloud.started[-1]) == "still there?"
     _finish(client, cloud.started[-1], output="Yes.")
     # The owner's agent redeems it: now the jam's agent is the one on their computer.
     r = client.post(f"/v1/jam/connect/{code}", json={"type": "claude"})
@@ -2608,7 +2616,7 @@ def test_a_fast_page_gets_a_cloud_agent_once_its_topics_arrive(client, db, cloud
     token = r.json()["data"]["jam"]["guestUrl"].rsplit("/", 1)[1]
     guest = _free_guest(client, token)
     assert _free_post(client, token, guest["session"], "@budget-helper which line is worst?").status_code == 200
-    assert len(cloud.started) == 2 and cloud.started[-1]["prompt"]["text"] == "which line is worst?"
+    assert len(cloud.started) == 2 and _asked(cloud.started[-1]) == "which line is worst?"
     # More topics later rebuild what it knows; they don't start a second agent.
     client.post(own, headers=head, json={"add_topics": [{"title": "Hosting", "summary": "Hosting ran 13,300 over. " * 8}]})
     assert db.query(JamCopy).count() == 1

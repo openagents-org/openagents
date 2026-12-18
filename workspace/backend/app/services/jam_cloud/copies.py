@@ -883,6 +883,16 @@ def _retry_later(run: JamCopyRun) -> bool:
     return run.kind == "readiness" and run.state == "waiting" and bool((run.job or {}).get("attempts"))
 
 
+# A copy's knowledge is written in its owner's language, and without this line it tends to answer in
+# that language whatever the question was asked in. Sent with each request (not stored with it), so
+# copies made before the rule was in their standing instructions follow it too.
+LANGUAGE_RULE = "[Reply in the language this request is written in, unless it asks for another language.]"
+
+
+def _in_their_language(text: str) -> str:
+    return f"{text.rstrip()}\n\n{LANGUAGE_RULE}" if text.strip() else text
+
+
 def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
     """Ask the provider to run it. True when it is on its way; False when it ended here (refused, unreachable)."""
     workspace = db.get(Workspace, copy.workspace_id)
@@ -909,7 +919,8 @@ def _start(db, copy: JamCopy, run: JamCopyRun) -> bool:
         "pack": {"version": pack.version, "url": bucket.sign_get(pack.object_key, link_seconds), "sha256": pack.sha256, "bytes": pack.bytes},
         "workspace": {"get_url": bucket.sign_get(saved.object_key, link_seconds) if saved else None,
                       "put_url": bucket.sign_put(run.workspace_key, link_seconds), "max_bytes": config.JAM_WORKSPACE_MAX_BYTES},
-        "prompt": {"text": job.get("text") or "", "sender": job.get("sender") or "",
+        "prompt": {"text": _in_their_language(job.get("text") or "") if run.kind == "request" and not _is_live(run) else job.get("text") or "",
+                   "sender": job.get("sender") or "",
                    "thread": thread_context(db, copy, run.trigger_event_id) if run.kind == "request" else []},
         "callback": {"url": f"{config.PUBLIC_API_BASE.rstrip('/')}/v1/jam/copy-runs/{run.id}/events", "token": token},
     }

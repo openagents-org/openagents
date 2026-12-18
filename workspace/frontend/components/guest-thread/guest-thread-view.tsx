@@ -46,6 +46,7 @@ import { LiveBadge } from '@/components/share/jam-live';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import type { ArtifactCommentsSetup } from './artifact-comments';
 import { NoteComments } from './note-comments';
+import { useNoteLanguage } from './note-language';
 import type { CommentsClient } from '@/lib/jam-comments';
 import { CopyCreditsLine, VerifyCreditsCard, useJamCredits, type LoadCredits } from './copy-credits';
 import {
@@ -246,7 +247,9 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   // Who the message box offers after "@": everyone in the jam but the viewer.
   const pingable = useMemo(() => people.filter((p) => !p.isSelf).map((p) => ({ name: p.name, avatarSeed: p.avatarSeed })), [people]);
   // What the session covered: each topic is a page on the left, listed in the row over it.
-  const topics = useMemo(() => jamTopics(messages), [messages]);
+  const writtenTopics = useMemo(() => jamTopics(messages), [messages]);
+  // In the reader's language when the notes are in another one (a machine translation, marked as one).
+  const { topics, line: noteLanguageLine } = useNoteLanguage(resourceSource, writtenTopics);
   const [topicOpen, setTopicOpen] = useState<string | null>(null);
   // The note at the top of the page of notes, as the reader scrolls it.
   const [noteAt, setNoteAt] = useState<string | null>(null);
@@ -623,7 +626,8 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
   });
   const notePage = () => {
     const asked = statusAgent && canWrite && !guestAsksOff ? agentDisplayName(statusAgent) : null;
-    return (
+    return (<>
+      {noteLanguageLine}
       <JamNotePage sections={topics.map((topic) => ({
         id: topic.id, title: topic.title,
         byline: topic.addedBy ? <span data-jam-topic-added-by="">{t('jamAdd.addedBy', { name: topic.addedBy })}</span> : undefined,
@@ -634,7 +638,7 @@ export function GuestThreadView({ info, messages, hasOlder, olderState = 'idle',
           </Button>
         ) : undefined,
       }))} onReading={readingNote} active={noteAt && topics.some((x) => x.id === noteAt) ? noteAt : shownTopic?.id ?? topics[0]?.id ?? null} onPick={openTopic} indexLabel={t('jamNote.contents')} />
-    );
+    </>);
   };
   const artifactView = (selection: ShareSelection, docked = false) => (
     <ShareArtifactViewer source={resourceSource!} selection={selection} onClose={closeArtifact} comments={commentsSetup} {...(docked ? { toolbar: toolsEl, commentsDock: { host: commentsEl, show: showComments, onCount: setCommentCount } } : {})}

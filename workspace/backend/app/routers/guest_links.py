@@ -874,6 +874,23 @@ def guest_resources(token: str, db: Session = Depends(get_db), authorization: Op
         return _fail(e)
 
 
+def _notes_in(db: Session, workspace, channel, lang: str):
+    """The jam's notes in `lang`. The session is let go before the model is asked: a translation can take a while."""
+    from app.services import jam_translate
+    notes, workspace_id = jam_translate.notes_of(db, workspace, channel), str(workspace.id)
+    db.close()
+    return _ok(jam_translate.notes_in(workspace_id, notes, (lang or "").strip().lower()[:8]))
+
+
+@router.get("/guest-links/public/{token}/notes/translation")
+def guest_notes_translation(token: str, lang: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    try:
+        _link, workspace, channel = svc.live_link(db, token, authorization)
+    except svc.LinkError as e:
+        return _fail(e)
+    return _notes_in(db, workspace, channel, lang)
+
+
 @router.get("/guest-links/public/{token}/files/{file_id}")
 def guest_file(token: str, file_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     try:
@@ -901,6 +918,16 @@ def room_resources(network: str, db: Session = Depends(get_db), x_workspace_toke
         return _ok(svc.thread_resources(db, workspace, channel))
     except svc.LinkError as e:
         return _fail(e)
+
+
+@router.get("/guest-links/jam/notes/translation")
+def room_notes_translation(network: str, lang: str, db: Session = Depends(get_db), x_workspace_token: Optional[str] = Header(None),
+        authorization: Optional[str] = Header(None)):
+    try:
+        workspace, channel = svc.owner_room(db, network, x_workspace_token, authorization)
+    except svc.LinkError as e:
+        return _fail(e)
+    return _notes_in(db, workspace, channel, lang)
 
 
 @router.get("/guest-links/jam/files/{file_id}")
