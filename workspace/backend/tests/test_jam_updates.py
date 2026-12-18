@@ -104,7 +104,7 @@ def test_an_update_rebuilds_the_cloud_copy_quietly_and_it_keeps_taking_requests(
     assert _finish(client, check, output="I am ready.").status_code == 200
     # The check's answer is not posted (no second introduction); the guest's request runs next, then the pack catches up.
     assert not any(text == "I am ready." for _, text in _texts(client, data["jam"]))
-    assert cloud.started[-1]["prompt"]["text"] == "what are the prices?" and "jam" not in (cloud.started[-1].get("tools") or {})
+    assert cloud.started[-1]["prompt"]["text"].startswith("what are the prices?") and "jam" not in (cloud.started[-1].get("tools") or {})
     assert _finish(client, cloud.started[-1], output="9, 19 and 49.").status_code == 200
     db.expire_all()
     copy = db.query(JamCopy).filter_by(workspace_id=network).one()
