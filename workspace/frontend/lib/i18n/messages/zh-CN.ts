@@ -3376,6 +3376,11 @@ export const messages: Messages = {
     emptyTitle: '此时间范围内没有上报的用量',
     emptyBody: '运行 Claude Code 或 Codex 的智能体，在其电脑运行最新版 OpenAgents 应用后，会随每条回复上报 Token。其他类型的智能体暂不上报。',
     footnote: '这些是各智能体从其所在电脑上报的数字：目前支持 Claude Code 和 Codex。其他类型智能体的回复，以及运行旧版 OpenAgents 应用的电脑上的回复，不计入。订阅套餐并不按 Token 计费；显示的费用是同样用量按 API 价格的花费。',
+    costAtApiPrices: '按 API 价格',
+    missingTitle: '未计入',
+    missingBody: '这些智能体在此时间范围内连接过，但没有上报 Token。',
+    missingUnsupported: '此类型的智能体暂不上报 Token：',
+    missingNoCounts: '未收到用量。该智能体在此时间范围内没有回复，或其电脑运行的是旧版 OpenAgents 应用：',
     loadFailed: '无法加载用量，请稍后再试。',
   },
   agentUsage: {

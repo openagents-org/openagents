@@ -3420,6 +3420,11 @@ export const messages = {
     emptyTitle: 'No usage reported in this period',
     emptyBody: 'Agents that run Claude Code or Codex report their tokens with each reply once their computer runs the latest OpenAgents app. Other agent types do not report tokens yet.',
     footnote: 'These are the counts each agent reported from the computer it runs on: Claude Code and Codex today. Replies from other agent types, and from computers on an older OpenAgents app, are not counted. A subscription plan is not billed per token; the cost shown is what the same use would cost at API prices.',
+    costAtApiPrices: 'At API prices',
+    missingTitle: 'Not counted',
+    missingBody: 'These agents were connected in this period, but no tokens were reported for them.',
+    missingUnsupported: 'This agent type does not report tokens yet:',
+    missingNoCounts: 'No counts received. The agent has not replied in this period, or its computer runs an older OpenAgents app:',
     loadFailed: 'Could not load usage. Try again later.',
   },
   agentUsage: {

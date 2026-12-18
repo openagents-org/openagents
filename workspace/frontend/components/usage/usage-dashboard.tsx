@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useFormatters, useT } from '@/lib/i18n';
 import { threadPath } from '@/lib/thread-link';
 import {
-  changeFrom, dailySeries, formatCost, formatTokens, type UsageRow, type UsageSummary,
+  changeFrom, dailySeries, formatCost, formatTokens, type UsageMissingAgent, type UsageRow, type UsageSummary,
 } from '@/lib/token-usage';
 import { cn } from '@/lib/utils';
 import { UsageChart, seriesColor } from './usage-chart';
@@ -119,6 +119,40 @@ function Ranked({ heading, rows, total, showCost }: { heading: string; rows: Ran
   );
 }
 
+/** Agents we have no numbers for, and why: missing is fine, silent is not. */
+function NotReporting({ agents }: { agents: UsageMissingAgent[] }) {
+  const t = useT();
+  if (!agents.length) return null;
+  const groups: [string, UsageMissingAgent[]][] = [
+    [t('usage.missingUnsupported'), agents.filter((a) => a.reason === 'unsupported')],
+    [t('usage.missingNoCounts'), agents.filter((a) => a.reason === 'no_counts')],
+  ];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('usage.missingTitle')}</CardTitle>
+        <CardDescription>{t('usage.missingBody')}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {groups.filter(([, list]) => list.length > 0).map(([label, list]) => (
+          <div key={label} className="flex flex-col gap-2">
+            <p className="text-sm text-muted-foreground">{label}</p>
+            <ul className="flex flex-wrap gap-2">
+              {list.map((a) => (
+                <li key={a.agent} className="flex items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 text-sm">
+                  <AgentAvatar name={a.agent} size={18} />
+                  <span className="max-w-40 truncate">{a.displayName || a.agent}</span>
+                  {a.agentType && <span className="text-xs text-muted-foreground">{a.agentType}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function UsageEmpty() {
   const t = useT();
   return (
@@ -140,7 +174,7 @@ export function UsageDashboard({ summary, workspaceId, query }: { summary: Usage
   const t = useT();
   const { locale, formatNumber } = useFormatters();
   const { totals } = summary;
-  if (!totals.replies) return <UsageEmpty />;
+  if (!totals.replies) return <div className="flex flex-col gap-4"><UsageEmpty /><NotReporting agents={summary.notReporting} /></div>;
 
   const series = dailySeries(summary);
   const label = (name: string) => summary.agents.find((a) => a.agent === name)?.displayName || name;
@@ -222,6 +256,8 @@ export function UsageDashboard({ summary, workspaceId, query }: { summary: Usage
           </Tabs>
         </CardContent>
       </Card>
+
+      <NotReporting agents={summary.notReporting} />
 
       <p className="text-xs text-muted-foreground">{t('usage.footnote')}</p>
     </div>

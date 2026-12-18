@@ -29,6 +29,8 @@ MAX_TOKENS = 2_000_000_000
 MAX_COST_USD = 100_000.0
 RANGES_DAYS = (7, 30, 90)
 MAX_ROWS = 50
+# Agent types whose connector adapter reports usage today.
+REPORTING_AGENT_TYPES = frozenset({"claude", "codex"})
 
 
 def clean_usage(raw: Any) -> Optional[Dict[str, Any]]:
