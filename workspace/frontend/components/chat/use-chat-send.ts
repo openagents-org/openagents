@@ -20,6 +20,14 @@ import type { SessionPendingEntry } from './use-pending-queue';
 export type ReplyTargets = Record<string, WorkspaceMessage | undefined>;
 
 /** Sends from the composer: optimistic echo, upload, routing and failure recovery. */
+/** A file in the message could not be uploaded; the message itself was never sent. */
+class UploadStageError extends Error {
+  constructor(readonly filename: string, readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'UploadStageError';
+  }
+}
+
 export function useChatSend({ currentSessionId, currentSession, currentUser, agents, displayMessages, dm, replyTarget, setReplyTargets, setOptimisticMessages, setPendingQueue, setScrollKey, setCurrentSessionId, markSessionUnarchived, forceRefresh, prevSessionIdRef, setCurrentDraft }: {
   currentSessionId: string | null;
   currentSession: WorkspaceSession | undefined;
@@ -144,8 +152,12 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           const uploadChannel = isDM && dmCounterpart ? dmSessionId(myAddr, dmCounterpart) : sessionId;
           await Promise.all(files.map(async (pf, i) => {
             if (uploads[i]) return;
-            const f = await workspaceApi.uploadFile(pf.file, uploadChannel);
-            uploads[i] = { fileId: f.id, filename: f.filename, contentType: f.contentType, url: workspaceApi.getFileUrl(f.id) };
+            try {
+              const f = await workspaceApi.uploadFile(pf.file, uploadChannel);
+              uploads[i] = { fileId: f.id, filename: f.filename, contentType: f.contentType, url: workspaceApi.getFileUrl(f.id) };
+            } catch (cause) {
+              throw new UploadStageError(pf.file.name, cause);
+            }
           }));
           attachments = uploads.filter((a): a is Attachment => !!a);
         }
@@ -197,17 +209,26 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         forceRefresh();
       };
 
-      const markFailed = (err: unknown) => {
+      const markFailed = (failure: unknown) => {
         setPendingQueue((prev) => prev.filter((p) => p.id !== pendingId));
         // The message stays where it was, marked as not sent, with Retry on it:
         // dropping it made a failed send look like one that went through and
         // then vanished. Only the "…" waiting bubble goes.
-        const detail = err instanceof ApiError && err.status === 401
+        const err = failure instanceof UploadStageError ? failure.cause : failure;
+        const reason = err instanceof ApiError && err.status === 401
           // Already retried with a refreshed sign-in (see WorkspaceApi.request):
           // this account may not post here, or its sign-in can't be renewed.
           ? t('chat.sendForbidden')
           : err instanceof ApiError && err.serverMessage ? err.serverMessage
           : err instanceof Error && err.message ? err.message : '';
+        // Which step failed, and what Retry will do about it.
+        const why = reason || t('delivery.noReason');
+        const detail = failure instanceof UploadStageError ? t('delivery.uploadStageFailed', { name: failure.filename, reason: why })
+          // No answer at all: the message may have been stored. Retry reuses
+          // the same idempotency key, so it is never stored twice.
+          : !(err instanceof ApiError) ? t('delivery.sendUncertain', { reason: why })
+          : files.length > 0 ? t('delivery.submitStageFailed', { reason: why })
+          : reason;
         setOptimisticMessages((prev) => prev.flatMap((m) => {
           if (m.messageId === loadingOptimisticMsg.messageId) return [];
           if (m.messageId !== userOptimisticMsg.messageId) return [m];

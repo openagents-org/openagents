@@ -16,7 +16,7 @@ import { ApprovalCard } from './approval-card';
 import { CopyMessageButton } from './copy-message-button';
 import { CopyMessageLink } from './copy-message-link';
 import { HandoffCard } from './handoff-card';
-import { MarkdownContent } from './markdown-content';
+import { LONG_AGENT_MESSAGE_CHARS, LongMessageContent } from './long-message-content';
 import { MessageAttachments, type MessageAttachment } from './message-attachments';
 import { CompletionAudience } from './message-audience';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
@@ -84,7 +84,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
             ) : (
               <>
                 <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-                <MarkdownContent content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
+                <LongMessageContent threshold={LONG_AGENT_MESSAGE_CHARS} content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
                 <MessageAttachments items={attachments} senderAgentName={message.senderName} />
                 <MessageArtifacts content={message.content} attachedIds={attachedIds} />
                 {/* Setup steps Yumi attached; only the built-in may draw them. */}
