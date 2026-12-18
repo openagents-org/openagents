@@ -8,7 +8,7 @@ import { useLayout } from '@/components/layout/layout-context';
 import { AppHeaderActions, AppHeaderTitle } from '@/components/layout/app-header';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
-import { sessionActivityTime } from '@/lib/conversation-list';
+import { isIssueWorkSession, isRoutineSession, sessionActivityTime } from '@/lib/conversation-list';
 import { useT } from '@/lib/i18n';
 import { MonitorTile } from './monitor-tile';
 import { MonitorOverlay } from './monitor-overlay';
@@ -26,9 +26,13 @@ export function MonitorGrid() {
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // The threads the thread list shows. An agent's routine queue
+  // (`routines:<agent>`, titled with the agent's name) and issue work are not
+  // conversations to watch: they have their own views. The check here used
+  // to match only `routine:`, so the queues took tiles on the grid.
   const activeSessions = useMemo(() => {
     return [...sessions]
-      .filter((s) => s.status === 'active' && !s.sessionId.startsWith('routine:'))
+      .filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s))
       .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
   }, [sessions]);
 
@@ -101,12 +105,8 @@ export function MonitorGrid() {
     }
   }, [searchOpen]);
 
-  // All active sessions for search (beyond the top 6)
-  const allActiveSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) => s.status === 'active')
-      .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [sessions]);
+  // Search covers every thread, beyond the ones on the grid.
+  const allActiveSessions = activeSessions;
 
   const filteredSessions = useMemo(() => {
     if (!searchQuery.trim()) return allActiveSessions;
