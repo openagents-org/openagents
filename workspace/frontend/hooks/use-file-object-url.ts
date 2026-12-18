@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { workspaceApi } from '@/lib/api';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { createFileThumbnail } from './file-thumbnail';
+import { classifyFileLoadFailure, FileDecodeError, type FileLoadFailure } from '@/lib/file-load-failure';
 
 /**
  * Object URLs for workspace files, shared across every component that shows
@@ -28,6 +29,7 @@ interface Entry {
   url?: string;
   bytes: number;
   failed?: boolean;
+  reason?: FileLoadFailure;
   promise?: Promise<void>;
   refs: number;
   used: number;
@@ -76,12 +78,13 @@ function load(key: string, fileId: string, entry: Entry, thumbnail: boolean) {
       timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
       const response = await workspaceApi.fetchFile(fileId, abort.signal);
       const original = await response.blob();
-      const blob = thumbnail ? await createFileThumbnail(original) : original;
+      const blob = thumbnail ? await createFileThumbnail(original).catch((error: unknown) => { throw new FileDecodeError(error); }) : original;
       entry.url = URL.createObjectURL(blob);
       entry.bytes = blob.size || 0;
       cachedBytes += entry.bytes;
-    } catch {
+    } catch (error) {
       entry.failed = true;
+      entry.reason = classifyFileLoadFailure(error);
     } finally {
       if (timer) clearTimeout(timer);
       releaseSlot();
@@ -106,7 +109,7 @@ function forgetOtherViewers(current: string) {
 
 function snapshot(key: string) {
   const entry = cache.get(key);
-  return { key, url: entry?.url, failed: entry?.failed };
+  return { key, url: entry?.url, failed: entry?.failed, reason: entry?.reason };
 }
 
 /**
@@ -120,7 +123,7 @@ export function useFileObjectUrl(fileId?: string, { enabled = true, thumbnail = 
   // thumbnail flickered and downloaded again) each time.
   const viewerKey = user?.email || idToken || 'anonymous';
   const key = `${fileId}:${thumbnail ? 'thumbnail' : 'original'}:${viewerKey}`;
-  const [state, setState] = useState<{ key: string; url?: string; failed?: boolean }>(() => snapshot(key));
+  const [state, setState] = useState<{ key: string; url?: string; failed?: boolean; reason?: FileLoadFailure }>(() => snapshot(key));
   useEffect(() => {
     if (!fileId) return;
     forgetOtherViewers(viewerKey);
@@ -146,7 +149,16 @@ export function useFileObjectUrl(fileId?: string, { enabled = true, thumbnail = 
       evict();
     };
   }, [fileId, key, enabled, viewerKey, thumbnail]);
-  return state.key === key ? state : snapshot(key);
+  // Fetch this one file again after a failure; everyone showing it follows along.
+  const retry = useCallback(() => {
+    const entry = cache.get(key);
+    if (!fileId || !entry?.failed || entry.promise) return;
+    entry.failed = false;
+    entry.reason = undefined;
+    load(key, fileId, entry, thumbnail);
+    entry.listeners.forEach(listener => listener());
+  }, [fileId, key, thumbnail]);
+  return { ...(state.key === key ? state : snapshot(key)), retry };
 }
 
 /** Revoke and forget every cached URL. For tests, which reuse file ids. */

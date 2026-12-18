@@ -10,6 +10,24 @@ import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
+import { dispositionFilename } from '@/lib/api';
+import { extensionOf } from '@/components/files/file-types';
+
+/** Players and viewers the browser has, by extension, for files stored without a real type. */
+const PLAYABLE_TYPES: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', pdf: 'application/pdf',
+};
+
+/**
+ * The type to render a file as. Agents often store media as
+ * application/octet-stream, which made an MP3 or a video a download link
+ * instead of a player; the extension says what it is.
+ */
+export function renderableType(declared: string, filename: string): string {
+  const generic = !declared || /^(application|binary)\/octet-stream/i.test(declared);
+  return (generic && PLAYABLE_TYPES[extensionOf(filename)]) || declared;
+}
 
 /** A file's bytes, read into what the artifact viewer renders. */
 export interface LoadedArtifact {
@@ -35,8 +53,9 @@ export async function readArtifactResponse(
   /** Called as a blob's bytes arrive: (received, total). Only when the size is known. */
   onProgress?: (received: number, total: number) => void,
 ): Promise<LoadedArtifact | null> {
-  const type = meta.contentType || response.headers.get('content-type') || '';
-  const filename = meta.filename || '';
+  // A file outside the viewer's own list comes with no name; the response has it.
+  const filename = meta.filename || dispositionFilename(response.headers.get('content-disposition')) || '';
+  const type = renderableType(meta.contentType || response.headers.get('content-type') || '', filename);
   if (type.includes(LIVE_PREVIEW_TYPE)) {
     await response.body?.cancel();
     return { type: 'live' };
@@ -116,5 +135,10 @@ export function ArtifactBody({ loaded, filename, onDownload }: {
       </div>
     );
   }
-  return <div className="p-6"><a className="text-sm text-primary underline" href={loaded.url} download={filename}>{t('artifactPanel.download')}</a></div>;
+  return (
+    <div className="flex flex-col gap-2 p-6">
+      <p className="text-sm text-muted-foreground">{t('artifactPanel.noPreview')}</p>
+      <a className="text-sm text-primary underline" href={loaded.url} download={filename}>{t('artifactPanel.download')}</a>
+    </div>
+  );
 }

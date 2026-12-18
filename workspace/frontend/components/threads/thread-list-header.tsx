@@ -115,7 +115,7 @@ export function ThreadConversationFilter({ value, counts, onChange, disabled = f
     <DropdownMenuContent align="end" className="w-56">
       <DropdownMenuLabel>{t('threadProjects.show')}</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={value} onValueChange={next => onChange(next as FilterTab)}>
-        {TABS.map(tab => <DropdownMenuRadioItem key={tab.id} value={tab.id}>{tab.id === 'all' ? t('threadProjects.allConversations') : t(tab.labelKey)}{!!counts[tab.id] && <span className="ml-auto text-xs tabular-nums text-muted-foreground">{counts[tab.id]}</span>}</DropdownMenuRadioItem>)}
+        {TABS.filter(tab => tab.id !== 'hidden' || value === 'hidden' || !!counts.hidden).map(tab => <DropdownMenuRadioItem key={tab.id} value={tab.id}>{tab.id === 'all' ? t('threadProjects.allConversations') : t(tab.labelKey)}{!!counts[tab.id] && <span className="ml-auto text-xs tabular-nums text-muted-foreground">{counts[tab.id]}</span>}</DropdownMenuRadioItem>)}
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
   </DropdownMenu>;

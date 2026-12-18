@@ -81,7 +81,9 @@ function invalidate(channel: string) {
   const key = keyFor(channel);
   const entry = entries.get(key);
   if (!entry) return;
-  entry.at = 0;
+  // A read already on its way was asked before the change: its answer would
+  // put a removed member back. Dropping it makes its settle a no-op.
+  entries.set(key, { ...entry, at: 0, inflight: null });
   if (readers.has(key)) fetchKey(key, channel, entry.viewer).catch(() => {});
 }
 
