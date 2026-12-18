@@ -64,5 +64,5 @@ export function AuthenticatedImage({ fileId, deferUntilVisible = false, thumbnai
     );
   }
   if (!url) return <span ref={placeholder} className="block h-20 w-32 animate-pulse rounded bg-muted" aria-label={t('common.loading')} />;
-  return <img {...props} src={url} onError={(e) => { setUndecodable(url); props.onError?.(e); }} />;
+  return <img {...props} src={url} onError={(e) => { setUndecodable(url); onUnavailable?.(); props.onError?.(e); }} />;
 }
