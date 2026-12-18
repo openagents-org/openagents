@@ -1,4 +1,5 @@
 import { normalizePolicyRequirements } from './approvals';
+import { FileFetchError } from './file-load-failure';
 import { currentCatalogEntry } from './agent-catalog-renames';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
@@ -1181,7 +1182,7 @@ class WorkspaceApi {
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
     const response = await fetch(`${API_URL}/v1/files/${encodeURIComponent(fileId)}`, { headers, signal, cache: 'no-store' });
-    if (!response.ok) throw new Error(`File download failed (${response.status})`);
+    if (!response.ok) throw new FileFetchError(response.status);
     return response;
   }
 

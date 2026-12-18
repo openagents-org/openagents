@@ -22,6 +22,7 @@ export function ThreadListEmpty({ tab, isSearching, onClearSearch, onNewThread, 
     starred: t('threads.emptyStarred'),
     archived: t('threads.emptyArchived'),
     dms: t('threads.emptyDms'),
+    hidden: t('threads.emptyHidden'),
   };
   const action = isSearching ? (
     <Button variant="outline" size="sm" onClick={onClearSearch}>{t('threads.clearSearch')}</Button>
