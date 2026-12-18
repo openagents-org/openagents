@@ -401,3 +401,23 @@ html {
 @keyframes routing-source { 0%,100% { opacity: .35; transform: scale(1); } 15%,28% { opacity: .8; transform: scale(1.13); } 45% { opacity: .35; transform: scale(1); } }
 @keyframes routing-destination { 0%,48%,100% { opacity: .35; transform: scale(1); } 65%,75% { opacity: .8; transform: scale(1.15); } 90% { opacity: .35; transform: scale(1); } }
 @keyframes routing-arrival { 0%,58% { opacity: 0; transform: scale(.5); } 66% { opacity: .35; transform: scale(.7); } 92%,100% { opacity: 0; transform: scale(1.4); } }
+
+/* Usage page: one hue per agent in the daily chart. Light and dark steps of
+   the same hues, in an order whose neighbours stay apart for colour-blind
+   readers; agents past the fifth fold into the neutral "Other". */
+.usage-viz {
+  --usage-series-1: #257de0;
+  --usage-series-2: #f47230;
+  --usage-series-3: #00b894;
+  --usage-series-4: #f2a600;
+  --usage-series-5: #ee7fac;
+  --usage-series-other: #a3a3a3;
+}
+.dark .usage-viz {
+  --usage-series-1: #338ced;
+  --usage-series-2: #e76624;
+  --usage-series-3: #00a888;
+  --usage-series-4: #d28e05;
+  --usage-series-5: #e24d8b;
+  --usage-series-other: #737373;
+}

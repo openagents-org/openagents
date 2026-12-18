@@ -29,6 +29,7 @@ const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
 const { claudeConfigDir, claudeProjectDir, findClaudeTranscript, stageTranscript } = require('../host-agent');
 const { pendingImport } = require('../session-imports');
+const { usageFromClaudeResult } = require('../usage');
 
 const IS_WINDOWS = process.platform === 'win32';
 const DAEMON_STOP_NOTICE = 'Task interrupted — daemon restarting. Send another message to continue.';
@@ -1157,6 +1158,10 @@ class ClaudeAdapter extends BaseAdapter {
         }
       } else if (eventType === 'result') {
         pp.awaitingToolResult = false;
+        // The cost runs on for the life of the process; the token counts are
+        // this turn's own (see usageFromClaudeResult).
+        pp.turnUsage = usageFromClaudeResult(event, pp.costSoFarUsd);
+        if (Number.isFinite(Number(event.total_cost_usd))) pp.costSoFarUsd = Number(event.total_cost_usd);
         if (event.is_error) {
           // Capture the error so _handleMessage can surface it to the user.
           // Without this, an auth/API failure (e.g. 401 invalid token) is only
@@ -1183,7 +1188,7 @@ class ClaudeAdapter extends BaseAdapter {
           const trailing = pp.lastResponseText.join('\n').trim();
           if (trailing && !event.is_error) {
             this._resetIdleTimer(pp.msgChannel);
-            try { await this.sendResponse(pp.msgChannel, trailing, { model: pp.responseModel }); } catch {}
+            try { await this.sendResponse(pp.msgChannel, trailing, { model: pp.responseModel, usage: pp.turnUsage }); } catch {}
           }
           pp.lastResponseText.length = 0;
           // The plan nudge was held back while background work ran (see
@@ -1268,6 +1273,7 @@ class ClaudeAdapter extends BaseAdapter {
    */
   _sendToPersistentProc(pp, content) {
     pp.responseModel = null;
+    pp.turnUsage = null;
     pp.lastResponseText = [];
     pp.lastErrorText = '';
     pp.errorWithoutText = false;
@@ -1444,7 +1450,7 @@ class ClaudeAdapter extends BaseAdapter {
         ? ''
         : String(finalResponse || '').split(pp.lastErrorText).join('').trim();
       if (answer) {
-        try { await this.sendResponse(msgChannel, answer, { statusKind: 'error', model: pp.responseModel }); } catch {}
+        try { await this.sendResponse(msgChannel, answer, { statusKind: 'error', model: pp.responseModel, usage: pp.turnUsage }); } catch {}
       }
       try { await this.sendError(msgChannel, GUEST_ERROR_TEXT); } catch {}
       return { reset: false };
@@ -1458,7 +1464,7 @@ class ClaudeAdapter extends BaseAdapter {
     const empty = !finalResponse && !pp.lastErrorText && !pp.everPostedAnything;
     if (!empty) delete this._emptyTurns[msgChannel];
     if (finalResponse && !onlyError) {
-      try { await this.sendResponse(msgChannel, finalResponse, { statusKind: pp.lastErrorText ? 'error' : 'completed', model: pp.responseModel }); } catch {}
+      try { await this.sendResponse(msgChannel, finalResponse, { statusKind: pp.lastErrorText ? 'error' : 'completed', model: pp.responseModel, usage: pp.turnUsage }); } catch {}
     } else if (pp.lastErrorText) {
       try { await this.sendError(msgChannel, this._formatClaudeError(pp.lastErrorText)); } catch {}
     } else if (empty) {

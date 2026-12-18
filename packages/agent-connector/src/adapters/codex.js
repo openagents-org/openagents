@@ -30,6 +30,7 @@ const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { diskFullNotice } = require('./run-failure');
 const { pendingImport } = require('../session-imports');
+const { codexTotals, usageFromCodexTotals } = require('../usage');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
 const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext } = require('./workspace-prompt');
 
@@ -246,6 +247,14 @@ class CodexAdapter extends BaseAdapter {
       `${this.workspaceId}_${this.agentName}_codex.json`
     );
     this._loadSessions();
+    // Running token totals per Codex thread: a turn reports the thread's
+    // total, so a reply's own usage is the growth since the turn before.
+    this._threadUsageFile = this._sessionsFile.replace(/\.json$/, '.usage.json');
+    this._threadUsage = {};
+    try {
+      const saved = JSON.parse(fs.readFileSync(this._threadUsageFile, 'utf-8'));
+      if (saved && typeof saved === 'object') this._threadUsage = saved;
+    } catch {}
 
     // Determine mode:
     // - CLI mode: works with OpenAI's native Responses API (api.openai.com)
@@ -325,6 +334,28 @@ class CodexAdapter extends BaseAdapter {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(this._sessionsFile, JSON.stringify(this._channelThreads));
     } catch {}
+  }
+
+  /**
+   * Tokens of the turn that just ran, from the thread totals Codex reported.
+   * `resumedId` is the thread the turn resumed (null for a new one), `ranId`
+   * the thread it ended in. A resumed thread with no totals on record (first
+   * turn after this version was installed) gets no number rather than the
+   * whole thread's history booked to one reply.
+   */
+  _replyUsage(raw, resumedId, ranId) {
+    const totals = codexTotals(raw);
+    if (!totals) return null;
+    const continued = resumedId && (!ranId || ranId === resumedId);
+    const previous = continued ? this._threadUsage[resumedId] : null;
+    if (ranId) {
+      this._threadUsage[ranId] = totals;
+      const live = new Set(Object.values(this._channelThreads));
+      for (const id of Object.keys(this._threadUsage)) if (!live.has(id)) delete this._threadUsage[id];
+      try { fs.writeFileSync(this._threadUsageFile, JSON.stringify(this._threadUsage)); } catch {}
+    }
+    if (continued && !previous) return null;
+    return usageFromCodexTotals(totals, previous);
   }
 
   /**
@@ -795,6 +826,10 @@ class CodexAdapter extends BaseAdapter {
       try {
         const turn = promptFor(threadId && attempt === 0 ? threadId : null);
         const result = await this._spawnCodex(cmd, env, msgChannel, turn.prompt);
+        const replyUsage = this._replyUsage(
+          result.usage, threadId && attempt === 0 ? threadId : null,
+          guest ? null : this._channelThreads[msgChannel],
+        );
         if (!guest && result.responseText && this._channelThreads[msgChannel]) {
           if (!this._threadHeld) this._threadHeld = {};
           const ranIn = this._channelThreads[msgChannel];
@@ -840,6 +875,7 @@ class CodexAdapter extends BaseAdapter {
         if (result.responseText) {
           await this.sendResponse(msgChannel, result.responseText, {
             statusKind: CodexAdapter._endedEarly(result) ? 'error' : 'completed',
+            usage: replyUsage,
           });
           // A run that said something and then died (turn.failed, non-zero
           // exit) used to post only that opening line as the finished reply,
