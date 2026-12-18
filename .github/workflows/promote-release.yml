@@ -56,6 +56,7 @@ env:
     workspace/backend/app/services/jam_show.py
     workspace/backend/app/routers/jam_show.py
     workspace/backend/app/services/jam_translate.py
+    workspace/backend/app/services/jam_templates/__init__.py
     workspace/frontend/lib/jam-note-language.ts
     workspace/frontend/components/guest-thread/note-language.tsx
     workspace/backend/app/services/jam_cloud/copies.py
