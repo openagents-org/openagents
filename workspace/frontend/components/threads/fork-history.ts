@@ -10,7 +10,17 @@ export const FORK_HISTORY_ALL = 'all';
 /** Message counts offered in the fork dialog; 0 copies settings and agents only. */
 export const FORK_HISTORY_LIMITS = [200, 100, 50, 20, 0] as const;
 
-const STORAGE_KEY = 'oa.forkHistory';
+/**
+ * What the dialog starts on: the last 100 messages. A long thread's whole
+ * history makes a slow fork and a heavy first turn for the agent, and the
+ * recent part is what a fork usually continues from. "All messages" is one
+ * click away and is remembered once chosen.
+ */
+export const FORK_HISTORY_DEFAULT = '100';
+
+// v2: the first version saved "all" on every fork made with the old default,
+// which would have pinned everyone who had forked once to the old default.
+const STORAGE_KEY = 'oa.forkHistory.v2';
 
 export function forkHistoryOptions(t: TranslateFn): { value: string; label: string }[] {
   return [
@@ -29,9 +39,9 @@ function isChoice(value: string | null): value is string {
 export function readForkHistoryChoice(): string {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    return isChoice(saved) ? saved : FORK_HISTORY_ALL;
+    return isChoice(saved) ? saved : FORK_HISTORY_DEFAULT;
   } catch {
-    return FORK_HISTORY_ALL;
+    return FORK_HISTORY_DEFAULT;
   }
 }
 
