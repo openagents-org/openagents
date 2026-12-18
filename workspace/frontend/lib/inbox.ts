@@ -49,7 +49,7 @@ export function inboxDestination(
   return { kind: 'thread', channel };
 }
 
-type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms';
+type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden';
 
 /**
  * The thread-list tab to show beside a thread opened from the inbox: keep the

@@ -3,7 +3,8 @@
 import { toast } from 'sonner';
 import { useState, useMemo } from 'react';
 import { Plus } from 'lucide-react';
-import { channelSessions, isIssueWorkSession, isRoutineSession, mergeConversationRows, rowsInProject, sessionActivityTime, type ConversationRow } from '@/lib/conversation-list';
+import { mergeConversationRows, rowsInProject, type ConversationRow } from '@/lib/conversation-list';
+import { useThreadListSessions } from './use-thread-list-sessions';
 import { agentLabel } from '@/lib/helpers';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
@@ -45,21 +46,8 @@ export function ThreadList() {
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
   const { searchQuery, setSearchQuery, searching, hitsByChannel, isSearching } = useThreadSearch();
 
-  // Sort by backend last_event_at so rows don't jump around client-side
-  const sortedSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) =>
-        s.status !== 'deleted' && !isIssueWorkSession(s) &&
-        // Task working threads live on the Kanban board, not the thread list.
-        !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:') &&
-        !isRoutineSession(s))
-      .sort((a, b) => {
-        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-        if (sortOrder === 'title') return (a.title || '').localeCompare(b.title || '');
-        if (sortOrder === 'oldest') return sessionActivityTime(a) - sessionActivityTime(b);
-        return sessionActivityTime(b) - sessionActivityTime(a);
-      });
-  }, [sessions, currentSessionId, sortOrder]);
+  const { sortedSessions, shownSessions, hiddenSessions, activeSessions, channels, starredSessions, archivedSessions } =
+    useThreadListSessions(sessions, sortOrder, workspace?.workspaceId || '', currentUser.id);
 
   // Keep the viewer's DM history even when the counterpart is offline.
   const visibleDMs = useMemo(() => {
@@ -88,17 +76,14 @@ export function ThreadList() {
   // were moved to, otherwise under Unorganized.
   const projectOf = (rowId: string) => projectModel.assignments[rowId] || 'unorganized';
 
-  const activeSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'active'), [sortedSessions]);
-  const channels = useMemo(() => channelSessions(sortedSessions), [sortedSessions]);
-  const starredSessions = useMemo(() => activeSessions.filter((s) => s.starred), [activeSessions]);
-  const archivedSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'archived'), [sortedSessions]);
 
   // While searching, the query spans every thread regardless of the active tab
   const tabSessions = isSearching
-    ? sortedSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
+    ? shownSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
     : filter === 'channels' ? channels
     : filter === 'starred' ? starredSessions
     : filter === 'archived' ? archivedSessions
+    : filter === 'hidden' ? hiddenSessions
     : activeSessions;
   const visibleSessions = isSearching || projectModel.selected === 'all' ? tabSessions
     : tabSessions.filter(s => projectOf(s.sessionId) === projectModel.selected);
@@ -135,6 +120,7 @@ export function ThreadList() {
     starred: starredSessions.filter(inProject).length + (projectModel.selected === 'all' ? visibleDMs : []).filter(dm => dm.starred).length,
     archived: archivedSessions.filter(inProject).length,
     dms: unreadDmCount,
+    hidden: hiddenSessions.filter(inProject).length,
   };
 
   const selectSession = (sessionId: string) => {
@@ -292,7 +278,7 @@ export function ThreadList() {
               ) : visibleSessions.length === 0 ? (
                 emptyState(tab.id)
               ) : (
-                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), tab.id === 'archived' && !isSearching)
+                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), (tab.id === 'archived' || tab.id === 'hidden') && !isSearching)
               )}
             </ScrollArea>
           </div>

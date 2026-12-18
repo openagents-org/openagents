@@ -12,13 +12,13 @@ import { humanMentionDisplay, editHumanMentionDraft, updateHumanMentionDraft } f
 import { ComposerAddMenu } from './composer-add-menu';
 import { ComposerAttachments } from './composer-attachments';
 import { ComposerMentionMenu } from './composer-mention-menu';
+import { pasteLongTextAsFile } from './composer-long-text';
 import { subscribeComposerAttach } from './composer-prefill';
 import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-files';
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
+import { useComposerTextarea } from './use-composer-textarea';
 
 export type { PendingFile } from './use-composer-files';
-
-const MAX_TEXTAREA_HEIGHT = 200;
 
 interface ChatInputProps {
   conversationId: string | null;
@@ -43,7 +43,8 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
   const [mentionFilter, setMentionFilter] = React.useState('');
-  const [mentionIndex, setMentionIndex] = React.useState(0);
+  // -1 until an arrow key picks a row: the highlight then follows what was typed.
+  const [mentionIndex, setMentionIndex] = React.useState(-1);
   const [isFocused, setIsFocused] = React.useState(false);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const files = useComposerFiles(conversationId);
@@ -54,20 +55,14 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   }), [conversationId, addFiles]);
   const mentions = useComposerMentions({ conversationId, agents, knowledge, mentionFilter, showMentions });
   const { mentionPeople, mentionItems } = mentions;
+  // A whole agent name typed after @ already says who: Enter sends rather
+  // than asking for a pick, wherever in the sentence the @ is.
+  const typedAgent = agents.some((a) => a.agentName === mentionFilter);
+  const exactIndex = mentionItems.findIndex((item) => item.type === 'agent' && item.agent.agentName === mentionFilter);
+  // The list can shrink under the highlight (agents refreshed, filter typed).
+  const activeMention = mentionIndex < 0 ? Math.max(0, exactIndex)
+    : Math.max(0, Math.min(mentionIndex, mentionItems.length - 1));
   const displayMessage = humanMentionDisplay(message, mentionPeople).text;
-
-  // Auto-size the textarea to its content (capped), toggling a scrollbar past
-  // the cap. Centralized here so every path that changes `message` — typing,
-  // mention insert, draft restore on thread switch, send-clear — resizes
-  // consistently.
-  const resizeTextarea = React.useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    const capped = Math.min(ta.scrollHeight, MAX_TEXTAREA_HEIGHT);
-    ta.style.height = `${capped}px`;
-    ta.style.overflowY = ta.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
-  }, []);
 
   // Sync message state when draft prop changes (thread switch). Note: the draft
   // is controlled and round-trips on every keystroke, so this must NOT reset the
@@ -77,23 +72,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     setMessage(draft ?? '');
   }, [draft]);
 
-  // Keep the textarea sized to its content whenever the message changes.
-  // useLayoutEffect runs synchronously before paint, so there's no flicker.
-  React.useLayoutEffect(() => {
-    resizeTextarea();
-  }, [displayMessage, resizeTextarea]);
-
-  // Auto-focus textarea when focusKey changes (thread opened/switched)
-  React.useEffect(() => {
-    if (focusKey != null && textareaRef.current) {
-      requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-      });
-    }
-  }, [focusKey]);
+  useComposerTextarea(textareaRef, displayMessage, focusKey);
 
   const agentNames = agents.map((a) => a.agentName);
   const hasContent = !!message.trim() || files.pendingFiles.length > 0;
@@ -156,17 +135,24 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     if (showMentions && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIndex((prev) => (prev + 1) % mentionItems.length);
+        setMentionIndex((activeMention + 1) % mentionItems.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionIndex((prev) => (prev - 1 + mentionItems.length) % mentionItems.length);
+        setMentionIndex((activeMention - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      const active = mentionItems[activeMention];
+      if (e.key === 'Enter' && !e.shiftKey && typedAgent && (mentionIndex < 0 || (active.type === 'agent' && active.agent.agentName === mentionFilter))) {
+        e.preventDefault();
+        setShowMentions(false);
+        handleSend();
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
-        insertMentionItem(mentionItems[mentionIndex]);
+        insertMentionItem(active);
         return;
       }
       if (e.key === 'Escape') {
@@ -201,7 +187,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     const atMatch = textBefore.match(/@([^\s@]*)$/);
     if (atMatch && (agents.length > 1 || knowledge.length > 0 || mentions.team.length > 0)) {
       setMentionFilter(atMatch[1]);
-      setMentionIndex(0);
+      setMentionIndex(-1);
       setShowMentions(true);
     } else {
       setShowMentions(false);
@@ -219,7 +205,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           agents={mentions.filteredAgents}
           knowledge={mentions.filteredKnowledge}
           sessions={mentions.sessions}
-          activeIndex={mentionIndex}
+          activeIndex={activeMention}
           availabilityOf={mentions.availabilityOf}
           onPick={insertMentionItem}
         />
@@ -262,14 +248,21 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           value={displayMessage}
           onChange={handleInput}
           onKeyDown={handleKeyDown}
-          onPaste={files.handlePaste}
+          onPaste={(e) => {
+            // Images first, as before; then a long text paste becomes a file.
+            files.handlePaste(e);
+            if (!e.defaultPrevented) pasteLongTextAsFile(e, addFiles);
+          }}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true); }}
           onBlur={() => { setIsFocused(false); onFocusChange?.(false); }}
           placeholder={canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
           rows={1}
           disabled={disabled}
           data-chat-input
-          className="min-h-0 p-3"
+          // Height is set from the content in resizeTextarea; sizing the
+          // field to its content as well made every layout of the page
+          // re-measure a pasted document, which froze the window.
+          className="field-sizing-fixed min-h-0 p-3"
         />
 
         <InputGroupAddon align="block-end">

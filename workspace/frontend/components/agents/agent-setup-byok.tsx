@@ -119,6 +119,11 @@ export function ByokSection({ form, node, editAgent, extensions }: { form: Agent
           {reDetectButton}
         </p>
       )}
+      {b.accessId && (
+        <p data-testid="agent-setup-workspace-key-hint" className="text-xs text-muted-foreground">
+          {t('connect.byokWorkspaceKeyHint')}
+        </p>
+      )}
       {c.onDeviceKey && (
         <p data-testid="agent-setup-device-key-hint" className="text-xs text-muted-foreground">
           {t('connect.byokDeviceKeyHint', { label, device: node.name || node.hostname || '' })}

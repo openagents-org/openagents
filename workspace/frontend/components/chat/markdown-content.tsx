@@ -4,7 +4,12 @@ import { memo, type ReactNode, useMemo, isValidElement, cloneElement } from 'rea
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Root } from 'mdast';
+import { toast } from 'sonner';
 import { getAgentColor } from '@/lib/helpers';
+import { desktopHost } from '@/lib/desktop-host';
+import { inAppLinkPath, opensInBrowser } from '@/lib/resource-link';
+import { shareOrigin } from '@/lib/share-origin';
+import { translateActive } from '@/lib/i18n/active-locale';
 import { cn } from '@/lib/utils';
 import { MarkdownCodeBlock } from './markdown-code-block';
 import { MermaidBlock } from './mermaid-block';
@@ -232,16 +237,25 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
     },
 
     // Links
-    a: ({ href, children }) => (
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-primary underline underline-offset-2 hover:text-primary/80"
-      >
-        {children}
-      </a>
-    ),
+    a: ({ href, children }) => {
+      // The desktop app serves the workspace itself, so a workspace link sent
+      // to a new window went nowhere; it opens in place through the app's
+      // router instead. The web keeps opening links in a new tab.
+      const desktop = !!desktopHost();
+      const appPath = desktop ? inAppLinkPath(href, shareOrigin()) : null;
+      const refused = desktop && !appPath && !!href && !href.startsWith('#') && !opensInBrowser(href);
+      return (
+        <a
+          href={appPath ?? href}
+          target={appPath ? undefined : '_blank'}
+          rel="noopener noreferrer"
+          onClick={refused ? (event) => { event.preventDefault(); toast.error(translateActive('chat.linkUnsupported', { link: href })); } : undefined}
+          className="text-primary underline underline-offset-2 hover:text-primary/80"
+        >
+          {children}
+        </a>
+      );
+    },
 
     // Inline
     img: ({ src, alt, title }) => (

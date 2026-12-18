@@ -10,7 +10,7 @@ import { isMyAddress, myAddress } from '@/lib/dm';
 import { humanMessageContent } from '@/lib/message-content';
 import { ApprovalCard } from './approval-card';
 import { HumanAvatar } from './human-avatar';
-import { MarkdownContent } from './markdown-content';
+import { LongMessageContent } from './long-message-content';
 import { MessageAttachments, type MessageAttachment } from './message-attachments';
 import { MessageAudience } from './message-audience';
 import { SendStatus } from './send-status';
@@ -90,7 +90,7 @@ export function HumanMessageRow({ message, agents, agentNames, agentLabels, huma
           <BubbleContent className="w-full overflow-visible [&_.markdown-content>*:last-child]:mb-0">
             {recalled ? <p className="text-xs text-muted-foreground italic">{t('messageReply.recalled')}</p> : approval ? <ApprovalCard approval={approval} /> : <>
               <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-              {humanContent && <MarkdownContent content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
+              {humanContent && <LongMessageContent content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
               <MessageAttachments items={attachments} />
             </>}
           </BubbleContent>

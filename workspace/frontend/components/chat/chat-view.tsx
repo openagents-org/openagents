@@ -39,13 +39,14 @@ import { useThreadDm } from './use-thread-dm';
 import { useChatSend, type ReplyTargets } from './use-chat-send';
 import { AcentaStarterCards } from './acenta-starter-cards';
 import { ChatViewHeader } from './chat-view-header';
+import { SaveKnowledgeDialog } from './save-knowledge-dialog';
 import { ConnectAgentNotice, OfflineAgentsBanner, ProbeFailureBanner, type FailingProbe } from './chat-view-banners';
 import { NoThreadSelected, ThreadEmpty } from './chat-view-empty';
 
 export { resetOptimisticStoreForTests } from './chat-message-cache';
 
 export function ChatView() {
-  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge } = useWorkspace();
+  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge, refreshAgents } = useWorkspace();
   const hasConnectedAgent = agents.some((agent) => !agent.builtin && agent.status === 'online');
   const needsConnection = !workspaceLoading && !workspaceLoadError && !hasConnectedAgent;
   const t = useT();
@@ -104,7 +105,8 @@ export function ChatView() {
       : currentSession?.participants?.length === 1 && currentSession.participants[0] === agent.agentName
   ));
   const [profileEmail, setProfileEmail] = useState<string | null>(null);
-  useEffect(() => { setProfileEmail(null); }, [currentSessionId, viewMode]);
+  const [knowledgeSource, setKnowledgeSource] = useState<WorkspaceMessage | null>(null);
+  useEffect(() => { setProfileEmail(null); setKnowledgeSource(null); }, [currentSessionId, viewMode]);
 
   // ── v1.1 M5: the thread's brief and who directs it ──
   // The brief carries director_email, so both the "Directed by" chip and the
@@ -215,16 +217,7 @@ export function ChatView() {
               if (email && (message.senderType === 'agent' || email.includes('@')) && !currentDraft.includes(`@${email}`)) appendMention(email);
               focusComposer();
             } : undefined}
-            onSaveKnowledge={canCompose ? (message) => {
-              const agentName = normalizeAgentAddress(message.senderAddress || message.senderName);
-              if (!agentName) return;
-              const excerpt = message.content.replace(/\s+/g, ' ').trim();
-              void handleSend(t('reactions.saveKnowledgePrompt', {
-                agent: agentName,
-                id: message.messageId,
-                excerpt: excerpt.length > 160 ? `${excerpt.slice(0, 160)}…` : excerpt,
-              }), [agentName], [], [], { replyTo: message });
-            } : undefined}
+            onSaveKnowledge={canCompose ? setKnowledgeSource : undefined}
             onMentionPerson={canCompose ? (email) => {
               appendMention(email);
               focusComposer();
@@ -244,6 +237,7 @@ export function ChatView() {
         {canCompose && (
           <div className="mx-auto w-full max-w-3xl px-3 pt-1 pb-2 lg:px-5 lg:pb-3 xl:max-w-4xl 2xl:max-w-6xl">
             <ThreadRunStrip channel={currentSessionId} isDM={isDM} agents={agents} messages={displayMessages}
+              onRefresh={async () => (await Promise.all([forceRefresh(), refreshAgents().catch(() => undefined)]))[0]}
               participants={isDM ? (dmCounterpart?.startsWith('openagents:') ? [normalizeAgentAddress(dmCounterpart)] : []) : participants} />
             <ThreadStatusBar channelName={currentSessionId} />
             {hasTriedStarter && acentaWelcome && starterPrompts.length > 0 && (
@@ -274,6 +268,8 @@ export function ChatView() {
         )}
 
         <HumanProfile email={profileEmail} onClose={() => setProfileEmail(null)} />
+        <SaveKnowledgeDialog message={knowledgeSource} agents={agents} onClose={() => setKnowledgeSource(null)}
+          onSend={(text, agentName, message) => handleSend(text, [agentName], [], [], { replyTo: message })} />
 
         {editingRoutine && (
           <RoutineDialog
