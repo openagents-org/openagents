@@ -55,6 +55,9 @@ env:
     workspace/frontend/app/auth/bridge/page.tsx
     workspace/backend/app/services/jam_show.py
     workspace/backend/app/routers/jam_show.py
+    workspace/backend/app/services/jam_translate.py
+    workspace/frontend/lib/jam-note-language.ts
+    workspace/frontend/components/guest-thread/note-language.tsx
     workspace/backend/app/services/jam_cloud/copies.py
     workspace/backend/app/services/jam_cloud/jam_tools.py
     workspace/backend/app/services/jam_updates.py

@@ -2839,6 +2839,13 @@ export const messages = {
   jamNote: {
     open: 'Open',
     contents: 'Contents',
+    translating: 'Translating to {language}…',
+    translated: 'Translated to {language} by AI.',
+    translatedSome: 'Translated to {language} by AI: {done} of {total} notes so far.',
+    showOriginal: 'Show original',
+    readIn: 'Read in {language}',
+    translateFailed: 'The translation isn’t available right now.',
+    tryAgain: 'Try again',
   },
   jamWork: {
     topics: 'Notes',

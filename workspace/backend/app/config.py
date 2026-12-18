@@ -231,6 +231,14 @@ class Config:
     JAM_GUARDRAIL_MODEL: str = os.environ.get("JAM_GUARDRAIL_MODEL", "").strip()
     # Extra request fields for that endpoint, as JSON (e.g. to switch a model's thinking off).
     JAM_GUARDRAIL_EXTRA_BODY: str = os.environ.get("JAM_GUARDRAIL_EXTRA_BODY", "").strip()
+    # A jam's notes in the reader's language (hosted; services/jam_translate): an OpenAI-compatible
+    # endpoint for the translation. Unset, it uses the guardrail's endpoint above; with neither,
+    # notes are shown as written. JAM_TRANSLATE=false switches it off.
+    JAM_TRANSLATE: bool = os.environ.get("JAM_TRANSLATE", "true").lower() in ("true", "1", "yes")
+    JAM_TRANSLATE_BASE_URL: str = os.environ.get("JAM_TRANSLATE_BASE_URL", "").strip()
+    JAM_TRANSLATE_API_KEY: str = os.environ.get("JAM_TRANSLATE_API_KEY", "").strip()
+    JAM_TRANSLATE_MODEL: str = os.environ.get("JAM_TRANSLATE_MODEL", "").strip()
+    JAM_TRANSLATE_EXTRA_BODY: str = os.environ.get("JAM_TRANSLATE_EXTRA_BODY", "").strip()
     # Google Cloud Sensitive Data Protection: an API key allowed to call the DLP API, and the
     # project it belongs to. Unset: that check shows "not set up" and blocks nothing.
     JAM_GOOGLE_DLP_API_KEY: str = os.environ.get("JAM_GOOGLE_DLP_API_KEY", "").strip()
