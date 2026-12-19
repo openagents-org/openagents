@@ -874,3 +874,77 @@ class TestMemberModel:
         self._join(client, workspace, "agent-alpha")
         resp = self._patch(client, workspace, "agent-alpha", "bad\nmodel")
         assert resp.status_code == 400
+
+
+class TestMemberReasoningEffort:
+    """PATCH /v1/workspaces/{id}/members/{agent_name} — reasoning effort picker."""
+
+    def _join(self, client, workspace, name):
+        resp = client.post("/v1/join", json={
+            "agent_name": name, "token": workspace["token"], "network": workspace["id"],
+        })
+        assert resp.status_code == 200
+
+    def _patch(self, client, workspace, name, body):
+        return client.patch(
+            f"/v1/workspaces/{workspace['id']}/members/{name}",
+            json=body, headers={"X-Workspace-Token": workspace["token"]},
+        )
+
+    def _agents(self, client, workspace):
+        disc = client.get("/v1/discover", params={"network": workspace["id"]},
+                          headers={"X-Workspace-Token": workspace["token"]})
+        return {a["address"]: a for a in disc.json()["data"]["agents"]}
+
+    def test_set_effort_and_surface_in_discover(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "high"})
+        assert resp.status_code == 200
+        assert resp.json()["data"]["reasoningEffort"] == "high"
+        assert self._agents(client, workspace)["openagents:agent-alpha"]["reasoning_effort"] == "high"
+
+    def test_effort_is_per_agent(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        self._join(client, workspace, "agent-beta")
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "max"})
+        agents = self._agents(client, workspace)
+        assert agents["openagents:agent-alpha"]["reasoning_effort"] == "max"
+        assert agents["openagents:agent-beta"]["reasoning_effort"] is None
+
+    def test_control_event_carries_model_and_effort(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        self._patch(client, workspace, "agent-alpha", {"model": "opus"})
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "low"})
+        resp = client.get("/v1/events", params={
+            "network": workspace["id"], "type": "workspace.agent.control",
+            "sort": "desc", "limit": 10,
+        }, headers={"X-Workspace-Token": workspace["token"]})
+        body = resp.json()["data"]
+        events = body.get("events") if isinstance(body, dict) else body
+        assert any(
+            (e.get("payload") or {}).get("action") == "model.set"
+            and e["payload"].get("model") == "opus"
+            and e["payload"].get("reasoning_effort") == "low"
+            for e in events
+        )
+
+    def test_changing_one_leaves_the_other(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "high"})
+        resp = self._patch(client, workspace, "agent-alpha", {"model": "sonnet"})
+        assert resp.json()["data"]["reasoningEffort"] == "high"
+        resp = self._patch(client, workspace, "agent-alpha", {"description": "unrelated"})
+        assert resp.json()["data"]["reasoningEffort"] == "high"
+
+    def test_clear_effort_with_empty_string(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "high"})
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": ""})
+        assert resp.status_code == 200
+        assert resp.json()["data"]["reasoningEffort"] is None
+
+    @pytest.mark.parametrize("value", ["high; rm -rf /", "--model", "bad\nvalue", "a" * 40])
+    def test_unsafe_effort_rejected(self, client, workspace, value):
+        self._join(client, workspace, "agent-alpha")
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": value})
+        assert resp.status_code == 400

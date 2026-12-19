@@ -142,7 +142,7 @@ describe('parseClaudeModels', () => {
       { value: 'claude-opus-4-8', resolvedModel: 'claude-opus-4-8', displayName: 'Opus 4.8', description: 'Best for everyday, complex tasks' },
     ];
     assert.deepEqual(parseClaudeModels(claudeOutput(picker)), [
-      { id: 'opus', label: 'Opus 5.5' },
+      { id: 'opus', label: 'Opus 5.5', cliDefault: true },
       { id: 'sonnet', label: 'Sonnet 5.5' },
       { id: 'claude-opus-4-8', label: 'Opus 4.8' },
     ]);

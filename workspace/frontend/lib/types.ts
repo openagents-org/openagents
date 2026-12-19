@@ -217,6 +217,8 @@ export interface WorkspaceAgent {
   enabledSkills: Record<string, unknown> | null;
   /** User-picked model id; null = the agent's own default. */
   model: string | null;
+  /** User-picked effort level; null = the agent's own default. Undefined: a server too old to store one. */
+  reasoningEffort?: string | null;
   status: string;
   lastHeartbeatAt: string | null;
   joinedAt: string | null;
@@ -847,6 +849,10 @@ export interface AgentCatalogModel {
   id: string;
   label: string;
   category?: string;
+  /** Reasoning effort levels the agent's CLI reports for this model. */
+  efforts?: string[];
+  /** The model the agent's CLI runs when none is picked, where it says. */
+  cliDefault?: boolean;
 }
 
 /** Full per-type detail from GET /v1/agent-catalog/{type}. */
@@ -1103,6 +1109,7 @@ export interface NetworkAgent {
   enabled_skills: Record<string, unknown> | null;
   /** User-picked model id; null = the agent's own default. */
   model?: string | null;
+  reasoning_effort?: string | null;
   last_heartbeat_at: string | null;
   joined_at: string | null;
   /** True only for the built-in Yumi assistant; false/absent for all others. */
@@ -1233,6 +1240,7 @@ export function networkAgentToWorkspaceAgent(agent: NetworkAgent): WorkspaceAgen
     description: agent.description || null,
     enabledSkills: agent.enabled_skills || null,
     model: agent.model || null,
+    reasoningEffort: agent.reasoning_effort,
     status: agent.status,
     lastHeartbeatAt: agent.last_heartbeat_at || null,
     joinedAt: agent.joined_at || null,

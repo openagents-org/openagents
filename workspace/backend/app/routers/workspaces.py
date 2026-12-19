@@ -16,6 +16,7 @@ PATCH  /v1/workspaces/{id}/members/{name}  Update agent description/role
 import json as _json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -175,6 +176,7 @@ def _format_workspace(ws: Workspace, members: list, now: datetime, token=None, a
             "description": m.description,
             "workingDir": m.working_dir if viewer.machine or viewer.email == m.owner_email else None,
             "model": m.model,
+            "reasoningEffort": m.reasoning_effort,
             "builtin": (m.agent_type or "") == "cloud:openagents",
             "lastHeartbeatAt": m.last_heartbeat.isoformat() if m.last_heartbeat else None,
             "joinedAt": m.joined_at.isoformat() if m.joined_at else None,
@@ -747,6 +749,10 @@ class MemberUpdateRequest(BaseModel):
     # any id is accepted — catalogs are curated suggestions). Empty string
     # clears the override back to the agent's own default.
     model: Optional[str] = None
+    # Reasoning effort level the agent's CLI should run at. Which levels exist
+    # depends on the model and is reported by the device, so only the shape is
+    # checked here. Empty string clears it back to the agent's own default.
+    reasoning_effort: Optional[str] = None
 
 
 @router.patch("/{workspace_id}/members/{agent_name}")
@@ -905,13 +911,20 @@ def update_member(
                 ).scalar_one_or_none()
                 if cloud_cfg:
                     cloud_cfg.model = member.model
-        else:
-            # Tell a live adapter about the change; it respawns its CLI with
-            # the new model on the next message (launchers without model
-            # support ignore unknown control actions).
-            _emit_agent_control_event(
-                db, workspace, agent_name, "model.set", {"model": member.model},
-            )
+    if body.reasoning_effort is not None:
+        effort = body.reasoning_effort.strip()
+        if effort and not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
+            return json_response(ResponseCode.BAD_REQUEST, "Invalid reasoning effort")
+        member.reasoning_effort = effort or None
+    if (body.model is not None or body.reasoning_effort is not None) and not (
+        member.agent_type or ""
+    ).startswith("cloud:"):
+        # Tell a live adapter about the change; it applies both on the next
+        # message (launchers without support ignore what they don't know).
+        _emit_agent_control_event(
+            db, workspace, agent_name, "model.set",
+            {"model": member.model, "reasoning_effort": member.reasoning_effort},
+        )
 
     db.commit()
 
@@ -922,6 +935,7 @@ def update_member(
         "role": member.role,
         "enabledSkills": member.enabled_skills,
         "model": member.model,
+        "reasoningEffort": member.reasoning_effort,
     })
 
 

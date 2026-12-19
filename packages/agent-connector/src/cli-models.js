@@ -37,6 +37,13 @@ function cleanId(value) {
   return MODEL_ID_RE.test(id) ? id : null;
 }
 
+/** The reasoning effort levels a CLI reported for one model, as picker fields. */
+function effortFields(levels) {
+  const efforts = [...new Set((Array.isArray(levels) ? levels : [])
+    .filter((e) => typeof e === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(e)))];
+  return efforts.length ? { efforts } : {};
+}
+
 /** A label cut to a length the picker can show; falls back to the id. */
 function cleanLabel(label, id) {
   const text = typeof label === 'string' ? label.trim() : '';
@@ -61,7 +68,9 @@ function parseCodexModels(text) {
     .forEach(({ m }) => {
       const id = cleanId(m.slug);
       if (!id || seen.has(id)) return;
-      seen.set(id, { id, label: cleanLabel(m.display_name, id) });
+      const levels = Array.isArray(m.supported_reasoning_levels)
+        ? m.supported_reasoning_levels.map((l) => l && l.effort) : [];
+      seen.set(id, { id, label: cleanLabel(m.display_name, id), ...effortFields(levels) });
     });
   return [...seen.values()].slice(0, MAX_MODELS);
 }
@@ -97,12 +106,22 @@ function parseClaudeModels(text) {
     }
   }
   const seen = new Map();
+  // "default" is the picker's "let the CLI decide", which the workspace
+  // picker already offers as its own first entry. It is not listed, but the
+  // model it resolves to is marked, so the picker knows that model's levels.
+  const fallback = (models || []).find((m) => m && m.value === 'default');
+  let defaultResolved = (fallback && fallback.resolvedModel) || null;
   for (const m of models || []) {
     const id = cleanId(m && m.value);
-    // "default" is the picker's "let the CLI decide", which the workspace
-    // picker already offers as its own first entry.
     if (!id || id === 'default' || seen.has(id)) continue;
-    seen.set(id, { id, label: cleanLabel(claudeLabel(m), id) });
+    const isDefault = Boolean(defaultResolved) && m.resolvedModel === defaultResolved;
+    if (isDefault) defaultResolved = null;
+    seen.set(id, {
+      id,
+      label: cleanLabel(claudeLabel(m), id),
+      ...effortFields(m.supportsEffort ? m.supportedEffortLevels : []),
+      ...(isDefault ? { cliDefault: true } : {}),
+    });
   }
   return [...seen.values()].slice(0, MAX_MODELS);
 }
