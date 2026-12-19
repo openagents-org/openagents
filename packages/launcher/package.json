@@ -136,6 +136,9 @@
       "gatekeeperAssess": false,
       "entitlements": "entitlements.mac.plist",
       "entitlementsInherit": "entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "OpenAgents uses the microphone for voice control of the monitor view, only while you have switched it on."
+      },
       "identity": "ZHONGYUAN ZHU (AP69DBR725)",
       "notarize": true
     },
