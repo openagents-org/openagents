@@ -65,10 +65,12 @@ local Playwright browser is used).
 
 Voice control for the monitor view is also optional. Set `VOICE_API_URL` (and
 `VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
-Voice button appears in the monitor header (shortcut `V`, or `Alt`+`V` from
-inside a thread). The backend forwards each spoken phrase to
+Voice button appears in the monitor header. It is held while speaking (the
+button, the `V` key, or `Alt`+`V` while typing): with a thread open the words go
+into the message box, and short orders such as "send it" or "open three" are
+carried out. The backend forwards each recording to
 `POST <VOICE_API_URL>/command` as multipart `file` (16 kHz WAV) plus `context`
-(JSON: the threads and agents on screen, and `ui_language`), and expects
+(JSON: the threads and agents on screen, `ui_language` and `dictation`), and expects
 `{"transcript": "...", "action": {"action": "open_thread", "target": "<thread id>"}}`
 back; see `backend/app/routers/voice.py` and `frontend/lib/voice/types.ts` for
 the fields and the list of actions. Without `VOICE_API_URL` the button is not
