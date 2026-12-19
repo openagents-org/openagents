@@ -16,12 +16,16 @@ import { MonitorOverlay } from './monitor-overlay';
 import { MonitorSearchPanel } from './monitor-search-panel';
 import { useMonitorTiles } from './use-monitor-tiles';
 import { useMonitorVoice } from './use-monitor-voice';
-import { MonitorVoiceStatus } from './monitor-voice-status';
+import { MonitorVoiceStatus, type VoiceConfirm } from './monitor-voice-status';
 import { workspaceApi } from '@/lib/api';
 import { agentLabel } from '@/lib/helpers';
 import type { VoiceAction, VoiceScreen } from '@/lib/voice/types';
+import { spokenAnswer } from '@/lib/voice/confirm';
 
 export type { TileData } from './use-monitor-tiles';
+
+/** How long a spoken reply or new thread waits for its yes before it is dropped. */
+const VOICE_CONFIRM_MS = 10_000;
 
 export function MonitorGrid() {
   const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode, currentUser, createSession, stopAllAgents, markSessionUnarchived } = useWorkspace();
@@ -78,6 +82,12 @@ export function MonitorGrid() {
   const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
 
   // ── Voice control ────────────────────────────────────────────────────────
+  // A spoken reply to a tile and a spoken new thread go out unseen, so they wait for a spoken or clicked yes.
+  // Without it, anything misheard as one of them (a cough, a voice in the room) reached an agent as a message.
+  const [voiceConfirm, setVoiceConfirmState] = useState<VoiceConfirm | null>(null);
+  const voiceConfirmRef = useRef<VoiceConfirm | null>(null);
+  const setVoiceConfirm = (next: VoiceConfirm | null) => { voiceConfirmRef.current = next; setVoiceConfirmState(next); };
+
   const titleOf = (sessionId?: string | null) => sessions.find((s) => s.sessionId === sessionId)?.title || t('monitor.threadFallback');
   const searchMatches = (query: string) => {
     const q = query.trim().toLowerCase();
@@ -99,7 +109,7 @@ export function MonitorGrid() {
       agents: agents.map((a) => a.agentName),
       open_thread: overlaySessionId,
       ui_language: locale.toLowerCase().startsWith('zh') ? 'zh' : 'en',
-      draft: overlaySessionId && draft.trim() ? draft : null,
+      draft: voiceConfirmRef.current ? voiceConfirmRef.current.text || null : overlaySessionId && draft.trim() ? draft : null,
       ...(searchOpen && searchQuery.trim() && !overlaySessionId
         ? { search_results: searchMatches(searchQuery).slice(0, 9).map((s, i) => ({ n: i + 1, id: s.sessionId, title: s.title || t('monitor.untitled') })) }
         : {}),
@@ -113,9 +123,18 @@ export function MonitorGrid() {
   };
 
   /** Carries out one spoken action; returns what was done in words, or null when nothing was. */
-  const performVoice = async (action: VoiceAction): Promise<string | null> => {
+  const performVoice = async (action: VoiceAction, transcript: string): Promise<string | null> => {
     const known = (id?: string) => (id && sessions.some((s) => s.sessionId === id) ? id : null);
     const text = (action.text || '').trim();
+    const waiting = voiceConfirmRef.current;
+    if (waiting) {
+      const answer = spokenAnswer(transcript);
+      if (answer === 'yes' || (!answer && action.action === 'send')) { setVoiceConfirm(null); return waiting.run(); }
+      if (answer === 'no' || action.action === 'cancel') { setVoiceConfirm(null); return t('monitor.voice.notSent'); }
+      // Not an answer and not a command: keep waiting. Anything typed-out ("dictate") is not added anywhere.
+      if (action.action === 'none' || action.action === 'dictate') return null;
+      setVoiceConfirm(null);      // a different command replaces the question
+    }
     switch (action.action) {
       case 'open_thread': {
         const id = known(action.target);
@@ -131,8 +150,11 @@ export function MonitorGrid() {
       case 'reply': {
         const id = known(action.target) || overlaySessionId;
         if (!id || !text || !currentUser.id || !currentUser.name.trim()) return null;
-        await sendTo(id, text);
-        return t('monitor.voice.sent', { title: titleOf(id) });
+        setVoiceConfirm({
+          summary: t('monitor.voice.confirmReply', { title: titleOf(id) }), text,
+          run: async () => { await sendTo(id, text); return t('monitor.voice.sent', { title: titleOf(id) }); },
+        });
+        return t('monitor.voice.confirmAsked');
       }
       case 'dictate':
         if (!text) return null;
@@ -157,9 +179,16 @@ export function MonitorGrid() {
         const chosen = agents.filter((a) => wanted.includes(a.agentName.toLowerCase()) || wanted.includes(agentLabel(a).toLowerCase()));
         if (chosen.length === 0) { openNewThread(); return t('monitor.voice.newThreadPicker'); }
         const names = chosen.map((a) => a.agentName);
-        const session = await createSession({ master: names.length === 1 ? names[0] : undefined, participants: names });
-        if (text && currentUser.id) await workspaceApi.sendMessage(session.sessionId, text, currentUser.name, undefined, undefined, currentUser.id);
-        return t('monitor.voice.newThread', { agents: chosen.map(agentLabel).join(', ') });
+        const who = chosen.map(agentLabel).join(', ');
+        setVoiceConfirm({
+          summary: t('monitor.voice.confirmNewThread', { agents: who }), text,
+          run: async () => {
+            const session = await createSession({ master: names.length === 1 ? names[0] : undefined, participants: names });
+            if (text && currentUser.id) await workspaceApi.sendMessage(session.sessionId, text, currentUser.name, undefined, undefined, currentUser.id);
+            return t('monitor.voice.newThread', { agents: who });
+          },
+        });
+        return t('monitor.voice.confirmAsked');
       }
       case 'search': {
         const query = (action.query || '').trim();
@@ -208,6 +237,22 @@ export function MonitorGrid() {
     perform: performVoice,
     onProblem: (problem) => toast.error(t(problem === 'microphone' ? 'monitor.voice.noMicrophone' : problem === 'action' ? 'monitor.voice.notDone' : 'monitor.voice.noAnswer')),
   });
+
+  // An unanswered question is dropped: after ten quiet seconds, or when voice control is switched off.
+  useEffect(() => {
+    if (!voiceConfirm) return;
+    if (!voice.on) { setVoiceConfirm(null); return; }
+    if (voice.phase !== 'listening') return;      // someone is speaking, or an answer is being worked out
+    const timer = setTimeout(() => { setVoiceConfirm(null); voice.report(t('monitor.voice.notSent')); }, VOICE_CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [voiceConfirm, voice.on, voice.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answerVoiceConfirm = (yes: boolean) => {
+    const waiting = voiceConfirmRef.current;
+    if (!waiting) return;
+    setVoiceConfirm(null);
+    if (yes) waiting.run().then((done) => { if (done) voice.report(done); }).catch(() => toast.error(t('monitor.voice.notDone')));
+    else voice.report(t('monitor.voice.notSent'));
+  };
 
   // Keyboard shortcuts: 1-9 opens corresponding tile overlay, / opens search, n starts a new thread
   useEffect(() => {
@@ -397,7 +442,7 @@ export function MonitorGrid() {
           sendRef={sendRef}
         />
       )}
-      {voice.on && <MonitorVoiceStatus phase={voice.phase} heard={voice.heard} />}
+      {voice.on && <MonitorVoiceStatus phase={voice.phase} heard={voice.heard} confirm={voiceConfirm} onAnswer={answerVoiceConfirm} />}
     </>
   );
 }
