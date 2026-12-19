@@ -68,7 +68,7 @@ Voice control for the monitor view is also optional. Set `VOICE_API_URL` (and
 Voice button appears in the monitor header (shortcut `V`, or `Alt`+`V` from
 inside a thread). The backend forwards each spoken phrase to
 `POST <VOICE_API_URL>/command` as multipart `file` (16 kHz WAV) plus `context`
-(JSON: the threads and agents on screen), and expects
+(JSON: the threads and agents on screen, and `ui_language`), and expects
 `{"transcript": "...", "action": {"action": "open_thread", "target": "<thread id>"}}`
 back; see `backend/app/routers/voice.py` and `frontend/lib/voice/types.ts` for
 the fields and the list of actions. Without `VOICE_API_URL` the button is not
