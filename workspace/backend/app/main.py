@@ -26,6 +26,7 @@ from app.services.routine_backoff import ROUTINE_STUCK_MS
 import app.services.permission_cache  # noqa: E402,F401
 from app.routers import jam_comments, jam_copies, jam_mcp, jam_public, jam_setup, jam_show, jam_updates, public_profiles
 from app.routers import guest_links, external_agents, imported_sessions, live_previews, personal_settings, hub, mcp, oauth, public_shares, web_projects, reactions, agent_services, account, agent_profile, app_version, approvals, auth, briefs, browser, campaign, pilot, cloud_agents, devices, hosted_agents, events, feedback, fetch, files, grants, groups, integrations, invites, issues, knowledge, model_access, network, nodes, notifications, onboarding, read_state, registry, routines, search, shares, sharing, tasks, thread_access, timers, todos, watches, workflows, workspaces
+from app.routers import voice
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -1085,6 +1086,7 @@ app.include_router(todos.router)
 app.include_router(workflows.router)
 app.include_router(timers.router)
 app.include_router(watches.router)
+app.include_router(voice.router)
 app.include_router(workspaces.router)
 
 
