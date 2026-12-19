@@ -172,8 +172,12 @@ export function MonitorGrid() {
         const log = document.querySelector<HTMLElement>('[role="dialog"] [data-thread-conversation] .overflow-y-auto');
         if (!overlaySessionId || !log) return null;
         const step = log.clientHeight * 0.8;
-        if (action.direction === 'top') log.scrollTo({ top: 0, behavior: 'smooth' });
-        else if (action.direction === 'bottom') log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
+        // The message list follows new messages unless the reader has scrolled away, and it only
+        // takes a real gesture as that. Announce this scroll as one, or the list snaps back to the end.
+        log.dispatchEvent(new WheelEvent('wheel', { deltaY: action.direction === 'up' || action.direction === 'top' ? -1 : 1 }));
+        // The ends are jumped to: a smooth scroll over a long thread stops part-way when rows are re-measured.
+        if (action.direction === 'top') log.scrollTo({ top: 0 });
+        else if (action.direction === 'bottom') log.scrollTo({ top: log.scrollHeight });
         else log.scrollBy({ top: action.direction === 'up' ? -step : step, behavior: 'smooth' });
         return t('monitor.voice.scrolled');
       }
