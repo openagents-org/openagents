@@ -10,7 +10,7 @@ import { AppHeaderActions, AppHeaderTitle } from '@/components/layout/app-header
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
 import { isIssueWorkSession, isRoutineSession, sessionActivityTime } from '@/lib/conversation-list';
-import { useT } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
 import { MonitorTile } from './monitor-tile';
 import { MonitorOverlay } from './monitor-overlay';
 import { MonitorSearchPanel } from './monitor-search-panel';
@@ -26,7 +26,7 @@ export type { TileData } from './use-monitor-tiles';
 export function MonitorGrid() {
   const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode, currentUser, createSession, stopAllAgents, markSessionUnarchived } = useWorkspace();
   const { openNewThread } = useLayout();
-  const t = useT();
+  const { t, locale } = useI18n();
   const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -98,6 +98,7 @@ export function MonitorGrid() {
         .map((s) => ({ id: s.sessionId, title: s.title || t('monitor.untitled') })),
       agents: agents.map((a) => a.agentName),
       open_thread: overlaySessionId,
+      ui_language: locale.toLowerCase().startsWith('zh') ? 'zh' : 'en',
       draft: overlaySessionId && draft.trim() ? draft : null,
       ...(searchOpen && searchQuery.trim() && !overlaySessionId
         ? { search_results: searchMatches(searchQuery).slice(0, 9).map((s, i) => ({ n: i + 1, id: s.sessionId, title: s.title || t('monitor.untitled') })) }
