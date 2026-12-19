@@ -96,6 +96,9 @@ export function useMonitorVoice({ screen, perform, onProblem }: {
   // The microphone is released when the monitor view goes away.
   useEffect(() => () => { captureRef.current?.stop(); captureRef.current = null; }, []);
 
+  /** Replaces what the status line says was done about the last phrase (for an outcome that arrives later). */
+  const report = useCallback((outcome: string) => setHeard((h) => (h ? { ...h, outcome, at: Date.now() } : h)), []);
+
   const phase: VoicePhase = !on ? 'off' : starting ? 'starting' : speaking ? 'hearing' : pending > 0 ? 'working' : 'listening';
-  return { available, on, phase, heard, toggle, stop };
+  return { available, on, phase, heard, toggle, stop, report };
 }

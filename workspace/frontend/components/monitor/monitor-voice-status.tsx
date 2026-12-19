@@ -4,17 +4,55 @@ import { createPortal } from 'react-dom';
 import { Mic } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useT } from '@/lib/i18n';
+import { Button } from '@/components/ui/button';
 import type { VoiceHeard, VoicePhase } from './use-monitor-voice';
+
+/** Something voice control is about to send, waiting for a yes. */
+export interface VoiceConfirm {
+  /** Where it would go, in words: "Reply to FD arch". */
+  summary: string;
+  /** The message itself; empty for a new thread with nothing said yet. */
+  text: string;
+  /** Sends it; returns what was done, in words. */
+  run: () => Promise<string | null>;
+}
 
 /**
  * Shows that the view is listening, what it last heard and what it did about
  * it. It sits above everything, the open thread included, because that is
- * where the eyes are while speaking; it takes no clicks.
+ * where the eyes are while speaking. It takes no clicks, except while it asks
+ * before sending: then it shows the message and offers Send and Cancel, which
+ * can also be spoken.
  */
-export function MonitorVoiceStatus({ phase, heard }: { phase: VoicePhase; heard: VoiceHeard | null }) {
+export function MonitorVoiceStatus({ phase, heard, confirm, onAnswer }: {
+  phase: VoicePhase; heard: VoiceHeard | null; confirm?: VoiceConfirm | null; onAnswer?: (yes: boolean) => void;
+}) {
   const t = useT();
   if (typeof document === 'undefined' || phase === 'off') return null;
   const state = t(`monitor.voice.${phase}` as 'monitor.voice.listening');
+  if (confirm) return createPortal(
+    <div
+      role="alertdialog"
+      aria-live="assertive"
+      aria-label={confirm.summary}
+      data-voice-confirm
+      className="fixed top-2 left-1/2 z-[100] flex w-[min(36rem,90vw)] -translate-x-1/2 items-start gap-3 rounded-2xl border bg-popover/95 py-3 pr-3 pl-3 text-sm text-popover-foreground shadow-lg backdrop-blur"
+    >
+      <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground', phase === 'hearing' && 'animate-pulse')}>
+        <Mic className="size-4" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="font-medium">{confirm.summary}</span>
+        {confirm.text && <span className="line-clamp-3 break-words text-muted-foreground">“{confirm.text}”</span>}
+        <span className="text-xs text-muted-foreground">{t('monitor.voice.confirmHint')}</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <Button size="sm" variant="ghost" onClick={() => onAnswer?.(false)}>{t('monitor.voice.confirmCancel')}</Button>
+        <Button size="sm" onClick={() => onAnswer?.(true)}>{t('monitor.voice.confirmSend')}</Button>
+      </span>
+    </div>,
+    document.body,
+  );
   return createPortal(
     <div
       role="status"
