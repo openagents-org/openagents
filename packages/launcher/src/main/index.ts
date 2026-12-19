@@ -98,6 +98,7 @@ import {
   registerWorkspaceScheme,
   serveWorkspaceBundle,
 } from "./workspace-bundle"
+import { installMicrophonePermission } from "./microphone-permission"
 import { createWorkspaceBundleUpdater, type WorkspaceBundleUpdater } from "./bundle-ota"
 import { normalizeWorkspaceEndpoint } from "./agents/env-normalize"
 import { attachRendererLogging, rendererLogPath } from "./renderer-log"
@@ -2804,6 +2805,7 @@ app.whenReady().then(async () => {
   })
   // The bundled workspace app, served off disk over that scheme.
   serveWorkspaceBundle()
+  installMicrophonePermission()
   workspaceBundles.start()
   // Local control server (--control-port=N / OPENAGENTS_CONTROL_PORT): a
   // curl-able status/driving surface for remote tests and diagnostics. Started

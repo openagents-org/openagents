@@ -1,0 +1,17 @@
+{
+  "version": "1.1.21",
+  "date": "2026-12-19",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "Voice control in the monitor view",
+        "zh": "监控视图支持语音控制"
+      },
+      "description": {
+        "en": "Press Voice (or V) and speak to open threads, reply, dictate, search and more. The microphone is only asked for when you switch it on.",
+        "zh": "点击“语音”（或按 V）后，可用语音打开会话、回复、口述、搜索等。仅在你开启时才会请求麦克风权限。"
+      }
+    }
+  ]
+}
