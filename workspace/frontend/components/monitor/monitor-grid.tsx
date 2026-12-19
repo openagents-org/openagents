@@ -21,11 +21,12 @@ import { workspaceApi } from '@/lib/api';
 import { agentLabel } from '@/lib/helpers';
 import type { VoiceAction, VoiceScreen } from '@/lib/voice/types';
 import { spokenAnswer } from '@/lib/voice/confirm';
+import { readInThread } from '@/lib/voice/interpret';
 
 export type { TileData } from './use-monitor-tiles';
 
 /** How long a spoken reply or new thread waits for its yes before it is dropped. */
-const VOICE_CONFIRM_MS = 10_000;
+const VOICE_CONFIRM_MS = 15_000;
 
 export function MonitorGrid() {
   const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode, currentUser, createSession, stopAllAgents, markSessionUnarchived } = useWorkspace();
@@ -87,6 +88,8 @@ export function MonitorGrid() {
   const [voiceConfirm, setVoiceConfirmState] = useState<VoiceConfirm | null>(null);
   const voiceConfirmRef = useRef<VoiceConfirm | null>(null);
   const setVoiceConfirm = (next: VoiceConfirm | null) => { voiceConfirmRef.current = next; setVoiceConfirmState(next); };
+  /** The draft as it was before each dictated phrase, so "undo" can take the last one back. */
+  const draftBeforeRef = useRef<string[]>([]);
 
   const titleOf = (sessionId?: string | null) => sessions.find((s) => s.sessionId === sessionId)?.title || t('monitor.threadFallback');
   const searchMatches = (query: string) => {
@@ -109,6 +112,7 @@ export function MonitorGrid() {
       agents: agents.map((a) => a.agentName),
       open_thread: overlaySessionId,
       ui_language: locale.toLowerCase().startsWith('zh') ? 'zh' : 'en',
+      dictation: true,
       draft: voiceConfirmRef.current ? voiceConfirmRef.current.text || null : overlaySessionId && draft.trim() ? draft : null,
       ...(searchOpen && searchQuery.trim() && !overlaySessionId
         ? { search_results: searchMatches(searchQuery).slice(0, 9).map((s, i) => ({ n: i + 1, id: s.sessionId, title: s.title || t('monitor.untitled') })) }
@@ -135,6 +139,39 @@ export function MonitorGrid() {
       if (action.action === 'none' || action.action === 'dictate') return null;
       setVoiceConfirm(null);      // a different command replaces the question
     }
+    // With a thread open, speech is text for the message box unless it is plainly an order.
+    if (overlaySessionId) {
+      const reading = readInThread(action, transcript);
+      if (reading.kind === 'send') {
+        if (!draft.trim() || !sendRef.current) return t('monitor.voice.nothingToSend');
+        sendRef.current(draft.trim());
+        setDraft(''); draftBeforeRef.current = [];
+        return t('monitor.voice.sent', { title: titleOf(overlaySessionId) });
+      }
+      if (reading.kind === 'clear') {
+        if (!draft) return null;
+        draftBeforeRef.current.push(draft); setDraft('');
+        return t('monitor.voice.draftCleared');
+      }
+      if (reading.kind === 'undo') {
+        const before = draftBeforeRef.current.pop();
+        if (before === undefined) return null;
+        setDraft(before);
+        return t('monitor.voice.undone');
+      }
+      if (reading.kind === 'text') {
+        if (!reading.text) return null;
+        const said = reading.text;
+        draftBeforeRef.current.push(draft);
+        // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
+        setDraft((d) => {
+          const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
+          return !d.trim() ? said : d.replace(/\s+$/, '') + (cjk.test(d.slice(-1)) || cjk.test(said[0]) ? '' : ' ') + said;
+        });
+        return t('monitor.voice.drafted');
+      }
+      if (reading.kind === 'command') action = reading.action;
+    }
     switch (action.action) {
       case 'open_thread': {
         const id = known(action.target);
@@ -148,7 +185,7 @@ export function MonitorGrid() {
         if (searchOpen) { closeSearch(); return t('monitor.voice.closed'); }
         return null;
       case 'reply': {
-        const id = known(action.target) || overlaySessionId;
+        const id = known(action.target);
         if (!id || !text || !currentUser.id || !currentUser.name.trim()) return null;
         setVoiceConfirm({
           summary: t('monitor.voice.confirmReply', { title: titleOf(id) }), text,
@@ -157,21 +194,8 @@ export function MonitorGrid() {
         return t('monitor.voice.confirmAsked');
       }
       case 'dictate':
-        if (!text) return null;
-        if (!overlaySessionId) return t('monitor.voice.needThread');
-        // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
-        setDraft((d) => {
-          const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
-          return !d.trim() ? text : d.replace(/\s+$/, '') + (cjk.test(d.slice(-1)) || cjk.test(text[0]) ? '' : ' ') + text;
-        });
-        return t('monitor.voice.drafted');
-      case 'send':
-        if (!overlaySessionId || !draft.trim() || !sendRef.current) return t('monitor.voice.nothingToSend');
-        sendRef.current(draft.trim());
-        setDraft('');
-        return t('monitor.voice.sent', { title: titleOf(overlaySessionId) });
+        return text ? t('monitor.voice.needThread') : null;
       case 'cancel':
-        if (overlaySessionId && draft) { setDraft(''); return t('monitor.voice.draftCleared'); }
         if (searchOpen) { closeSearch(); return t('monitor.voice.closed'); }
         return null;
       case 'new_thread': {
@@ -224,9 +248,6 @@ export function MonitorGrid() {
         await stopAllAgents(id);
         return t('monitor.voice.stopped', { title: titleOf(id) });
       }
-      case 'pause_listening':
-        voice.stop();
-        return t('monitor.voice.off');
       default:
         return null;
     }
@@ -235,17 +256,21 @@ export function MonitorGrid() {
   const voice = useMonitorVoice({
     screen: voiceScreen,
     perform: performVoice,
-    onProblem: (problem) => toast.error(t(problem === 'microphone' ? 'monitor.voice.noMicrophone' : problem === 'action' ? 'monitor.voice.notDone' : 'monitor.voice.noAnswer')),
+    onProblem: (problem) => {
+      if (problem === 'short') toast(t('monitor.voice.holdHint'));
+      else if (problem === 'long') toast(t('monitor.voice.tooLong'));
+      else toast.error(t(problem === 'microphone' ? 'monitor.voice.noMicrophone' : problem === 'action' ? 'monitor.voice.notDone' : 'monitor.voice.noAnswer'));
+    },
   });
 
-  // An unanswered question is dropped: after ten quiet seconds, or when voice control is switched off.
+  // An unanswered question is dropped after a while; speaking, or an answer being worked out, holds the clock.
   useEffect(() => {
-    if (!voiceConfirm) return;
-    if (!voice.on) { setVoiceConfirm(null); return; }
-    if (voice.phase !== 'listening') return;      // someone is speaking, or an answer is being worked out
+    if (!voiceConfirm || voice.phase !== 'idle') return;
     const timer = setTimeout(() => { setVoiceConfirm(null); voice.report(t('monitor.voice.notSent')); }, VOICE_CONFIRM_MS);
     return () => clearTimeout(timer);
-  }, [voiceConfirm, voice.on, voice.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [voiceConfirm, voice.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The draft belongs to the open thread: what was dictated into one is not undone into another.
+  useEffect(() => { draftBeforeRef.current = []; }, [overlaySessionId]);
   const answerVoiceConfirm = (yes: boolean) => {
     const waiting = voiceConfirmRef.current;
     if (!waiting) return;
@@ -271,13 +296,6 @@ export function MonitorGrid() {
         return;
       }
 
-      // "v" to switch voice control on or off
-      if (e.key === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey && voice.available) {
-        e.preventDefault();
-        voice.toggle();
-        return;
-      }
-
       // "n" to start a new thread (same picker as the sidebar button)
       if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -297,17 +315,34 @@ export function MonitorGrid() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [topSessions, overlaySessionId, voice.available, voice.toggle]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [topSessions, overlaySessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Alt/Option+V works from anywhere in the view, including inside an open thread while typing.
   useEffect(() => {
     if (!voice.available) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'KeyV' && e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); voice.toggle(); }
+    // The talk key: V, held while speaking. Where V would type a letter (a message box, a search field) it is Alt+V
+    // (Option+V on a Mac). While a spoken reply or new thread waits for its yes, Enter sends it and Escape drops it.
+    const typing = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [voice.available, voice.toggle]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.altKey || !typing(e))) {
+        e.preventDefault();
+        if (!e.repeat) void voice.press();
+        return;
+      }
+      if (voiceConfirmRef.current && !typing(e) && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault(); e.stopPropagation();
+        answerVoiceConfirm(e.key === 'Enter');
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.code === 'KeyV' || e.key === 'Alt') voice.release(); };
+    const onBlur = () => voice.release();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('keydown', onKeyDown, true); window.removeEventListener('keyup', onKeyUp, true); window.removeEventListener('blur', onBlur); };
+  }, [voice.available, voice.press, voice.release]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Focus search input when opened
   useEffect(() => {
@@ -367,8 +402,14 @@ export function MonitorGrid() {
       </AppHeaderTitle>
       <AppHeaderActions>
         {voice.available && (
-          <WithTooltip label={t(voice.on ? 'monitor.voice.turnOff' : 'monitor.voice.turnOn')}>
-            <Button variant={voice.on ? 'default' : 'outline'} size="sm" onClick={voice.toggle} aria-pressed={voice.on}>
+          <WithTooltip label={t('monitor.voice.holdToTalk')}>
+            <Button
+              variant={voice.phase === 'hearing' ? 'default' : 'outline'} size="sm" aria-pressed={voice.phase === 'hearing'}
+              className="touch-none select-none"
+              onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.press(); } }}
+              onPointerUp={voice.release} onPointerCancel={voice.release} onLostPointerCapture={voice.release}
+              onContextMenu={(e) => e.preventDefault()}
+            >
               <Mic data-icon="inline-start" className={cn(voice.phase === 'hearing' && 'animate-pulse')} />
               {t('monitor.voice.button')}
             </Button>
@@ -442,7 +483,7 @@ export function MonitorGrid() {
           sendRef={sendRef}
         />
       )}
-      {voice.on && <MonitorVoiceStatus phase={voice.phase} heard={voice.heard} confirm={voiceConfirm} onAnswer={answerVoiceConfirm} />}
+      {voice.available && <MonitorVoiceStatus phase={voice.phase} heard={voice.heard} confirm={voiceConfirm} onAnswer={answerVoiceConfirm} />}
     </>
   );
 }

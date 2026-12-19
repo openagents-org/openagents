@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Mic } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -17,19 +18,32 @@ export interface VoiceConfirm {
   run: () => Promise<string | null>;
 }
 
+/** How long the last result stays on screen once nothing more is happening. */
+const RESULT_MS = 6_000;
+
 /**
- * Shows that the view is listening, what it last heard and what it did about
- * it. It sits above everything, the open thread included, because that is
- * where the eyes are while speaking. It takes no clicks, except while it asks
- * before sending: then it shows the message and offers Send and Cancel, which
- * can also be spoken.
+ * Says what voice control is doing: recording while the talk key is held, then
+ * what it heard and what it did about it. It sits above everything, the open
+ * thread included, because that is where the eyes are while speaking, and goes
+ * away a few seconds after the last result. It takes no clicks, except while it
+ * asks before sending: then it shows the message and offers Send and Cancel.
  */
 export function MonitorVoiceStatus({ phase, heard, confirm, onAnswer }: {
   phase: VoicePhase; heard: VoiceHeard | null; confirm?: VoiceConfirm | null; onAnswer?: (yes: boolean) => void;
 }) {
   const t = useT();
-  if (typeof document === 'undefined' || phase === 'off') return null;
-  const state = t(`monitor.voice.${phase}` as 'monitor.voice.listening');
+  // The last result fades once it has been read; a new phrase or a question brings the bar back.
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => {
+    if (!heard) return;
+    setFresh(true);
+    const timer = setTimeout(() => setFresh(false), Math.max(0, heard.at + RESULT_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [heard]);
+  if (typeof document === 'undefined') return null;
+  const busy = phase !== 'idle';
+  if (!busy && !confirm && !(fresh && heard)) return null;
+  const state = busy ? t(`monitor.voice.${phase}` as 'monitor.voice.hearing') : '';
   if (confirm) return createPortal(
     <div
       role="alertdialog"
@@ -63,16 +77,15 @@ export function MonitorVoiceStatus({ phase, heard, confirm, onAnswer }: {
         <Mic className="size-4" />
       </span>
       <span className="flex min-w-0 flex-col">
-        {heard?.transcript ? (
+        {busy || !heard ? (
+          <span className="truncate font-medium">{state}</span>
+        ) : (
           <>
-            <span className="truncate text-muted-foreground">“{heard.transcript}”</span>
+            {heard.transcript && <span className="truncate text-muted-foreground">“{heard.transcript}”</span>}
             <span className="truncate font-medium">{heard.outcome || t('monitor.voice.notUnderstood')}</span>
           </>
-        ) : (
-          <span className="truncate font-medium">{state}</span>
         )}
       </span>
-      {heard?.transcript && <span className="shrink-0 text-xs text-muted-foreground">{state}</span>}
     </div>,
     document.body,
   );

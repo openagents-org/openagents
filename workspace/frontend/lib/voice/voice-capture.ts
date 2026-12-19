@@ -1,77 +1,77 @@
 /**
- * Microphone capture for voice commands: listens continuously, finds where one
- * spoken phrase starts and ends, and hands each phrase over as a 16 kHz WAV.
- * Nothing leaves the browser until a phrase has ended.
+ * Microphone capture for voice control. Speech is recorded only while the talk
+ * key is held: from a moment before it went down to a moment after it came up,
+ * handed over as one 16 kHz WAV. Nothing leaves the browser until then.
  */
 
 const TARGET_RATE = 16_000;
-const FRAME = 1024;                 // samples per analysis frame at the microphone's rate
-const PRE_ROLL_MS = 300;            // audio kept from before speech was detected, so the first sound is not cut
-const END_SILENCE_MS = 650;         // this much quiet ends a phrase
-const MIN_SPEECH_MS = 180;          // shorter bursts (a click, a cough) are dropped
-const MAX_PHRASE_MS = 25_000;
-const MIN_THRESHOLD = 0.012;        // RMS floor for "someone is speaking"
+const FRAME = 1024;                 // samples per frame at the microphone's rate
+const PRE_ROLL_MS = 250;            // audio kept from before the key went down: people start speaking as they press
+const POST_ROLL_MS = 250;           // and stop pressing as they finish the last word
+export const MIN_HOLD_MS = 300;     // a shorter press is a slip, not speech
+export const MAX_HOLD_MS = 55_000;  // the server takes a minute at most
 
 export interface VoiceCaptureEvents {
-  onPhrase: (wav: Blob, seconds: number) => void;
-  onSpeaking?: (speaking: boolean) => void;
+  /** One finished recording. */
+  onClip: (wav: Blob, seconds: number) => void;
+  /** The press was too short to be speech. */
+  onTooShort?: () => void;
+  /** The recording reached its longest length and was cut there, with the key still down. */
+  onCutOff?: () => void;
 }
 
-/** Decides, frame by frame, where a phrase starts and ends. Kept free of browser audio objects so it can be tested. */
-export class PhraseDetector {
-  private noise = 0.004;
+/** Collects the frames of one held press. Kept free of browser audio objects so it can be tested. */
+export class HoldRecorder {
   private preRoll: Float32Array[] = [];
-  private phrase: Float32Array[] = [];
-  private speaking = false;
-  private loudRun = 0;
-  private quietMs = 0;
-  private voicedMs = 0;
+  private clip: Float32Array[] | null = null;
+  private heldMs = 0;
+  private tailMs: number | null = null;       // counts down after the key came up
   private readonly frameMs: number;
 
-  constructor(private readonly rate: number, private readonly events: { onPhrase: (samples: Float32Array) => void; onSpeaking?: (speaking: boolean) => void }) {
+  constructor(private readonly rate: number, private readonly events: { onClip: (samples: Float32Array) => void; onTooShort?: () => void; onCutOff?: () => void }) {
     this.frameMs = (FRAME / rate) * 1000;
   }
 
-  push(frame: Float32Array) {
-    let sum = 0;
-    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
-    const rms = Math.sqrt(sum / frame.length);
-    const loud = rms > Math.max(MIN_THRESHOLD, this.noise * 3);
+  get recording() { return this.clip !== null && this.tailMs === null; }
 
-    if (!this.speaking) {
-      // The quiet level follows the room slowly, so a fan or a hum does not count as speech.
-      if (!loud) this.noise = this.noise * 0.95 + rms * 0.05;
+  /** The talk key went down. */
+  begin() {
+    if (this.clip && this.tailMs === null) return;
+    if (this.clip) this.finish();              // a new press during the last one's tail: hand that one over first
+    this.clip = this.preRoll; this.preRoll = []; this.heldMs = 0; this.tailMs = null;
+  }
+
+  /** The talk key came up. */
+  end() {
+    if (!this.clip || this.tailMs !== null) return;
+    if (this.heldMs < MIN_HOLD_MS) { this.clip = null; this.events.onTooShort?.(); return; }
+    this.tailMs = POST_ROLL_MS;
+  }
+
+  push(frame: Float32Array) {
+    if (!this.clip) {
       this.preRoll.push(frame);
-      const keep = Math.ceil(PRE_ROLL_MS / this.frameMs);
-      if (this.preRoll.length > keep) this.preRoll.shift();
-      this.loudRun = loud ? this.loudRun + 1 : 0;
-      if (this.loudRun >= 2) {
-        this.speaking = true;
-        this.phrase = this.preRoll;
-        this.preRoll = [];
-        this.quietMs = 0;
-        this.voicedMs = this.frameMs * 2;
-        this.events.onSpeaking?.(true);
-      }
+      if (this.preRoll.length > Math.ceil(PRE_ROLL_MS / this.frameMs)) this.preRoll.shift();
       return;
     }
-
-    this.phrase.push(frame);
-    if (loud) { this.quietMs = 0; this.voicedMs += this.frameMs; }
-    else this.quietMs += this.frameMs;
-    if (this.quietMs >= END_SILENCE_MS || this.phrase.length * this.frameMs >= MAX_PHRASE_MS) this.finish();
+    this.clip.push(frame);
+    if (this.tailMs !== null) {
+      this.tailMs -= this.frameMs;
+      if (this.tailMs <= 0) this.finish();
+      return;
+    }
+    this.heldMs += this.frameMs;
+    if (this.heldMs >= MAX_HOLD_MS) { this.finish(); this.events.onCutOff?.(); }
   }
 
   private finish() {
-    const frames = this.phrase;
-    const voiced = this.voicedMs;
-    this.speaking = false; this.phrase = []; this.loudRun = 0; this.quietMs = 0; this.voicedMs = 0;
-    this.events.onSpeaking?.(false);
-    if (voiced < MIN_SPEECH_MS) return;
+    const frames = this.clip;
+    this.clip = null; this.tailMs = null; this.heldMs = 0;
+    if (!frames?.length) return;
     const samples = new Float32Array(frames.reduce((n, f) => n + f.length, 0));
     let at = 0;
     for (const f of frames) { samples.set(f, at); at += f.length; }
-    this.events.onPhrase(samples);
+    this.events.onClip(samples);
   }
 }
 
@@ -110,14 +110,16 @@ class Frames extends AudioWorkletProcessor {
 }
 registerProcessor('oa-voice-frames', Frames);`;
 
+/** The open microphone. It stays open between presses so the next one starts at once; `stop` releases it. */
 export class VoiceCapture {
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
+  private recorder: HoldRecorder | null = null;
   private stopped = false;
 
   constructor(private readonly events: VoiceCaptureEvents) {}
 
-  /** Asks for the microphone and starts listening. Rejects when the microphone is refused or missing. */
+  /** Asks for the microphone and opens it. Rejects when the microphone is refused or missing. */
   async start(): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -127,10 +129,12 @@ export class VoiceCapture {
     const context = new AudioContext();
     this.context = context;
     const rate = context.sampleRate;
-    const detector = new PhraseDetector(rate, {
-      onSpeaking: this.events.onSpeaking,
-      onPhrase: (samples) => this.events.onPhrase(encodeWav(samples, rate), samples.length / rate),
+    const recorder = new HoldRecorder(rate, {
+      onClip: (samples) => this.events.onClip(encodeWav(samples, rate), samples.length / rate),
+      onTooShort: () => this.events.onTooShort?.(),
+      onCutOff: () => this.events.onCutOff?.(),
     });
+    this.recorder = recorder;
     const source = context.createMediaStreamSource(stream);
     // Nothing is played back: the graph ends in a silent gain, which keeps the nodes running.
     const sink = context.createGain();
@@ -140,16 +144,21 @@ export class VoiceCapture {
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
       try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
       const node = new AudioWorkletNode(context, 'oa-voice-frames');
-      node.port.onmessage = (e) => { if (!this.stopped) detector.push(e.data as Float32Array); };
+      node.port.onmessage = (e) => { if (!this.stopped) recorder.push(e.data as Float32Array); };
       source.connect(node).connect(sink);
     } catch {
       // Worklets from a blob can be refused by a page's content rules; the older node does the same job.
       const node = context.createScriptProcessor(FRAME, 1, 1);
-      node.onaudioprocess = (e) => { if (!this.stopped) detector.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+      node.onaudioprocess = (e) => { if (!this.stopped) recorder.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
       source.connect(node).connect(sink);
     }
     if (context.state === 'suspended') await context.resume();
   }
+
+  /** The talk key went down: record from here (and a moment before). */
+  begin() { this.recorder?.begin(); }
+  /** The talk key came up: the recording is handed over a moment later. */
+  end() { this.recorder?.end(); }
 
   stop() {
     this.stopped = true;
@@ -157,5 +166,6 @@ export class VoiceCapture {
     void this.context?.close().catch(() => {});
     this.stream = null;
     this.context = null;
+    this.recorder = null;
   }
 }
