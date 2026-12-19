@@ -63,6 +63,17 @@ Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
 local Playwright browser is used).
 
+Voice control for the monitor view is also optional. Set `VOICE_API_URL` (and
+`VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
+Voice button appears in the monitor header (shortcut `V`, or `Alt`+`V` from
+inside a thread). The backend forwards each spoken phrase to
+`POST <VOICE_API_URL>/command` as multipart `file` (16 kHz WAV) plus `context`
+(JSON: the threads and agents on screen), and expects
+`{"transcript": "...", "action": {"action": "open_thread", "target": "<thread id>"}}`
+back; see `backend/app/routers/voice.py` and `frontend/lib/voice/types.ts` for
+the fields and the list of actions. Without `VOICE_API_URL` the button is not
+shown and nothing is recorded.
+
 On a self-hosted host the frontend's `/` shows a workspace token form: paste a
 workspace token (or open `/?token=<TOKEN>`) and it opens that workspace and
 remembers it in an `oa_workspace` cookie. If the workspace later rejects the

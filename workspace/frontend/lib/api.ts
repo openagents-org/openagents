@@ -7,6 +7,7 @@ import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
 import type { GuestLink, ThreadGuestRecord } from './guest-links';
 import type { ShareRequest as GuestRequestRecord } from './jam-api';
+import type { VoiceResult, VoiceScreen } from './voice/types';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -913,6 +914,28 @@ class WorkspaceApi {
       target: `channel/${channelName}`,
       payload: { channel: channelName, agent_name: agentName },
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice commands (monitor view) — optional; off unless the server has a speech server set up
+  // ---------------------------------------------------------------------------
+
+  async getVoiceConfig(): Promise<{ enabled: boolean }> {
+    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** One spoken phrase plus what is on screen → what was heard and one action to carry out. */
+  async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
+    const form = new FormData();
+    form.append('file', audio, 'command.wav');
+    form.append('context', JSON.stringify(context));
+    form.append('network', this.requireWorkspace());
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const res = await fetch(`${API_URL}/v1/voice/command`, { method: 'POST', body: form, headers, cache: 'no-store', signal });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (await res.json()).data as VoiceResult;
   }
 
   // ---------------------------------------------------------------------------
