@@ -8,6 +8,8 @@ export interface VoiceScreen {
   search_results?: { n: number; id: string; title: string }[];
   /** The interface language. Speech is taken as English or Chinese; when the recogniser is unsure which, it leans this way. */
   ui_language?: 'en' | 'zh';
+  /** Dictation comes first: with a thread open, a long phrase is text for the message box and is not looked at as a command. */
+  dictation?: boolean;
 }
 
 /** One action for the monitor view to carry out. `target` is a thread id. */
