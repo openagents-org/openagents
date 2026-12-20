@@ -2455,10 +2455,13 @@ def test_a_visitor_with_no_account_gets_a_few_free_questions(client, db, cloud, 
 
 def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_questions(client, db, cloud, no_push, monkeypatch):
     from app.services import workspace_limits
-    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 3)   # a short count for the test; the default is larger
+    # The visitor's copy answers a guest's three, not the twenty a jam's own maker gets.
+    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 20)
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FREE_QUESTIONS", 3)
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FORKS_PER_DAY", 0)
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
-    # Off by default: forking asks for an account, and the page is told so.
+    # Switched off: forking asks for an account, and the page is told so.
     assert client.put(f"/v1/jam/fork-setting?network={network}", json={"on": True}, headers=owner).json()["data"]["allowFork"] is True
     assert client.get(f"/v1/guest-links/public/{token}").json()["data"]["freeFork"] is False
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
@@ -2467,7 +2470,7 @@ def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_que
     _claimed(client, owner, network)
     assert client.post(f"/v1/jam/publish?network={network}", json={"on": True}, headers=owner).json()["data"]["published"] is True
     # The published jam itself stays read-only for someone new.
-    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"}).status_code == 401   # asked to sign in
+    assert client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Vera"}).status_code == 403   # read-only: a visitor asks in a copy
     # No account: a private copy all the same, belonging to nobody yet.
     r = client.post(f"/v1/guest-links/public/{token}/fork-jam")
     assert r.status_code == 200 and r.json()["code"] == 0, r.text
@@ -2509,8 +2512,8 @@ def test_a_visitor_with_no_account_forks_a_published_jam_and_asks_three_free_que
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 429
     # A signed-in fork is not held back by them.
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers={"Authorization": f"Bearer {_account('Sam')}"}).json()["code"] == 0
-    # Free questions switched off: forking needs an account again.
-    monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)
+    # Guest questions switched off: forking needs an account again.
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FREE_QUESTIONS", 0)
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam").status_code == 401
 
 
@@ -2545,7 +2548,9 @@ def test_an_accounts_first_questions_are_free_then_its_credits_pay(client, db, c
     assert jam_tools.asked_by_owner(db, db.get(Workspace, run.workspace_id), run) is True
 
 
-def test_by_default_free_questions_are_for_the_owner_of_an_unclaimed_jam_only(client, db, cloud, no_push):
+def test_with_guest_questions_off_free_questions_are_for_the_owner_of_an_unclaimed_jam_only(client, db, cloud, no_push, monkeypatch):
+    monkeypatch.setattr(config, "JAM_GUEST_FREE_QUESTIONS", 0)   # the default is three
+    monkeypatch.setattr(config, "JAM_GUEST_FORKS_PER_DAY", 0)
     data, owner, network = _ready(client, cloud)
     token = _token(data["jam"])
     url = f"/v1/guest-links/jam/messages?network={network}"
