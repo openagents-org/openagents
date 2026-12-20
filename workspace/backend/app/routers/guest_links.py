@@ -216,6 +216,19 @@ def share_notes():
     return _render_markdown(_NOTES)
 
 
+@router.get("/share/t/{name}.md")
+def share_template(name: str):
+    """A template (hosted): what to make first, then the start instructions with the title, files and
+    notes chosen. "Start a jam with https://<jam host>/t/<name>.md"."""
+    from app.services import jam_templates
+    start = _fill_markdown("{START}")
+    text = jam_templates.render(name, start)
+    if text is None:
+        return PlainTextResponse("No such template\n", status_code=404)
+    jam_analytics.instructions_read(f"template:{name}")
+    return _markdown_response(text)
+
+
 @router.get("/share/llms.txt")
 def share_llms():
     """llms.txt for OpenAgents Jam: a short overview (not instructions) that links to
@@ -230,6 +243,7 @@ root_router.add_api_route("/jam/skill.md", share_skill, methods=["GET"])
 root_router.add_api_route("/jam/start.md", share_start, methods=["GET"])
 root_router.add_api_route("/jam/llms.txt", share_llms, methods=["GET"])
 root_router.add_api_route("/jam/notes.md", share_notes, methods=["GET"])
+root_router.add_api_route("/jam/t/{name}.md", share_template, methods=["GET"])
 
 
 @root_router.get("/jam/sitemap.xml", include_in_schema=False)

@@ -750,6 +750,8 @@ class JamHostMiddleware:
       /new?title=…     -> makes a jam from what the address carries
                            (/v1/jam/show/by-address); a browser is forwarded to the page, an
                            agent gets its link
+      /t/<name>.md      -> a template: what to make first, then the same instructions
+                           ("Start a jam with https://<this host>/t/codebase-guide.md")
       /llms.txt         -> a short overview for LLMs, linking to the above
       /sitemap.xml      -> the published jams, for search engines; /robots.txt names it
       /setup            -> the private setup page, shown here: the link is
@@ -772,12 +774,14 @@ class JamHostMiddleware:
     _OWNER = re.compile(r"^/own/([A-Za-z0-9_-]{1,64})/?$")
     _SETUP = re.compile(r"^/setup/([A-Za-z0-9_-]{16,128})/?$")
     _ADD = re.compile(r"^/add/([A-Za-z0-9-]{6,40})/?$")
+    # A template: what to make first, then the start instructions (services/jam_templates).
+    _TEMPLATE = re.compile(r"^/t/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\.md)?/?$")
     # A published jam: /<owner>/<name>, where <owner> is a profile handle or ~<public id>.
     _PERSON = r"(~[a-z0-9]{10}|[a-z0-9]+(?:-[a-z0-9]+)*)"
     _PUBLISHED = re.compile(rf"^/{_PERSON}/([a-z0-9]+(?:-[a-z0-9]+)*)/?$")
     _PROFILE = re.compile(rf"^/{_PERSON}/?$")
     # First parts of this host's own addresses, never a person.
-    _NOT_A_PERSON = frozenset({"new", "own", "setup", "add", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
+    _NOT_A_PERSON = frozenset({"new", "own", "setup", "add", "t", "agents", "jams", "mcp", "explore", "v1", "jam", "health", "ready"})
     # /agents: the same instructions as "/", for whoever asks (a browser too). It is the address
     # the landing page gives an agent that arrived there by browser.
     _REWRITE = {"/": "/jam", "/agents": "/jam", "/agents.md": "/jam", "/skills.md": "/jam/start.md", "/skill.md": "/jam/start.md",
@@ -933,8 +937,12 @@ class JamHostMiddleware:
                                                     (b"cache-control", b"no-store"), (b"vary", b"sec-fetch-mode, sec-fetch-dest")])
                     return
                 added = self._ADD.match(path)
+                template = self._TEMPLATE.match(path)
                 if path in self._REWRITE:
                     path = self._REWRITE[path]
+                    scope = {**scope, "path": path, "raw_path": path.encode()}
+                elif template and scope.get("method") in ("GET", "HEAD"):
+                    path = f"/jam/t/{template.group(1)}.md"
                     scope = {**scope, "path": path, "raw_path": path.encode()}
                 elif added and scope.get("method") in ("GET", "HEAD"):
                     # "Add to my jam with https://<host>/add/<code>": what the agent reads (services/jam_additions).
