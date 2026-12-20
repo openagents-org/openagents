@@ -17,7 +17,7 @@ function fixture(t, overrides = {}) {
   return { directory, config, logs, outbox: new ResponseOutbox(config) };
 }
 function makeDue(outbox) {
-  for (const file of fs.readdirSync(outbox.directory)) {
+  for (const file of fs.readdirSync(outbox.directory).filter(f => f.endsWith('.json'))) {
     const entry = JSON.parse(fs.readFileSync(path.join(outbox.directory, file)));
     entry.nextAttemptAt = 0;
     outbox.save(entry);
@@ -127,4 +127,108 @@ test('adapter captures the original trigger and retries with its current session
   assert.equal(sent[1][4].metadata.in_reply_to, 'first-request');
   assert.equal(sent[1][4].sessionId, 'new-session');
   assert.equal(sent[0][4].idempotencyKey, sent[1][4].idempotencyKey);
+});
+
+test('corrupt entry is quarantined and posts a terminal error reply when channel metadata is recoverable', async t => {
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => { sent.push(entry); } });
+  const bad = '33333333-3333-3333-3333-333333333333.json';
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, bad),
+    '{"id":"33333333-3333-3333-3333-333333333333","channel":"dm:alice","metadata":{"in_reply_to":"req-42"},"content":"TOP-SECRET-TRUNCATED',
+  );
+
+  await outbox.flush();
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, 'dm:alice');
+  assert.equal(sent[0].metadata.status_kind, 'error');
+  assert.equal(sent[0].metadata.in_reply_to, 'req-42');
+  assert.ok(!sent[0].content.includes('TOP-SECRET-TRUNCATED'));
+  assert.ok(!logs.some(l => l.includes('TOP-SECRET-TRUNCATED')));
+  assert.ok(logs.some(l => l.includes(bad) && /invalid JSON/.test(l) && /quarantined/.test(l)));
+  assert.equal(fs.existsSync(path.join(directory, bad)), false);
+  assert.equal(fs.existsSync(path.join(directory, 'quarantine', bad)), true);
+  assert.deepEqual(outbox.listQuarantined().map(q => q.file), [bad]);
+
+  // Subsequent flushes do not re-log or re-send the quarantined file.
+  const logCountAfterFirst = logs.length;
+  await outbox.flush();
+  assert.equal(sent.length, 1);
+  assert.equal(logs.length, logCountAfterFirst);
+});
+
+test('structurally invalid JSON entry is quarantined and sends terminal error when channel is present', async t => {
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => { sent.push(entry); } });
+  const bad = '44444444-4444-4444-4444-444444444444.json';
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, bad),
+    JSON.stringify({ id: '44444444-4444-4444-4444-444444444444', channel: 'general', content: null }),
+  );
+
+  await outbox.flush();
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, 'general');
+  assert.equal(sent[0].metadata.status_kind, 'error');
+  assert.ok(logs.some(l => l.includes(bad) && /invalid entry/.test(l) && /quarantined/.test(l)));
+  assert.equal(fs.existsSync(path.join(directory, 'quarantine', bad)), true);
+});
+
+test('transient file-access error retains the outbox entry and delivers it once readable', async t => {
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => { sent.push(entry); } });
+  const id = '55555555-5555-5555-5555-555555555555';
+  outbox.save({ id, channel: 'general', content: 'Recovered after lock', metadata: { status_kind: 'completed' }, createdAt: Date.now(), attempts: 0 });
+  const target = path.join(directory, `${id}.json`);
+
+  let failOnce = true;
+  const origReadFileSync = fs.readFileSync;
+  fs.readFileSync = function patchedReadFileSync(filePath, ...args) {
+    if (failOnce && filePath === target) {
+      failOnce = false;
+      throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+    }
+    return origReadFileSync.call(this, filePath, ...args);
+  };
+  t.after(() => { fs.readFileSync = origReadFileSync; });
+
+  await outbox.flush();
+  assert.equal(sent.length, 0);
+  assert.equal(fs.existsSync(target), true, 'transiently unreadable file must not be quarantined');
+  assert.equal(outbox.listQuarantined().length, 0);
+  assert.ok(logs.some(l => l.includes(`${id}.json`) && /EBUSY/.test(l) && /retained/.test(l)));
+
+  await outbox.flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].content, 'Recovered after lock');
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('terminal error reply from quarantined entry retries cleanly after a transient 503', async t => {
+  let failing = true;
+  const sent = [];
+  const { outbox, directory } = fixture(t, {
+    send: async entry => {
+      if (failing) throw Object.assign(new Error('unavailable'), { status: 503 });
+      sent.push(entry);
+    },
+  });
+  const bad = '66666666-6666-6666-6666-666666666666.json';
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, bad), '{"channel":"dm:bob","content":"broken');
+
+  await outbox.flush();
+  assert.equal(sent.length, 0);
+  assert.equal(fs.existsSync(path.join(directory, 'quarantine', bad)), true);
+
+  failing = false;
+  makeDue(outbox);
+  await outbox.flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, 'dm:bob');
+  assert.equal(sent[0].metadata.status_kind, 'error');
 });
