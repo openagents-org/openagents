@@ -772,8 +772,8 @@ export const messages = {
     workflowsBanner: 'Meet Workflows — chain agents into multi-step pipelines that hand work to each other.',
   },
   dictation: {
-    start: 'Dictate (Alt+V)',
-    stop: 'Stop and add the text',
+    start: 'Dictate ({keys})',
+    stop: 'Stop and add the text ({keys})',
     starting: 'Waiting for the microphone…',
     hearing: 'Listening… click the microphone again when you are done',
     working: 'Writing it out…',
