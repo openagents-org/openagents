@@ -167,3 +167,18 @@ def test_connected_agents_without_counts_are_listed_with_the_reason(client, work
 
     mine = _usage(client, workspace, "mia", days=7)["data"]["not_reporting"]
     assert [r["agent"] for r in mine] == ["old-codex"]
+
+
+def test_the_page_can_be_limited_to_one_agent(client, workspace, db, people):
+    _row(db, workspace, 1, agent="agent-alpha", channel="a", email="mia@acme.test", total=100)
+    _row(db, workspace, 2, agent="coder", channel="b", email="ned@acme.test", total=30)
+    _row(db, workspace, 3, agent="coder", channel="c", email="mia@acme.test", total=5)
+    db.commit()
+
+    data = _usage(client, workspace, "adam", agent="coder")["data"]
+    assert data["agent"] == "coder" and data["totals"]["total_tokens"] == 35
+    assert [a["agent"] for a in data["agents"]] == ["coder"]
+    assert {t["total_tokens"] for t in data["threads"]} == {30, 5}
+    assert data["not_reporting"] == []
+    # The filter narrows what the viewer may see; it never widens it.
+    assert _usage(client, workspace, "mia", agent="coder")["data"]["totals"]["total_tokens"] == 5

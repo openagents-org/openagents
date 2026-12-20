@@ -2978,9 +2978,10 @@ class WorkspaceApi {
   }
 
   /** Tokens agents reported for their replies, summed for the usage page. */
-  async getTokenUsage(days: UsageRange, scope?: UsageScope): Promise<UsageSummary> {
+  async getTokenUsage(days: UsageRange, scope?: UsageScope, agent?: string | null): Promise<UsageSummary> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), days: String(days) });
     if (scope) params.set('scope', scope);
+    if (agent) params.set('agent', agent);
     return parseUsageSummary(await this.request<Record<string, unknown>>(`/v1/usage?${params}`));
   }
 
