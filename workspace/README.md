@@ -65,8 +65,8 @@ local Playwright browser is used).
 
 Voice control for the monitor view is also optional. Set `VOICE_API_URL` (and
 `VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
-Voice button appears in the monitor header. It is held while speaking (the
-button, the `V` key, or `Alt`+`V` while typing): with a thread open the words go
+microphone button appears beside Send when a thread is open in the monitor view.
+It is held while speaking (the button, the `V` key, or `Alt`+`V` while typing): the words go
 into the message box, and short orders such as "send it" or "open three" are
 carried out. The backend forwards each recording to
 `POST <VOICE_API_URL>/command` as multipart `file` (16 kHz WAV) plus `context`
