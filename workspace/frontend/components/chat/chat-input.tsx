@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, Mic, Square } from 'lucide-react';
+import { toast } from 'sonner';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/lib/utils';
@@ -17,6 +18,13 @@ import { subscribeComposerAttach } from './composer-prefill';
 import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-files';
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
 import { useComposerTextarea } from './use-composer-textarea';
+import { DictationStatus } from './dictation-status';
+import { DictationMeter } from './dictation-meter';
+import { useDictation } from '@/lib/voice/use-dictation';
+import { recentForDictation } from '@/lib/voice/types';
+import { useWorkspace } from '@/lib/workspace-context';
+import { getActiveLocale } from '@/lib/i18n/active-locale';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export type { PendingFile } from './use-composer-files';
 
@@ -36,11 +44,11 @@ interface ChatInputProps {
   onCreateRoutine?: () => void;
   /** v1.1 M5 — one-line note above the input (e.g. "you're adding information"). */
   hint?: string | null;
-  /** Extra control beside Send (monitor mode puts its hold-to-talk microphone here). */
-  trailing?: React.ReactNode;
+  /** The thread's messages, for dictation: the last few go to the recogniser as hints for names and terms. */
+  threadMessages?: { messageType?: string; senderName: string; content: string }[];
 }
 
-export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, trailing }: ChatInputProps) {
+export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, threadMessages }: ChatInputProps) {
   const t = useT();
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
@@ -75,6 +83,77 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   }, [draft]);
 
   useComposerTextarea(textareaRef, displayMessage, focusKey);
+
+  // Dictation: the microphone beside Send is a switch. What is said is added to the message as text;
+  // nothing is sent. The thread's last messages and the thread and agent names go along so the recogniser spells names
+  // and terms right.
+  const { sessions } = useWorkspace();
+  const messageRef = React.useRef(message); messageRef.current = message;
+  const threadMessagesRef = React.useRef(threadMessages); threadMessagesRef.current = threadMessages;
+  const dictation = useDictation({
+    context: () => ({
+      tiles: [],
+      other_threads: sessions.slice(0, 40).map((s) => ({ id: s.sessionId, title: s.title || '' })).filter((s) => s.title),
+      agents: agents.map((a) => a.agentName),
+      open_thread: conversationId,
+      draft: null,
+      ui_language: getActiveLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
+      dictation: true,
+      recent_messages: recentForDictation(threadMessagesRef.current || []),
+    }),
+    onText: (said) => {
+      // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
+      const before = messageRef.current;
+      const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
+      const next = !before.trim() ? said : before.replace(/\s+$/, '') + (cjk.test(before.slice(-1)) || cjk.test(said[0]) ? '' : ' ') + said;
+      messageRef.current = next;
+      setMessage(next);
+      onDraftChange?.(next);
+    },
+    onProblem: (problem) => {
+      if (problem === 'short') toast(t('dictation.tooShort'));
+      else if (problem === 'long') toast(t('dictation.tooLong'));
+      else toast.error(t(problem === 'microphone' ? 'dictation.noMicrophone' : 'dictation.noAnswer'));
+    },
+  });
+  const listening = dictation.phase === 'hearing' || dictation.phase === 'starting';
+  // The ring around the box follows the voice; the text lands with one sweep, keyed by the result so each plays once.
+  const ringRef = React.useRef<HTMLDivElement>(null);
+  const dictationPhase = dictation.phase === 'idle' ? undefined : dictation.phase;
+  const [arrived, setArrived] = React.useState<number | null>(null);
+  const heardAt = dictation.heard?.transcript ? dictation.heard.at : null;
+  React.useEffect(() => {
+    if (!heardAt) return;
+    setArrived(heardAt);
+    const timer = setTimeout(() => setArrived(null), 800);
+    return () => clearTimeout(timer);
+  }, [heardAt]);
+  // Ctrl+Shift+Space (⌘⇧Space on a Mac) switches dictation from anywhere on the page: no letter key, so it
+  // never types into the message box. With several message boxes on the page, one answers: the one with
+  // the cursor, else the one in the open dialog, else the first.
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+  const dictationKeys = isMac ? '⌘⇧Space' : 'Ctrl+Shift+Space';
+  const dictationOn = dictation.available && !disabled;
+  const toggleDictation = dictation.toggle;
+  React.useEffect(() => {
+    if (!dictationOn) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const mine = textareaRef.current;
+      if (!mine) return;
+      const boxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-dictation-box]')).filter((b) => b.offsetParent !== null);
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const chosen = boxes.find((b) => b === document.activeElement) || (dialog && boxes.find((b) => dialog.contains(b))) || boxes[0];
+      if (chosen !== mine) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      mine.focus();                              // the text lands here, and Enter sends it
+      toggleDictation();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [dictationOn, toggleDictation]);
 
   const agentNames = agents.map((a) => a.agentName);
   const hasContent = !!message.trim() || files.pendingFiles.length > 0;
@@ -225,10 +304,13 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
       {/* shadcn AI Elements Prompt Input: the hint and queued files on top,
           the growing textarea, then a toolbar row with the `+` menu on the
           left and the round send button on the right. */}
+      <div ref={ringRef} className="dictation-ring" data-dictation-phase={dictationPhase}>
       <InputGroup
         data-dragging={files.isDragging || undefined}
         className="bg-background data-dragging:border-dashed data-dragging:border-primary data-dragging:bg-primary/5"
       >
+        {dictation.phase === 'working' && !message && <div className="dictation-skeleton" aria-hidden><span /><span /></div>}
+        {arrived !== null && <div key={arrived} className="dictation-arrive" aria-hidden />}
         {files.isDragging && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg">
             <span className="text-sm font-medium text-primary">{t('chatInput.dropFilesHere')}</span>
@@ -246,6 +328,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
         )}
 
         <InputGroupTextarea
+          data-dictation-box
           ref={textareaRef}
           value={displayMessage}
           onChange={handleInput}
@@ -257,7 +340,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           }}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true); }}
           onBlur={() => { setIsFocused(false); onFocusChange?.(false); }}
-          placeholder={canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
+          placeholder={listening ? t('dictation.listening') : dictation.phase === 'working' ? '' : canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
           rows={1}
           disabled={disabled}
           data-chat-input
@@ -272,13 +355,31 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
 
           <div className="ml-auto flex items-center gap-2">
             {/* Keyboard affordance for the global 'type anywhere' shortcut */}
-            {isFocused ? (
+            {dictationPhase ? (
+              <DictationMeter phase={dictation.phase} level={dictation.level} ring={ringRef} />
+            ) : isFocused ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.escHint')}>esc</Kbd>
             ) : !message ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.typeHint')}>i</Kbd>
             ) : null}
 
-            {trailing}
+            {/* The press is swallowed so the message box keeps the cursor: the dictated text lands there and Enter sends it. */}
+            {dictationOn && (
+              <WithTooltip label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}>
+                <InputGroupButton
+                  variant={listening ? 'default' : 'ghost'}
+                  size="icon-sm"
+                  className="rounded-full"
+                  data-dictate
+                  aria-label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}
+                  aria-pressed={listening}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={dictation.toggle}
+                >
+                  {listening ? <Square className="fill-current" /> : <Mic />}
+                </InputGroupButton>
+              </WithTooltip>
+            )}
 
             {/* aria-disabled rather than disabled: a disabled control inside the
                 InputGroup dims the whole composer (has-disabled). */}
@@ -295,6 +396,8 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           </div>
         </InputGroupAddon>
       </InputGroup>
+      </div>
+      {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} />}
     </div>
   );
 }
