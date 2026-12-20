@@ -421,3 +421,44 @@ html {
   --usage-series-5: #e24d8b;
   --usage-series-other: #737373;
 }
+
+/* Dictation: while the message box listens, a thin ring of colour turns
+   around it and a soft glow behind it follows the voice (--lvl, 0 to 1, set
+   by the level meter). While the recording is written out the ring turns
+   faster and dimmer, and the text lands with one soft sweep. */
+@property --dictation-angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+.dictation-ring { position: relative; border-radius: var(--radius-lg, 0.625rem); --dictation-a1: #7c5cff; --dictation-a2: #3b9eff; --dictation-a3: #22c7a9; }
+.dictation-ring > [data-slot="input-group"] { position: relative; z-index: 1; }
+.dictation-ring::before, .dictation-ring::after {
+  content: ''; position: absolute; inset: -1.5px; border-radius: calc(var(--radius-lg, 0.625rem) + 1.5px); pointer-events: none; opacity: 0;
+  background: conic-gradient(from var(--dictation-angle), var(--dictation-a1), var(--dictation-a2), var(--dictation-a3), var(--dictation-a2), var(--dictation-a1));
+  transition: opacity .45s;
+  /* Only the edge is painted: the middle is cut out, so a see-through box (dark mode) does not show the colours behind it. */
+  padding: 1.5px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.dictation-ring::after { inset: -22px; padding: 22px; border-radius: calc(var(--radius-lg, 0.625rem) + 22px); background-origin: content-box; background-clip: content-box; background-repeat: no-repeat; filter: blur(12px); }
+.dictation-ring[data-dictation-phase]::before, .dictation-ring[data-dictation-phase]::after { animation: dictation-spin 5s linear infinite; }
+.dictation-ring[data-dictation-phase="hearing"]::before, .dictation-ring[data-dictation-phase="starting"]::before { opacity: 1; }
+.dictation-ring[data-dictation-phase="hearing"]::after { opacity: calc(.18 + var(--lvl, 0) * .5); }
+.dictation-ring[data-dictation-phase="starting"]::after { opacity: .12; }
+.dictation-ring[data-dictation-phase="working"]::before { opacity: .55; animation-duration: 1.6s; }
+.dictation-ring[data-dictation-phase="working"]::after { opacity: .12; animation-duration: 1.6s; }
+.dictation-ring[data-dictation-phase] > [data-slot="input-group"] { border-color: transparent; box-shadow: none; }
+@keyframes dictation-spin { to { --dictation-angle: 360deg; } }
+
+.dictation-skeleton { position: absolute; left: 0.75rem; right: 0.75rem; top: 0.95rem; z-index: 2; display: flex; flex-direction: column; gap: 7px; pointer-events: none; }
+.dictation-skeleton span { height: 9px; border-radius: 5px; background: linear-gradient(90deg, var(--border) 0, color-mix(in srgb, var(--muted-foreground) 35%, var(--border)) 45%, var(--border) 90%); background-size: 220% 100%; animation: dictation-shimmer 1.1s linear infinite; }
+.dictation-skeleton span:nth-child(1) { width: 62%; }
+.dictation-skeleton span:nth-child(2) { width: 38%; }
+@keyframes dictation-shimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+
+.dictation-arrive { position: absolute; inset: 0; z-index: 2; border-radius: inherit; pointer-events: none; overflow: hidden; }
+.dictation-arrive::before { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0, color-mix(in srgb, #7c5cff 22%, transparent) 50%, transparent 100%) no-repeat; background-size: 60% 100%; animation: dictation-arrive .7s ease-out both; }
+@keyframes dictation-arrive { 0% { background-position: -60% 0; opacity: 0; } 30% { opacity: 1; } 100% { background-position: 170% 0; opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dictation-ring[data-dictation-phase]::before, .dictation-ring[data-dictation-phase]::after, .dictation-skeleton span { animation: none; }
+  .dictation-arrive::before { animation: none; opacity: 0; }
+}

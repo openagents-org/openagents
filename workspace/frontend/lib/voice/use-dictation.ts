@@ -44,6 +44,8 @@ export function useDictation({ context, onText, onProblem }: {
   const [starting, setStarting] = useState(false);
   const [recording, setRecording] = useState(false);
   const [pending, setPending] = useState(0);
+  // Between the switch going off and the recording being handed over (its last quarter second): already "working".
+  const [closing, setClosing] = useState(false);
   const [heard, setHeard] = useState<DictationHeard | null>(null);
 
   const contextRef = useRef(context); contextRef.current = context;
@@ -67,7 +69,7 @@ export function useDictation({ context, onText, onProblem }: {
     idleRef.current = null;
     captureRef.current?.stop();
     captureRef.current = null; readyRef.current = false; onRef.current = false;
-    setStarting(false); setRecording(false);
+    setStarting(false); setRecording(false); setClosing(false);
   }, []);
 
   const keepOpen = useCallback(() => {
@@ -100,8 +102,8 @@ export function useDictation({ context, onText, onProblem }: {
       return;                                  // still opening: it begins when ready, if the switch is still on
     }
     const capture = new VoiceCapture({
-      onClip: (wav) => { keepOpen(); handle(wav); },
-      onTooShort: () => problemRef.current('short'),
+      onClip: (wav) => { keepOpen(); setClosing(false); handle(wav); },
+      onTooShort: () => { setClosing(false); problemRef.current('short'); },
       onCutOff: () => { onRef.current = false; setRecording(false); problemRef.current('long'); },
     });
     captureRef.current = capture;
@@ -120,7 +122,7 @@ export function useDictation({ context, onText, onProblem }: {
     if (!onRef.current) return;
     onRef.current = false;
     setRecording(false);
-    if (readyRef.current) captureRef.current?.end();
+    if (readyRef.current) { setClosing(true); captureRef.current?.end(); }
   }, []);
 
   /** One click or key press: starts recording, or ends it and has it written out. */
@@ -129,6 +131,9 @@ export function useDictation({ context, onText, onProblem }: {
   // The microphone is released when the message box goes away.
   useEffect(() => letGo, [letGo]);
 
-  const phase: DictationPhase = recording ? 'hearing' : starting ? 'starting' : pending > 0 ? 'working' : 'idle';
-  return { available, phase, heard, toggle };
+  /** The microphone's loudness right now, 0 to 1. Read each frame by the level display; it is not React state. */
+  const level = useCallback(() => captureRef.current?.level ?? 0, []);
+
+  const phase: DictationPhase = recording ? 'hearing' : starting ? 'starting' : pending > 0 || closing ? 'working' : 'idle';
+  return { available, phase, heard, toggle, level };
 }

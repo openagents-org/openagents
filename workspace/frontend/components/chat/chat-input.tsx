@@ -19,6 +19,7 @@ import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
 import { useComposerTextarea } from './use-composer-textarea';
 import { DictationStatus } from './dictation-status';
+import { DictationMeter } from './dictation-meter';
 import { useDictation } from '@/lib/voice/use-dictation';
 import { recentForDictation } from '@/lib/voice/types';
 import { useWorkspace } from '@/lib/workspace-context';
@@ -116,6 +117,17 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     },
   });
   const listening = dictation.phase === 'hearing' || dictation.phase === 'starting';
+  // The ring around the box follows the voice; the text lands with one sweep, keyed by the result so each plays once.
+  const ringRef = React.useRef<HTMLDivElement>(null);
+  const dictationPhase = dictation.phase === 'idle' ? undefined : dictation.phase;
+  const [arrived, setArrived] = React.useState<number | null>(null);
+  const heardAt = dictation.heard?.transcript ? dictation.heard.at : null;
+  React.useEffect(() => {
+    if (!heardAt) return;
+    setArrived(heardAt);
+    const timer = setTimeout(() => setArrived(null), 800);
+    return () => clearTimeout(timer);
+  }, [heardAt]);
   // Ctrl+Shift+Space (⌘⇧Space on a Mac) switches dictation from anywhere on the page: no letter key, so it
   // never types into the message box. With several message boxes on the page, one answers: the one with
   // the cursor, else the one in the open dialog, else the first.
@@ -292,10 +304,13 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
       {/* shadcn AI Elements Prompt Input: the hint and queued files on top,
           the growing textarea, then a toolbar row with the `+` menu on the
           left and the round send button on the right. */}
+      <div ref={ringRef} className="dictation-ring" data-dictation-phase={dictationPhase}>
       <InputGroup
         data-dragging={files.isDragging || undefined}
         className="bg-background data-dragging:border-dashed data-dragging:border-primary data-dragging:bg-primary/5"
       >
+        {dictation.phase === 'working' && !message && <div className="dictation-skeleton" aria-hidden><span /><span /></div>}
+        {arrived !== null && <div key={arrived} className="dictation-arrive" aria-hidden />}
         {files.isDragging && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg">
             <span className="text-sm font-medium text-primary">{t('chatInput.dropFilesHere')}</span>
@@ -325,7 +340,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           }}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true); }}
           onBlur={() => { setIsFocused(false); onFocusChange?.(false); }}
-          placeholder={canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
+          placeholder={listening ? t('dictation.listening') : dictation.phase === 'working' ? '' : canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
           rows={1}
           disabled={disabled}
           data-chat-input
@@ -340,7 +355,9 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
 
           <div className="ml-auto flex items-center gap-2">
             {/* Keyboard affordance for the global 'type anywhere' shortcut */}
-            {isFocused ? (
+            {dictationPhase ? (
+              <DictationMeter phase={dictation.phase} level={dictation.level} ring={ringRef} />
+            ) : isFocused ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.escHint')}>esc</Kbd>
             ) : !message ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.typeHint')}>i</Kbd>
@@ -379,6 +396,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           </div>
         </InputGroupAddon>
       </InputGroup>
+      </div>
       {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} />}
     </div>
   );
