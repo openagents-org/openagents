@@ -357,7 +357,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
                   </ul>
                 </section>
               )}
-              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
+              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} threadMessages={messages} />
             </div>
           </div>
         </div>

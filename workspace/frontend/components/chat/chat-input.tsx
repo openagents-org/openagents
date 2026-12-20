@@ -20,6 +20,7 @@ import { useComposerMentions, type MentionItem } from './use-composer-mentions';
 import { useComposerTextarea } from './use-composer-textarea';
 import { DictationStatus } from './dictation-status';
 import { useDictation } from '@/lib/voice/use-dictation';
+import { recentForDictation } from '@/lib/voice/types';
 import { useWorkspace } from '@/lib/workspace-context';
 import { getActiveLocale } from '@/lib/i18n/active-locale';
 import { WithTooltip } from '@/components/ui/with-tooltip';
@@ -42,9 +43,11 @@ interface ChatInputProps {
   onCreateRoutine?: () => void;
   /** v1.1 M5 — one-line note above the input (e.g. "you're adding information"). */
   hint?: string | null;
+  /** The thread's messages, for dictation: the last few go to the recogniser as hints for names and terms. */
+  threadMessages?: { messageType?: string; senderName: string; content: string }[];
 }
 
-export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint }: ChatInputProps) {
+export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, threadMessages }: ChatInputProps) {
   const t = useT();
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
@@ -81,9 +84,11 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   useComposerTextarea(textareaRef, displayMessage, focusKey);
 
   // Dictation: the microphone beside Send is a switch. What is said is added to the message as text;
-  // nothing is sent. Thread and agent names go along so the recogniser spells them right.
+  // nothing is sent. The thread's last messages and the thread and agent names go along so the recogniser spells names
+  // and terms right.
   const { sessions } = useWorkspace();
   const messageRef = React.useRef(message); messageRef.current = message;
+  const threadMessagesRef = React.useRef(threadMessages); threadMessagesRef.current = threadMessages;
   const dictation = useDictation({
     context: () => ({
       tiles: [],
@@ -93,6 +98,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
       draft: null,
       ui_language: getActiveLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
       dictation: true,
+      recent_messages: recentForDictation(threadMessagesRef.current || []),
     }),
     onText: (said) => {
       // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
