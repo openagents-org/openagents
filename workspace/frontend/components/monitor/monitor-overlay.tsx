@@ -2,7 +2,7 @@
 
 import { toast } from 'sonner';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -41,14 +41,9 @@ interface MonitorOverlayProps {
   initialMessages?: WorkspaceMessage[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The composer's text, kept by the grid so voice dictation can add to it. */
-  draft?: string;
-  onDraftChange?: (draft: string) => void;
-  /** The dictation microphone  /** The hold-to-talk microphone, shown beside Send: the wall's own Voice button is behind this view. */
-  talkButton?: ReactNode;
 }
 
-export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange, draft, onDraftChange, talkButton }: MonitorOverlayProps) {
+export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange }: MonitorOverlayProps) {
   const { agents, files, knowledge, browserTabs, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
   const t = useT();
   const [showCreateRoutine, setShowCreateRoutine] = useState(false);
@@ -362,7 +357,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
                   </ul>
                 </section>
               )}
-              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} draft={draft} onDraftChange={onDraftChange} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} trailing={talkButton} />
+              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
             </div>
           </div>
         </div>

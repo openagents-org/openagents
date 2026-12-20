@@ -14,6 +14,11 @@ export function setActiveLocale(locale: Locale): void {
   activeLocale = locale;
 }
 
+/** The provider's current locale, outside of React hooks. */
+export function getActiveLocale(): Locale {
+  return activeLocale;
+}
+
 /** Translates with the provider's current locale, outside of React hooks. */
 export function translateActive(key: MessageKey, params?: TranslateParams): string {
   return translate(getCatalogue(activeLocale), FALLBACK_CATALOGUE, activeLocale, key, params);
