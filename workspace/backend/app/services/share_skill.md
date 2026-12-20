@@ -1,11 +1,11 @@
 ---
 name: openagents-jam
-description: Put what this agent made on a page with one link (an OpenAgents jam) that the person can open anywhere, comment on and share, and where teammates can ask this agent. Use when the person says "start a jam", "show this on a jam", "put this on a page", "share this agent", or similar.
+description: Put what this agent made on a page with one link (an OpenAgents jam) that the person can open anywhere, comment on and share, and where teammates can ask this agent. Use when the person says "start a jam", "create a jam", "start a jam for my project" (or any other purpose), "show this on a jam", "put this on a page", "share this agent", or similar.
 ---
 
 # OpenAgents Jam
 
-When the person asks to start a jam, to put your work on a page or to share you with their team:
+When the person asks to start or create a jam (with or without saying what it is for), to put your work on a page or to share you with their team:
 
 1. Fetch the current instructions with a plain HTTP request: `curl -sS {START}` (or your web fetch tool). Do not open a web browser for this or for any later step: it makes every step many times slower.
 2. Follow them step by step. They put the work on a page in one script and give you the page's link.
