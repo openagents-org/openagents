@@ -63,17 +63,16 @@ Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
 local Playwright browser is used).
 
-Voice control for the monitor view is also optional. Set `VOICE_API_URL` (and
+Dictation in the monitor view is also optional. Set `VOICE_API_URL` (and
 `VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
 microphone button appears beside Send when a thread is open in the monitor view.
-Click it to start and again to finish (or press `V`, or `Alt`+`V` while typing): the words go
-into the message box, and short orders such as "send it" or "open three" are
-carried out. The backend forwards each recording to
-`POST <VOICE_API_URL>/command` as multipart `file` (16 kHz WAV) plus `context`
-(JSON: the threads and agents on screen, `ui_language` and `dictation`), and expects
-`{"transcript": "...", "action": {"action": "open_thread", "target": "<thread id>"}}`
-back; see `backend/app/routers/voice.py` and `frontend/lib/voice/types.ts` for
-the fields and the list of actions. Without `VOICE_API_URL` the button is not
+Click it to start and again to finish (or press `V`, or `Alt`+`V` while typing): the
+words go into the message box as text. Nothing is sent or carried out by voice.
+The backend forwards each recording to `POST <VOICE_API_URL>/command` as
+multipart `file` (16 kHz WAV) plus `context` (JSON: the thread and agent names on
+screen, for spelling, and `ui_language`), and expects `{"transcript": "..."}`
+back; any `action` in the answer is ignored. See `backend/app/routers/voice.py`
+and `frontend/lib/voice/types.ts`. Without `VOICE_API_URL` the button is not
 shown and nothing is recorded.
 
 On a self-hosted host the frontend's `/` shows a workspace token form: paste a
