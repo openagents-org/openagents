@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, Mic, Square } from 'lucide-react';
+import { toast } from 'sonner';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/lib/utils';
@@ -17,6 +18,11 @@ import { subscribeComposerAttach } from './composer-prefill';
 import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-files';
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
 import { useComposerTextarea } from './use-composer-textarea';
+import { DictationStatus } from './dictation-status';
+import { useDictation } from '@/lib/voice/use-dictation';
+import { useWorkspace } from '@/lib/workspace-context';
+import { getActiveLocale } from '@/lib/i18n/active-locale';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export type { PendingFile } from './use-composer-files';
 
@@ -36,11 +42,9 @@ interface ChatInputProps {
   onCreateRoutine?: () => void;
   /** v1.1 M5 — one-line note above the input (e.g. "you're adding information"). */
   hint?: string | null;
-  /** Extra control beside Send (monitor mode puts its hold-to-talk microphone here). */
-  trailing?: React.ReactNode;
 }
 
-export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, trailing }: ChatInputProps) {
+export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint }: ChatInputProps) {
   const t = useT();
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
@@ -75,6 +79,37 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   }, [draft]);
 
   useComposerTextarea(textareaRef, displayMessage, focusKey);
+
+  // Dictation: the microphone beside Send is a switch. What is said is added to the message as text;
+  // nothing is sent. Thread and agent names go along so the recogniser spells them right.
+  const { sessions } = useWorkspace();
+  const messageRef = React.useRef(message); messageRef.current = message;
+  const dictation = useDictation({
+    context: () => ({
+      tiles: [],
+      other_threads: sessions.slice(0, 40).map((s) => ({ id: s.sessionId, title: s.title || '' })).filter((s) => s.title),
+      agents: agents.map((a) => a.agentName),
+      open_thread: conversationId,
+      draft: null,
+      ui_language: getActiveLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
+      dictation: true,
+    }),
+    onText: (said) => {
+      // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
+      const before = messageRef.current;
+      const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
+      const next = !before.trim() ? said : before.replace(/\s+$/, '') + (cjk.test(before.slice(-1)) || cjk.test(said[0]) ? '' : ' ') + said;
+      messageRef.current = next;
+      setMessage(next);
+      onDraftChange?.(next);
+    },
+    onProblem: (problem) => {
+      if (problem === 'short') toast(t('dictation.tooShort'));
+      else if (problem === 'long') toast(t('dictation.tooLong'));
+      else toast.error(t(problem === 'microphone' ? 'dictation.noMicrophone' : 'dictation.noAnswer'));
+    },
+  });
+  const listening = dictation.phase === 'hearing' || dictation.phase === 'starting';
 
   const agentNames = agents.map((a) => a.agentName);
   const hasContent = !!message.trim() || files.pendingFiles.length > 0;
@@ -133,6 +168,13 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Ignore Enter during IME composition (Chinese, Japanese, Korean input)
     if (e.nativeEvent.isComposing || e.key === 'Process') return;
+
+    // Alt+V (Option+V on a Mac) switches dictation on and off without leaving the message box.
+    if (dictation.available && !disabled && e.code === 'KeyV' && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) dictation.toggle();
+      return;
+    }
 
     if (showMentions && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -278,7 +320,23 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.typeHint')}>i</Kbd>
             ) : null}
 
-            {trailing}
+            {/* The press is swallowed so the message box keeps the cursor: the dictated text lands there and Enter sends it. */}
+            {dictation.available && !disabled && (
+              <WithTooltip label={t(listening ? 'dictation.stop' : 'dictation.start')}>
+                <InputGroupButton
+                  variant={listening ? 'default' : 'ghost'}
+                  size="icon-sm"
+                  className="rounded-full"
+                  data-dictate
+                  aria-label={t(listening ? 'dictation.stop' : 'dictation.start')}
+                  aria-pressed={listening}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={dictation.toggle}
+                >
+                  {listening ? <Square className="fill-current" /> : <Mic />}
+                </InputGroupButton>
+              </WithTooltip>
+            )}
 
             {/* aria-disabled rather than disabled: a disabled control inside the
                 InputGroup dims the whole composer (has-disabled). */}
@@ -295,6 +353,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           </div>
         </InputGroupAddon>
       </InputGroup>
+      {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} />}
     </div>
   );
 }
