@@ -386,7 +386,7 @@ export function MonitorGrid() {
     onPointerUp: voice.release, onPointerCancel: voice.release, onLostPointerCapture: voice.release,
     onContextMenu: (e: ReactMouseEvent) => e.preventDefault(),
   };
-  // The open thread covers the wall and its Voice button, so the thread's message box carries its own.
+  // Dictation is used with a thread open, so the microphone sits in the thread's message box, beside Send.
   const talkButton = voice.available ? (
     <WithTooltip label={t('monitor.voice.holdToTalk')}>
       <Button
@@ -422,17 +422,6 @@ export function MonitorGrid() {
         </p>
       </AppHeaderTitle>
       <AppHeaderActions>
-        {voice.available && (
-          <WithTooltip label={t('monitor.voice.holdToTalk')}>
-            <Button
-              variant={voice.phase === 'hearing' ? 'default' : 'outline'} size="sm" aria-pressed={voice.phase === 'hearing'}
-              className="touch-none select-none" {...holdToTalk}
-            >
-              <Mic data-icon="inline-start" className={cn(voice.phase === 'hearing' && 'animate-pulse')} />
-              {t('monitor.voice.button')}
-            </Button>
-          </WithTooltip>
-        )}
         <WithTooltip label={t('monitor.searchThreads')}>
           <Button variant="ghost" size="icon-sm" onClick={openSearch} aria-label={t('monitor.searchThreads')}>
             <Search />

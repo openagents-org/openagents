@@ -2771,7 +2771,6 @@ export const messages = {
     thinking: 'thinking...',
     compacting: 'Vibing...',
     voice: {
-      button: 'Voice',
       starting: 'Waiting for the microphone… then hold and speak again',
       hearing: 'Listening… release when you are done',
       working: 'Working it out…',
