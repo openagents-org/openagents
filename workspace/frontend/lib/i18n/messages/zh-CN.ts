@@ -2739,7 +2739,6 @@ export const messages: Messages = {
     thinking: '思考中…',
     compacting: '整理中…',
     voice: {
-      button: '语音',
       starting: '正在等待麦克风…然后请按住再说一次',
       hearing: '正在听…说完后松开',
       working: '正在理解…',
