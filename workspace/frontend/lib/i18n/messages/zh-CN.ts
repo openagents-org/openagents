@@ -768,6 +768,7 @@ export const messages: Messages = {
     stop: '停止并加入文字（{keys}）',
     starting: '正在等待麦克风…',
     hearing: '正在听…说完后再点一次麦克风',
+    listening: '正在听…',
     working: '正在转成文字…',
     added: '已加入你的消息',
     notUnderstood: '没有听到内容',

@@ -776,6 +776,7 @@ export const messages = {
     stop: 'Stop and add the text ({keys})',
     starting: 'Waiting for the microphone…',
     hearing: 'Listening… click the microphone again when you are done',
+    listening: 'Listening…',
     working: 'Writing it out…',
     added: 'Added to your message',
     notUnderstood: 'Nothing was heard',
