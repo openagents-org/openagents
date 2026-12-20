@@ -2291,6 +2291,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             # the router checks session_error and returns an error response.
             return event
 
+    # Tokens the reply cost, when the agent's connector reported them.
+    from app.services.token_usage import record_reply_usage
+    record_reply_usage(db, str(workspace.id), event)
+
     # "thinking", "status", and "todos" messages are intermediate agent output
     # — they should NOT trigger other agents. "approval" is an agent asking a
     # PERSON for permission (see services/approvals): it is addressed to humans,

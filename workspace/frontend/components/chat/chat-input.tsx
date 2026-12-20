@@ -36,9 +36,11 @@ interface ChatInputProps {
   onCreateRoutine?: () => void;
   /** v1.1 M5 — one-line note above the input (e.g. "you're adding information"). */
   hint?: string | null;
+  /** Extra control beside Send (monitor mode puts its hold-to-talk microphone here). */
+  trailing?: React.ReactNode;
 }
 
-export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint }: ChatInputProps) {
+export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, trailing }: ChatInputProps) {
   const t = useT();
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
@@ -275,6 +277,8 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
             ) : !message ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.typeHint')}>i</Kbd>
             ) : null}
+
+            {trailing}
 
             {/* aria-disabled rather than disabled: a disabled control inside the
                 InputGroup dims the whole composer (has-disabled). */}

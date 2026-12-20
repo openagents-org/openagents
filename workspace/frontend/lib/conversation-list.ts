@@ -5,6 +5,19 @@ export function sessionActivityTime(session: Pick<WorkspaceSession, 'lastEventAt
   return session.lastEventAt || (session.createdAt ? new Date(session.createdAt).getTime() : 0);
 }
 /**
+ * The order of the monitor view, which is watched rather than read: threads
+ * where an agent has finished and the answer has not been looked at come
+ * first, because they are waiting for the person; threads still being worked
+ * on come next; everything else follows. Within each group the most recently
+ * active thread is first.
+ */
+export function monitorOrder<T extends Pick<WorkspaceSession, 'sessionId' | 'lastEventAt' | 'createdAt'>>(
+  sessions: T[], waitingForYou: ReadonlySet<string>, working: ReadonlySet<string>,
+): T[] {
+  const rank = (s: T) => (working.has(s.sessionId) ? 1 : waitingForYou.has(s.sessionId) ? 0 : 2);
+  return [...sessions].sort((a, b) => rank(a) - rank(b) || sessionActivityTime(b) - sessionActivityTime(a));
+}
+/**
  * Threads for the ⌘K palette, most recently active first, the way the thread
  * list orders them. The palette used to show workspace state as it came:
  * load order, with deleted threads and task and direct-message channels in it.
