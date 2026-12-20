@@ -1,8 +1,8 @@
 'use client';
 
-import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { List, Mic, Plus, Search } from 'lucide-react';
+import { List, Mic, Plus, Search, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
@@ -330,7 +330,7 @@ export function MonitorGrid() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.altKey || !typing(e))) {
         e.preventDefault();
-        if (!e.repeat) void voice.press();
+        if (!e.repeat) voice.toggle();
         return;
       }
       if (voiceConfirmRef.current && !typing(e) && (e.key === 'Enter' || e.key === 'Escape')) {
@@ -338,13 +338,9 @@ export function MonitorGrid() {
         answerVoiceConfirm(e.key === 'Enter');
       }
     };
-    const onKeyUp = (e: KeyboardEvent) => { if (e.code === 'KeyV' || e.key === 'Alt') voice.release(); };
-    const onBlur = () => voice.release();
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('blur', onBlur);
-    return () => { window.removeEventListener('keydown', onKeyDown, true); window.removeEventListener('keyup', onKeyUp, true); window.removeEventListener('blur', onBlur); };
-  }, [voice.available, voice.press, voice.release]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [voice.available, voice.toggle]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Focus search input when opened
   useEffect(() => {
@@ -380,21 +376,17 @@ export function MonitorGrid() {
   const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
   const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
 
-  // Press and hold with the mouse or a finger; the pointer is captured so letting go anywhere ends it.
-  const holdToTalk = {
-    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.press(); } },
-    onPointerUp: voice.release, onPointerCancel: voice.release, onLostPointerCapture: voice.release,
-    onContextMenu: (e: ReactMouseEvent) => e.preventDefault(),
-  };
-  // Dictation is used with a thread open, so the microphone sits in the thread's message box, beside Send.
+  // One click starts listening and the next one ends it. The pointer press is swallowed so the message box
+  // keeps the cursor: the dictated text lands there and Enter sends it.
+  const listening = voice.phase === 'hearing' || voice.phase === 'starting';
   const talkButton = voice.available ? (
-    <WithTooltip label={t('monitor.voice.holdToTalk')}>
+    <WithTooltip label={t(listening ? 'monitor.voice.stopDictating' : 'monitor.voice.dictate')}>
       <Button
-        type="button" variant={voice.phase === 'hearing' ? 'default' : 'ghost'} size="icon-sm" data-voice-talk
-        aria-label={t('monitor.voice.holdToTalk')} aria-pressed={voice.phase === 'hearing'}
-        className="touch-none select-none rounded-full" {...holdToTalk}
+        type="button" variant={listening ? 'default' : 'ghost'} size="icon-sm" data-voice-talk
+        aria-label={t(listening ? 'monitor.voice.stopDictating' : 'monitor.voice.dictate')} aria-pressed={listening}
+        className="rounded-full" onPointerDown={(e) => e.preventDefault()} onClick={voice.toggle}
       >
-        <Mic className={cn(voice.phase === 'hearing' && 'animate-pulse')} />
+        {listening ? <Square className="fill-current" /> : <Mic />}
       </Button>
     </WithTooltip>
   ) : null;

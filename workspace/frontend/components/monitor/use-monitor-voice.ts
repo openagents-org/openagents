@@ -123,6 +123,9 @@ export function useMonitorVoice({ screen, perform, onProblem }: {
     if (readyRef.current) captureRef.current?.end();
   }, []);
 
+  /** One click or key press: starts listening, or ends it and hands the recording over. */
+  const toggle = useCallback(() => { if (downRef.current) release(); else void press(); }, [press, release]);
+
   /** Replaces what the status line says was done about the last phrase (for an outcome that arrives later). */
   const report = useCallback((outcome: string) => setHeard((h) => ({ transcript: h?.transcript || '', outcome, at: Date.now() })), []);
 
@@ -130,5 +133,5 @@ export function useMonitorVoice({ screen, perform, onProblem }: {
   useEffect(() => letGo, [letGo]);
 
   const phase: VoicePhase = holding ? 'hearing' : starting ? 'starting' : pending > 0 ? 'working' : 'idle';
-  return { available, phase, heard, press, release, report };
+  return { available, phase, heard, press, release, toggle, report };
 }
