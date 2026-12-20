@@ -764,8 +764,8 @@ export const messages: Messages = {
     workflowsBanner: '认识工作流 — 将多个智能体串成多步流水线，自动交接工作。',
   },
   dictation: {
-    start: '口述（Alt+V）',
-    stop: '停止并加入文字',
+    start: '口述（{keys}）',
+    stop: '停止并加入文字（{keys}）',
     starting: '正在等待麦克风…',
     hearing: '正在听…说完后再点一次麦克风',
     working: '正在转成文字…',

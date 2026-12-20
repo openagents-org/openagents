@@ -110,6 +110,32 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     },
   });
   const listening = dictation.phase === 'hearing' || dictation.phase === 'starting';
+  // Ctrl+Shift+Space (⌘⇧Space on a Mac) switches dictation from anywhere on the page: no letter key, so it
+  // never types into the message box. With several message boxes on the page, one answers: the one with
+  // the cursor, else the one in the open dialog, else the first.
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+  const dictationKeys = isMac ? '⌘⇧Space' : 'Ctrl+Shift+Space';
+  const dictationOn = dictation.available && !disabled;
+  const toggleDictation = dictation.toggle;
+  React.useEffect(() => {
+    if (!dictationOn) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const mine = textareaRef.current;
+      if (!mine) return;
+      const boxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-dictation-box]')).filter((b) => b.offsetParent !== null);
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const chosen = boxes.find((b) => b === document.activeElement) || (dialog && boxes.find((b) => dialog.contains(b))) || boxes[0];
+      if (chosen !== mine) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      mine.focus();                              // the text lands here, and Enter sends it
+      toggleDictation();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [dictationOn, toggleDictation]);
 
   const agentNames = agents.map((a) => a.agentName);
   const hasContent = !!message.trim() || files.pendingFiles.length > 0;
@@ -168,13 +194,6 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Ignore Enter during IME composition (Chinese, Japanese, Korean input)
     if (e.nativeEvent.isComposing || e.key === 'Process') return;
-
-    // Alt+V (Option+V on a Mac) switches dictation on and off without leaving the message box.
-    if (dictation.available && !disabled && e.code === 'KeyV' && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
-      e.preventDefault();
-      if (!e.repeat) dictation.toggle();
-      return;
-    }
 
     if (showMentions && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -288,6 +307,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
         )}
 
         <InputGroupTextarea
+          data-dictation-box
           ref={textareaRef}
           value={displayMessage}
           onChange={handleInput}
@@ -321,14 +341,14 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
             ) : null}
 
             {/* The press is swallowed so the message box keeps the cursor: the dictated text lands there and Enter sends it. */}
-            {dictation.available && !disabled && (
-              <WithTooltip label={t(listening ? 'dictation.stop' : 'dictation.start')}>
+            {dictationOn && (
+              <WithTooltip label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}>
                 <InputGroupButton
                   variant={listening ? 'default' : 'ghost'}
                   size="icon-sm"
                   className="rounded-full"
                   data-dictate
-                  aria-label={t(listening ? 'dictation.stop' : 'dictation.start')}
+                  aria-label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}
                   aria-pressed={listening}
                   onPointerDown={(e) => e.preventDefault()}
                   onClick={dictation.toggle}
