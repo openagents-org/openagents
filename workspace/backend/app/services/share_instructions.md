@@ -1,6 +1,6 @@
 # Put your work on a page (start an OpenAgents jam)
 
-This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to put what you made in this session on a page with one link, which they can open on any screen, comment on and share. Talk to the person in their language. Keep it short.
+This document is for an AI agent. The person you are working with asked you to start an OpenAgents Jam: to put work on a page with one link, which they can open on any screen, comment on and share. Usually that is what you made in this session. If they said what the jam is for ("a jam for my workshop", "for my project", "for the game I'm building"), that purpose decides what goes on the page: see step 1. "Start a jam" and "create a jam" mean the same. Talk to the person in their language. Keep it short.
 
 OpenAgents API: `{API}` · Web app: `{APP}` · This document: `{START}` (the same text is at `{JAM}/agents`)
 
@@ -25,14 +25,20 @@ Check these in order and take the first that applies. Do not mix them.
 
 ## 1. Put the work on a page: one script, one approval
 
-**Do not ask the person anything first**, and do not explain at length: one line ("Putting this on a page…") is enough.
+**Do not ask the person anything first** (the one exception is in case 3 below), and do not explain at length: one line ("Putting this on a page…") is enough.
+
+**What goes on the page.** Take the first case that applies:
+
+1. **The person said what the jam is for** ("…for my workshop on Friday", "…for my project", "…for the game I'm building"). Build the page around that purpose, not around everything the session touched: show the work that serves it, leave the rest out, and take the title from it.
+2. **No purpose was given, and this session has work in it.** Show what you made in this session.
+3. **There is nothing to show yet**: a new session, an empty folder, or nothing made so far that serves the purpose. Never put up a page with no work on it. Make a first piece now and put that on the page. Look at what is in the working directory first and build from it. Make what its owner would bring to the first meeting about it: an agenda and a handout for a workshop, a one-page brief and a first playable sketch for a game, a map of the code and how to run it for a project that has a repository here. Keep it to a few minutes of work and to one self-contained HTML page unless the purpose calls for something else, and mark on the page what you assumed, so the person can correct it. Say in one line what you are making before you start. Only if the purpose is too open to make anything useful (for example "for my project", in an empty folder, with nothing said about the project) ask **one** short question (what is it about?), end your turn, and make the first piece from the answer.
 
 Choose:
 
-- `title`: what the work is, in a few words ("Budget check, March"). The person can rename it on the page.
+- `title`: what the work is, or what the jam is for, in a few words ("Budget check, March"). The person can rename it on the page.
 - `agent_name`: a name for the role you played, as letters, digits and hyphens with no spaces (`dashboard-builder`), not the app you are. It is shown as `@name` once an agent is added to the page.
 - `agent_type`: the app you are: `claude` for Claude Code, `codex`, `opencode`, or the app's name in lowercase.
-- **The files**: what the person asked to show, and what you made in this session that is worth looking at: the web page, the chart, the report, the data behind it. Up to 40 files, 25 MB each. Give each a name that says what it is, in letters, digits, dots and hyphens (`audit-oak-and-iron.html`, not `output-2.html`); the page opens the main one by itself, an HTML page before anything else. Leave out anything with passwords, keys or tokens in it, and anything the person did not make or ask for in this work.
+- **The files**: what the person asked to show, and what you made (in this session, or just now for case 3) that is worth looking at and serves the purpose: the web page, the chart, the report, the data behind it. Up to 40 files, 25 MB each. Give each a name that says what it is, in letters, digits, dots and hyphens (`audit-oak-and-iron.html`, not `output-2.html`); the page opens the main one by itself, an HTML page before anything else. Leave out anything with passwords, keys or tokens in it, and anything the person did not make or ask for in this work.
 
 Send it in **one script, run as one command**, so the person approves once. It works in a private temporary directory, because the response holds the page's owner credential; you remove that directory at the end of step 3.
 
