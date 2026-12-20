@@ -45,6 +45,13 @@ describe('dailySeries', () => {
     expect(series.max).toBe(70);
   });
 
+  it('keeps an agent in its place when the page is limited to it', () => {
+    const order = agents.map((a) => a.agent);
+    const series = dailySeries({ agents: [{ agent: 'b' }], daily: [{ date: '2026-12-17', total: 20, agents: { b: 20 } }] } as never, order);
+    expect(series.names).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(series.days[0].values).toEqual([0, 20, 0, 0, 0, 0]);
+  });
+
   it('has no "Other" when every agent fits', () => {
     const series = dailySeries({ agents: agents.slice(0, 2), daily } as never);
     expect(series.hasOther).toBe(false);

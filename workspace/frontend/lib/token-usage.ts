@@ -66,6 +66,8 @@ export interface UsageSummary {
   days: number;
   scope: UsageScope;
   canSeeWorkspace: boolean;
+  /** The agent the summary is limited to, when a filter is on. */
+  agent: string | null;
   totals: UsageRow;
   previousTotal: number;
   daily: UsageDay[];
@@ -92,6 +94,7 @@ export function parseUsageSummary(raw: Raw): UsageSummary {
     days: count(raw.days) || 30,
     scope: raw.scope === 'workspace' ? 'workspace' : 'mine',
     canSeeWorkspace: raw.can_see_workspace === true,
+    agent: text(raw.agent),
     totals: row((raw.totals as Raw) || {}),
     previousTotal: count(raw.previous_total_tokens),
     daily: list(raw.daily).map((d) => ({
@@ -119,9 +122,12 @@ export interface DailySeries {
   max: number;
 }
 
-export function dailySeries(summary: Pick<UsageSummary, 'daily' | 'agents'>): DailySeries {
-  const names = summary.agents.slice(0, MAX_SERIES).map((a) => a.agent);
-  const hasOther = summary.agents.length > names.length;
+export function dailySeries(summary: Pick<UsageSummary, 'daily' | 'agents'>, order?: string[]): DailySeries {
+  // `order` is the unfiltered ranking: an agent keeps its place, and with it
+  // its colour, when the page is limited to it.
+  const ranked = order && order.length ? order : summary.agents.map((a) => a.agent);
+  const names = ranked.slice(0, MAX_SERIES);
+  const hasOther = ranked.length > names.length;
   const days = summary.daily.map((day) => {
     const values = names.map((name) => day.agents[name] || 0);
     if (hasOther) values.push(Math.max(0, day.total - values.reduce((a, b) => a + b, 0)));
