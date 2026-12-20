@@ -1,4 +1,4 @@
-/** What the monitor view tells the speech server is on screen, so a spoken "open three" or a thread's name can be resolved. */
+/** The names on screen, sent with a dictation recording so the recogniser spells thread and agent names right. The speech server may also take the older monitor fields. */
 export interface VoiceScreen {
   tiles: { n: number; id: string; title: string; agents: string[]; working: boolean }[];
   other_threads: { id: string; title: string }[];
