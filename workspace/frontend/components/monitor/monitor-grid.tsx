@@ -9,7 +9,7 @@ import { useLayout } from '@/components/layout/layout-context';
 import { AppHeaderActions, AppHeaderTitle } from '@/components/layout/app-header';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
-import { isIssueWorkSession, isRoutineSession, sessionActivityTime } from '@/lib/conversation-list';
+import { isIssueWorkSession, isRoutineSession, monitorOrder } from '@/lib/conversation-list';
 import { useI18n } from '@/lib/i18n';
 import { MonitorTile } from './monitor-tile';
 import { MonitorOverlay } from './monitor-overlay';
@@ -42,13 +42,15 @@ export function MonitorGrid() {
   // conversations to watch: they have their own views. The check here used
   // to match only `routine:`, so the queues took tiles on the grid.
   const activeSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s))
-      .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [sessions]);
+    // Threads waiting for the person come first, then the ones being worked on, then the rest.
+    return monitorOrder(
+      sessions.filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s)),
+      completedSessionIds, activeSessionIds,
+    );
+  }, [sessions, completedSessionIds, activeSessionIds]);
 
   const tileCount = activeSessions.length >= 9 ? 9 : 6;
-  // The grid shows the most recent threads; a spoken "next page" moves it down the list.
+  // The grid shows the top of that order; a spoken "next page" moves it down the list.
   const [page, setPage] = useState(0);
   const lastPage = Math.max(0, Math.ceil(activeSessions.length / tileCount) - 1);
   const shownPage = Math.min(page, lastPage);
