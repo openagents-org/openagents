@@ -335,6 +335,7 @@ def test_guest_posting_is_rate_limited(client, monkeypatch, no_push):
 
 def test_guests_sign_in_to_post_and_their_name_is_cleaned(client, no_push, monkeypatch):
     monkeypatch.setattr("app.config.config.JAM_FREE_QUESTIONS", 0)   # the rule without free questions
+    monkeypatch.setattr("app.config.config.JAM_GUEST_FREE_QUESTIONS", 0)
     token = _token(_published(client))
     assert client.get(f"/v1/guest-links/public/{token}/messages").status_code == 200, "anyone with the link reads"
     j = client.post(f"/v1/guest-links/public/{token}/guests", json={"name": "Anon"})

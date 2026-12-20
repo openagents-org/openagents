@@ -230,9 +230,9 @@ GUEST_FORK = "guest-fork"   # created_by of a copy forked by someone with no acc
 
 
 def guest_forks_on() -> bool:
-    """Someone with no account may fork: their copy answers the free questions (JAM_FREE_QUESTIONS), then asks for an account."""
+    """Someone with no account may fork: their copy answers a guest's free questions (JAM_GUEST_FREE_QUESTIONS), then asks for an account."""
     import app.config as app_config  # read at call time: settings can be reloaded
-    return app_config.config.JAM_FREE_QUESTIONS > 0 and app_config.config.JAM_GUEST_FORKS_PER_DAY > 0
+    return app_config.config.JAM_GUEST_FREE_QUESTIONS > 0 and app_config.config.JAM_GUEST_FORKS_PER_DAY > 0
 
 
 def guest_forks_today(db) -> int:

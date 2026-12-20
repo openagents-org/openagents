@@ -603,13 +603,25 @@ def _is_guest(event: dict) -> bool:
     return bool(isinstance(guest, dict) and guest.get("id"))
 
 
+GUEST_FORK = "guest-fork"   # created_by of a visitor's private copy of a published jam (services/jam_fork)
+
+
+def _owner_free_limit(copy) -> int:
+    """Free questions for the owner link of a jam nobody signed in to. A jam the person made gets
+    JAM_FREE_QUESTIONS; a visitor's private copy of someone else's published jam is that visitor asking
+    as a guest, so it gets what a guest gets (JAM_GUEST_FREE_QUESTIONS)."""
+    if copy is not None and copy.created_by == GUEST_FORK:
+        return max(0, config.JAM_GUEST_FREE_QUESTIONS)
+    return max(0, config.JAM_FREE_QUESTIONS)
+
+
 def _free_limit(db, copy, event: dict) -> int:
     """How many free questions whoever sent this may have here: a guest in someone else's jam
-    (JAM_GUEST_FREE_QUESTIONS), or the owner link of a jam nobody signed in to yet (JAM_FREE_QUESTIONS)."""
+    (JAM_GUEST_FREE_QUESTIONS), or the owner link of a jam nobody signed in to yet (see _owner_free_limit)."""
     if _is_guest(event):
         return max(0, config.JAM_GUEST_FREE_QUESTIONS)
     workspace = db.get(Workspace, copy.workspace_id)
-    return max(0, config.JAM_FREE_QUESTIONS) if workspace is not None and not workspace.creator_email else 0
+    return _owner_free_limit(copy) if workspace is not None and not workspace.creator_email else 0
 
 
 def free_payer(db, copy, event: dict) -> Optional[dict]:
@@ -662,12 +674,13 @@ def account_free_payer(db, copy, payer: dict) -> Optional[dict]:
 
 def owner_free_questions(db, copy) -> Optional[dict]:
     """For the owner page of a jam nobody signed in to: the free questions its owner link still has."""
-    if config.JAM_FREE_QUESTIONS <= 0 or copy is None:
+    limit = _owner_free_limit(copy) if copy is not None else 0
+    if limit <= 0:
         return None
     used = db.execute(select(func.count()).select_from(JamCopyRun).where(
         JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == copy.id,
         JamCopyRun.payer_email == _free_key({"source": "human:owner"}))).scalar() or 0
-    return {"limit": config.JAM_FREE_QUESTIONS, "left": max(0, config.JAM_FREE_QUESTIONS - used)}
+    return {"limit": limit, "left": max(0, limit - used)}
 
 
 def _free_view(db, run) -> dict:
@@ -677,7 +690,7 @@ def _free_view(db, run) -> dict:
         return {"free": True, "freeLeft": left, "freeOf": "account"}
     used = db.execute(select(func.count()).select_from(JamCopyRun).where(
         JamCopyRun.kind == "request", JamCopyRun.state != "refused", JamCopyRun.copy_id == run.copy_id, JamCopyRun.payer_email == run.payer_email)).scalar() or 0
-    limit = config.JAM_FREE_QUESTIONS if run.payer_email == _free_key({"source": "human:owner"}) else config.JAM_GUEST_FREE_QUESTIONS
+    limit = _owner_free_limit(db.get(JamCopy, run.copy_id)) if run.payer_email == _free_key({"source": "human:owner"}) else config.JAM_GUEST_FREE_QUESTIONS
     return {"free": True, "freeLeft": max(0, limit - used)}
 
 
