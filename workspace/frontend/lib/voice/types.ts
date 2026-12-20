@@ -10,6 +10,9 @@ export interface VoiceScreen {
   ui_language?: 'en' | 'zh';
   /** Dictation comes first: with a thread open, a long phrase is text for the message box and is not looked at as a command. */
   dictation?: boolean;
+  /** The last few messages of the open thread, oldest first. People refer back to what was just said, so the
+   *  recogniser reads these to spell the names and terms in them the way the thread does. */
+  recent_messages?: { who: string; text: string }[];
 }
 
 /** One action for the monitor view to carry out. `target` is a thread id. */
@@ -27,4 +30,10 @@ export interface VoiceResult {
   transcript: string;
   action: VoiceAction;
   ms?: Record<string, number> | null;
+}
+
+/** What dictation may refer back to: a thread's last few chat messages, each cut to a length the recogniser can use. */
+export function recentForDictation(messages: { messageType?: string; senderName: string; content: string }[]): { who: string; text: string }[] {
+  return messages.filter((m) => (m.messageType ?? 'chat') === 'chat' && m.content?.trim()).slice(-4)
+    .map((m) => ({ who: m.senderName, text: m.content.slice(0, 1200) }));
 }

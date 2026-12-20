@@ -262,6 +262,7 @@ export function ChatView() {
               focusKey={focusKey}
               onCreateRoutine={() => { handleDraftChange(`${currentDraft}${currentDraft ? '\n\n' : ''}${t('routineHub.newPrompt')}`); focusComposer(); }}
               hint={composerHint}
+              threadMessages={sessionMessages}
               disabled={!currentUser.name.trim()}
             />
           </div>
