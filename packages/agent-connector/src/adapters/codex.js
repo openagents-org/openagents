@@ -579,13 +579,16 @@ class CodexAdapter extends BaseAdapter {
 
   /**
    * Whether the workspace commands go into a skill file instead of the first
-   * request of every thread. Off unless asked for: OPENAGENTS_CODEX_WORKSPACE_SKILL=1
-   * in the agent's environment (or the connector's).
+   * request of every thread. On unless OPENAGENTS_CODEX_WORKSPACE_SKILL=0 in
+   * the agent's environment (or the connector's): a thread that never acts in
+   * the workspace then carries about 1,240 added tokens instead of 7,900,
+   * and the first workspace action costs one more model round trip
+   * (benchmark, 2026-12-19).
    */
   _workspaceSkillEnabled() {
     const env = this.agentEnv || process.env;
-    const v = String(env.OPENAGENTS_CODEX_WORKSPACE_SKILL || process.env.OPENAGENTS_CODEX_WORKSPACE_SKILL || '').trim().toLowerCase();
-    return v === '1' || v === 'true';
+    const v = String(env.OPENAGENTS_CODEX_WORKSPACE_SKILL ?? process.env.OPENAGENTS_CODEX_WORKSPACE_SKILL ?? '').trim().toLowerCase();
+    return !(v === '0' || v === 'false' || v === 'off');
   }
 
   /**

@@ -420,7 +420,7 @@ describe('Codex on Windows: JSON bodies from PowerShell', () => {
   });
 });
 
-describe('Codex workspace skill (OPENAGENTS_CODEX_WORKSPACE_SKILL)', () => {
+describe('Codex workspace skill', () => {
   const skillName = prompts.workspaceSkillName('bot');
   let dir;
   before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-codex-skill-')); });
@@ -460,15 +460,8 @@ describe('Codex workspace skill (OPENAGENTS_CODEX_WORKSPACE_SKILL)', () => {
     assert.ok(!prompts.buildCodexSkillMd(BASE).includes('Invoke-RestMethod'));
   });
 
-  it('off by default: the commands stay in the request and no file is written', () => {
+  it('on by default: writes the file owner-only and sends the pointer', () => {
     const a = adapterIn({});
-    const ref = a._buildWorkspaceReference('channel-aaa');
-    assert.match(ref, /\/v1\/todos/);
-    assert.ok(!fs.existsSync(skillFile()));
-  });
-
-  it('on: writes the file owner-only and sends the pointer', () => {
-    const a = adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' });
     const ref = a._buildWorkspaceReference('channel-aaa');
     assert.ok(!ref.includes('/v1/todos'));
     assert.ok(fs.readFileSync(skillFile(), 'utf-8').includes('X-Workspace-Token: tok'));
@@ -479,16 +472,18 @@ describe('Codex workspace skill (OPENAGENTS_CODEX_WORKSPACE_SKILL)', () => {
     assert.strictEqual(fs.statSync(skillFile()).mtimeMs, mtime);
   });
 
-  it('switched off again: the file with its token is removed', () => {
-    adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' })._buildWorkspaceReference('c');
+  it('OPENAGENTS_CODEX_WORKSPACE_SKILL=0: the commands stay in the request, and a file with its token is removed', () => {
     assert.ok(fs.existsSync(skillFile()));
-    const ref = adapterIn({})._buildWorkspaceReference('c');
-    assert.ok(!fs.existsSync(skillFile()));
-    assert.match(ref, /\/v1\/todos/);
+    for (const off of ['0', 'false', 'off']) {
+      adapterIn({})._buildWorkspaceReference('c');
+      const ref = adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: off })._buildWorkspaceReference('c');
+      assert.ok(!fs.existsSync(skillFile()), off);
+      assert.match(ref, /\/v1\/todos/);
+    }
   });
 
   it('falls back to the full request when the file cannot be written', () => {
-    const a = adapterIn({ OPENAGENTS_CODEX_WORKSPACE_SKILL: '1' });
+    const a = adapterIn({});
     fs.rmSync(path.join(dir, '.codex'), { recursive: true, force: true });
     fs.writeFileSync(path.join(dir, '.codex'), 'not a folder');
     assert.match(a._buildWorkspaceReference('c'), /\/v1\/todos/);
