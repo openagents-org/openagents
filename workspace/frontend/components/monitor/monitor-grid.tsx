@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { List, Mic, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -380,6 +380,25 @@ export function MonitorGrid() {
   const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
   const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
 
+  // Press and hold with the mouse or a finger; the pointer is captured so letting go anywhere ends it.
+  const holdToTalk = {
+    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.press(); } },
+    onPointerUp: voice.release, onPointerCancel: voice.release, onLostPointerCapture: voice.release,
+    onContextMenu: (e: ReactMouseEvent) => e.preventDefault(),
+  };
+  // Dictation is used with a thread open, so the microphone sits in the thread's message box, beside Send.
+  const talkButton = voice.available ? (
+    <WithTooltip label={t('monitor.voice.holdToTalk')}>
+      <Button
+        type="button" variant={voice.phase === 'hearing' ? 'default' : 'ghost'} size="icon-sm" data-voice-talk
+        aria-label={t('monitor.voice.holdToTalk')} aria-pressed={voice.phase === 'hearing'}
+        className="touch-none select-none rounded-full" {...holdToTalk}
+      >
+        <Mic className={cn(voice.phase === 'hearing' && 'animate-pulse')} />
+      </Button>
+    </WithTooltip>
+  ) : null;
+
   return (
     <>
       {/* The app header carries the view's name, its counts and its controls,
@@ -403,20 +422,6 @@ export function MonitorGrid() {
         </p>
       </AppHeaderTitle>
       <AppHeaderActions>
-        {voice.available && (
-          <WithTooltip label={t('monitor.voice.holdToTalk')}>
-            <Button
-              variant={voice.phase === 'hearing' ? 'default' : 'outline'} size="sm" aria-pressed={voice.phase === 'hearing'}
-              className="touch-none select-none"
-              onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.press(); } }}
-              onPointerUp={voice.release} onPointerCancel={voice.release} onLostPointerCapture={voice.release}
-              onContextMenu={(e) => e.preventDefault()}
-            >
-              <Mic data-icon="inline-start" className={cn(voice.phase === 'hearing' && 'animate-pulse')} />
-              {t('monitor.voice.button')}
-            </Button>
-          </WithTooltip>
-        )}
         <WithTooltip label={t('monitor.searchThreads')}>
           <Button variant="ghost" size="icon-sm" onClick={openSearch} aria-label={t('monitor.searchThreads')}>
             <Search />
@@ -483,6 +488,7 @@ export function MonitorGrid() {
           draft={draft}
           onDraftChange={setDraft}
           sendRef={sendRef}
+          talkButton={talkButton}
         />
       )}
       {voice.available && <MonitorVoiceStatus phase={voice.phase} heard={voice.heard} confirm={voiceConfirm} onAnswer={answerVoiceConfirm} />}
