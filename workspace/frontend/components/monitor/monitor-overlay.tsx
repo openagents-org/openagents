@@ -2,7 +2,7 @@
 
 import { toast } from 'sonner';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -46,9 +46,11 @@ interface MonitorOverlayProps {
   onDraftChange?: (draft: string) => void;
   /** Set to this thread's send while it is open, so a spoken "send" goes the same way as the Send button. */
   sendRef?: MutableRefObject<((text: string) => void) | null>;
+  /** The hold-to-talk microphone, shown beside Send: the wall's own Voice button is behind this view. */
+  talkButton?: ReactNode;
 }
 
-export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange, draft, onDraftChange, sendRef }: MonitorOverlayProps) {
+export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange, draft, onDraftChange, sendRef, talkButton }: MonitorOverlayProps) {
   const { agents, files, knowledge, browserTabs, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
   const t = useT();
   const [showCreateRoutine, setShowCreateRoutine] = useState(false);
@@ -367,7 +369,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
                   </ul>
                 </section>
               )}
-              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} draft={draft} onDraftChange={onDraftChange} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
+              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} draft={draft} onDraftChange={onDraftChange} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} trailing={talkButton} />
             </div>
           </div>
         </div>
