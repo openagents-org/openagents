@@ -26,7 +26,7 @@ const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
-const { buildClaudeSystemPrompt } = require('./workspace-prompt');
+const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
 const {
   agyPromptFitsArgv,
   agyStdinMessage,
@@ -48,8 +48,7 @@ class AntigravityAdapter extends BaseAdapter {
   constructor(opts) {
     super(opts);
     this.disabledModules = opts.disabledModules || new Set();
-    // Read-only pinned context, same as gemini: agy has no MCP bridge to the
-    // workspace knowledge tools, so it can see the glossary but not write it.
+    // Pin the channel's glossary into the system prompt.
     this._usesPinnedContext = true;
     this._channelConversations = {}; // channel → agy conversation_id
     this._channelProcesses = {}; // channel → child process
@@ -184,14 +183,16 @@ class AntigravityAdapter extends BaseAdapter {
       );
     }
 
-    const pinned = this.pinnedPromptOpts(channelName);
-    const systemPrompt = '\n' + buildClaudeSystemPrompt({
+    const systemPrompt = '\n' + buildOpenclawSystemPrompt({
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       channelName,
+      endpoint: this.endpoint,
+      token: this.token,
       mode: this._mode,
       model: this.modelLabel(),
-      glossary: pinned.glossary ? { ...pinned.glossary, writeAccess: false } : null,
+      disabledModules: this.disabledModules,
+      ...this.pinnedPromptOpts(channelName),
     });
 
     // No system-prompt flag in agy's print mode either — prepend it.
@@ -216,7 +217,11 @@ class AntigravityAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = formatAttachmentsForPrompt(attachments);
+    const forAgent = attachments.map((att) => ({ ...att, url: undefined }));
+    const attText = formatAttachmentsForPrompt(forAgent, 'skills', IS_WINDOWS, {
+      tokenExpr: this.token,
+      endpoint: this.endpoint,
+    });
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
