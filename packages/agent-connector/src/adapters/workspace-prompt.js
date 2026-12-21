@@ -1346,7 +1346,12 @@ function buildOpenCodeSkillMd({ endpoint, workspaceId, token, agentName, disable
   const frontmatter =
     '---\n' +
     `name: ${workspaceSkillName(agentName)}\n` +
-    'description: OpenAgents Workspace API — shared files, browser, and agent collaboration\n' +
+    // OpenCode lists this description in its prompt. Worded as a fallback: the
+    // commands already reach the agent as workspace tools or in its
+    // instructions, and a broader description had it load the file for plain
+    // local work (5 of 60 turns on Windows, benchmark 2026-12-21).
+    'description: "Fallback only. The OpenAgents workspace actions as curl commands, for when a ' +
+    'workspace tool is missing or fails. Not needed to answer a question or to work with local files."\n' +
     '---\n\n';
 
   const identity =
