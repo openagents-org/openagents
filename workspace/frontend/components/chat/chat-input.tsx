@@ -344,7 +344,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           rows={1}
           disabled={disabled}
           data-chat-input
-          // Height is set from the content in resizeTextarea; sizing the
+          // Height is set from the content in useComposerTextarea; sizing the
           // field to its content as well made every layout of the page
           // re-measure a pasted document, which froze the window.
           className="field-sizing-fixed min-h-0 p-3"
