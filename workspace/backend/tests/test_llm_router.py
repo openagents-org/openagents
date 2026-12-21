@@ -389,6 +389,65 @@ class TestWorkflowMode:
         assert "Have @agent-worker do the coding first." in sent_prompt
 
 
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
+    @patch("app.mods.workspace_mod._get_router_model", return_value="claude-haiku-4-5-20251001")
+    def test_agent_handoff_with_leading_mention_is_delivered(self, _m, _k, mock_get_client, db, multi_agent_workspace):
+        """WeJot 12-04/12-18: in a thread with a collaboration plan, cici-codex-001
+        opened its reply with "@tommy-mbp-codex …" and tommy never got it. A leading
+        @mention is a deterministic hand-off here too; the router is not asked."""
+        ws, ch = multi_agent_workspace["workspace"], multi_agent_workspace["channel"]
+        ch.orchestration_mode = "workflow"
+        ch.orchestration_instruction = "agent-master drafts, agent-worker reviews."
+        db.flush()
+        event = _make_event("openagents:agent-master", "channel/session-test",
+                            "@agent-worker draft is ready. Context: login flow. Next owner: you.")
+        ctx = PipelineContext(network_id=str(ws.id), agent_address=event.source, db=db, workspace=ws)
+        out = _run(_handle_message_posted(event, ctx))
+        assert out.metadata["target_agents"] == ["agent-worker"]
+        mock_get_client.assert_not_called()
+
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
+    @patch("app.mods.workspace_mod._get_router_model", return_value="claude-haiku-4-5-20251001")
+    def test_plan_can_hand_off_to_an_offline_agent(self, _m, _k, mock_get_client, db, multi_agent_workspace):
+        """The plan names the next step; an offline next step gets the message when it
+        reconnects instead of the router being shown only the agents online now."""
+        from datetime import datetime, timezone
+        from app.models import WorkspaceMember
+        ws, ch = multi_agent_workspace["workspace"], multi_agent_workspace["channel"]
+        ch.orchestration_mode = "workflow"
+        ch.orchestration_instruction = "agent-master drafts, agent-worker reviews."
+        master = db.query(WorkspaceMember).filter_by(workspace_id=ws.id, agent_name="agent-master").one()
+        master.last_heartbeat = datetime.now(timezone.utc)  # online; agent-worker has no heartbeat
+        db.flush()
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _mock_anthropic_response("next:agent-worker")
+        mock_get_client.return_value = (mock_client, "anthropic")
+        event = _make_event("openagents:agent-master", "channel/session-test", "Draft is done, over to review.")
+        ctx = PipelineContext(network_id=str(ws.id), agent_address=event.source, db=db, workspace=ws)
+        out = _run(_handle_message_posted(event, ctx))
+        assert out.metadata["target_agents"] == ["agent-worker"]
+        assert "agent-worker (role:" in mock_client.messages.create.call_args.kwargs["messages"][0]["content"]
+
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
+    @patch("app.mods.workspace_mod._get_router_model", return_value="claude-haiku-4-5-20251001")
+    def test_dynamic_agent_routing_still_prefers_online_agents(self, _m, _k, mock_get_client, db, multi_agent_workspace):
+        from datetime import datetime, timezone
+        from app.models import WorkspaceMember
+        ws, ch = multi_agent_workspace["workspace"], multi_agent_workspace["channel"]
+        master = db.query(WorkspaceMember).filter_by(workspace_id=ws.id, agent_name="agent-master").one()
+        master.last_heartbeat = datetime.now(timezone.utc)
+        db.flush()
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _mock_anthropic_response("next:agent-worker")
+        mock_get_client.return_value = (mock_client, "anthropic")
+        event = _make_event("openagents:agent-master", "channel/session-test", "Draft is done.")
+        assert _run(_route_with_llm(ch, event, db, ws)) == []
+        assert "agent-worker (role:" not in mock_client.messages.create.call_args.kwargs["messages"][0]["content"]
+
+
 class TestRouteWithOpenAI:
     """Tests for _route_with_llm with OpenAI provider."""
 

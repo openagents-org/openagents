@@ -429,3 +429,14 @@ def test_passive_directed_thread_lets_people_talk(db, multi_agent_workspace):
             assert route(db, multi_agent_workspace, 'Done, results attached.', 'openagents:agent-worker') == ['__no_response__']
             assert route(db, multi_agent_workspace, '@agent-master review this', 'openagents:agent-worker') == ['agent-master']
         router.assert_not_called()
+
+
+def test_passive_agent_handoff_survives_completion_routing(db, multi_agent_workspace, monkeypatch):
+    """Completion routing never continues a passive thread; it used to answer
+    for it anyway and drop an agent's explicit "@next …" hand-off."""
+    monkeypatch.setattr(config, 'COMPLETION_ROUTING_ENABLED', True)
+    multi_agent_workspace['channel'].response_mode = 'passive'
+    with patch('app.mods.workspace_mod._route_with_llm', new_callable=AsyncMock) as router:
+        assert route(db, multi_agent_workspace, '@agent-master please review', 'openagents:agent-worker') == ['agent-master']
+        assert route(db, multi_agent_workspace, 'Done.', 'openagents:agent-worker') == ['__no_response__']
+        router.assert_not_called()

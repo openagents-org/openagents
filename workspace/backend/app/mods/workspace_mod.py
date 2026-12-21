@@ -1571,7 +1571,11 @@ async def _route_with_llm(
     }
     # Availability is not evidence of suitability. Human requests must not
     # silently switch to a different agent just because the intended one is offline.
-    candidate_names = participant_names if allow_human_stop else ([n for n in participant_names if n in online_set] if online_set else participant_names)
+    # Nor may an agent's hand-off under a user-written collaboration plan: the
+    # plan names who goes next, and an offline next step picks the message up
+    # when it reconnects rather than having it dropped as an unknown agent.
+    keep_offline = allow_human_stop or bool(workflow_instruction and workflow_instruction.strip())
+    candidate_names = participant_names if keep_offline else ([n for n in participant_names if n in online_set] if online_set else participant_names)
     # Every field below is user-controlled at some entry point (legacy rows
     # predate the join-time character policy), so flatten them all — a value
     # must never span lines or the prompt structure can be forged.
@@ -2545,6 +2549,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     elif (event.source.startswith("openagents:")
           and config.COMPLETION_ROUTING_ENABLED and len(real_participants) >= 2
           and (channel.orchestration_mode or 'dynamic') == 'dynamic'
+          # Completion routing never continues a passive thread; leave its
+          # agent messages to the passive rule, which honors an explicit
+          # leading @hand-off instead of dropping it with everything else.
+          and (channel.response_mode or 'proactive') != 'passive'
           and not channel.service_id
           and not channel.name.startswith(('task:', 'routine:', 'routines:', 'dm:', 'issue-work-'))):
         from app.services.completion_routing import completion_targets
@@ -2576,11 +2584,18 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         if mentions and event.source.startswith("human:"):
             targets = list(mentions)
         elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _routing_model_configured():
-            # LLM router steered by the user's natural-language plan.
-            targets = await _route_with_llm(
-                channel, event, db, workspace,
-                workflow_instruction=getattr(channel, "orchestration_instruction", None),
-            )
+            # LLM router steered by the user's natural-language plan — unless
+            # the sending agent handed off explicitly. A reply that opens with
+            # "@reviewer …" is the same deterministic hand-off here as in a
+            # dynamic thread; asking the router instead dropped it as "stop",
+            # or as an unknown agent when the reviewer was offline.
+            if explicit is not None:
+                targets = explicit
+            else:
+                targets = await _route_with_llm(
+                    channel, event, db, workspace,
+                    workflow_instruction=getattr(channel, "orchestration_instruction", None),
+                )
         elif config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # "dynamic" (default) — generic LLM router, unless the sending
             # agent addressed someone explicitly (see _explicit_agent_targets).
