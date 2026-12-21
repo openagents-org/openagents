@@ -7,7 +7,18 @@ import { scrollDebug } from './chat-scroll-debug';
 export interface PrependAnchor { session: string | null; scrollHeight: number; scrollTop: number }
 
 /** Elements inside a message that handle arrow / paging keys themselves. */
-const OWN_KEYS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="radiogroup"], [role="listbox"], [role="menu"], [role="tablist"], [role="slider"], [role="combobox"], [role="grid"], [aria-haspopup]:not([aria-haspopup="false"]), [aria-expanded]';
+const OWN_KEYS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="radiogroup"], [role="listbox"], [role="menu"], [role="tablist"], [role="slider"], [role="combobox"], [role="grid"], [aria-haspopup]:not([aria-haspopup="false"])';
+
+/** Whether the key goes to such a control inside the list (not to the list, or to something around it). */
+function ownsKeys(target: HTMLElement, list: HTMLElement) {
+  const control = target.closest(OWN_KEYS);
+  return !!control && control !== list && list.contains(control);
+}
+
+/** How long an older page's anchor waits for rows that hadn't committed by the next frame. */
+const ANCHOR_GRACE_MS = 1000;
+/** Width of an overlay scrollbar's hit area at the list's right edge. */
+const OVERLAY_SCROLLBAR_PX = 16;
 
 interface UseChatScrollInputOptions {
   containerRef: RefObject<HTMLDivElement | null>;
@@ -49,6 +60,9 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
     // bottom. Upward moves with no input are the virtualizer correcting for
     // re-measured rows, and never count.
     let lastInputAt = -Infinity;
+    // A mouse button went down inside the list and is still held (selection drag).
+    let pressInList = false;
+    // Middle-click autoscroll is on: it runs until the next press or key.
     let autoscroll = false;
     let upSinceBottom = 0;
     const noteInput = () => { lastInputAt = performance.now(); };
@@ -108,11 +122,16 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
 
     /**
      * The prepend's own commit normally compensates (see useChatScroll). This
-     * covers rows that committed without it; rows not committed yet keep the
-     * anchor, and their commit compensates.
+     * covers rows that committed without it. Rows not committed yet keep the
+     * anchor a moment longer for their commit; a load that added nothing
+     * drops it, so it can't later shift some other prepend (a link jump).
      */
     const compensateLatePrepend = (box: HTMLDivElement, anchor: PrependAnchor) => {
-      if (prependAnchorRef.current !== anchor || box.scrollHeight === anchor.scrollHeight) return;
+      if (prependAnchorRef.current !== anchor) return;
+      if (box.scrollHeight === anchor.scrollHeight) {
+        setTimeout(() => { if (prependAnchorRef.current === anchor) prependAnchorRef.current = null; }, ANCHOR_GRACE_MS);
+        return;
+      }
       prependAnchorRef.current = null;
       if (containerRef.current !== box || prevSessionRef.current !== anchor.session) return;
       box.scrollTop = anchor.scrollTop + box.scrollHeight - anchor.scrollHeight;
@@ -135,20 +154,30 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
     };
     // Only a press on the scrollbar is a scrollbar drag. A classic scrollbar
     // (Windows) lies outside the client area, so a press there stops the
-    // follow at once; an overlay one is caught by the upward move it makes.
+    // follow at once; an overlay one (macOS) is drawn over the right edge and
+    // is caught by the upward move it makes.
     const onMouseDown = (event: MouseEvent) => {
-      noteInput();
-      autoscroll = event.button === 1;
-      if (event.target !== el) return;
-      const onScrollbar = event.offsetX >= el.clientWidth || event.offsetX < 0;
-      scrollbarDragging = onScrollbar || el.offsetWidth === el.clientWidth;
-      if (onScrollbar) cancelSettle();
+      // A press alone (a click on a link) scrolls nothing; the drag after it does.
+      pressInList = true;
+      const target = event.target as HTMLElement | null;
+      // A middle-click on a link opens it in a new tab; elsewhere it starts autoscroll.
+      autoscroll = event.button === 1 && !target?.closest('a[href]');
+      if (autoscroll) noteInput();
+      if (target !== el) return;
+      const classic = event.offsetX >= el.clientWidth || event.offsetX < 0;
+      const overlay = el.offsetWidth === el.clientWidth && event.offsetX >= el.clientWidth - OVERLAY_SCROLLBAR_PX;
+      scrollbarDragging = classic || overlay;
+      if (classic) cancelSettle();
     };
-    const endDrag = () => { scrollbarDragging = false; };
+    // Any press elsewhere, a release, or leaving the window ends what began here.
+    const endPress = () => { scrollbarDragging = false; pressInList = false; };
+    const onWindowMouseDown = (event: MouseEvent) => { if (!el.contains(event.target as Node)) autoscroll = false; };
+    const onBlur = () => { endPress(); autoscroll = false; };
     const onMouseMove = (event: MouseEvent) => {
-      if (event.buttons || autoscroll) noteInput();
       // A release outside the window never reached us.
-      if (!event.buttons) scrollbarDragging = false;
+      if (!event.buttons) endPress();
+      // Drags that began elsewhere (a pane divider, text in the composer) aren't the reader scrolling this list.
+      if ((event.buttons && pressInList) || autoscroll) noteInput();
     };
     const onTouchStart = (event: TouchEvent) => { lastTouchY = event.touches[0]?.clientY ?? null; };
     const onTouchMove = (event: TouchEvent) => {
@@ -165,7 +194,7 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
       autoscroll = false;
       const target = event.target as HTMLElement | null;
       if (!target || !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
-      if (event.key === ' ' ? target !== el : target.closest(OWN_KEYS)) return;
+      if (event.key === ' ' ? target !== el : ownsKeys(target, el)) return;
       cancelSettle(['ArrowDown', 'PageDown', 'End'].includes(event.key) || (event.key === ' ' && !event.shiftKey));
     };
 
@@ -176,8 +205,9 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('keydown', onKeyDown);
     window.addEventListener('mousemove', onMouseMove, { passive: true });
-    window.addEventListener('mouseup', endDrag);
-    window.addEventListener('blur', endDrag);
+    window.addEventListener('mousedown', onWindowMouseDown, true);
+    window.addEventListener('mouseup', endPress);
+    window.addEventListener('blur', onBlur);
     return () => {
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
@@ -186,8 +216,9 @@ export function useChatScrollInput({ containerRef, userScrolledUpRef, settlingRe
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', endDrag);
-      window.removeEventListener('blur', endDrag);
+      window.removeEventListener('mousedown', onWindowMouseDown, true);
+      window.removeEventListener('mouseup', endPress);
+      window.removeEventListener('blur', onBlur);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- refs only
 

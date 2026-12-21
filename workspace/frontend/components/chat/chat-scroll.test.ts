@@ -158,3 +158,20 @@ it('keeps the reading position in the same commit that prepends older history', 
   await flush();
   expect(viewport().scrollTop).toBe(850);
 });
+
+it('keeps following when a middle-click opened a link or a drag began outside the list', async () => {
+  await render(); await flush();
+  const link = document.createElement('a'); link.href = 'https://example.com';
+  viewport().append(link);
+  const divider = document.createElement('div'); document.body.append(divider);
+  await act(async () => {
+    link.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    divider.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { buttons: 1 }));
+    viewport().scrollTop = 150; viewport().dispatchEvent(new Event('scroll'));
+  });
+  height = 2400; await resize();
+  expect(viewport().scrollTop).toBe(2000);
+  divider.remove();
+});

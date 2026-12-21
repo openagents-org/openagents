@@ -204,8 +204,11 @@ export function useChatScroll({ containerRef, contentRef, messages, totalCount, 
     const anchor = { session: prevSessionRef.current, scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
     prependAnchorRef.current = anchor;
     scrollDebug('load-older-start(button)', el, { prevScrollHeight: anchor.scrollHeight });
-    await loadOlder();
-    requestAnimationFrame(() => compensateLatePrepend.current(el, anchor));
+    try {
+      await loadOlder();
+    } finally {
+      requestAnimationFrame(() => compensateLatePrepend.current(el, anchor));
+    }
   };
 
   /** "New messages" button: resume following and jump to the live edge. */

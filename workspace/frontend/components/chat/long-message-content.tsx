@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
@@ -22,6 +22,13 @@ const expandedMessages = new Set<string>();
 /** Enough for any session's reading; the oldest openings go first. */
 const MAX_REMEMBERED = 200;
 
+/** Remembers an opening, moving it to the newest end so the oldest go first. */
+function remember(messageId: string) {
+  expandedMessages.delete(messageId);
+  expandedMessages.add(messageId);
+  if (expandedMessages.size > MAX_REMEMBERED) expandedMessages.delete(expandedMessages.values().next().value as string);
+}
+
 /** Scrolls only the chat list (not the panes around it) so the box's top is in view. */
 function revealTop(box: HTMLElement | null) {
   const list = box?.closest<HTMLElement>('[data-chat-scroll]');
@@ -41,16 +48,22 @@ export function LongMessageContent({ content, threshold = LONG_MESSAGE_CHARS, me
   const [expanded, setExpandedState] = useState(() => !!messageId && expandedMessages.has(messageId));
   const setExpanded = (open: boolean) => {
     if (messageId) {
-      if (open) {
-        expandedMessages.add(messageId);
-        if (expandedMessages.size > MAX_REMEMBERED) expandedMessages.delete(expandedMessages.values().next().value as string);
-      } else expandedMessages.delete(messageId);
+      if (open) remember(messageId);
+      else expandedMessages.delete(messageId);
     }
     setExpandedState(open);
     // Collapsing from the end of a long text leaves the reader far below the
     // message; bring its opening lines back into view.
     if (!open) requestAnimationFrame(() => revealTop(boxRef.current));
   };
+  // A sent message's temporary id is replaced by the server's: keep it open under the new one.
+  const idRef = useRef(messageId);
+  useEffect(() => {
+    if (idRef.current === messageId) return;
+    if (idRef.current) expandedMessages.delete(idRef.current);
+    idRef.current = messageId;
+    if (expanded && messageId) remember(messageId);
+  }, [messageId, expanded]);
   if (content.length <= threshold) return <MarkdownContent content={content} {...props} />;
 
   return (
