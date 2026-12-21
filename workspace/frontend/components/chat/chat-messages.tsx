@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Spinner } from '@/components/ui/spinner';
 import { ArrowDown } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { WorkspaceMessage, WorkspaceAgent } from '@/lib/types';
 import { isControlMessage } from '@/lib/control-messages';
@@ -55,10 +55,11 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   // Separate loading indicators (optimistic) from real messages
   const [locallyRecalled, setLocallyRecalled] = useState<Set<string>>(new Set());
   const visibleMessages = useMemo(() => applyMessageRecalls(messages, locallyRecalled), [messages, locallyRecalled]);
-  const recall = async (message: WorkspaceMessage) => {
+  // Stable, so the memoized rows don't all re-render whenever the list does.
+  const recall = useCallback(async (message: WorkspaceMessage) => {
     await workspaceApi.recallMessage(message.messageId);
     setLocallyRecalled(previous => new Set([...previous, message.messageId]));
-  };
+  }, []);
   const loadingMessages = useMemo(() => visibleMessages.filter((m) => m.messageType === 'loading'), [visibleMessages]);
   // Assignment events dispatch the original request internally; they are not
   // another conversation message. Keep any actual approval cards visible.
@@ -109,6 +110,7 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
+        data-chat-scroll
         tabIndex={0}
         className={cn('h-full overflow-y-auto', className)}
       >
@@ -226,6 +228,8 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   );
 }
 
-export function ChatMessages(props: ChatMessagesProps) {
+// Memoized: the thread view re-renders on every keystroke in the composer,
+// and the list only needs to when its own props change.
+export const ChatMessages = memo(function ChatMessages(props: ChatMessagesProps) {
   return <MessageReactionsProvider messages={props.messages}><ChatMessagesContent key={props.messages[0]?.sessionId} {...props} /></MessageReactionsProvider>;
-}
+});

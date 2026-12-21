@@ -86,7 +86,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
             ) : (
               <>
                 <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-                <LongMessageContent threshold={LONG_AGENT_MESSAGE_CHARS} content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
+                <LongMessageContent messageId={message.messageId} threshold={LONG_AGENT_MESSAGE_CHARS} content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
                 <MessageAttachments items={attachments} senderAgentName={message.senderName} />
                 <MessageArtifacts content={message.content} attachedIds={attachedIds} />
                 {/* Setup steps Yumi attached; only the built-in may draw them. */}

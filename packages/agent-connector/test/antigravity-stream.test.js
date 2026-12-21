@@ -11,6 +11,7 @@ const {
   toolPreview,
   AgyRunState,
   classifyAgyFailure,
+  agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 } = require('../src/adapters/antigravity-stream');
 
@@ -351,6 +352,123 @@ describe('classifyAgyFailure', () => {
     });
     assert.match(message, /fatal: something odd happened/);
     assert.ok(!message.includes('\u001B'));
+  });
+});
+
+describe('#1294 — tool steps, network drops and the stale-conversation retry', () => {
+  const tool = (index, state) => ({
+    event: 'step_update',
+    step_update: { step_type: 'tool', step_index: index, state, tool_info: { name: 'run_command', parameters: {} } },
+  });
+
+  it('tracks a tool step from ACTIVE until it finishes', () => {
+    const run = new AgyRunState();
+    assert.equal(run.toolRunning(), false);
+    run.consume(tool(1, 'ACTIVE'));
+    assert.equal(run.toolRunning(), true);
+    run.consume(tool(1, 'ACTIVE'));
+    assert.equal(run.toolRunning(), true);
+    run.consume(tool(1, 'DONE'));
+    assert.equal(run.toolRunning(), false);
+    run.consume(tool(2, 'ACTIVE'));
+    run.consume({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } });
+    assert.equal(run.toolRunning(), false);
+  });
+
+  it('counts a tool or any text as output a retry would repeat', () => {
+    const empty = new AgyRunState();
+    empty.consume({ event: 'init', conversation_id: 'c1' });
+    assert.equal(empty.producedOutput(), false);
+    const withTool = new AgyRunState();
+    withTool.consume(tool(1, 'ACTIVE'));
+    assert.equal(withTool.producedOutput(), true);
+    const withText = new AgyRunState();
+    withText.consume({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'hal' } });
+    assert.equal(withText.producedOutput(), true);
+  });
+
+  it('reads a dropped loadCodeAssist connection as network, not a location refusal', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 1,
+      stderr: 'error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    });
+    assert.equal(kind, 'network');
+    assert.ok(!/not available in your location/.test(message));
+    assert.match(message, /loadCodeAssist/);
+  });
+
+  it('reads other transport failures as network', () => {
+    for (const text of [
+      'read tcp 10.0.0.2:51234->142.250.1.1:443: read: connection reset by peer',
+      'dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host',
+      'net/http: TLS handshake timeout',
+    ]) {
+      assert.equal(classifyAgyFailure({ code: 1, stderr: text }).kind, 'network', text);
+    }
+  });
+
+  it('names an idle-watchdog stop instead of quoting "error: interrupted"', () => {
+    const { kind, message } = classifyAgyFailure({ code: 1, stderr: 'error: interrupted', idleKilled: true, idleSeconds: 300 });
+    assert.equal(kind, 'timeout');
+    assert.match(message, /300s with no output/);
+    assert.ok(!/sign in/i.test(message));
+  });
+
+  it('pairs ACTIVE and DONE for a tool step that has no index', () => {
+    const run = new AgyRunState();
+    const step = (state) => ({ event: 'step_update', step_update: { step_type: 'tool', state, tool_info: { name: 'x' } } });
+    run.consume(step('ACTIVE'));
+    assert.equal(run.toolRunning(), true);
+    run.consume(step('DONE'));
+    assert.equal(run.toolRunning(), false);
+  });
+
+  it('counts a state it does not know as finished', () => {
+    const run = new AgyRunState();
+    run.consume(tool(1, 'ACTIVE'));
+    run.consume(tool(1, 'COMPLETED'));
+    assert.equal(run.toolRunning(), false);
+  });
+
+  it('keeps a bare eligibility refusal as eligibility', () => {
+    const { kind } = classifyAgyFailure({ code: 1, stderr: 'Eligibility check failed: Your account tier is not supported.' });
+    assert.equal(kind, 'eligibility');
+  });
+
+  it('does not read a tool\'s own EOF or refused connection as agy losing Google', () => {
+    for (const text of [
+      'SyntaxError: unexpected EOF while parsing',
+      'curl: (7) Failed to connect to localhost port 3000: Connection refused',
+    ]) {
+      assert.notEqual(classifyAgyFailure({ code: 1, stderr: text }).kind, 'network', text);
+    }
+  });
+
+  const base = { failed: true, attempt: 0, resumed: true, producedOutput: false, idleKilled: false, code: 1 };
+
+  it('retries a resumed run that failed before anything happened', () => {
+    assert.equal(agyShouldRetryStaleConversation({ ...base, stderr: 'Requested entity was not found.' }), true);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, stderr: 'boom' }), true);
+  });
+
+  it('never retries after tools or text, an idle kill, or exit 3 waiting on background tasks', () => {
+    assert.equal(agyShouldRetryStaleConversation({ ...base, producedOutput: true }), false);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, idleKilled: true }), false);
+    assert.equal(agyShouldRetryStaleConversation({
+      ...base, code: 3, stderr: 'root agent idle; waiting for 2 background task(s) to finish',
+    }), false);
+  });
+
+  it('does not throw the conversation away over a failure it can name', () => {
+    assert.equal(agyShouldRetryStaleConversation({ ...base, stderr: 'Post "https://x/v1internal:streamGenerateContent": EOF' }), false);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, stderr: 'Individual quota reached. Resets in 3h.' }), false);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, stderr: 'request failed: UNAUTHENTICATED' }), false);
+  });
+
+  it('only a resumed first attempt is retried', () => {
+    assert.equal(agyShouldRetryStaleConversation({ ...base, resumed: false }), false);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, attempt: 1 }), false);
+    assert.equal(agyShouldRetryStaleConversation({ ...base, failed: false }), false);
   });
 });
 
