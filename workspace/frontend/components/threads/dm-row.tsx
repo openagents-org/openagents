@@ -105,8 +105,10 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
             {shortcutKey && <Kbd>{shortcutKey}</Kbd>}
           </div>
         </div>
+        {/* Cut before it renders: a whole long message in a line that ends in an
+            ellipsis is still laid out in full, on every resize of the window. */}
         <p className={cn('truncate text-xs leading-snug', isUnread ? 'text-foreground/80' : 'text-muted-foreground')}>
-          {sender}: {displayHumanMentions(convo.lastMessage.content, humanNames)}
+          {sender}: {displayHumanMentions(convo.lastMessage.content.slice(0, 200), humanNames)}
         </p>
       </div>
       {/* Same slot and button as the thread rows' menu. */}
