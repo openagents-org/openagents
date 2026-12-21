@@ -549,6 +549,10 @@ class TestClassification:
         ("bundle.tar.gz", "", "archive", "archives"),
         ("mystery", "application/octet-stream", "unknown", "other"),
         ("noext", "image/png", "image", "images"),
+        ("demo.webproject.zip", "application/vnd.openagents.web-project+zip", "web", "web"),
+        ("Demo.livepreview.json", "application/vnd.openagents.live-preview+json", "web", "web"),
+        ("bundle.zip", "application/zip", "archive", "archives"),
+        ("data.json", "application/json", "code", "code"),
     ])
     def test_kind_and_group(self, filename, content_type, kind, group):
         assert kind_for(filename, content_type) == kind

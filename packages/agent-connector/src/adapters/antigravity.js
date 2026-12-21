@@ -34,10 +34,15 @@ const {
   parseAgyEvent,
   AgyRunState,
   classifyAgyFailure,
+  agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 } = require('./antigravity-stream');
 
 const IS_WINDOWS = process.platform === 'win32';
+// Idle watchdog, in 15-second ticks: no stdout for 5 minutes stops a run,
+// or for 30 minutes while a tool step agy started has not finished.
+const IDLE_TICKS = 20;
+const TOOL_IDLE_TICKS = 120;
 
 class AntigravityAdapter extends BaseAdapter {
   /**
@@ -269,6 +274,9 @@ class AntigravityAdapter extends BaseAdapter {
 
       // Stopped while this turn was being prepared: start nothing (no tokens).
       if (this._stoppedBeforeStart(msgChannel)) return;
+      // What this attempt resumes, before init overwrites it with the id agy
+      // reports for the run.
+      const resumed = attempt === 0 && !!this._channelConversations[msgChannel];
 
       try {
         const proc = spawn(cmd[0], cmd.slice(1), {
@@ -301,6 +309,8 @@ class AntigravityAdapter extends BaseAdapter {
           let consecutiveTimeouts = 0;
           let lastDataTime = Date.now();
           let timeoutTimer = null;
+          let idleKilled = false;
+          let idleSeconds = 0;
 
           const resetTimeout = () => {
             consecutiveTimeouts = 0;
@@ -316,8 +326,14 @@ class AntigravityAdapter extends BaseAdapter {
                 if (consecutiveTimeouts === 2) {
                   try { await this.sendStatus(msgChannel, 'Processing...'); } catch {}
                 }
-                if (consecutiveTimeouts >= 20) {
-                  this._log(`Process idle for ${consecutiveTimeouts * 15}s, killing...`);
+                // 5 minutes of silence, or 30 while a tool step is still
+                // running: a build or a test suite prints nothing to agy's
+                // stdout until it is done (#1294).
+                const limit = run.toolRunning() ? TOOL_IDLE_TICKS : IDLE_TICKS;
+                if (consecutiveTimeouts >= limit) {
+                  idleKilled = true;
+                  idleSeconds = consecutiveTimeouts * 15;
+                  this._log(`Process idle for ${idleSeconds}s, killing...`);
                   await this._stopProcess(proc);
                 }
               }
@@ -375,9 +391,14 @@ class AntigravityAdapter extends BaseAdapter {
             if (response && !failed) {
               try { await this.sendResponse(msgChannel, response); } catch {}
               resolve(false);
-            } else if (failed && this._channelConversations[msgChannel] && attempt === 0) {
+            } else if (agyShouldRetryStaleConversation({
+              failed, attempt, resumed, idleKilled,
+              producedOutput: run.producedOutput(),
+              code, stderr: stderrBuf, error: run.error,
+            })) {
               // A stored conversation id the CLI no longer knows fails the
-              // whole run — clear it and retry once from scratch.
+              // whole run before anything happens — clear it and retry once
+              // from scratch.
               this._log(`Stale conversation for ${msgChannel}, clearing and retrying without resume`);
               delete this._channelConversations[msgChannel];
               this._saveSessions();
@@ -388,6 +409,7 @@ class AntigravityAdapter extends BaseAdapter {
               // silent-stderr dead end is what this branch fixes.
               const { kind, message } = classifyAgyFailure({
                 code, stderr: stderrBuf, error: run.error, secrets: this._knownSecrets(),
+                idleKilled, idleSeconds,
               });
               this._log(`run failed (${kind})`, 'error');
               try { await this.sendError(msgChannel, message); } catch {}

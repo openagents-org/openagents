@@ -335,15 +335,20 @@ export class LoginProbe {
       // Sign-in read off disk, for a CLI with no status command (Gemini,
       // CodeBuddy). The saved env comes along because a session can be valid
       // for one of an agent's configured services and not another.
+      // A spec with a status command as well (OpenCode, whose 2.x keeps its
+      // sign-ins outside the file) asks the CLI when the file does not confirm
+      // one — and only the CLI's "signed in" overrides the file's verdict.
+      let fromDisk: boolean | null | undefined
       if (spec.credsFiles?.length) {
-        settle(
-          credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type)),
-        )
-        return
+        fromDisk = credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type))
+        if (fromDisk === true || !spec.statusArgs.length) {
+          settle(fromDisk)
+          return
+        }
       }
 
       if (!bin) {
-        settle(null)
+        settle(fromDisk ?? null)
         return
       }
       try {
@@ -361,7 +366,7 @@ export class LoginProbe {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          settle(value)
+          settle(fromDisk === undefined || value === true ? value : fromDisk)
         }
         const timer = setTimeout(() => {
           try {
@@ -374,7 +379,7 @@ export class LoginProbe {
         child.on("error", () => finish(null))
         child.on("close", (code) => finish(loginVerdict(spec, out, code)))
       } catch {
-        settle(null)
+        settle(fromDisk ?? null)
       }
     })
   }
