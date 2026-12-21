@@ -276,9 +276,15 @@ async function cmdCreate(connector, flags, positional) {
 async function cmdRemove(connector, _flags, positional) {
   const name = positional[0];
   if (!name) { print('Usage: agn remove <name>'); return; }
-  connector.removeAgent(name);
+  const result = connector.removeAgent(name) || {};
   try { connector.sendDaemonCommand('reload'); } catch {}
   print(`Agent '${name}' removed`);
+  const left = result.leftBehind || [];
+  if (left.length) {
+    print(`Warning: ${left.length} session/cursor file(s) of '${name}' could not be deleted (in use by another program?):`);
+    for (const file of left) print(`  ${file}`);
+    print(`An agent added again as '${name}' would pick them up; delete them first.`);
+  }
 }
 
 async function cmdStart(connector, _flags, positional) {

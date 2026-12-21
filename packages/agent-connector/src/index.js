@@ -256,14 +256,24 @@ class AgentConnector {
     }
     // Every adapter's thread→session map and the poll cursor are keyed by
     // workspace and NAME, so an agent added later under this name would resume
-    // this one's CLI sessions and its place in the event stream.
-    if (agent) {
-      try {
-        const keep = (this.config.load().agents || []).map((a) => a.name);
-        require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir });
-      } catch {}
+    // this one's CLI sessions and its place in the event stream. A running
+    // daemon clears them again once it has stopped the agent (daemon.js).
+    const leftBehind = agent ? this.forgetAgentLocalState(name) : [];
+    return leftBehind.length ? { success: true, leftBehind } : { success: true };
+  }
+
+  /**
+   * Delete the session maps and cursors left under `name`, keeping files the
+   * agents still configured write. Returns the paths that could not be
+   * deleted (in use by another program, no permission).
+   */
+  forgetAgentLocalState(name) {
+    try {
+      const keep = (this.config.load().agents || []).map((a) => ({ name: a.name, type: a.type }));
+      return require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir }).failed;
+    } catch {
+      return [];
     }
-    return { success: true };
   }
 
   // -- Env config --

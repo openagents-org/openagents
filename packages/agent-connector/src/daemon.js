@@ -2035,6 +2035,22 @@ async _runNodeCommand(n, cmd) {
   }
 
   /**
+   * Clear a removed agent's session maps and cursor once it has stopped.
+   * Removal clears them too (AgentConnector.removeAgent), but the launcher's
+   * stop only queues a command, and a reply still running then writes its
+   * session map or cursor back.
+   */
+  _forgetRemovedAgent(name, remaining) {
+    try {
+      const { forgetAgentLocalState } = require('./agent-local-state');
+      const keep = remaining.map((a) => ({ name: a.name, type: a.type }));
+      const { removed, failed } = forgetAgentLocalState(name, { keep, root: this.config.configDir });
+      if (removed.length) this._log(`Reload: cleared ${removed.length} session/cursor file(s) of removed agent '${name}'`);
+      if (failed.length) this._log(`Reload: could not delete ${failed.join(', ')} (in use?)`, 'warn');
+    } catch {}
+  }
+
+  /**
    * Start an agent unless it is already running.
    *
    * 'start' must be idempotent. The launcher sends start:<name> right after
@@ -3031,6 +3047,7 @@ async _runNodeCommand(n, cmd) {
       if (!newNames.has(name)) {
         await this.stopAgent(name);
         this._log(`Reload: stopped removed agent '${name}'`);
+        this._forgetRemovedAgent(name, newAgents);
       }
     }
 

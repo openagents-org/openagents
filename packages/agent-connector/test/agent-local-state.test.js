@@ -59,7 +59,79 @@ describe('forgetAgentLocalState', () => {
   });
 
   it('is a no-op when nothing was ever written', () => {
-    assert.deepEqual(forgetAgentLocalState('ghost', { root }), []);
+    assert.deepEqual(forgetAgentLocalState('ghost', { root }), { removed: [], failed: [] });
+  });
+
+  // WeJot review (12-21): a kept agent's name shielded files it never writes.
+  it('a kept agent only shields the files its own type writes', () => {
+    touch(`sessions/${WS}_cici-codex_codex.json`); // kept cici-codex (Codex)
+    touch(`sessions/${WS}_cici-codex_old.json`); // removed cici-codex_old (Claude)
+
+    forgetAgentLocalState('cici-codex_old', { root, keep: [{ name: 'cici-codex', type: 'codex' }] });
+
+    assert.equal(exists(`sessions/${WS}_cici-codex_old.json`), false);
+    assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
+  });
+
+  it('tells apart writer and writer_codex, both Codex', () => {
+    touch(`sessions/${WS}_writer_codex.json`); // writer's
+    touch(`sessions/${WS}_writer_codex.usage.json`); // writer's
+    touch(`sessions/${WS}_writer_codex_codex.json`); // writer_codex's
+
+    forgetAgentLocalState('writer_codex', { root, keep: [{ name: 'writer', type: 'codex' }] });
+    assert.equal(exists(`sessions/${WS}_writer_codex_codex.json`), false);
+    assert.ok(exists(`sessions/${WS}_writer_codex.json`));
+    assert.ok(exists(`sessions/${WS}_writer_codex.usage.json`));
+
+    touch(`sessions/${WS}_writer_codex_codex.json`);
+    forgetAgentLocalState('writer', { root, keep: [{ name: 'writer_codex', type: 'codex' }] });
+    assert.equal(exists(`sessions/${WS}_writer_codex.json`), false);
+    assert.equal(exists(`sessions/${WS}_writer_codex.usage.json`), false);
+    assert.ok(exists(`sessions/${WS}_writer_codex_codex.json`));
+  });
+
+  it('a kept Claude agent shields its unsuffixed map', () => {
+    touch(`sessions/${WS}_foo_bar.json`); // the Claude map of foo_bar
+    touch(`sessions/${WS}_foo_codex.json`);
+    forgetAgentLocalState('foo', { root, keep: [{ name: 'foo_bar', type: 'claude' }] });
+    assert.ok(exists(`sessions/${WS}_foo_bar.json`));
+    assert.equal(exists(`sessions/${WS}_foo_codex.json`), false);
+  });
+
+  it('ignores case where the file system does (Windows, macOS)', () => {
+    touch(`sessions/${WS}_CICI-Codex_codex.json`);
+    touch(`cursors/${WS}__CICI-Codex.json`);
+    forgetAgentLocalState('cici-codex', { root, platform: 'linux' });
+    assert.ok(exists(`sessions/${WS}_CICI-Codex_codex.json`)); // another agent's file there
+    forgetAgentLocalState('cici-codex', { root, platform: 'win32' });
+    assert.equal(exists(`sessions/${WS}_CICI-Codex_codex.json`), false);
+    assert.equal(exists(`cursors/${WS}__CICI-Codex.json`), false);
+  });
+
+  it('a kept agent differing only in case shields the shared files there', () => {
+    touch(`sessions/${WS}_writer_codex.json`);
+    forgetAgentLocalState('Writer', { root, platform: 'win32', keep: [{ name: 'writer', type: 'codex' }] });
+    assert.ok(exists(`sessions/${WS}_writer_codex.json`));
+  });
+
+  it('reports what it could not delete instead of claiming success', (t) => {
+    const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
+    touch(`cursors/${WS}__cici-codex.json`);
+    const rmSync = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (target, opts) => {
+      if (target === locked) {
+        const e = new Error('EBUSY: resource busy or locked');
+        e.code = 'EBUSY';
+        throw e;
+      }
+      return rmSync(target, opts);
+    });
+
+    const { removed, failed } = forgetAgentLocalState('cici-codex', { root });
+
+    assert.deepEqual(failed, [locked]);
+    assert.deepEqual(removed, [path.join(root, 'cursors', `${WS}__cici-codex.json`)]);
+    assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
   });
 });
 
@@ -77,5 +149,45 @@ describe('AgentConnector.removeAgent', () => {
     assert.equal(exists(`sessions/${WS}_cici-codex_codex.json`), false);
     assert.equal(exists(`cursors/${WS}__cici-codex.json`), false);
     assert.ok(exists(`sessions/${WS}_cici-codex-001_codex.json`));
+  });
+
+  it('returns the files it could not delete', (t) => {
+    const connector = new AgentConnector({ configDir: root });
+    connector.addAgent({ name: 'cici-codex', type: 'codex' });
+    const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
+    const rmSync = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (target, opts) => {
+      if (target === locked) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      return rmSync(target, opts);
+    });
+
+    assert.deepEqual(connector.removeAgent('cici-codex'), { success: true, leftBehind: [locked] });
+  });
+});
+
+describe('Daemon reload after a removal', () => {
+  it('clears what the removed agent wrote back while it was stopping', async () => {
+    const { Daemon } = require('../src/daemon');
+    const { Config } = require('../src/config');
+    const { EnvManager } = require('../src/env');
+    const { Registry } = require('../src/registry');
+    const config = new Config(root);
+    const daemon = new Daemon(config, new EnvManager(root), new Registry(root));
+    config.addAgent({ name: 'cici-codex', type: 'codex' });
+    config.addAgent({ name: 'cici-codex_old', type: 'claude' });
+    daemon._cachedAgentNames = new Set(['cici-codex', 'cici-codex_old']);
+    daemon._cachedAgentConfigs = Object.fromEntries(config.getAgents().map((a) => [a.name, daemon._agentConfigFingerprint(a)]));
+    daemon._launchAgent = () => {};
+    daemon._ensureAdapterCleared = async () => {};
+    // The removed agent's last reply finishes during the stop and saves its map.
+    daemon.stopAgent = async (name) => { touch(`sessions/${WS}_${name}.json`); touch(`cursors/${WS}__${name}.json`); };
+    touch(`sessions/${WS}_cici-codex_codex.json`);
+
+    config.removeAgent('cici-codex_old');
+    await daemon._reload();
+
+    assert.equal(exists(`sessions/${WS}_cici-codex_old.json`), false);
+    assert.equal(exists(`cursors/${WS}__cici-codex_old.json`), false);
+    assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
   });
 });
