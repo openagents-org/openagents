@@ -94,6 +94,8 @@ function toolPreview(parameters) {
  * agent_response block — mirroring the gemini adapter's "text after the last
  * tool use" semantics for streams that die before their result event.
  */
+const TOOL_FINISHED_STATES = new Set(['DONE', 'ERROR', 'FAILED', 'CANCELLED', 'CANCELED']);
+
 class AgyRunState {
   constructor() {
     this.conversationId = null;
@@ -103,6 +105,7 @@ class AgyRunState {
     this._blocks = [];       // completed agent_response texts since last tool
     this._pending = '';      // text_delta accumulator for the ACTIVE block
     this._toolSteps = new Set(); // step_index values already announced
+    this._activeTools = new Set(); // tool steps started and not yet finished
   }
 
   consume(event) {
@@ -133,6 +136,10 @@ class AgyRunState {
         // Announce each tool step once, on first sight — agy repeats the step
         // across ACTIVE/DONE updates.
         const key = step.step_index != null ? step.step_index : `t${this._toolSteps.size}`;
+        // A tool can run for minutes with nothing on stdout; the adapter's
+        // idle watchdog reads this to leave it alone meanwhile (#1294).
+        if (TOOL_FINISHED_STATES.has(String(step.state || '').toUpperCase())) this._activeTools.delete(key);
+        else this._activeTools.add(key);
         if (!this._toolSteps.has(key)) {
           this._toolSteps.add(key);
           const info = step.tool_info || {};
@@ -153,6 +160,7 @@ class AgyRunState {
       }
       this.status = result.status || null;
       this.error = result.error || null;
+      this._activeTools.clear();
       if (typeof result.response === 'string') this._resultResponse = result.response;
       actions.push({
         type: 'result',
@@ -164,6 +172,19 @@ class AgyRunState {
     }
 
     return actions;
+  }
+
+  /** True while a tool step has started and not reported that it finished. */
+  toolRunning() {
+    return this._activeTools.size > 0;
+  }
+
+  /**
+   * True once the run did anything a retry would repeat: ran a tool, or wrote
+   * text. A resumed conversation the CLI no longer knows fails before either.
+   */
+  producedOutput() {
+    return this._toolSteps.size > 0 || this.sawText() || !!this._pending.trim();
   }
 
   /** True once the stream produced any user-visible text. */
@@ -193,8 +214,22 @@ const AUTH_RE =
 // It is checked BEFORE the auth patterns because it is the one failure a
 // sign-in cannot fix — the account is signed in, which is exactly why telling
 // the user to sign in again is the wrong answer.
+// Only the denial itself: "Eligibility check failed" is also how agy reports a
+// check that never got an answer — `Eligibility check failed: Post
+// "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF`
+// is a dropped connection, not a refusal (#1294).
 const ELIGIBILITY_RE =
-  /eligibility check failed|not (currently )?available in your (location|country|region)/i;
+  /not eligible for antigravity|not (currently )?available in your (location|country|region)|user location is not supported/i;
+// A request agy could not complete: Go's transport errors as agy prints them
+// (`Post "<url>": EOF`, `read: connection reset by peer`, `dial tcp: lookup
+// …: no such host`, `i/o timeout`). Usually a proxy, VPN or flaky network,
+// and gone on the next try.
+const NETWORK_RE =
+  /:\s*(unexpected )?EOF\b|connection reset|connection refused|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|no such host|i\/o timeout|tls handshake|network is unreachable/i;
+// agy 1.5.21 exits 3 when its root agent goes idle with background tasks
+// still running: "root agent idle; waiting for N background task(s) to
+// finish". Tools have run by then; that is never a stale conversation.
+const BACKGROUND_WAIT_RE = /waiting for \d+ background task/i;
 // agy on a Google account that has used its allowance: "Individual quota
 // reached. Please upgrade your subscription to increase your limits. Resets in
 // 167h31m29s." It fell through to the unclassified message, which sent the
@@ -217,7 +252,16 @@ const TIMEOUT_RE = /print-timeout|timed? ?out/i;
  * "No response generated. Please try again." dead end: the real reason was in
  * stderr all along, so surface it.
  */
-function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
+function classifyAgyFailure({ code, stderr, error, secrets = [], idleKilled = false, idleSeconds = null } = {}) {
+  // The adapter's own idle watchdog stopped it. agy then exits with
+  // "error: interrupted", which says nothing about why.
+  if (idleKilled) {
+    const waited = Number(idleSeconds) > 0 ? ` after ${Number(idleSeconds)}s with no output` : '';
+    return {
+      kind: 'timeout',
+      message: `Antigravity CLI was stopped${waited}. The task was not replayed; send it again to retry.`,
+    };
+  }
   // The docs describe `result.error` as {type, message}; agy 1.1.17 actually
   // emits a plain string ("authentication failed or timed out"). Take both.
   const err = error && typeof error === 'object' ? error : {};
@@ -289,6 +333,18 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
         '(list valid slugs with `agy models`).',
     };
   }
+  if (NETWORK_RE.test(text)) {
+    const said = redactSecrets(ownWords(errText, stderr), secrets);
+    return {
+      kind: 'network',
+      message:
+        'Antigravity CLI lost its connection to Google\'s service before the run ' +
+        'finished. This is usually a temporary network, proxy or VPN problem — ' +
+        'send the message again. If it keeps happening, check the proxy settings ' +
+        'on this device.' +
+        (said ? `\n\n${said}` : ''),
+    };
+  }
   if (TIMEOUT_RE.test(text)) {
     return { kind: 'timeout', message: 'Antigravity CLI timed out before producing a response.' };
   }
@@ -314,6 +370,27 @@ function classifyAgyFailure({ code, stderr, error, secrets = [] } = {}) {
       'If that does not say why, check the sign-in first — run `agy` once in a ' +
       'terminal to sign in with Google, or set GEMINI_API_KEY for this agent.',
   };
+}
+
+/**
+ * Whether a failed first attempt should drop the stored conversation and run
+ * once more without it. That retry exists for a conversation id the CLI no
+ * longer knows, which fails before anything happens; it used to fire on ANY
+ * failure, so a dropped connection, an exit 3 or the idle watchdog threw the
+ * thread's history away and replayed a prompt whose tools had already run
+ * (#1294).
+ */
+function agyShouldRetryStaleConversation({
+  failed, attempt, resumed, producedOutput, idleKilled, code, stderr, error,
+} = {}) {
+  if (!failed || attempt !== 0 || !resumed || producedOutput || idleKilled) return false;
+  const err = error && typeof error === 'object' ? error : {};
+  const errText = typeof error === 'string' ? error : [err.type, err.message].filter(Boolean).join(' ');
+  const text = [errText, stderr].filter(Boolean).join('\n');
+  if (BACKGROUND_WAIT_RE.test(text)) return false;
+  // A failure we can name (network, quota, sign-in, model) is not about the
+  // conversation, and a fresh one would fail the same way.
+  return classifyAgyFailure({ code, stderr, error }).kind === 'unknown';
 }
 
 /**
@@ -371,5 +448,6 @@ module.exports = {
   toolPreview,
   AgyRunState,
   classifyAgyFailure,
+  agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 };
