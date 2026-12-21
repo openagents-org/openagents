@@ -1,0 +1,46 @@
+{
+  "name": "sidehop",
+  "label": "Sidehop",
+  "description": "Open and uncensored models",
+  "description_zh": "开源与无审查模型",
+  "key_url": "https://sidehop.com/dashboard/keys/",
+  "base_url": "https://api.sidehop.com/v1",
+  "order": 145,
+  "models": [
+    {
+      "id": "glm-5.3",
+      "category": "chat",
+      "label": "GLM 5.3"
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "category": "chat",
+      "label": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "category": "chat",
+      "label": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "qwen3-235b-a22b-2507",
+      "category": "chat",
+      "label": "Qwen3 235B"
+    },
+    {
+      "id": "gpt-oss-120b",
+      "category": "chat",
+      "label": "gpt-oss 120B"
+    },
+    {
+      "id": "minimax-m3.1-flash",
+      "category": "chat",
+      "label": "MiniMax M3.1 Flash"
+    },
+    {
+      "id": "deepseek-v4.1-flash-uncensored",
+      "category": "chat",
+      "label": "DeepSeek V4.1 Flash Uncensored"
+    }
+  ]
+}

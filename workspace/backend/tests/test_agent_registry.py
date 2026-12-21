@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_sidehop_provider_in_catalog():
+    """Sidehop is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    sidehop = PROVIDERS["sidehop"]
+    assert sidehop.base_url == "https://api.sidehop.com/v1"
+    assert sidehop.key_url and sidehop.key_url.startswith("https://sidehop.com/")
+    assert sidehop.models and all(m.category == "chat" for m in sidehop.models)
+    assert any(m.id == "glm-5.3" for m in sidehop.models)
