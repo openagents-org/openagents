@@ -79,7 +79,11 @@ describe('OpenCode readiness — asking the CLI', () => {
     const { result, calls } = evaluate({ stdout: SIGNED_IN, model: 'opencode-go/subq-savant-1.4-free' });
     assert.equal(result.ready, true);
     assert.equal(result.auth_mode, 'cli_login');
-    assert.deepEqual(calls[0][1], ['auth', 'list', '--format', 'json', '--standalone']);
+    // argv without a shell, or one command line through it (Windows, where the
+    // stand-in binary is no .exe).
+    const [file, args] = calls[0];
+    const commandLine = Array.isArray(args) ? args.join(' ') : String(file);
+    assert.match(commandLine, /auth list --format json --standalone/);
   });
 
   it('no connections → still Not configured', () => {
