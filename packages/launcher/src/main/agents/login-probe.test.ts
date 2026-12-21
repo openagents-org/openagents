@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { credsVerdict, loginVerdict } from "./login-probe"
+import { LoginProbe, credsVerdict, loginVerdict } from "./login-probe"
 import { DUAL_LOGIN_AGENTS, HOSTED_LOGIN_AGENTS } from "./auth-specs"
 
 /**
@@ -169,6 +169,53 @@ describe("credsVerdict — OpenCode's sign-in store", () => {
     expect(credsVerdict(opencode, home)).toBe(false)
     fs.rmSync(path.join(home, ".local"), { recursive: true })
     expect(credsVerdict(opencode, home)).toBe(false)
+  })
+})
+
+describe("LoginProbe — OpenCode 2.x, signed in outside auth.json", () => {
+  // OpenCode 2.x keeps sign-ins in its own database and never writes
+  // auth.json (#765). With no provider in the file, the probe asks
+  // `opencode auth list --format json --standalone`; only a stored connection
+  // overrides the file's "not signed in".
+  let home: string
+  let savedHome: string | undefined
+
+  const probeWith = (stdout: string, code = 0): Promise<boolean | null> => {
+    const bin = path.join(home, "opencode")
+    fs.writeFileSync(bin, `#!/bin/sh\ncat <<'EOF'\n${stdout}\nEOF\nexit ${code}\n`)
+    fs.chmodSync(bin, 0o755)
+    const probe = new LoginProbe({
+      resolveBinary: () => bin,
+      getSavedTypeEnv: () => ({}),
+      getCore: () => null,
+      onSettled: () => {},
+    })
+    return probe.refresh("opencode", true)
+  }
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-probe-"))
+    savedHome = process.env.HOME
+    process.env.HOME = home
+  })
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  it("asks the CLI without starting its background service", () => {
+    expect(DUAL_LOGIN_AGENTS.opencode.statusArgs).toEqual(["auth", "list", "--format", "json", "--standalone"])
+  })
+
+  it.skipIf(process.platform === "win32")("a stored connection reads as signed in", async () => {
+    const out = JSON.stringify([{ id: "opencode-go", name: "OpenCode Go", connections: [{ type: "oauth", id: "c1" }] }])
+    expect(await probeWith(out)).toBe(true)
+  })
+
+  it.skipIf(process.platform === "win32")("no connections, or a 1.x CLI that rejects the flags, keeps 'not signed in'", async () => {
+    expect(await probeWith(JSON.stringify([{ id: "opencode-go", connections: [] }]))).toBe(false)
+    expect(await probeWith("Unknown arguments: format, standalone", 1)).toBe(false)
   })
 })
 

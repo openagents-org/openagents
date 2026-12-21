@@ -649,10 +649,17 @@ export const DUAL_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
     // OpenCode as key-only made people type a key into the launcher that
     // OpenCode already had, which is the whole of this entry's reason to exist.
     //
-    // `opencode auth list` is written for people, not parsers, so sign-in is
-    // read off disk like gemini's — and the store has to hold a provider.
+    // Sign-in is read off disk first, like gemini's, and the store has to
+    // hold a provider. OpenCode 2.x keeps its sign-ins in its own database
+    // instead and never writes auth.json (#765), so when the file says
+    // nothing the CLI is asked: `auth list --format json` lists each
+    // integration's stored connections (opencode 2.4.6). `--standalone`
+    // keeps it from starting 2.x's background service, which would otherwise
+    // stay running after the check. A 1.x CLI rejects the flags and exits 1
+    // (yargs strict), which leaves the file's verdict standing.
     loginCommand: "opencode auth login",
-    statusArgs: [],
+    statusArgs: ["auth", "list", "--format", "json", "--standalone"],
+    loggedInPattern: /"connections"\s*:\s*\[\s*\{/i,
     credsFiles: [{ path: OPENCODE_AUTH_FILE }],
     credsGuard: opencodeHasProvider,
   },
