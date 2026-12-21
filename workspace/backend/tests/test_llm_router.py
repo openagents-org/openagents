@@ -430,6 +430,37 @@ class TestWorkflowMode:
         assert out.metadata["target_agents"] == ["agent-worker"]
         assert "agent-worker (role:" in mock_client.messages.create.call_args.kwargs["messages"][0]["content"]
 
+    @pytest.mark.parametrize("how", ["removed", "deleted"])
+    @patch("app.mods.workspace_mod._get_llm_client")
+    @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
+    @patch("app.mods.workspace_mod._get_router_model", return_value="claude-haiku-4-5-20251001")
+    def test_a_removed_member_is_never_handed_the_work(self, _m, _k, mock_get_client, how, db, multi_agent_workspace):
+        """WeJot review (12-21): keeping offline agents for the plan kept removed
+        ones too. Their thread membership outlives them; neither the router nor an
+        agent's leading @mention may hand them work."""
+        from app.models import WorkspaceMember
+        ws, ch = multi_agent_workspace["workspace"], multi_agent_workspace["channel"]
+        ch.orchestration_mode = "workflow"
+        ch.orchestration_instruction = "agent-master drafts, agent-worker reviews."
+        worker = db.query(WorkspaceMember).filter_by(workspace_id=ws.id, agent_name="agent-worker").one()
+        if how == "removed":
+            worker.status = "removed"
+        else:
+            db.delete(worker)
+        db.flush()
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _mock_anthropic_response("next:agent-worker")
+        mock_get_client.return_value = (mock_client, "anthropic")
+
+        event = _make_event("openagents:agent-master", "channel/session-test", "Draft is done, over to review.")
+        assert _run(_route_with_llm(ch, event, db, ws, workflow_instruction=ch.orchestration_instruction)) == []
+        for call in mock_client.messages.create.call_args_list:
+            assert "agent-worker (role:" not in call.kwargs["messages"][0]["content"]
+
+        event = _make_event("openagents:agent-master", "channel/session-test", "@agent-worker please review the draft")
+        ctx = PipelineContext(network_id=str(ws.id), agent_address=event.source, db=db, workspace=ws)
+        assert _run(_handle_message_posted(event, ctx)).metadata["target_agents"] == ["__no_response__"]
+
     @patch("app.mods.workspace_mod._get_llm_client")
     @patch("app.mods.workspace_mod._get_router_api_key", return_value="test-key")
     @patch("app.mods.workspace_mod._get_router_model", return_value="claude-haiku-4-5-20251001")

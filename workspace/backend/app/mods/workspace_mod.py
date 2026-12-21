@@ -1594,6 +1594,11 @@ async def _route_with_llm(
             )
         ).scalars().all()
     }
+    # Thread memberships outlive the agent: a removed member (status
+    # "removed", or its row deleted) is never a candidate, even where offline
+    # agents are kept below.
+    participant_names = [n for n in participant_names
+                         if n in members and (members[n].status or "") != "removed"]
     # Only offer ONLINE participants to the router when any are online — an
     # offline agent (dead daemon) can't reply, so routing to it by
     # conversational continuity just strands the message. If none are online,
@@ -1610,6 +1615,8 @@ async def _route_with_llm(
     # when it reconnects rather than having it dropped as an unknown agent.
     keep_offline = allow_human_stop or bool(workflow_instruction and workflow_instruction.strip())
     candidate_names = participant_names if keep_offline else ([n for n in participant_names if n in online_set] if online_set else participant_names)
+    if not candidate_names:
+        return []  # Nobody left to route to; no model call.
     # Every field below is user-controlled at some entry point (legacy rows
     # predate the join-time character policy), so flatten them all — a value
     # must never span lines or the prompt structure can be forged.
@@ -2354,7 +2361,9 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             WorkspaceMember.workspace_id == workspace.id,
         )
     ).scalars().all()
-    known_agents = [m.agent_name for m in all_members]
+    # A removed agent keeps its member row (status "removed") and its thread
+    # memberships; it is no longer anyone's to address or hand work to.
+    known_agents = [m.agent_name for m in all_members if (m.status or "") != "removed"]
     builtin_names = {
         m.agent_name for m in all_members if (m.agent_type or "") == "cloud:openagents"
     }
