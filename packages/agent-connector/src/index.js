@@ -254,6 +254,15 @@ class AgentConnector {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch {}
     }
+    // Every adapter's thread→session map and the poll cursor are keyed by
+    // workspace and NAME, so an agent added later under this name would resume
+    // this one's CLI sessions and its place in the event stream.
+    if (agent) {
+      try {
+        const keep = (this.config.load().agents || []).map((a) => a.name);
+        require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir });
+      } catch {}
+    }
     return { success: true };
   }
 
