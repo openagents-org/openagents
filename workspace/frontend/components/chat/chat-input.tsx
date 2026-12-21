@@ -128,17 +128,22 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     const timer = setTimeout(() => setArrived(null), 800);
     return () => clearTimeout(timer);
   }, [heardAt]);
-  // Ctrl+Shift+Space (⌘⇧Space on a Mac) switches dictation from anywhere on the page: no letter key, so it
-  // never types into the message box. With several message boxes on the page, one answers: the one with
-  // the cursor, else the one in the open dialog, else the first.
+  // ⌘D on a Mac, Ctrl+D elsewhere, switches dictation from anywhere on the page: two keys for one hand, and
+  // with ⌘/Ctrl held the letter never types into the message box. It takes the browser's "bookmark this
+  // page" while the workspace is open. On a Mac, Ctrl+D stays the text field's delete-forward. With several
+  // message boxes on the page, one answers: the one with the cursor, else the one in the open dialog, else
+  // the first.
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
-  const dictationKeys = isMac ? '⌘⇧Space' : 'Ctrl+Shift+Space';
+  const dictationKeys = isMac ? '⌘D' : 'Ctrl+D';
   const dictationOn = dictation.available && !disabled;
   const toggleDictation = dictation.toggle;
   React.useEffect(() => {
     if (!dictationOn) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      // The letter by what it types; by its position only when the layout types no Latin letter there.
+      const isD = e.key.toLowerCase() === 'd' || (e.code === 'KeyD' && !/^[a-z]$/i.test(e.key));
+      const held = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!isD || !held || e.shiftKey || e.altKey) return;
       const mine = textareaRef.current;
       if (!mine) return;
       const boxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-dictation-box]')).filter((b) => b.offsetParent !== null);
