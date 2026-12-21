@@ -5,13 +5,15 @@ WeJot feedback (2026-11-26): "@A 干活，它没反应，也无从停止；我�
 结果出现了两个agent交错在运行". A's laptop was shut; the request waited in the
 event stream, and A ran it when the lid opened, on top of B's work.
 """
+import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import app.access as access
 import pytest
 from sqlalchemy import select
 
-from app.models import EventRecord, User, WorkspaceMember, WorkspaceMembership
+from app.models import ApprovalRequest, EventRecord, User, WorkspaceMember, WorkspaceMembership
 from tests.conftest import TestingSessionLocal
 from tests.test_director_rule import _claims, _create_thread, _post, _tok, no_push  # noqa: F401
 
@@ -63,17 +65,19 @@ def notices(workspace, channel, kind):
     s = TestingSessionLocal()
     rows = s.execute(select(EventRecord).where(
         EventRecord.network_id == workspace["id"], EventRecord.target == f"channel/{channel}",
-        EventRecord.source == "system:workspace")).scalars().all()
+        EventRecord.source == "system:workspace").order_by(EventRecord.timestamp)).scalars().all()
     found = [r for r in rows if (r.metadata_ or {}).get("system_notice") == kind]
     s.close()
     return found
 
 
-def post(client, workspace, channel, by, content):
+def post(client, workspace, channel, by, content, reply_to=None):
+    payload = {"content": content, "message_type": "chat", "sender_email": f"{by}@acme.test"}
+    if reply_to:
+        payload["reply_to"] = reply_to
     r = client.post("/v1/events", json={
         "type": "workspace.message.posted", "source": f"human:{by}",
-        "target": f"channel/{channel}", "network": workspace["id"],
-        "payload": {"content": content, "message_type": "chat", "sender_email": f"{by}@acme.test"},
+        "target": f"channel/{channel}", "network": workspace["id"], "payload": payload,
     }, headers=_tok(workspace))
     assert r.status_code == 200, r.text
     data = r.json()["data"]
@@ -111,13 +115,44 @@ def thread(client, workspace):
 
 
 class TestHandOver:
-    def test_asking_another_agent_takes_the_request_back_from_the_offline_one(self, client, workspace, team):
+    """WeJot review (12-21): a plain @mention of another agent used to withdraw
+    everything the offline agent held, an independent task included. Only a
+    reply to the request hands it over now; a plain mention is pointed out."""
+
+    def test_asking_another_agent_for_something_else_keeps_both(self, client, workspace, team):
         ch = thread(client, workspace)
         first, meta = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
         assert meta["target_agents"] == ["agent-alpha"]
+
+        _, meta = post(client, workspace, ch, "mia", "@agent-beta something unrelated: update the docs")
+        assert meta["target_agents"] == ["agent-beta"]
+
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert first in agent_poll(client, workspace, "agent-alpha")
+        assert notices(workspace, ch, "offline_agent_handed_over") == []
+        # The person is told the offline agent still holds it, and how to take it back.
+        [notice] = notices(workspace, ch, "offline_agent_pending")
+        assert notice.metadata_["agent"] == "agent-alpha"
+        assert notice.metadata_["pending_message_ids"] == [first]
+        assert notice.metadata_["withdrawn_message_ids"] == []
+        text = notice.payload["content"]
+        assert "1 request" in text and "reply to that request and mention agent-beta" in text
+
+        # Said once: further messages to agent-beta do not repeat it.
+        post(client, workspace, ch, "mia", "@agent-beta and the changelog")
+        assert len(notices(workspace, ch, "offline_agent_pending")) == 1
+        # A new request to agent-alpha is pointed out again, with both.
+        second, _ = post(client, workspace, ch, "mia", "@agent-alpha also add a test")
+        post(client, workspace, ch, "mia", "@agent-beta one more doc page")
+        latest = notices(workspace, ch, "offline_agent_pending")[-1]
+        assert sorted(latest.metadata_["pending_message_ids"]) == sorted([first, second])
+
+    def test_replying_to_the_request_hands_it_over(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
         assert first in agent_poll(client, workspace, "agent-alpha")
 
-        _, meta = post(client, workspace, ch, "mia", "@agent-beta please take over the login bug")
+        _, meta = post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
         assert meta["target_agents"] == ["agent-beta"]
 
         withdrawn, _ = record(first)
@@ -129,48 +164,70 @@ class TestHandOver:
         [notice] = notices(workspace, ch, "offline_agent_handed_over")
         assert notice.metadata_["agent"] == "agent-alpha"
         assert notice.metadata_["withdrawn_message_ids"] == [first]
+        assert notice.metadata_["pending_message_ids"] == []
         assert "agent-beta" in notice.payload["content"]
+
+    def test_handing_over_one_of_two_requests_keeps_the_other(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        second, _ = post(client, workspace, ch, "mia", "@agent-alpha and refresh the screenshots")
+
+        post(client, workspace, ch, "mia", "@agent-beta take the login bug", reply_to=first)
+
+        assert record(first)[0]["target_agents"] == ["__no_response__"]
+        assert record(second)[0]["target_agents"] == ["agent-alpha"]
+        assert agent_poll(client, workspace, "agent-alpha") == [second]
+        [notice] = notices(workspace, ch, "offline_agent_handed_over")
+        assert notice.metadata_["withdrawn_message_ids"] == [first]
+        assert notice.metadata_["pending_message_ids"] == [second]
+        assert "1 other request" in notice.payload["content"]
 
     def test_an_online_agent_keeps_its_work(self, client, workspace, team):
         set_online(workspace, "agent-alpha", True)
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-        post(client, workspace, ch, "mia", "@agent-beta update the docs")
+        post(client, workspace, ch, "mia", "@agent-beta take this over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
         assert notices(workspace, ch, "offline_agent_handed_over") == []
+        assert notices(workspace, ch, "offline_agent_pending") == []
 
     def test_a_started_request_is_left_alone(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
         agent_post(client, workspace, ch, "agent-alpha", "Reading the auth module…", "thinking")
         set_online(workspace, "agent-alpha", False)  # then the lid closed
-        post(client, workspace, ch, "mia", "@agent-beta take over")
+        post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
 
     def test_a_thread_the_agent_reported_busy_is_left_alone(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
         set_online(workspace, "agent-alpha", False, busy=[ch])
-        post(client, workspace, ch, "mia", "@agent-beta take over")
+        post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
 
     def test_naming_both_agents_keeps_both(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-        post(client, workspace, ch, "mia", "@agent-beta @agent-alpha pair on it")
+        post(client, workspace, ch, "mia", "@agent-beta @agent-alpha pair on it", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert notices(workspace, ch, "offline_agent_pending") == []
 
     def test_another_persons_request_is_not_theirs_to_take_back(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-        post(client, workspace, ch, "ned", "@agent-beta update the docs")
+        post(client, workspace, ch, "ned", "@agent-beta take over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert notices(workspace, ch, "offline_agent_handed_over") == []
+        # Nor is ned told about mia's requests.
+        assert notices(workspace, ch, "offline_agent_pending") == []
 
     def test_a_message_that_addresses_no_agent_takes_nothing_back(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-        post(client, workspace, ch, "mia", "@ned@acme.test can you review when it lands?")
+        post(client, workspace, ch, "mia", "@ned@acme.test can you review when it lands?", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert notices(workspace, ch, "offline_agent_pending") == []
 
     def test_requests_older_than_the_replay_limit_are_left_to_the_connector(self, client, workspace, team):
         ch = thread(client, workspace)
@@ -179,8 +236,106 @@ class TestHandOver:
         row = s.get(EventRecord, first)
         row.timestamp -= 2 * 60 * 60 * 1000
         s.commit(); s.close()
-        post(client, workspace, ch, "mia", "@agent-beta take over")
+        post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert notices(workspace, ch, "offline_agent_pending") == []
+
+
+class TestHandOverWaitsForApproval:
+    """WeJot review (12-21): handing over to an agent that needs approval
+    withdrew the request at once; a rejection then left it with nobody."""
+
+    @pytest.fixture
+    def gated(self, workspace, team):
+        s = TestingSessionLocal()
+        beta = s.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace["id"],
+                                                       WorkspaceMember.agent_name == "agent-beta")).scalar_one()
+        beta.request_approver_email = "ned@acme.test"
+        s.commit(); s.close()
+
+    def pending_approval(self, workspace):
+        s = TestingSessionLocal()
+        row = s.execute(select(ApprovalRequest).where(ApprovalRequest.workspace_id == workspace["id"],
+                                                      ApprovalRequest.status == "pending")).scalar_one()
+        s.close()
+        return row.id
+
+    def test_withdrawn_only_once_the_new_agent_is_approved(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        [waiting] = notices(workspace, ch, "offline_agent_handover_pending")
+        assert waiting.metadata_["pending_message_ids"] == [first]
+
+        approval = self.pending_approval(workspace)
+        r = client.post(f"/v1/approvals/{approval}/approve", headers={"Authorization": "Bearer ned"},
+                        json={"network": workspace["id"]})
+        assert r.status_code == 200, r.text
+
+        withdrawn, _ = record(first)
+        assert withdrawn["target_agents"] == ["__no_response__"]
+        assert withdrawn["withdrawn_from"][0]["reason"] == "handed_over"
+        assert len(notices(workspace, ch, "offline_agent_handed_over")) == 1
+
+    def test_a_rejected_hand_over_leaves_the_request_with_the_offline_agent(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        approval = self.pending_approval(workspace)
+        r = client.post(f"/v1/approvals/{approval}/reject", headers={"Authorization": "Bearer ned"},
+                        json={"network": workspace["id"]})
+        assert r.status_code == 200, r.text
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert first in agent_poll(client, workspace, "agent-alpha")
+
+
+def backdate(message_id, minutes):
+    s = TestingSessionLocal()
+    s.get(EventRecord, message_id).timestamp = int(time.time() * 1000) - minutes * 60 * 1000
+    s.commit(); s.close()
+
+
+def chatter(workspace, channel, after_message_id, count):
+    """`count` chat messages in the thread, a second apart, after the given one; none for agent-alpha."""
+    _, ts = record(after_message_id)
+    s = TestingSessionLocal()
+    for i in range(count):
+        s.add(EventRecord(id=str(uuid.uuid4()), network_id=workspace["id"], type="workspace.message.posted",
+                          source="human:ned", target=f"channel/{channel}", timestamp=ts + (i + 1) * 1000,
+                          payload={"content": f"note {i}", "message_type": "chat"},
+                          metadata_={"target_agents": ["__no_response__"]}))
+    s.commit(); s.close()
+
+
+class TestBusyThreads:
+    """WeJot review (12-21): only the newest 50 messages were read, so a request
+    with more chatter after it was never found, by Stop or by a hand-over."""
+
+    def test_stop_finds_requests_behind_a_long_conversation(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        second, _ = post(client, workspace, ch, "mia", "@agent-alpha and add a test")
+        backdate(first, 20)
+        chatter(workspace, ch, first, 60)
+        backdate(second, 10)
+        chatter(workspace, ch, second, 260)  # past one page as well
+
+        stop(client, workspace, ch, "agent-alpha")
+
+        assert record(first)[0]["target_agents"] == ["__no_response__"]
+        assert record(second)[0]["target_agents"] == ["__no_response__"]
+        [notice] = notices(workspace, ch, "offline_agent_stopped")
+        assert notice.metadata_["withdrawn_message_ids"] == [first, second]
+
+    def test_a_reply_hands_over_a_request_behind_a_long_conversation(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        backdate(first, 10)
+        chatter(workspace, ch, first, 60)
+        post(client, workspace, ch, "mia", "@agent-beta take this over", reply_to=first)
+        assert record(first)[0]["target_agents"] == ["__no_response__"]
 
 
 class TestStopOnOfflineAgent:
@@ -224,11 +379,11 @@ def test_a_failing_check_never_blocks_the_message_or_the_stop(client, workspace,
 
     def boom(*args, **kwargs):
         raise RuntimeError("database hiccup")
-    monkeypatch.setattr(withdrawal, "withdraw_on_handover", boom)
+    monkeypatch.setattr(withdrawal, "review_handover", boom)
     monkeypatch.setattr(withdrawal, "withdraw_on_stop", boom)
     ch = thread(client, workspace)
     first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-    second, meta = post(client, workspace, ch, "mia", "@agent-beta take over")
+    second, meta = post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
     assert meta["target_agents"] == ["agent-beta"]
     stop(client, workspace, ch, "agent-alpha")
     assert record(first)[0]["target_agents"] == ["agent-alpha"]

@@ -7,15 +7,20 @@ connector's replay limit (STALE_MESSAGE_MAX_AGE_MS, one hour) are skipped. By
 then the person may have handed the work to another agent or pressed Stop, and
 two agents end up doing the same job, interleaved in one thread.
 
-Two explicit moves now take such a request back from the offline agent:
+Two explicit moves take such a request back from the offline agent:
 
 * **Stop** on that agent in the thread. The agent cannot acknowledge a stop
-  while it is offline, so the server withdraws what is waiting for it there.
-* **Addressing other agents.** When a person @mentions other agents, the
-  requests they sent earlier in the thread that only an offline agent was
-  going to pick up are withdrawn from it, unless the new message names it too.
-  Agents that are online keep their work: two agents asked for two things run
-  side by side as before.
+  while it is offline, so the server withdraws everything waiting for it there.
+* **Handing one request over.** A person replies to their earlier request and
+  @mentions another agent. That one request is withdrawn from the offline
+  agent once the new agent really gets it: straight away, or when an approval
+  lets the new agent start.
+
+A plain @mention of another agent withdraws nothing. Asking two agents for two
+things is ordinary parallel work, and the server cannot tell "B instead of A"
+from "B as well". When the offline agent still holds requests from that person
+in the thread, a notice says so: they will run when it reconnects unless the
+person hands them over by reply.
 
 Withdrawing removes the agent from the message's ``target_agents``, so its next
 poll never returns it, whatever connector version it runs. The message itself
@@ -30,9 +35,9 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Iterable, List, Optional
+from typing import Iterable, Iterator, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.models import EventRecord, WorkspaceMember
 
@@ -40,12 +45,14 @@ logger = logging.getLogger(__name__)
 
 MESSAGE_POSTED = "workspace.message.posted"
 NO_RESPONSE = "__no_response__"
+NOTICE_SOURCE = "system:workspace"
 
 # Same horizon as the connector's replay limit: anything older is skipped by
 # the agent on its own, so there is nothing to take back.
 PENDING_WINDOW_MS = 60 * 60 * 1000
-# Bounds the scan; a thread rarely has more than a handful waiting.
-_SCAN_LIMIT = 50
+# Rows read per query while walking the window. The walk covers the whole
+# window, so a busy thread never hides an older request behind newer chatter.
+_PAGE = 200
 
 
 def _member(db, workspace_id, agent_name: str) -> Optional[WorkspaceMember]:
@@ -69,32 +76,59 @@ def _last_post_at(db, workspace_id, channel_name: str, agent_name: str) -> int:
     )).scalar() or 0
 
 
+def _targets(row) -> List[str]:
+    return [t for t in ((row.metadata_ or {}).get("target_agents") or []) if t != NO_RESPONSE]
+
+
+def _requests_between(db, workspace_id, channel_name: str, *, after_ts: int, before_ts: int,
+                      source: Optional[str] = None) -> Iterator[EventRecord]:
+    """Every chat message a person or agent posted in the thread between the two
+    times, newest first, read page by page down to ``after_ts``."""
+    conditions = [
+        EventRecord.network_id == workspace_id,
+        EventRecord.type == MESSAGE_POSTED,
+        EventRecord.target == f"channel/{channel_name}",
+        EventRecord.timestamp < before_ts,
+        EventRecord.timestamp > after_ts,
+        func.coalesce(EventRecord.payload["message_type"].as_string(), "chat") == "chat",
+        func.coalesce(EventRecord.metadata_["recalled"].as_boolean(), False).is_(False),
+        (EventRecord.source == source) if source else
+        (EventRecord.source.like("human:%") | EventRecord.source.like("openagents:%")),
+    ]
+    last = None
+    while True:
+        query = select(EventRecord).where(*conditions)
+        if last is not None:
+            query = query.where(or_(
+                EventRecord.timestamp < last.timestamp,
+                and_(EventRecord.timestamp == last.timestamp, EventRecord.id < last.id),
+            ))
+        rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc())
+                          .limit(_PAGE)).scalars().all()
+        yield from rows
+        if len(rows) < _PAGE:
+            return
+        last = rows[-1]
+
+
 def _waiting_for(db, workspace, channel, agent_name: str, *, before_ts: int,
                  source: Optional[str] = None) -> List[EventRecord]:
-    """Chat messages in the thread routed to the agent that it has not started."""
+    """Chat messages in the thread routed to the agent that it has not started, oldest first."""
     member = _member(db, workspace.id, agent_name)
     if not _offline(member):
         return []
     if channel.name in (member.busy_channels or []):
         return []
     started = _last_post_at(db, workspace.id, channel.name, agent_name)
-    query = select(EventRecord).where(
-        EventRecord.network_id == workspace.id,
-        EventRecord.type == MESSAGE_POSTED,
-        EventRecord.target == f"channel/{channel.name}",
-        EventRecord.timestamp < before_ts,
-        EventRecord.timestamp > max(started, before_ts - PENDING_WINDOW_MS),
-    )
-    query = query.where(EventRecord.source == source) if source else query.where(
-        EventRecord.source.like("human:%") | EventRecord.source.like("openagents:%"))
-    rows = db.execute(query.order_by(EventRecord.timestamp.desc()).limit(_SCAN_LIMIT)).scalars().all()
-    waiting = []
-    for row in rows:
-        meta = row.metadata_ or {}
-        if (row.payload or {}).get("message_type", "chat") != "chat" or meta.get("recalled"):
-            continue
-        if agent_name in (meta.get("target_agents") or []):
-            waiting.append(row)
+    waiting = [
+        row for row in _requests_between(
+            db, workspace.id, channel.name, before_ts=before_ts, source=source,
+            after_ts=max(started, before_ts - PENDING_WINDOW_MS))
+        # Re-checked here too: the JSON filters above are an optimisation.
+        if (row.payload or {}).get("message_type", "chat") == "chat"
+        and not (row.metadata_ or {}).get("recalled")
+        and agent_name in _targets(row)
+    ]
     waiting.reverse()
     return waiting
 
@@ -119,6 +153,10 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
+def _names(names: Iterable[str]) -> str:
+    return ", ".join(sorted(names))
+
+
 def withdraw_on_stop(db, workspace, channel, agent_name: str, *, stop_ts: int,
                      stop_event_id: Optional[str] = None) -> int:
     """Stop pressed on an offline agent: withdraw everything waiting for it here."""
@@ -139,44 +177,130 @@ def withdraw_on_stop(db, workspace, channel, agent_name: str, *, stop_ts: int,
     return count
 
 
-def withdraw_on_handover(db, workspace, channel, event, *, addressed: Iterable[str]) -> int:
-    """A person addressed other agents: withdraw their earlier requests that
-    only an offline agent, not named now, was going to pick up."""
-    addressed = {name for name in addressed if name and name != NO_RESPONSE}
-    if not addressed or not (event.source or "").startswith("human:"):
-        return 0
-    from app.mods.workspace_mod import _post_system_notice
-    earlier = db.execute(select(EventRecord).where(
+def _replied_request(db, workspace, channel, event) -> Optional[EventRecord]:
+    """The person's own earlier request in this thread that the message replies to."""
+    reply = (event.metadata or {}).get("reply_to") or {}
+    message_id = reply.get("message_id") if isinstance(reply, dict) else None
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    row = db.get(EventRecord, message_id)
+    if (row is None or str(row.network_id) != str(workspace.id) or row.type != MESSAGE_POSTED
+            or row.target != f"channel/{channel.name}" or row.source != event.source):
+        return None
+    return row
+
+
+def _already_told(db, workspace, channel, agent_name: str, ids: Iterable[str], since: int) -> bool:
+    """A notice in the thread since ``since`` already named each of these waiting requests."""
+    ids = set(ids)
+    if not ids:
+        return True
+    told = set()
+    for meta in db.execute(select(EventRecord.metadata_).where(
         EventRecord.network_id == workspace.id,
         EventRecord.type == MESSAGE_POSTED,
         EventRecord.target == f"channel/{channel.name}",
-        EventRecord.source == event.source,
-        EventRecord.timestamp < event.timestamp,
-        EventRecord.timestamp > event.timestamp - PENDING_WINDOW_MS,
-    ).order_by(EventRecord.timestamp.desc()).limit(_SCAN_LIMIT)).scalars().all()
+        EventRecord.source == NOTICE_SOURCE,
+        EventRecord.timestamp > since,
+        EventRecord.metadata_["agent"].as_string() == agent_name,
+    )).scalars():
+        told.update((meta or {}).get("pending_message_ids") or [])
+    return ids <= told
+
+
+def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> List[str]:
+    """Agents whose start on this very message waits for someone's approval."""
+    names = [n for n in names if n]
+    if not names:
+        return []
+    from app.models import ApprovalRequest
+    rows = db.execute(select(ApprovalRequest).where(
+        ApprovalRequest.workspace_id == str(workspace.id),
+        ApprovalRequest.channel_name == channel.name,
+        ApprovalRequest.requested_by.in_(names),
+        ApprovalRequest.status == "pending",
+    )).scalars().all()
+    return sorted({r.requested_by for r in rows
+                   if (r.policy_requirements or {}).get("trigger_event_id") == event.id})
+
+
+def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
+                    remind: bool = True) -> int:
+    """A person @mentioned agents in the thread. Settle what offline agents
+    still hold from them; returns how many requests were withdrawn.
+
+    ``event.metadata["target_agents"]`` must already be final (after the
+    approval gate): it lists who starts on this message now. A reply to one of
+    the person's earlier requests hands that request over and withdraws it
+    from the offline agent, if someone starts on the reply now. When the start
+    waits for an approval, the request stays until then; the approved message
+    comes back here with ``remind=False``. Other waiting requests are only
+    pointed out, never withdrawn.
+    """
+    sender = event.source or ""
+    mentioned = {n for n in mentioned if n and n != NO_RESPONSE}
+    if not sender.startswith("human:") or not mentioned:
+        return 0
+    from app.mods.workspace_mod import _post_system_notice
+    routed = [t for t in ((event.metadata or {}).get("target_agents") or []) if t != NO_RESPONSE]
+    addressed = mentioned | set(routed)
+    since = event.timestamp - PENDING_WINDOW_MS
+    original = _replied_request(db, workspace, channel, event)
+    awaiting = _awaiting_approval(db, workspace, channel, event, mentioned - set(routed)) if original else []
+
     candidates = []
-    for row in earlier:
-        for name in ((row.metadata_ or {}).get("target_agents") or []):
-            if name != NO_RESPONSE and name not in addressed and name not in candidates:
-                candidates.append(name)
+    for name in [*(_targets(original) if original else []),
+                 *(p.agent_name for p in (channel.participants or []))]:
+        if name != NO_RESPONSE and name not in addressed and name not in candidates:
+            candidates.append(name)
+
     total = 0
-    handed_to = ", ".join(sorted(addressed))
     for agent_name in candidates:
-        rows = _waiting_for(db, workspace, channel, agent_name, before_ts=event.timestamp, source=event.source)
-        count = _withdraw(rows, agent_name, "handed_over", event.id)
-        if not count:
+        waiting = _waiting_for(db, workspace, channel, agent_name, before_ts=event.timestamp, source=sender)
+        if not waiting:
             continue
-        total += count
-        logger.info("offline_withdrawal: hand-over to %s withdrew %d message(s) from offline %s in %s",
-                    handed_to, count, agent_name, channel.name)
+        handed = [r for r in waiting if original is not None and r.id == original.id]
+        rest = [r for r in waiting if r not in handed]
+        parts, kind, to = [], "offline_agent_pending", _names(routed or mentioned)
+        withdrawn, deferred = [], []
+        if handed and routed:
+            withdrawn = handed
+            total += _withdraw(withdrawn, agent_name, "handed_over", event.id)
+            kind = "offline_agent_handed_over"
+            parts.append(
+                f"ℹ️ {agent_name} is offline. The request you replied to was handed to {to} "
+                f"and withdrawn from {agent_name}, so {agent_name} will not run it when it reconnects.")
+            logger.info("offline_withdrawal: reply handed a request from offline %s to %s in %s",
+                        agent_name, to, channel.name)
+        elif handed and awaiting:
+            deferred = handed
+            kind = "offline_agent_handover_pending"
+            parts.append(
+                f"ℹ️ {agent_name} is offline. The request you replied to stays with {agent_name} "
+                f"until {_names(awaiting)} is approved to start it, and is withdrawn from {agent_name} then.")
+        else:
+            rest = waiting
+        if remind and rest and not _already_told(db, workspace, channel, agent_name, [r.id for r in rest], since):
+            # The reply is the move to point at: an agent that never started
+            # has no Stop in the thread's run strip to press.
+            n = len(rest)
+            lead = f"{agent_name} still has" if parts else f"ℹ️ {agent_name} is offline and still has"
+            how = (f"If {to} is taking it over, reply to that request and mention {to}"
+                   if n == 1 else f"To hand one of them to {to}, reply to it and mention {to}")
+            parts.append(
+                f"{lead} {_plural(n, 'other request' if parts else 'request')} from you waiting in "
+                f"this thread, which it will run when it reconnects. {how}, and {agent_name} "
+                f"will not run it.")
+        else:
+            rest = []
+        if not parts:
+            continue
         _post_system_notice(
-            db, workspace, channel.name,
-            f"ℹ️ {agent_name} is offline. Your earlier {_plural(count, 'request')} to it "
-            f"{'was' if count == 1 else 'were'} withdrawn because you asked {handed_to}, "
-            f"so {agent_name} will not run {'it' if count == 1 else 'them'} when it reconnects. "
-            f"Mention {agent_name} again if it should still do that.",
-            notice="offline_agent_handed_over",
-            extra={"agent": agent_name, "handed_to": sorted(addressed),
-                   "withdrawn_message_ids": [r.id for r in rows]},
+            db, workspace, channel.name, " ".join(parts), notice=kind,
+            extra={"agent": agent_name, "handed_to": sorted(routed or mentioned),
+                   "withdrawn_message_ids": [r.id for r in withdrawn],
+                   # What this notice told the person is still waiting, so the
+                   # next message does not repeat it.
+                   "pending_message_ids": [r.id for r in [*deferred, *rest]]},
         )
     return total

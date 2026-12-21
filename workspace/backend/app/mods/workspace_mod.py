@@ -45,7 +45,12 @@ class WorkspaceMod(TransformMod):
         # Only internal approval resolution can supply this context value;
         # client event metadata never grants an execution bypass.
         if context.extra.get("approved_service_agent") and event.type == WorkspaceEventTypes.MESSAGE_POSTED:
-            event.metadata["target_agents"] = [context.extra["approved_service_agent"]]
+            approved = context.extra["approved_service_agent"]
+            event.metadata["target_agents"] = [approved]
+            # A reply that handed an offline agent's request to this agent
+            # takes it back from the offline one now that this one starts.
+            content = str((event.payload or {}).get("content") or "")
+            _review_offline_handover(event, context, _extract_mentions(content, [approved]), remind=False)
             apply_instructions(event, context)
             return event
         # An authenticated routing-choice endpoint supplies this in server
@@ -62,11 +67,38 @@ class WorkspaceMod(TransformMod):
             if result is not None:
                 from app.services.service_requests import gate_requests
                 result = await gate_requests(result, context)
+                # After the gate: only agents that start on the message now
+                # may take over an offline agent's request.
+                mentioned = context.extra.pop("offline_handover_mentions", None)
+                if mentioned:
+                    _review_offline_handover(result, context, mentioned)
                 apply_instructions(result, context)
                 return result
             return result
         # Pass through unhandled event types unchanged
         return event
+
+
+def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, remind: bool = True) -> None:
+    """A person @mentioned agents in a thread: settle what offline agents still
+    hold from them (services/offline_withdrawal). Never fails the message."""
+    if not (event.source or "").startswith("human:") or not (event.target or "").startswith("channel/"):
+        return
+    from app.models import Channel
+    db = ctx.extra["db"]
+    workspace = ctx.extra["workspace"]
+    try:
+        channel = db.execute(select(Channel).where(
+            Channel.workspace_id == workspace.id, Channel.name == event.target[len("channel/"):],
+        )).scalar_one_or_none()
+        if channel is None:
+            return
+        from app.services.offline_withdrawal import review_handover
+        # A savepoint: a failure here must not abort the message's own write.
+        with db.begin_nested():
+            review_handover(db, workspace, channel, event, mentioned=mentioned, remind=remind)
+    except Exception:
+        logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2631,17 +2663,11 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # and new clients to treat it as "nobody" (the sentinel is ignored).
     event.metadata["target_agents"] = targets if targets else ["__no_response__"]
 
-    # A person @-addressing other agents has moved on from what they asked an
-    # offline agent earlier in this thread: take that back from it, so it is
-    # not run on top of the new agent's work when the laptop opens again.
-    if event.source.startswith("human:") and mentions and targets:
-        try:
-            from app.services.offline_withdrawal import withdraw_on_handover
-            # A savepoint: a failure here must not abort the message's own write.
-            with db.begin_nested():
-                withdraw_on_handover(db, workspace, channel, event, addressed=[*mentions, *targets])
-        except Exception:
-            logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
+    # A person @-addressing agents may be handing over what an offline agent
+    # still holds from them in this thread. Settled once the approval gate has
+    # decided who starts now (WorkspaceMod.process, services/offline_withdrawal).
+    if event.source.startswith("human:") and mentions:
+        ctx.extra["offline_handover_mentions"] = list(mentions)
 
     from app.config import config
     if config.THREAD_COLLABORATION_ENABLED and targets:
