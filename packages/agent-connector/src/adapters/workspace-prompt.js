@@ -863,12 +863,13 @@ function buildClaudeSkillsToolBlock(skillName = 'openagents-workspace') {
  * 0.175.0). The path is named too, so a Codex without that listing still
  * finds the file.
  */
-function buildCodexSkillsToolBlock(skillName = 'openagents-workspace') {
+function buildCodexSkillsToolBlock(skillName = 'openagents-workspace', skillPath = '') {
+  const file = skillPath || `.codex/skills/${skillName}/SKILL.md`;
   return (
     'Workspace actions are: to-do lists, files shared in the workspace, message history,\n' +
     'other agents, the shared browser, timers, routines, inbox notifications, approval\n' +
     'requests and the shared knowledge base. Their commands are in your\n' +
-    `${skillName} skill: the file .codex/skills/${skillName}/SKILL.md\n` +
+    `${skillName} skill: the file ${file}\n` +
     'in your working directory.\n' +
     'A request you can answer yourself needs no workspace action: a question, a piece\n' +
     'of writing, or work with files and commands on this computer. Answer those\n' +
@@ -1007,11 +1008,19 @@ function buildPinnedSections({ toolMode = 'mcp', mode = 'execute', glossary = nu
  * writeAccess? }. Off by default — other adapters that reuse this builder
  * (e.g. Gemini) are unaffected unless they pass it.
  */
-function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null, channelInMessage = false }) {
+function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null, channelInMessage = false, skillPath = '', inlineCommands = false }) {
   const skillName = workspaceSkillName(agentName);
   const parts = [];
   parts.push(buildWorkspaceIdentity(agentName, workspaceId, channelName, mode, toolMode, model, { channelInMessage }));
-  parts.push(toolMode === 'skills' ? buildClaudeSkillsToolBlock(skillName) : buildClaudeMcpToolBlock());
+  // skillPath: a CLI with no skill lookup of its own (agy, gemini) is given the
+  // file by its path, with the wording measured for Codex.
+  const skillBlock = inlineCommands
+    ? 'Workspace actions (to-do lists, shared files, message history, other agents, the shared\n' +
+      'browser, timers, routines, notifications, approvals, the knowledge base) go through the\n' +
+      'commands listed further down in these instructions. Use those exact commands; do not\n' +
+      'guess endpoints or improvise.\n'
+    : (skillPath ? buildCodexSkillsToolBlock(skillName, skillPath) : buildClaudeSkillsToolBlock(skillName));
+  parts.push(toolMode === 'skills' ? skillBlock : buildClaudeMcpToolBlock());
   parts.push(buildBrowserDirective(browserEnabled));
   parts.push(buildCollaborationPrompt(toolMode, skillName));
 

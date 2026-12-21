@@ -19,7 +19,7 @@ const { rememberWorkspaceSessions } = require('../session-origins');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execSync, spawnSync } = require('child_process');
+const { exec, execSync, spawnSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
@@ -983,16 +983,20 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   /**
-   * Write workspace skill to OpenCode's skill directory for auto-discovery.
+   * Write the workspace skill where OpenCode finds it: OpenCode lists
+   * `<run folder>/.opencode/skills/<name>/SKILL.md`. It used to be written as
+   * `<agent home>/.opencode/skills/<name>.md`, a folder OpenCode never runs in
+   * and a layout it does not read, so `skill <name>` answered "not found" and
+   * the fallback the prompt names did not exist (benchmark, 2026-12-20).
    */
   _ensureWorkspaceSkill(channelName) {
-    const skillDir = path.join(this.agentHome, '.opencode', 'skills');
-    // Filename matches the per-agent frontmatter name; remove the legacy
-    // shared-name file so a stale duplicate skill is never auto-discovered.
-    const skillFile = path.join(skillDir, `${workspaceSkillName(this.agentName)}.md`);
-    try {
-      fs.unlinkSync(path.join(skillDir, 'openagents-workspace.md'));
-    } catch {}
+    const name = workspaceSkillName(this.agentName);
+    const legacyDir = path.join(this.agentHome, '.opencode', 'skills');
+    for (const stale of ['openagents-workspace.md', `${name}.md`]) {
+      try { fs.unlinkSync(path.join(legacyDir, stale)); } catch {}
+    }
+    const skillDir = path.join(this._resolveCwd(), '.opencode', 'skills', name);
+    const skillFile = path.join(skillDir, 'SKILL.md');
     try {
       const content = buildOpenCodeSkillMd({
         endpoint: this.endpoint,
@@ -1002,8 +1006,13 @@ class OpenCodeAdapter extends BaseAdapter {
         channelName,
         disabledModules: this.disabledModules,
       });
-      fs.mkdirSync(skillDir, { recursive: true });
-      fs.writeFileSync(skillFile, content, 'utf-8');
+      let current = null;
+      try { current = fs.readFileSync(skillFile, 'utf-8'); } catch {}
+      if (current === content) return;
+      fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+      // The file holds the workspace token: owner-only.
+      fs.writeFileSync(skillFile, content, { encoding: 'utf-8', mode: 0o600 });
+      try { fs.chmodSync(skillFile, 0o600); } catch {}
     } catch {}
   }
 
@@ -2137,12 +2146,18 @@ class OpenCodeAdapter extends BaseAdapter {
    */
   _detectCliVersion(binary) {
     const now = Date.now();
-    if (this._versionProbe && (now - this._versionProbe.ts) < VERSION_PROBE_TTL_MS) {
-      return this._versionProbe;
+    const cached = this._versionProbe;
+    if (cached && (now - cached.ts) < VERSION_PROBE_TTL_MS) return cached;
+    // A CLI that answered before is used again at once, and asked again in the
+    // background. Run in the message path, `--version` held every turn that
+    // came more than a minute after the last one: about 2 s through the npm
+    // shim on Windows (benchmark, 2026-12-20). A CLI that was removed or
+    // replaced in between is noticed one message later.
+    if (cached && cached.executable && cached.version && !cached.stub && cached.binary === binary) {
+      this._refreshCliVersion(binary);
+      return cached;
     }
-    let version = null;
-    let executable = false;
-    let stub = false;
+    let probe;
     try {
       const raw = execSync(`"${binary}" --version`, {
         encoding: 'utf-8',
@@ -2150,27 +2165,60 @@ class OpenCodeAdapter extends BaseAdapter {
         windowsHide: true,
         env: getEnhancedEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
-      }).trim();
-      executable = true;
-      const m = raw.match(/(\d+\.\d+\.\d+)/);
-      version = m ? m[1] : (raw.split('\n')[0] || null);
+      });
+      probe = this._versionProbeFrom(null, raw, '');
     } catch (e) {
-      const code = e && e.code;
-      if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
-        executable = false; // never spawned
-      } else {
-        executable = true; // spawned but --version misbehaved
-        const out = String((e && (e.stdout || e.stderr)) || '');
-        const m = out.match(/(\d+\.\d+\.\d+)/);
-        version = m ? m[1] : null;
-        stub = isPostinstallStubOutput(`${(e && e.stdout) || ''}\n${(e && e.stderr) || ''}`);
-      }
+      probe = this._versionProbeFrom(e, e && e.stdout, e && e.stderr);
     }
+    probe = { ...probe, binary, ts: now };
     // A placeholder is not cached: the fix is a reinstall, and the message
     // right after it must not still be answered from the broken copy.
-    if (stub) return { version, executable, stub, ts: now };
-    this._versionProbe = { version, executable, stub, ts: now };
+    if (probe.stub) return probe;
+    this._versionProbe = probe;
     return this._versionProbe;
+  }
+
+  /** What a `--version` run says about the CLI: { version, executable, stub }. */
+  _versionProbeFrom(err, stdout, stderr) {
+    if (!err) {
+      const raw = String(stdout || '').trim();
+      const m = raw.match(/(\d+\.\d+\.\d+)/);
+      return { version: m ? m[1] : (raw.split('\n')[0] || null), executable: true, stub: false };
+    }
+    const code = err.code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
+      return { version: null, executable: false, stub: false }; // never spawned
+    }
+    // spawned but --version misbehaved
+    const out = String(stdout || stderr || '');
+    const m = out.match(/(\d+\.\d+\.\d+)/);
+    return {
+      version: m ? m[1] : null,
+      executable: true,
+      stub: isPostinstallStubOutput(`${stdout || ''}\n${stderr || ''}`),
+    };
+  }
+
+  /** Repeat the version check without holding a message. One at a time. */
+  _refreshCliVersion(binary) {
+    if (this._versionRefreshing) return;
+    this._versionRefreshing = true;
+    const done = (err, stdout, stderr) => {
+      this._versionRefreshing = false;
+      const probe = this._versionProbeFrom(err, stdout, stderr);
+      // Anything but a clean answer is dropped, so the next message checks in
+      // its own path and reports what it finds.
+      this._versionProbe = (probe.executable && probe.version && !probe.stub)
+        ? { ...probe, binary, ts: Date.now() }
+        : null;
+    };
+    try {
+      exec(`"${binary}" --version`, {
+        encoding: 'utf-8', timeout: 5000, windowsHide: true, env: getEnhancedEnv(),
+      }, done);
+    } catch (e) {
+      done(e, '', '');
+    }
   }
 
   /**
