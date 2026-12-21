@@ -1146,6 +1146,60 @@ def _explicit_agent_targets(
     return None
 
 
+def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
+    """True when agents already handed this thread to one another
+    COMPLETION_ROUTING_MAX_HANDOFFS times since a person last wrote in it.
+
+    The message is still stored and shown; it just wakes nobody. The first
+    time in a run, a notice tells the people in the thread how to go on.
+    """
+    from app.config import config
+    from app.models import EventRecord
+    limit = config.COMPLETION_ROUTING_MAX_HANDOFFS
+    thread = f"channel/{channel.name}"
+    chat = func.coalesce(EventRecord.payload["message_type"].as_string(), "chat") == "chat"
+    person_at = db.execute(select(func.max(EventRecord.timestamp)).where(
+        EventRecord.network_id == workspace.id,
+        EventRecord.target == thread,
+        EventRecord.type == "workspace.message.posted",
+        EventRecord.source.like("human:%"),
+        EventRecord.timestamp <= event.timestamp,
+        chat,
+    )).scalar() or 0
+    since_person = [
+        EventRecord.network_id == workspace.id,
+        EventRecord.target == thread,
+        EventRecord.type == "workspace.message.posted",
+        EventRecord.timestamp > person_at,
+        EventRecord.timestamp <= event.timestamp,
+        EventRecord.id != event.id,
+        chat,
+    ]
+    # Bounded: well past any limit (at most 20), counting only the routed ones.
+    replies = db.execute(select(EventRecord.metadata_).where(
+        *since_person, EventRecord.source.like("openagents:%"),
+    ).order_by(EventRecord.timestamp.desc()).limit(500)).scalars().all()
+    hops = sum(1 for meta in replies
+               if [t for t in ((meta or {}).get("target_agents") or []) if t != "__no_response__"])
+    if hops < limit:
+        return False
+    told = db.execute(select(EventRecord.id).where(
+        *since_person, EventRecord.source == "system:workspace",
+        EventRecord.metadata_["system_notice"].as_string() == "agent_handoff_limit",
+    ).limit(1)).first()
+    sender = event.source[len("openagents:"):]
+    logger.info("workspace_mod: %s hand-off from %s held after %d agent hops", channel.name, sender, hops)
+    if not told:
+        _post_system_notice(
+            db, workspace, channel.name,
+            f"ℹ️ The agents in this thread handed the work to each other {hops} times without "
+            f"anyone stepping in, so {sender}'s latest hand-off was not passed on. "
+            f"Mention an agent to continue.",
+            notice="agent_handoff_limit",
+        )
+    return True
+
+
 def _is_builtin_manager(db, workspace, event_source: str) -> bool:
     """The built-in assistant (provider "openagents") manages thread
     membership on the human's behalf, whether or not it leads the thread."""
@@ -2660,6 +2714,15 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             targets = _fallback_targets(event, channel, mentions, online_names)
 
     targets = [name for name in targets if name not in protected]
+
+    # Two agents opening each reply with "@the-other …" hand the turn back and
+    # forth for as long as they keep answering. Explicit hand-offs skip the
+    # router, so nothing else ends that: cap the run of agent-to-agent hops
+    # since a person last spoke in the thread.
+    if targets and explicit and event.source.startswith("openagents:") \
+            and _agent_handoff_limit_reached(db, workspace, channel, event):
+        targets = []
+        event.metadata["loop_guard"] = "agent_handoff"
 
     # ALWAYS set target_agents, even when nobody should respond.
     #
