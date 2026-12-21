@@ -870,7 +870,9 @@ function buildCodexSkillsToolBlock(skillName = 'openagents-workspace', skillPath
     'other agents, the shared browser, timers, routines, inbox notifications, approval\n' +
     'requests and the shared knowledge base. Their commands are in your\n' +
     `${skillName} skill: the file ${file}\n` +
-    'in your working directory.\n' +
+    'in your working directory. They are shell commands (curl), not tools in your\n' +
+    'tool list, so do not look for a workspace tool, and never answer that a\n' +
+    'workspace action is unavailable before you have read that file.\n' +
     'A request you can answer yourself needs no workspace action: a question, a piece\n' +
     'of writing, or work with files and commands on this computer. Answer those\n' +
     'without opening the skill file.\n' +
