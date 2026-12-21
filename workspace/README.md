@@ -66,7 +66,7 @@ local Playwright browser is used).
 Dictation is also optional. Set `VOICE_API_URL` (and
 `VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
 microphone button appears beside Send in every message box.
-Click it to start and again to finish (or press `Ctrl`+`Shift`+`Space`, `⌘⇧Space` on a Mac): the
+Click it to start and again to finish (or press `Ctrl`+`D`, `⌘D` on a Mac): the
 words go into the message box as text. Nothing is sent or carried out by voice.
 The backend forwards each recording to `POST <VOICE_API_URL>/command` as
 multipart `file` (16 kHz WAV) plus `context` (JSON: the thread and agent names on
