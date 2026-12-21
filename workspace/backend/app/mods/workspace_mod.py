@@ -999,10 +999,12 @@ def _human_request_has_assignee(db, workspace, channel) -> bool:
     )
 
 
-def _post_system_notice(db, workspace, channel_name: str, content: str, notice: str) -> None:
+def _post_system_notice(db, workspace, channel_name: str, content: str, notice: str,
+                        extra: Optional[dict] = None) -> None:
     """Persist + publish a one-off system message into a channel so the user gets
     immediate feedback (e.g. "no agent online"). Bypasses the pipeline (no
     re-routing) and is committed with the current request transaction. Best-effort.
+    ``extra`` adds fields to the notice's metadata (never its routing keys).
     """
     import json as _json
     import time as _time
@@ -1020,7 +1022,7 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
         "sender_type": "system",
         "sender_name": "System",
     }
-    metadata = {"target_agents": ["__no_response__"], "system_notice": notice}
+    metadata = {**(extra or {}), "target_agents": ["__no_response__"], "system_notice": notice}
     try:
         record = EventRecord(
             id=ev_id, network_id=workspace.id, type="workspace.message.posted",
@@ -2629,6 +2631,18 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # and new clients to treat it as "nobody" (the sentinel is ignored).
     event.metadata["target_agents"] = targets if targets else ["__no_response__"]
 
+    # A person @-addressing other agents has moved on from what they asked an
+    # offline agent earlier in this thread: take that back from it, so it is
+    # not run on top of the new agent's work when the laptop opens again.
+    if event.source.startswith("human:") and mentions and targets:
+        try:
+            from app.services.offline_withdrawal import withdraw_on_handover
+            # A savepoint: a failure here must not abort the message's own write.
+            with db.begin_nested():
+                withdraw_on_handover(db, workspace, channel, event, addressed=[*mentions, *targets])
+        except Exception:
+            logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
+
     from app.config import config
     if config.THREAD_COLLABORATION_ENABLED and targets:
         from app.services.thread_collaboration import instruction_blocks
@@ -2689,6 +2703,45 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     return event
 
 
+async def _handle_agent_control(event: Event, ctx: PipelineContext) -> Optional[Event]:
+    """A person's Stop for an agent in a thread, while that agent is offline.
+
+    The control event is stored and delivered as usual; the agent applies it
+    when it reconnects. What it would also find then are the requests that
+    waited for it in that thread, run before the stop could matter. Those are
+    withdrawn now (services/offline_withdrawal), and the thread says so.
+    """
+    payload = event.payload or {}
+    target = event.target or ""
+    channel_name = payload.get("channel")
+    if (payload.get("action") != "stop" or not isinstance(channel_name, str) or not channel_name
+            or not (event.source or "").startswith("human:") or not target.startswith("openagents:")):
+        return event
+    from app.models import Channel
+    from app.services.message_identity import human_sender_email
+    from app.services.visibility import Viewer, can_view_channel
+    db = ctx.extra["db"]
+    workspace = ctx.extra["workspace"]
+    email = human_sender_email(payload, event.metadata)
+    if not email:
+        return event
+    try:
+        channel = db.execute(select(Channel).where(
+            Channel.workspace_id == workspace.id, Channel.name == channel_name,
+        )).scalar_one_or_none()
+        if channel is None or not can_view_channel(db, str(workspace.id), Viewer(False, email), channel):
+            return event
+        from app.services.offline_withdrawal import withdraw_on_stop
+        # A savepoint: a failure here must not abort the stop's own write.
+        with db.begin_nested():
+            withdraw_on_stop(db, workspace, channel, target[len("openagents:"):],
+                             stop_ts=event.timestamp, stop_event_id=event.id)
+    except Exception:
+        # The stop itself must always go out, whatever happens here.
+        logger.warning("workspace_mod: offline stop withdrawal failed", exc_info=True)
+    return event
+
+
 # ---------------------------------------------------------------------------
 # Handler dispatch table
 # ---------------------------------------------------------------------------
@@ -2702,4 +2755,5 @@ _HANDLERS = {
     "network.channel.join": _handle_channel_join,
     "network.channel.leave": _handle_channel_leave,
     WorkspaceEventTypes.MESSAGE_POSTED: _handle_message_posted,
+    AGENT_CONTROL_EVENT: _handle_agent_control,
 }
