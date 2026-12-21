@@ -80,6 +80,11 @@ function toolPreview(parameters) {
   );
 }
 
+// Tool step states that mean "still running". Any other state (DONE, ERROR,
+// CANCELLED, or one this list does not know) counts as finished, so an unknown
+// state falls back to the normal 5-minute idle limit rather than 30.
+const TOOL_RUNNING_STATES = new Set(['ACTIVE', 'RUNNING', 'PENDING', 'IN_PROGRESS', 'QUEUED']);
+
 /**
  * Reducer over one run's event stream. `consume(event)` returns display
  * actions for the adapter to translate into workspace calls:
@@ -94,8 +99,6 @@ function toolPreview(parameters) {
  * agent_response block — mirroring the gemini adapter's "text after the last
  * tool use" semantics for streams that die before their result event.
  */
-const TOOL_FINISHED_STATES = new Set(['DONE', 'ERROR', 'FAILED', 'CANCELLED', 'CANCELED']);
-
 class AgyRunState {
   constructor() {
     this.conversationId = null;
@@ -137,9 +140,12 @@ class AgyRunState {
         // across ACTIVE/DONE updates.
         const key = step.step_index != null ? step.step_index : `t${this._toolSteps.size}`;
         // A tool can run for minutes with nothing on stdout; the adapter's
-        // idle watchdog reads this to leave it alone meanwhile (#1294).
-        if (TOOL_FINISHED_STATES.has(String(step.state || '').toUpperCase())) this._activeTools.delete(key);
-        else this._activeTools.add(key);
+        // idle watchdog reads this to leave it alone meanwhile (#1294). A step
+        // without an index gets one stable key here: the announce key above
+        // changes on every update, so ACTIVE and DONE would never pair up.
+        const activeKey = step.step_index != null ? step.step_index : '(unindexed)';
+        if (TOOL_RUNNING_STATES.has(String(step.state || '').toUpperCase())) this._activeTools.add(activeKey);
+        else this._activeTools.delete(activeKey);
         if (!this._toolSteps.has(key)) {
           this._toolSteps.add(key);
           const info = step.tool_info || {};
@@ -214,18 +220,22 @@ const AUTH_RE =
 // It is checked BEFORE the auth patterns because it is the one failure a
 // sign-in cannot fix — the account is signed in, which is exactly why telling
 // the user to sign in again is the wrong answer.
-// Only the denial itself: "Eligibility check failed" is also how agy reports a
-// check that never got an answer — `Eligibility check failed: Post
-// "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF`
-// is a dropped connection, not a refusal (#1294).
-const ELIGIBILITY_RE =
+// "Eligibility check failed" is also how agy reports a check that never got an
+// answer: `Eligibility check failed: Post "https://daily-cloudcode-pa.
+// googleapis.com/v1internal:loadCodeAssist": EOF` is a dropped connection, not
+// a refusal (#1294). So the bare phrase counts only without a transport error;
+// the denial wording counts either way.
+const ELIGIBILITY_RE = /eligibility check failed/i;
+const ELIGIBILITY_DENIAL_RE =
   /not eligible for antigravity|not (currently )?available in your (location|country|region)|user location is not supported/i;
-// A request agy could not complete: Go's transport errors as agy prints them
-// (`Post "<url>": EOF`, `read: connection reset by peer`, `dial tcp: lookup
-// …: no such host`, `i/o timeout`). Usually a proxy, VPN or flaky network,
-// and gone on the next try.
+// A request agy itself could not complete, in the shape Go's net/http prints
+// it: `Post "<url>": EOF`, `read tcp …: connection reset by peer`, `dial tcp:
+// lookup …: no such host`, `net/http: TLS handshake timeout`. Anchored to that
+// shape so a tool's own output ("SyntaxError: unexpected EOF", a local dev
+// server's "connection refused") is not read as agy losing Google. Usually a
+// proxy, VPN or flaky network, and gone on the next try.
 const NETWORK_RE =
-  /:\s*(unexpected )?EOF\b|connection reset|connection refused|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|no such host|i\/o timeout|tls handshake|network is unreachable/i;
+  /(Get|Post|Put) "https?:\/\/[^"]+": (unexpected )?EOF\b|\b(dial|read|write) tcp\b|connection reset by peer|no such host|TLS handshake timeout|network is unreachable/i;
 // agy 1.5.21 exits 3 when its root agent goes idle with background tasks
 // still running: "root agent idle; waiting for N background task(s) to
 // finish". Tools have run by then; that is never a stale conversation.
@@ -269,7 +279,7 @@ function classifyAgyFailure({ code, stderr, error, secrets = [], idleKilled = fa
     typeof error === 'string' ? error : [err.type, err.message].filter(Boolean).join(' ');
   const text = [errText, stderr].filter(Boolean).join('\n');
 
-  if (ELIGIBILITY_RE.test(text)) {
+  if (ELIGIBILITY_DENIAL_RE.test(text) || (ELIGIBILITY_RE.test(text) && !NETWORK_RE.test(text))) {
     return {
       kind: 'eligibility',
       message:

@@ -414,6 +414,36 @@ describe('#1294 — tool steps, network drops and the stale-conversation retry',
     assert.ok(!/sign in/i.test(message));
   });
 
+  it('pairs ACTIVE and DONE for a tool step that has no index', () => {
+    const run = new AgyRunState();
+    const step = (state) => ({ event: 'step_update', step_update: { step_type: 'tool', state, tool_info: { name: 'x' } } });
+    run.consume(step('ACTIVE'));
+    assert.equal(run.toolRunning(), true);
+    run.consume(step('DONE'));
+    assert.equal(run.toolRunning(), false);
+  });
+
+  it('counts a state it does not know as finished', () => {
+    const run = new AgyRunState();
+    run.consume(tool(1, 'ACTIVE'));
+    run.consume(tool(1, 'COMPLETED'));
+    assert.equal(run.toolRunning(), false);
+  });
+
+  it('keeps a bare eligibility refusal as eligibility', () => {
+    const { kind } = classifyAgyFailure({ code: 1, stderr: 'Eligibility check failed: Your account tier is not supported.' });
+    assert.equal(kind, 'eligibility');
+  });
+
+  it('does not read a tool\'s own EOF or refused connection as agy losing Google', () => {
+    for (const text of [
+      'SyntaxError: unexpected EOF while parsing',
+      'curl: (7) Failed to connect to localhost port 3000: Connection refused',
+    ]) {
+      assert.notEqual(classifyAgyFailure({ code: 1, stderr: text }).kind, 'network', text);
+    }
+  });
+
   const base = { failed: true, attempt: 0, resumed: true, producedOutput: false, idleKilled: false, code: 1 };
 
   it('retries a resumed run that failed before anything happened', () => {
