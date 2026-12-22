@@ -21,6 +21,12 @@ record's own transaction may still roll back — a notification that reaches the
 phone for a card whose move was rolled back is worse than a late one. If the
 caller never commits, nothing is sent.
 
+Only the caller's outer commit counts. Releasing a savepoint (`begin_nested`)
+also fires `after_commit`, but the row is not committed yet: the send thread's
+fresh session would not see it and drop the push. So pending pushes wait in the
+session until the outer commit, and an outer rollback discards them, the same
+bookkeeping the other `after_commit` hooks here use (agent_stream, poll_queries).
+
 ## Failure
 
 Best-effort throughout: a send that fails is logged and dropped. Nothing here
@@ -32,6 +38,7 @@ import logging
 import threading
 
 from sqlalchemy import event as sa_event
+from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import NotificationRecord
@@ -50,6 +57,9 @@ REASON_TASK_COMPLETED = "task_completed"
 REASON_ERROR = "error"
 
 _DEFAULT_REASON = REASON_TASK_COMPLETED
+
+# Session.info key: snapshots to send once the session's outer transaction commits.
+_PENDING = "notify_pending_pushes"
 
 
 def notify(
@@ -116,13 +126,22 @@ def notify(
         "recipient_email": record.recipient_email or "",
         "sender_email": _sender_email_from_source(source) or "",
     }
-    sa_event.listen(
-        db,
-        "after_commit",
-        lambda _session: _dispatch(snapshot),
-        once=True,
-    )
+    db.info.setdefault(_PENDING, []).append(snapshot)
     return record
+
+
+@sa_event.listens_for(Session, "after_commit")
+def _send_committed(session):
+    if session.in_nested_transaction():
+        return  # a savepoint was released; the caller has not committed yet
+    for snapshot in session.info.pop(_PENDING, []):
+        _dispatch(snapshot)
+
+
+@sa_event.listens_for(Session, "after_rollback")
+def _discard_rolled_back(session):
+    if not session.in_nested_transaction():
+        session.info.pop(_PENDING, None)
 
 
 def _sender_email_from_source(source) -> str | None:
@@ -169,13 +188,12 @@ def _send(snapshot: dict) -> None:
 
     try:
         if not _record_exists(snapshot.get("id")):
-            # The `after_commit` hook is armed `once=True` but SQLAlchemy does
-            # not disarm it on rollback: if the caller rolled this INSERT back
-            # and later committed unrelated work in the same session, the hook
-            # still fires. Re-checking against the database is what makes the
-            # push follow the record rather than the listener — and it also
-            # covers a notification dismissed between commit and this thread
-            # starting. A phone must never receive a tap that 404s.
+            # A savepoint rolled back with the INSERT inside it still leaves
+            # the push pending until the outer commit. Re-checking against the
+            # database is what makes the push follow the record rather than
+            # the bookkeeping — and it also covers a notification dismissed
+            # between commit and this thread starting. A phone must never
+            # receive a tap that 404s.
             logger.info(
                 "notify: skipped push for notification=%s — record not present",
                 snapshot.get("id"),
