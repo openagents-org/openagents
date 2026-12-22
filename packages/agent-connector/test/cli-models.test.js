@@ -318,6 +318,42 @@ describe('listCliModels', () => {
     }
   });
 
+  it('uses the interpreter a pip-installed Hermes script names on its first line', { skip: process.platform === 'win32' }, async () => {
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'hermes-pip-'));
+    try {
+      const python = path.join(dir, 'pyenv', 'bin', 'python3.12');
+      fs.mkdirSync(path.dirname(python), { recursive: true });
+      fs.writeFileSync(python, '');
+      fs.mkdirSync(path.join(dir, 'bin'));
+      // Another Python beside the script (/usr/local/bin/python) is not Hermes's.
+      fs.writeFileSync(path.join(dir, 'bin', 'python'), '');
+      const binary = path.join(dir, 'bin', 'hermes');
+      const script = (first) => fs.writeFileSync(binary, `${first}\nimport sys\nfrom hermes_cli.main import main\nsys.exit(main())\n`);
+
+      script(`#!${python}`);
+      const fake = fakeSpawn(answers('{"provider":"openai-codex","models":["gpt-6-astra"]}'));
+      const result = await listCliModels(connector({ binary }), 'hermes', { spawnImpl: fake.spawnImpl });
+      assert.equal(result.ok, true);
+      assert.equal(fake.calls.length, 1);
+      assert.equal(fake.calls[0].binary, python);
+      assert.match(fake.calls[0].args[0], /hermes-models\.py$/);
+
+      // `env python3` is whichever Python comes first on PATH: not taken from
+      // the line, and the script itself is never started.
+      fs.rmSync(path.join(dir, 'bin', 'python'));
+      for (const first of ['#!/usr/bin/env python3', `#!/usr/bin/env ${python}`, '#!/bin/sh']) {
+        script(first);
+        const none = fakeSpawn(answers(''));
+        const failed = await listCliModels(connector({ binary }), 'hermes', { spawnImpl: none.spawnImpl });
+        assert.equal(failed.ok, false);
+        assert.deepEqual(failed.models, []);
+        assert.equal(none.calls.length, 0);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('asks Kiro for its signed-in model table without starting a model turn', async () => {
     assert.equal(supportsCliModels('kiro'), true);
     assert.equal(cliModelsWithKey('kiro'), false);

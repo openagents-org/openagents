@@ -127,6 +127,17 @@ function parseQoderModels(text) {
   return [...seen.values()].slice(0, MAX_MODELS);
 }
 
+/** The first `bytes` of a file as text: a launcher is read, never run, and may be a large executable. */
+function readHead(file, bytes) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(bytes);
+    return buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, bytes, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Hermes has an interactive model picker, so ask its installed Python package. */
 function hermesModelsCommand(binary) {
   const inWsl = isWslBinary(binary);
@@ -150,9 +161,14 @@ function hermesModelsCommand(binary) {
     // literal path only; never execute or source a launcher to discover it.
     if (!windows) {
       try {
-        const shim = fs.readFileSync(local(resolved), 'utf8').slice(0, 4096);
+        const shim = readHead(local(resolved), 4096);
         const interpreter = /^exec "([^"\r\n]+\/python[\d.]*)" /m.exec(shim);
         if (interpreter && paths.isAbsolute(interpreter[1])) candidates.unshift(interpreter[1]);
+        // A pip or pipx install is a Python script whose first line names the
+        // interpreter it was installed for. `#!/usr/bin/env python3` names
+        // whichever Python is first on PATH, not Hermes's, so it is not used.
+        const shebang = /^#![ \t]*(\/(?:[^\s/]+\/)*python[\d.]*)(?:[ \t]|$)/.exec(shim.split(/\r?\n/, 1)[0]);
+        if (shebang) candidates.unshift(shebang[1]);
       } catch {}
     }
   }
