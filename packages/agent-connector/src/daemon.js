@@ -527,7 +527,12 @@ class Daemon {
     const own = Object.entries(a.env || {})
       .filter(([k]) => !skip.has(k))
       .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
-    return crypto.createHash('sha256').update(JSON.stringify([a.type, own])).digest('hex');
+    const identity = [a.type, own];
+    if (a.type === 'hermes' && a.name) {
+      const profile = require('./adapters/hermes').prototype._resolveProfile(null, a.name);
+      if (profile !== 'default') identity.push(profile);
+    }
+    return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   }
 
   /**
@@ -1996,6 +2001,32 @@ async _runNodeCommand(n, cmd) {
   }
 
   /**
+   * Clear a removed agent's session maps and cursor once it has stopped.
+   * Removal clears them too (AgentConnector.removeAgent), but the launcher's
+   * stop only queues a command, and a reply still running then writes its
+   * session map or cursor back.
+   *
+   * Skipped when an agent of the same name is running by now: it was added
+   * again and started while the old one stopped, and what is there is its
+   * own. Until a new one starts, only the old run can have written there.
+   */
+  _forgetRemovedAgent(name, remaining) {
+    try {
+      if (this._isAgentRunning(name)) {
+        this._log(`Reload: '${name}' was added again and is running; its session/cursor files are left alone`);
+        return;
+      }
+      const { forgetAgentLocalState } = require('./agent-local-state');
+      const keep = remaining.map((a) => ({ name: a.name, type: a.type }));
+      const { removed, failed, unreadable, leftAlone } = forgetAgentLocalState(name, { keep, root: this.config.configDir });
+      if (removed.length) this._log(`Reload: cleared ${removed.length} session/cursor file(s) of removed agent '${name}'`);
+      if (failed.length) this._log(`Reload: could not delete ${failed.map((f) => `${f.path} (${f.code})`).join(', ')} (in use?)`, 'warn');
+      if (unreadable.length) this._log(`Reload: could not read ${unreadable.map((d) => `${d.path} (${d.code})`).join(', ')}; files of '${name}' there may be left`, 'warn');
+      if (leftAlone.length) this._log(`Reload: left ${leftAlone.join(', ')} alone (not a session/cursor file)`);
+    } catch {}
+  }
+
+  /**
    * Start an agent unless it is already running.
    *
    * 'start' must be idempotent. The launcher sends start:<name> right after
@@ -2980,9 +3011,18 @@ async _runNodeCommand(n, cmd) {
     this._log('Reloading config...');
     const oldNames = this._cachedAgentNames || new Set();
     const oldConfigs = this._cachedAgentConfigs || {};
-    // Re-read config from disk
-    this.config.load();
-    const newAgents = this.config.getAgents();
+    // Re-read config from disk. A file that is missing, empty, cut short or
+    // unreadable at this moment (a writer rewriting it in place, ESTALE on a
+    // network home while another host replaces it) reads as "no agents":
+    // taken at its word, every running agent would be stopped as removed and
+    // its session maps and cursor deleted. Nothing is known about the config
+    // then, so nothing changes; the next change or reload reads it again.
+    const read = this.config.read();
+    if (!read.ok) {
+      this._log(`Reload skipped: ${read.error}. Running agents are kept; the next config change or reload tries again`, 'warn');
+      return;
+    }
+    const newAgents = read.config.agents || [];
     const newNames = new Set(newAgents.map(a => a.name));
     const newConfigs = {};
     for (const a of newAgents) newConfigs[a.name] = this._agentConfigFingerprint(a);
@@ -2992,6 +3032,11 @@ async _runNodeCommand(n, cmd) {
       if (!newNames.has(name)) {
         await this.stopAgent(name);
         this._log(`Reload: stopped removed agent '${name}'`);
+        // Without the networks section the file may end early, and the
+        // agents listed after the cut would look removed: stop them as
+        // before, but delete nothing on that reading.
+        if (read.complete) this._forgetRemovedAgent(name, newAgents);
+        else this._log(`Reload: config has no networks section (cut short?); session/cursor files of '${name}' are left alone`, 'warn');
       }
     }
 

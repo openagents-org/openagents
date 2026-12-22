@@ -145,6 +145,41 @@ describe('adapter with the wake-up stream', () => {
     assert.equal(a._streamLive, false);
   });
 
+  it('reconnects without backing off when a healthy stream is cut', async () => {
+    // A proxy ends long connections: the response errors with "aborted".
+    const sleeps = [];
+    let opens = 0;
+    const realNow = Date.now;
+    let clock = realNow();
+    Date.now = () => clock;
+    try {
+      const a = makeAdapter({
+        openAgentStream: (_w, _n, _t, h) => {
+          opens += 1;
+          h.onOpen();
+          clock += 5 * 60 * 1000;   // five healthy minutes, then the cut
+          return { done: Promise.resolve({ reason: 'error', error: new Error('aborted') }), close() {} };
+        },
+      });
+      a._running = true;
+      a._streamSleep = async (ms) => { sleeps.push(ms); if (sleeps.length >= 4) a._running = false; };
+      await a._eventStreamLoop();
+      assert.equal(opens, 4);
+      assert.ok(sleeps.every((ms) => ms <= 5000), `waits ${sleeps.join(', ')}`);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('still backs off when the stream fails before it is healthy', async () => {
+    const sleeps = [];
+    const a = makeAdapter({ openAgentStream: () => ({ done: Promise.resolve({ reason: 'error', error: new Error('ECONNREFUSED') }), close() {} }) });
+    a._running = true;
+    a._streamSleep = async (ms) => { sleeps.push(ms); if (sleeps.length >= 4) a._running = false; };
+    await a._eventStreamLoop();
+    assert.ok(sleeps[3] >= 8 * sleeps[0] * 0.8, `waits ${sleeps.join(', ')}`);
+  });
+
   it('rechecks a disabled stream after minutes, not seconds', async () => {
     const sleeps = [];
     const a = makeAdapter({ openAgentStream: () => ({ done: Promise.resolve({ reason: 'disabled' }), close() {} }) });

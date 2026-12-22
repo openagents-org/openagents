@@ -73,9 +73,12 @@ export function AddThreadParticipants({ channelName, kind, open: controlledOpen,
     ...(participants?.agents.map((a) => `agent:${a.agent_name}`) ?? []),
   ];
 
-  const available = options.filter((option) =>
-    (option.kind === 'human' ? mayAddPeople : mayAddAgents) && !isExcludedGrantee(option, exclude),
-  );
+  const offered = options.filter((option) => option.kind === 'human' ? mayAddPeople : mayAddAgents);
+  const available = offered.filter((option) => !isExcludedGrantee(option, exclude));
+  // Whoever is already here stays listed, greyed out, so a thread everyone has
+  // joined doesn't look like a workspace without people or agents.
+  const joined = offered.filter((option) => isExcludedGrantee(option, exclude))
+    .map((option) => ({ ...option, disabledReason: t('threadAccess.alreadyInThread') }));
   const allowedPicks = picks.filter((pick) => available.some((option) => option.kind === pick.kind && option.id === pick.id));
 
   const add = async () => {
@@ -123,7 +126,7 @@ export function AddThreadParticipants({ channelName, kind, open: controlledOpen,
             ) : !participants ? <Spinner className="text-muted-foreground" /> : !mayAdd ? (
               <p className="text-sm text-muted-foreground">{t('threadAccess.addForbidden')}</p>
             ) : (
-              <ParticipantPicker options={available} value={allowedPicks} onChange={setPicks} disabled={saving} />
+              <ParticipantPicker options={[...available, ...joined]} value={allowedPicks} onChange={setPicks} disabled={saving} />
             )}
             {invites.map((invite) => (
               <Field key={invite.email}>

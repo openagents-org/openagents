@@ -26,7 +26,8 @@ const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
-const { buildClaudeSystemPrompt } = require('./workspace-prompt');
+const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
+const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
 const {
   agyPromptFitsArgv,
   agyStdinMessage,
@@ -36,6 +37,8 @@ const {
   classifyAgyFailure,
   quietAgyMessage,
   agyShouldRetryStaleConversation,
+  agyCountsAsDeadResume,
+  AGY_DEAD_RESUME_LIMIT,
   agyBinaryCandidates,
 } = require('./antigravity-stream');
 
@@ -59,6 +62,9 @@ class AntigravityAdapter extends BaseAdapter {
     this._usesPinnedContext = true;
     this._channelConversations = {}; // channel → agy conversation_id
     this._channelProcesses = {}; // channel → child process
+    // channel → resumed runs in a row that failed before any output. In
+    // memory only: a restart starts the count again.
+    this._resumeFailures = {};
     this._sessionsFile = path.join(
       os.homedir(), '.openagents', 'sessions',
       `${this.workspaceId}_${this.agentName}_antigravity.json`
@@ -191,14 +197,27 @@ class AntigravityAdapter extends BaseAdapter {
     }
 
     const pinned = this.pinnedPromptOpts(channelName);
-    const systemPrompt = '\n' + buildClaudeSystemPrompt({
+    // No MCP bridge to the workspace: the commands are curl calls in a file in
+    // the working folder, named by its path. When the file cannot be written
+    // the commands go into the prompt instead.
+    const skillPath = syncWorkspaceSkillFile(this);
+    let systemPrompt = '\n' + buildClaudeSystemPrompt({
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       channelName,
       mode: this._mode,
       model: this.modelLabel(),
+      toolMode: 'skills',
+      skillPath,
+      inlineCommands: !skillPath,
       glossary: pinned.glossary ? { ...pinned.glossary, writeAccess: false } : null,
     });
+    if (!skillPath) {
+      systemPrompt += '\n' + buildApiSkillsPrompt({
+        endpoint: this.endpoint, workspaceId: this.workspaceId, token: this.token, agentName: this.agentName,
+        channelName, disabledModules: this.disabledModules, mode: this._mode,
+      });
+    }
 
     // No system-prompt flag in agy's print mode either — prepend it.
     const fullPrompt = `${systemPrompt}\n\n---\n\nUser message:\n${prompt}`;
@@ -390,13 +409,18 @@ class AntigravityAdapter extends BaseAdapter {
 
             const response = run.finalResponse();
             const failed = code !== 0 || run.status === 'ERROR';
+            const producedOutput = run.producedOutput();
+            // The conversation works: it answered, or at least got going.
+            if (!failed || producedOutput) delete this._resumeFailures[msgChannel];
+            // Stopped by the user (or the adapter is shutting down): the exit
+            // says nothing about the conversation.
+            const stopped = this._stopRequested === true || this._stoppingChannels.has(msgChannel);
 
             if (response && !failed) {
               try { await this.sendResponse(msgChannel, response); } catch {}
               resolve(false);
-            } else if (agyShouldRetryStaleConversation({
-              failed, attempt, resumed, idleKilled,
-              producedOutput: run.producedOutput(),
+            } else if (!stopped && agyShouldRetryStaleConversation({
+              failed, attempt, resumed, idleKilled, producedOutput,
               code, stderr: stderrBuf, error: run.error,
             })) {
               // A stored conversation id the CLI no longer knows fails the
@@ -404,6 +428,7 @@ class AntigravityAdapter extends BaseAdapter {
               // from scratch.
               this._log(`Stale conversation for ${msgChannel}, clearing and retrying without resume`);
               delete this._channelConversations[msgChannel];
+              delete this._resumeFailures[msgChannel];
               this._saveSessions();
               resolve(true);
             } else if (failed) {
@@ -415,6 +440,24 @@ class AntigravityAdapter extends BaseAdapter {
                 idleKilled, idleSeconds,
               });
               this._log(`run failed (${kind})`, 'error');
+              // A dead conversation whose failure has a name (a timeout, a
+              // dropped connection, a resume that hangs) is not caught by the
+              // retry above and was resumed on every later message. Twice in
+              // a row with nothing produced: the next message starts a fresh
+              // one. This prompt is not replayed.
+              if (agyCountsAsDeadResume({
+                failed, resumed, producedOutput, idleKilled, stopped,
+                code, stderr: stderrBuf, error: run.error,
+              })) {
+                const failures = (this._resumeFailures[msgChannel] || 0) + 1;
+                this._resumeFailures[msgChannel] = failures;
+                if (failures >= AGY_DEAD_RESUME_LIMIT) {
+                  this._log(`Conversation for ${msgChannel} failed ${failures} resumed runs in a row before any output (${kind}); dropping it so the next message starts a fresh one`);
+                  delete this._channelConversations[msgChannel];
+                  delete this._resumeFailures[msgChannel];
+                  this._saveSessions();
+                }
+              }
               try { await this.sendError(msgChannel, message); } catch {}
               resolve(false);
             } else {

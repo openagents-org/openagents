@@ -641,6 +641,68 @@ describe('probeAgentType', () => {
     assert.ok(r.guidance.some((l) => /expired/.test(l) && /claude login/.test(l)), JSON.stringify(r.guidance));
   });
 
+  it('looks past Claude Code\'s untrusted-workspace notice to the real error', async () => {
+    // A folder with .claude/settings.local.json that was never opened
+    // interactively makes Claude Code say it ignores that file's permissions.
+    // When the real error matched no known kind, the probe quoted that notice
+    // (stderr comes first) as why Claude failed, and the reason it printed on
+    // stdout never reached the dashboard.
+    const notice = 'Ignoring 14 permissions.allow entries from .claude/settings.local.json: this workspace has not been trusted. '
+      + 'Run Claude Code interactively here once and accept its trust dialog.';
+    const entry = {
+      name: 'claude', label: 'Claude', check_ready: { login_command: 'claude login' },
+      probe: {
+        args: ['-e', `console.error(${JSON.stringify(notice)}); console.log("API Error: 400 relay says something odd"); process.exit(1)`],
+        timeout_s: 30,
+      },
+    };
+    const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+    const r = await probeAgentType(c, 'claude');
+    assert.equal(r.message, 'API Error: 400 relay says something odd');
+  });
+
+  it('looks past that notice in colour too, on exit and on a timeout', async () => {
+    // Claude Code 2.1.318 with FORCE_COLOR=1, as captured: the notice in red
+    // got past the patterns anchored at the start of a line and was the
+    // reason, escapes and all.
+    const notice = '\x1b[0m\x1b[31mIgnoring 14 permissions.allow entries from .claude/settings.local.json: '
+      + 'this workspace has not been trusted.\x1b[0m';
+    const run = async (end, opts) => {
+      const entry = {
+        name: 'claude', label: 'Claude', check_ready: { login_command: 'claude login' },
+        probe: {
+          args: ['-e', `console.error(${JSON.stringify(notice)}); console.log("\\x1b[31mAPI Error: 400 relay says something odd\\x1b[0m"); ${end}`],
+          timeout_s: 30,
+        },
+      };
+      const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: process.execPath } });
+      return probeAgentType(c, 'claude', opts);
+    };
+    assert.equal((await run('process.exit(1)')).message, 'API Error: 400 relay says something odd');
+    const timedOut = await run('setTimeout(()=>{}, 60000)', { timeoutMs: 1000 });
+    assert.equal(timedOut.code, CODE.TIMEOUT);
+    assert.equal(timedOut.message, 'Timed out after 1s: API Error: 400 relay says something odd');
+  });
+
+  it('treats every wording of Claude Code\'s ignored-settings notice as harmless', () => {
+    const { BENIGN_CLI_OUTPUT } = require('../src/adapters/utils');
+    for (const line of [
+      'Ignoring 14 permissions.allow entries from .claude/settings.local.json: this workspace has not been trusted.',
+      'Ignoring 1 permissions.allow entry from .claude/settings.json: a session with no working directory is never trusted.',
+      'Ignoring 2 hooks entries from C:\\Users\\me\\.claude\\settings.local.json: Put them in user or managed settings instead.',
+      'Ignoring 3 permissions.allow entries and 1 hooks entry in /tmp/other, the settings of a directory added to this session (as --add-dir does)',
+    ]) assert.ok(BENIGN_CLI_OUTPUT.test(line), line);
+    assert.ok(!BENIGN_CLI_OUTPUT.test('Error: Ignoring the request because the API key is invalid'));
+  });
+
+  it('takes the colour off before it leaves out the harmless lines', () => {
+    // Claude's stderr tail in chat goes through this as well.
+    const { stripCliNoise } = require('../src/adapters/utils');
+    const out = stripCliNoise('\x1b[0m\x1b[31mIgnoring 1 hooks entry from .claude/settings.json: this workspace has not been trusted.\x1b[0m\n'
+      + '\x1b[31mAPI Error: 403 insufficient_quota\x1b[0m');
+    assert.equal(out, 'API Error: 403 insufficient_quota');
+  });
+
   it('looks past Codex\'s fallback-metadata warning to the real error', async () => {
     const warning = 'warning: Model metadata for `gpt-5.5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.';
     const entry = {
@@ -1379,6 +1441,37 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
     const g = buildGuidance(CODE.REGION_BLOCKED, { name: 'claude', label: 'Claude Code' }, {}).join(' ');
     assert.match(g, /proxy/);
     assert.doesNotMatch(g, /key was rejected/);
+  });
+
+  // codex-cli 0.172 against an endpoint answering 403 with a web page
+  // (2026-12-07: a ChatGPT sign-in told to run codex login). An API that
+  // rejects a credential answers in JSON; a page is the network turned away.
+  it('reads a 403 answered with a web page as a network block, not a bad sign-in', () => {
+    const entry = { name: 'codex', label: 'OpenAI Codex CLI', check_ready: { login_command: 'codex login' } };
+    const outputs = [
+      // ChatGPT sign-in: the model-list refresh, as the health check quoted it
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body>\n<center><h1>403 Forbidden</h1></center>\n<hr><center>cloudflare</center>\n</body>\n</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      // Cloudflare's block page, which Codex words itself
+      'ERROR: Access blocked by Cloudflare. This usually happens when connecting from a restricted region (status 403 Forbidden), url: https://chatgpt.com/backend-api/codex/responses, cf-ray: 8f1a2b3c4d5e6f70-HKG',
+      // Cloudflare's challenge page, quoted raw
+      'ERROR: unexpected status 403 Forbidden: <!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head>\n<body></body></html>, url: https://chatgpt.com/backend-api/codex/responses',
+      // Cloudflare's country ban (error 1009)
+      'The owner of this website (chatgpt.com) has banned the country or region your IP address is in (CN) from accessing this website.',
+    ];
+    for (const out of outputs) {
+      assert.equal(classifyFailure(out), CODE.REGION_BLOCKED, out);
+      assert.equal(classifyFailure(out, { timedOut: true }), CODE.REGION_BLOCKED, out);
+    }
+    const g = buildGuidance(CODE.REGION_BLOCKED, entry, {}).join(' ');
+    assert.match(g, /HTTPS_PROXY/);
+    assert.doesNotMatch(g, /codex login/);
+  });
+
+  it('still reads a 403 in JSON as a rejected credential', () => {
+    assert.equal(classifyFailure('unexpected status 403 Forbidden: {"error":{"message":"invalid api key"}}'), CODE.INVALID_API_KEY);
+    assert.equal(classifyFailure('HTTP 403 Forbidden'), CODE.INVALID_API_KEY);
+    // A page under another status is not a block of the network.
+    assert.notEqual(classifyFailure('unexpected status 502 Bad Gateway: <html><title>502</title></html>'), CODE.REGION_BLOCKED);
   });
 
   it('reads a model the relay retired as a bad model', () => {

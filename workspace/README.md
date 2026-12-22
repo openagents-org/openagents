@@ -17,6 +17,18 @@ make dev
 # Frontend: http://localhost:3000
 ```
 
+## Equations in chat
+
+In Markdown replies, use `$E = mc^2$` or `\(E = mc^2\)` for inline math. Use `\[...\]` or put `$$` on separate lines for a display equation.
+
+~~~text
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+~~~
+
+The chat renderer uses [KaTeX](https://katex.org/docs/supported.html). Copy the message to get the original Markdown. Wrap literal examples in backticks or use a fenced code block labeled `text`.
+
 ## Architecture
 
 ```

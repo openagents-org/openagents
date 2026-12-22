@@ -1,8 +1,11 @@
 'use client';
 
-import { memo, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
+import { memo, type ComponentProps, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import type { Root } from 'mdast';
 import { toast } from 'sonner';
 import { getAgentColor } from '@/lib/helpers';
@@ -11,6 +14,7 @@ import { inAppLinkPath, opensInBrowser } from '@/lib/resource-link';
 import { shareOrigin } from '@/lib/share-origin';
 import { translateActive } from '@/lib/i18n/active-locale';
 import { cn } from '@/lib/utils';
+import { normalizeChatMath, chatMathLayout, remarkMathOptions } from './chat-math';
 import { MarkdownCodeBlock } from './markdown-code-block';
 import { MermaidBlock } from './mermaid-block';
 import { getMermaidSource, hasOpenMermaidFence } from './mermaid-utils';
@@ -19,7 +23,12 @@ import { Separator } from '@/components/ui/separator';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // Stable plugin arrays — avoids re-creating on every render
-const remarkPlugins = [remarkGfm];
+const remarkPlugins: ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  remarkGfm, [remarkMath, remarkMathOptions], chatMathLayout,
+];
+const rehypePlugins: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [
+  [rehypeKatex, { trust: false, maxSize: 20, maxExpand: 1000 }],
+];
 
 /** Parse the full Markdown first so shortening it never breaks a fence or link. */
 function remarkExcerpt({ limit }: { limit: number }) {
@@ -37,6 +46,9 @@ function remarkExcerpt({ limit }: { limit: number }) {
         if (inline.type === 'text' && start < limit) {
           const excerpt = inline.value.slice(0, limit - start).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
           children.push({ type: 'text', value: `${excerpt}…` });
+        } else if (inline.type === 'inlineMath' && start < limit) {
+          // A formula is kept whole: half of one cannot be typeset.
+          children.push(inline);
         }
         if (children.length) {
           block.children = children;
@@ -132,7 +144,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
       }
       return parts;
     }
-    if (isValidElement<{ children?: ReactNode; node?: { tagName?: string } }>(node) && !['code', 'pre', 'a'].includes(node.props.node?.tagName || String(node.type))) {
+    if (isValidElement<{ children?: ReactNode; className?: string; node?: { tagName?: string } }>(node)) {
+      if (['code', 'pre', 'a'].includes(node.props.node?.tagName || String(node.type))) return node;
+      // Keep KaTeX layout, MathML and the original TeX annotation intact.
+      if (/(?:^|\s)katex(?:-display|-error)?(?:\s|$)/.test(node.props.className ?? '')) return node;
       return cloneElement(node, {}, processNode(node.props.children));
     }
     return node;
@@ -143,6 +158,8 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
 
 export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention, excerptLimit, textOnlyImages, fileRefs }: MarkdownContentProps) {
   const hasStreamingMermaidFence = hasOpenMermaidFence(content);
+  // Finding the math needs a parse of its own; do it once per message text.
+  const markdown = useMemo(() => normalizeChatMath(content), [content]);
 
   const components: Components = useMemo(() => ({
     // Block elements
@@ -267,12 +284,13 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
   }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention, textOnlyImages, fileRefs]);
 
   return (
-    <div className="markdown-content">
+    <div className="markdown-content [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 [&_.katex-display>.katex]:min-w-max">
       <ReactMarkdown
-        remarkPlugins={excerptLimit ? [remarkGfm, [remarkExcerpt, { limit: excerptLimit }]] : remarkPlugins}
+        remarkPlugins={excerptLimit ? [...(remarkPlugins ?? []), [remarkExcerpt, { limit: excerptLimit }]] : remarkPlugins}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
-        {content}
+        {markdown}
       </ReactMarkdown>
     </div>
   );
