@@ -1718,7 +1718,12 @@ class BaseAdapter {
       // A normal end after a healthy run reconnects soon; anything else
       // (errors, streams that die young) backs off. The jitter spreads the
       // reconnects when a deploy closes every stream on a server at once.
-      if (reason === 'ended' && opened && Date.now() - openedAt > 10000) {
+      // A stream cut mid-flight after a healthy run (a proxy's connection
+      // limit shows up as the error "aborted" every few minutes) is the same
+      // normal end. Counted as a failure it doubled the wait before each
+      // reconnect, up to five minutes, and an idle agent then learned of a
+      // new message only from the timed poll, up to 15 s late.
+      if ((reason === 'ended' || reason === 'error') && opened && Date.now() - openedAt > 10000) {
         retryMs = STREAM_RETRY_MIN_MS;
         await this._streamSleep(Math.floor(Math.random() * 5000));
         continue;

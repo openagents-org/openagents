@@ -24,6 +24,7 @@ const { spawn } = require('../wsl');
 const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise, CREDIT_EXHAUSTED, REGION_BLOCKED } = require('./utils');
 const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName, buildChannelHeader } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
 const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
@@ -733,6 +734,8 @@ class ClaudeAdapter extends BaseAdapter {
     fs.writeFileSync(skillFile, skillContent, { encoding: 'utf-8', mode: 0o600 });
     fs.chmodSync(skillFile, 0o600);
     this._log(`Wrote workspace skill to ${skillFile}`);
+    // The token must not be staged by a `git add -A` in the user's project.
+    excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
 
     return { cmd, skillFile };
   }

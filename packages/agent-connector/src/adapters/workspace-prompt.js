@@ -863,13 +863,16 @@ function buildClaudeSkillsToolBlock(skillName = 'openagents-workspace') {
  * 0.175.0). The path is named too, so a Codex without that listing still
  * finds the file.
  */
-function buildCodexSkillsToolBlock(skillName = 'openagents-workspace') {
+function buildCodexSkillsToolBlock(skillName = 'openagents-workspace', skillPath = '') {
+  const file = skillPath || `.codex/skills/${skillName}/SKILL.md`;
   return (
     'Workspace actions are: to-do lists, files shared in the workspace, message history,\n' +
     'other agents, the shared browser, timers, routines, inbox notifications, approval\n' +
     'requests and the shared knowledge base. Their commands are in your\n' +
-    `${skillName} skill: the file .codex/skills/${skillName}/SKILL.md\n` +
-    'in your working directory.\n' +
+    `${skillName} skill: the file ${file}\n` +
+    'in your working directory. They are shell commands (curl), not tools in your\n' +
+    'tool list, so do not look for a workspace tool, and never answer that a\n' +
+    'workspace action is unavailable before you have read that file.\n' +
     'A request you can answer yourself needs no workspace action: a question, a piece\n' +
     'of writing, or work with files and commands on this computer. Answer those\n' +
     'without opening the skill file.\n' +
@@ -1007,11 +1010,19 @@ function buildPinnedSections({ toolMode = 'mcp', mode = 'execute', glossary = nu
  * writeAccess? }. Off by default — other adapters that reuse this builder
  * (e.g. Gemini) are unaffected unless they pass it.
  */
-function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null, channelInMessage = false }) {
+function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null, channelInMessage = false, skillPath = '', inlineCommands = false }) {
   const skillName = workspaceSkillName(agentName);
   const parts = [];
   parts.push(buildWorkspaceIdentity(agentName, workspaceId, channelName, mode, toolMode, model, { channelInMessage }));
-  parts.push(toolMode === 'skills' ? buildClaudeSkillsToolBlock(skillName) : buildClaudeMcpToolBlock());
+  // skillPath: a CLI with no skill lookup of its own (agy, gemini) is given the
+  // file by its path, with the wording measured for Codex.
+  const skillBlock = inlineCommands
+    ? 'Workspace actions (to-do lists, shared files, message history, other agents, the shared\n' +
+      'browser, timers, routines, notifications, approvals, the knowledge base) go through the\n' +
+      'commands listed further down in these instructions. Use those exact commands; do not\n' +
+      'guess endpoints or improvise.\n'
+    : (skillPath ? buildCodexSkillsToolBlock(skillName, skillPath) : buildClaudeSkillsToolBlock(skillName));
+  parts.push(toolMode === 'skills' ? skillBlock : buildClaudeMcpToolBlock());
   parts.push(buildBrowserDirective(browserEnabled));
   parts.push(buildCollaborationPrompt(toolMode, skillName));
 
@@ -1337,7 +1348,12 @@ function buildOpenCodeSkillMd({ endpoint, workspaceId, token, agentName, disable
   const frontmatter =
     '---\n' +
     `name: ${workspaceSkillName(agentName)}\n` +
-    'description: OpenAgents Workspace API — shared files, browser, and agent collaboration\n' +
+    // OpenCode lists this description in its prompt. Worded as a fallback: the
+    // commands already reach the agent as workspace tools or in its
+    // instructions, and a broader description had it load the file for plain
+    // local work (5 of 60 turns on Windows, benchmark 2026-12-21).
+    'description: "Fallback only. The OpenAgents workspace actions as curl commands, for when a ' +
+    'workspace tool is missing or fails. Not needed to answer a question or to work with local files."\n' +
     '---\n\n';
 
   const identity =
