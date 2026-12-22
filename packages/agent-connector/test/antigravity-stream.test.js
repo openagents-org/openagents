@@ -487,3 +487,23 @@ describe('agyBinaryCandidates', () => {
     assert.deepEqual(agyBinaryCandidates({ isWindows: true }), []);
   });
 });
+
+describe('Antigravity: location refusals and quiet runs (2026-12-20/21)', () => {
+  const { quietAgyMessage } = require('../src/adapters/antigravity-stream');
+
+  it('does not offer an API key for a location the Gemini API itself refuses', () => {
+    const { kind, message } = classifyAgyFailure({
+      code: 3, error: 'FAILED_PRECONDITION (code 400): User location is not supported for the API use.',
+    });
+    assert.equal(kind, 'eligibility');
+    assert.match(message, /proxy or VPN/);
+    assert.doesNotMatch(message, /account is not/);
+  });
+
+  it('a run that ended without a reply says why when stderr does', () => {
+    assert.match(quietAgyMessage({ stderr: 'error: tool registry failed to load\n' }), /without a reply.*tool registry failed/s);
+    assert.match(quietAgyMessage({ stderr: 'error: Individual quota reached. Resets in 3h.' }), /used up its quota/);
+    assert.equal(quietAgyMessage({ stderr: 'starting up\n(node:1) Warning: something failed\nattempt 1 failed, retrying' }), null);
+    assert.equal(quietAgyMessage({ stderr: '' }), null);
+  });
+});

@@ -135,6 +135,15 @@ function authFlavor(entry, agentEnv) {
   return hasKeyField ? 'api_key' : 'cli_login';
 }
 
+// A key with a character no HTTP header can carry, such as Chinese text pasted
+// into the key field. fetch says "Cannot convert argument to a ByteString
+// because the character at index 7 has a value of 23567…" (daily errors
+// dashboard, 2026-12-22; index 7 is right after "Bearer "), Node's http
+// "Invalid character in header content ["authorization"]".
+const KEY_CHARACTER = /cannot convert argument to a bytestring|invalid character in header content \["?(?:authorization|x-api-key)/i;
+const KEY_CHARACTER_MESSAGE = 'The API key contains a character that cannot be part of a key (Chinese text or a '
+  + 'full-width symbol, for example), so the request was never sent. Paste the key again, on its own.';
+
 /**
  * Classify a failed live check into a code. Pattern-matches the combined
  * output; callers turn the code into guidance via buildGuidance().
@@ -212,6 +221,7 @@ function classifyOutputText(text) {
   // "Invalid credential" (singular) and "This API key has expired" (or
   // api_key_expired) are how OpenCode's providers say it; both read as
   // "undetermined".
+  if (KEY_CHARACTER.test(text)) return CODE.INVALID_API_KEY;
   if (/invalid.{0,12}(api.?key|x-api-key|token)|incorrect api key|authentication[_ ]?error|invalid credentials?\b|api[ _-]?key.{0,20}expired|\b401\b|unauthorized|forbidden|\b403\b/.test(text)) return CODE.INVALID_API_KEY;
   // A sign-in that exists but has run out — Claude Code: "Failed to
   // authenticate: OAuth session expired and could not be refreshed", or "this
@@ -733,9 +743,34 @@ const PROBE_NOISE = new RegExp([
  */
 const CODEX_WS_FALLBACK = /^\s*warning: Falling back from WebSockets to HTTPS transport\.\s*/i;
 
+// The window titles a CLI sets, `ESC ]0;claude · not logged in BEL`: quoted as
+// the reason with the escape codes in it (2026-12-22). A line that is only a
+// title is read as its text, which may be all the CLI said.
+const TERMINAL_TITLE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g;
+
+function withoutTitles(line) {
+  const titles = line.match(TERMINAL_TITLE);
+  if (!titles) return line;
+  const rest = line.replace(TERMINAL_TITLE, '');
+  if (rest.trim()) return rest;
+  return titles[titles.length - 1].replace(/^\x1b\]\d*;?/, '').replace(/(?:\x07|\x1b\\)$/, '');
+}
+
+/**
+ * Output without its long bullet lists. CodeBuddy refuses a model with a
+ * sentence and then every model the account has; the tail of that was a list
+ * with the sentence cut off (2026-12-21).
+ */
+function withoutLists(text) {
+  const lines = String(text).split('\n');
+  const isItem = (l) => /^[-*•] \S+$/.test(l);
+  const kept = lines.filter((l) => !isItem(l));
+  return kept.length && lines.length - kept.length > 3 ? kept.join('\n') : text;
+}
+
 /** One line of CLI output with the notices above taken off; '' when it was only notice. */
 function probeLine(line) {
-  const l = String(line).replace(CODEX_WS_FALLBACK, '').trim();
+  const l = withoutTitles(String(line)).replace(CODEX_WS_FALLBACK, '').trim();
   return l && !PROBE_NOISE.test(l) ? l : '';
 }
 
@@ -802,7 +837,7 @@ function failureMessage(res, code, timeoutMs) {
   const lastErrorish = (ls) => [...ls].reverse().find((l) => ERRORISH.test(l));
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
-    || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
+    || withoutLists(lines(res.stderr).join('\n')) || withoutLists(lines(res.stdout).join('\n'));
   const picked = telling || fallback;
   const page = htmlPageSummary(picked) || pageAfter(res, picked);
   const detail = page || tail(picked, OUTPUT_CAP);
@@ -942,6 +977,7 @@ async function probeAgentType(connector, type, opts = {}) {
     durationMs: Date.now() - startedAt,
     guidance: [],
     ...fields,
+    ...(KEY_CHARACTER.test(fields.message || '') ? { message: KEY_CHARACTER_MESSAGE } : {}),
   });
 
   const entry = connector.registry.getEntry(type);

@@ -227,7 +227,8 @@ const AUTH_RE =
 // the denial wording counts either way.
 const ELIGIBILITY_RE = /eligibility check failed/i;
 const ELIGIBILITY_DENIAL_RE =
-  /not eligible for antigravity|not (currently )?available in your (location|country|region)|user location is not supported/i;
+  /not eligible for antigravity|not (currently )?available in your (location|country|region)/i;
+const API_LOCATION_RE = /user location is not supported/i;
 // A request agy itself could not complete, in the shape Go's net/http prints
 // it: `Post "<url>": EOF`, `read tcp …: connection reset by peer`, `dial tcp:
 // lookup …: no such host`, `net/http: TLS handshake timeout`. Anchored to that
@@ -279,6 +280,19 @@ function classifyAgyFailure({ code, stderr, error, secrets = [], idleKilled = fa
     typeof error === 'string' ? error : [err.type, err.message].filter(Boolean).join(' ');
   const text = [errText, stderr].filter(Boolean).join('\n');
 
+  // The Gemini API's own refusal, by where the request comes from: "User
+  // location is not supported for the API use" (400 FAILED_PRECONDITION). It
+  // answers a GEMINI_API_KEY the same way, so a key is not the way out.
+  if (API_LOCATION_RE.test(text)) {
+    return {
+      kind: 'eligibility',
+      message:
+        'Google does not serve its Gemini API in the location this device ' +
+        'connects from, so Antigravity CLI cannot run here. Neither signing in ' +
+        'again nor a GEMINI_API_KEY changes that. If this device uses a proxy or ' +
+        'VPN, check that it is on for OpenAgents and exits in a supported region.',
+    };
+  }
   if (ELIGIBILITY_DENIAL_RE.test(text) || (ELIGIBILITY_RE.test(text) && !NETWORK_RE.test(text))) {
     return {
       kind: 'eligibility',
@@ -382,6 +396,27 @@ function classifyAgyFailure({ code, stderr, error, secrets = [], idleKilled = fa
   };
 }
 
+// Stderr lines that say something failed, and ones that look it but are not
+// why a finished run wrote nothing (Node's warnings, retries it recovered from).
+const QUIET_FAILURE_RE = /\berror\b|\bfail(?:ed|ure)?\b|denied|unable to|cannot|refused|invalid|not supported|unauthori[sz]ed|quota reached/i;
+const QUIET_NOISE_RE = /^\(node:\d+\)|\b\w*Warning\b|\bretrying\b|\battempt \d+ failed\b/i;
+
+/**
+ * What to post for a run agy called a success that wrote no reply, or null
+ * when stderr gives no reason. One user's agent answered five messages in a
+ * row with a bare "No response generated" (daily errors dashboard,
+ * 2026-12-20), and what agy said was not even in the daemon log.
+ */
+function quietAgyMessage({ stderr, secrets = [] } = {}) {
+  const said = String(stderr || '').split('\n')
+    .filter((l) => QUIET_FAILURE_RE.test(l) && !QUIET_NOISE_RE.test(l)).join('\n');
+  if (!said) return null;
+  const { kind, message } = classifyAgyFailure({ code: 0, stderr: said, secrets });
+  if (kind !== 'unknown') return message;
+  const detail = redactSecrets(stderrTail(said), secrets);
+  return detail ? `Antigravity CLI finished without a reply.\n\nDetails: ${detail}` : null;
+}
+
 /**
  * Whether a failed first attempt should drop the stored conversation and run
  * once more without it. That retry exists for a conversation id the CLI no
@@ -458,6 +493,7 @@ module.exports = {
   toolPreview,
   AgyRunState,
   classifyAgyFailure,
+  quietAgyMessage,
   agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 };

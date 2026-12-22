@@ -34,6 +34,7 @@ const {
   parseAgyEvent,
   AgyRunState,
   classifyAgyFailure,
+  quietAgyMessage,
   agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 } = require('./antigravity-stream');
@@ -416,7 +417,13 @@ class AntigravityAdapter extends BaseAdapter {
               resolve(false);
             } else {
               if (!run.sawText()) {
-                try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                const why = quietAgyMessage({ stderr: stderrBuf, secrets: this._knownSecrets() });
+                this._log(`Run ended without a reply (status ${run.status || 'none'}): ${this._redact(stderrBuf.trim()).slice(-500) || 'nothing on stderr'}`, 'error');
+                if (why) {
+                  try { await this.sendError(msgChannel, why); } catch {}
+                } else {
+                  try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                }
               }
               resolve(false);
             }

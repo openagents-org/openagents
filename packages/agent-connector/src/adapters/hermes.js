@@ -875,7 +875,38 @@ class HermesAdapter extends BaseAdapter {
       text,
       sessionId,
       detail: spawnError ? spawnError.message : this._stderrDetail(stderr),
+      ...(spawnError && spawnError.code === 'ENOENT' ? { missing: true } : {}),
     };
+  }
+
+  /**
+   * Run Hermes, looking its CLI up again when the one found earlier is gone.
+   *
+   * The path is resolved once and kept. A Hermes that updated or was
+   * reinstalled elsewhere since then failed every message with "spawn
+   * …\hermes.exe ENOENT" until the daemon restarted (daily errors dashboard,
+   * 2026-12-20). Nothing ran, so running it again repeats no work.
+   */
+  async _runHermesFound(prompt, channelName, resumeId, prefillFile, queryFile) {
+    const run = await this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
+    if (!run.missing || run.stopped) return run;
+    // A missing cwd is reported as the binary's ENOENT too.
+    const dir = this.workingDir;
+    if (dir && !fs.existsSync(dir)) {
+      throw classifiedError(`Hermes could not start: this agent's working directory does not exist (${dir}). `
+        + "Create it, or pick another folder in the agent's settings, then try again.");
+    }
+    const gone = this._hermesBin;
+    this._hermesBin = this._findHermesBinary();
+    if (this._hermesBin && this._hermesBin !== gone) {
+      this._log(`Hermes is no longer at ${gone}; running ${this._hermesBin}`);
+      return this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
+    }
+    // Not found, or found where it could not be started. The next message
+    // looks again.
+    this._hermesBin = null;
+    throw classifiedError(`Hermes could not start: ${gone} is missing or cannot be run. If Hermes is updating, wait for `
+      + `it to finish and send the message again; otherwise reinstall it: ${HERMES_INSTALL_HINT}`);
   }
 
   /**
@@ -895,7 +926,7 @@ class HermesAdapter extends BaseAdapter {
         promptFile = this._writePromptFile(prompt);
         queryFile = this._pathForHermes(promptFile);
       }
-      run = await this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
+      run = await this._runHermesFound(prompt, channelName, resumeId, prefillFile, queryFile);
     } finally {
       // Hermes reads it once, at startup.
       if (prefillFile) try { fs.unlinkSync(prefillFile); } catch {}

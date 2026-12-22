@@ -190,3 +190,29 @@ describe('connection test: Node notices, a slow local service, a missing native 
     assert.equal(classifyFailure(zh), CODE.INSTALL_INCOMPLETE);
   });
 });
+
+describe('connection test: window titles, a key no header can carry, a refusal with a list (2026-12-22)', () => {
+  it('a window title is not quoted with its escape codes', () => {
+    const title = '\x1b]0;claude · not logged in\x07\x1b]2;claude · not logged in\x07';
+    const code = classifyFailure(title);
+    assert.equal(code, CODE.NOT_LOGGED_IN);
+    assert.equal(msg({ stdout: title }, code), 'claude · not logged in');
+    assert.equal(msg({ stdout: `${title}Not logged in · Please run /login` }, code), 'Not logged in · Please run /login');
+  });
+
+  it('Chinese text in the key field is a bad key, not an unknown CLI error', () => {
+    for (const said of [
+      'Cannot convert argument to a ByteString because the character at index 7 has a value of 23567 which is greater than 255.',
+      'Invalid character in header content ["Authorization"]',
+    ]) assert.equal(classifyFailure(said), CODE.INVALID_API_KEY, said);
+    assert.notEqual(classifyFailure('Invalid character in header content ["x-title"]'), CODE.INVALID_API_KEY);
+  });
+
+  it('a long list of models does not push out the sentence before it', () => {
+    const models = Array.from({ length: 40 }, (_, i) => `- some-model-name-${i}`);
+    const said = msg({ stderr: ['Pick another model for your account:', ...models].join('\n') }, CODE.CLI_ERROR);
+    assert.equal(said, 'Pick another model for your account:');
+    // A short list may be the reason itself.
+    assert.match(msg({ stderr: 'Needs:\n- git\n- node' }, CODE.CLI_ERROR), /- git\n- node/);
+  });
+});

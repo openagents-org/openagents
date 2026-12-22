@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { createHash, randomUUID } = require('crypto');
+const { replaceFile } = require('../replace-file');
 const { isTransientNetworkError, isLogPoint } = require('./failure-streak');
 
 /** Final answers are saved before delivery; neither tokens nor session IDs are saved. */
@@ -22,8 +23,10 @@ class ResponseOutbox {
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const file = path.join(this.directory, `${entry.id}.json`);
     const temp = `${file}.${randomUUID()}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(entry), { mode: 0o600 });
-    fs.renameSync(temp, file);
+    // Without the retry, a scanner holding the new file for a moment lost the
+    // whole reply: "EPERM: operation not permitted, rename …response-outbox…"
+    // (daily errors dashboard, 2026-12-21).
+    replaceFile(file, temp, JSON.stringify(entry), { mode: 0o600 });
   }
 
   async enqueue(reply) {
