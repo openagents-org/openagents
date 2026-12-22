@@ -31,7 +31,7 @@ const { createCliEventQueue } = require('./cli-event-queue');
 const { diskFullNotice } = require('./run-failure');
 const { pendingImport } = require('../session-imports');
 const { codexTotals, usageFromCodexTotals } = require('../usage');
-const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
+const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi, REGION_BLOCKED, summarizeHtmlPages } = require('./utils');
 const { NATIVE_BUILD_MISSING } = require('../native-build');
 const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext, buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
 const { excludeDirFromGit } = require('./git-exclude');
@@ -210,6 +210,10 @@ const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 const CODEX_CONNECTION_FAILURE = /error sending request|Connection failed|failed to connect to websocket: IO error|tls handshake|dns error|failed to lookup address|stream disconnected before completion|workspace routing discovery (?:failed|timed out)|request timed out/i;
 // codex retrying a failed connection by itself: "Reconnecting... 2/5 (why)".
 const CODEX_RECONNECTING = /^Reconnecting\.\.\.\s*\d+\/\d+\s*(?:\((.*)\))?\s*$/i;
+// The same retry as a line of stderr, with or without a reason after it, and
+// one that gives no reason: "ERROR: Reconnecting... 3/5".
+const CODEX_RETRY_LINE = /(?:^|\n)\s*(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+/i;
+const CODEX_BARE_RETRY = /^(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+$/i;
 // An endpoint refusing a field of the request. Codex sends the same fields
 // (client_metadata among them) on every turn and has no setting to drop one,
 // so on a custom Responses provider this fails every run.
@@ -1835,6 +1839,11 @@ class CodexAdapter extends BaseAdapter {
    * long stderr cannot push the advice out of the message.
    */
   static _failureDetail({ errorMessage, stderr, exitCode, signal } = {}, { customProvider = null, modelChosen = true, hasKey = Boolean(customProvider) } = {}) {
+    // A web page an endpoint answered with, cut down to its title: Codex
+    // quotes it whole, and the reason read "unexpected status 403 Forbidden:
+    // <html>" with the page's markup on the lines after it.
+    errorMessage = summarizeHtmlPages(errorMessage);
+    stderr = summarizeHtmlPages(stderr);
     // A clean exit with no turn.failed and no error event is codex saying the
     // turn finished; it just wrote no reply. Whatever stderr holds then is not
     // why (a skill it skipped, its ChatGPT connector), and quoting it read as
@@ -1854,9 +1863,14 @@ class CodexAdapter extends BaseAdapter {
    * One status line for codex retrying a connection, or '' for any other
    * error event. A retry it recovers from is not a failure, so this says it
    * is retrying, not that it failed.
+   *
+   * A web page in the reason is cut down to its title first: a retry of a 403
+   * page came as "Reconnecting... 1/5 (unexpected status 403 Forbidden:
+   * <html>" and the page's lines, which the one-line pattern did not match,
+   * so the channel showed only "thinking" (codex-cli 0.172).
    */
   static _reconnectStatus(message) {
-    const m = CODEX_RECONNECTING.exec(String(message || '').trim());
+    const m = CODEX_RECONNECTING.exec(summarizeHtmlPages(message).trim());
     if (!m) return '';
     const why = CodexAdapter._redact(m[1] || '').slice(0, 120).trim();
     return `Codex is having trouble reaching the model service and is retrying${why ? ` (${why})` : ''}…`;
@@ -2021,6 +2035,33 @@ class CodexAdapter extends BaseAdapter {
       return `${detail}\n\nUpdate the Codex CLI from OpenAgents Launcher ` +
         '(Agents → Codex → Update), or run `npm install -g @openai/codex@latest`, ' +
         'then try again. Picking an older model also works around it for now.';
+    }
+    // A CDN, firewall or proxy in front of the service turned this device's
+    // network away (REGION_BLOCKED): Codex's "Access blocked by Cloudflare …
+    // restricted region", or a 403 answered with a web page. The sign-in is
+    // not the problem, and the connection advice below would not say so.
+    // Only when that is the failure itself. Either the reason quoted says it,
+    // or the reason is a connection given up on and codex's last records say
+    // it: signed in with ChatGPT, the run fails as "workspace routing
+    // discovery failed", and the page is in the model-list refresh logged
+    // just before a run of bare retries ("ERROR: Reconnecting... 3/5", left
+    // out of the count). Not a page anywhere in the log: a tool or a web
+    // fetch that was answered 403 with a page, early in a run that later
+    // failed for a reason of its own, got told its network was blocked. And
+    // not when the reason is a refusal of its own (a quota, a model).
+    const gaveUpConnecting = (CODEX_CONNECTION_FAILURE.test(detail) || CODEX_RETRY_LINE.test(detail))
+      && !SERVICE_REFUSAL.test(detail);
+    const lastRecords = gaveUpConnecting
+      ? codexStderrLines(stderr)
+        .filter((l) => !/rmcp::/.test(l) && !isHarmlessRecord(l) && !CODEX_BARE_RETRY.test(l))
+        .slice(-CONNECTION_EVIDENCE_LINES)
+        .join('\n')
+      : '';
+    if (REGION_BLOCKED.test(detail.toLowerCase()) || REGION_BLOCKED.test(lastRecords.toLowerCase())) {
+      return `${detail}\n\nThe model service (OpenAI, or the base URL this agent is set to) turned this device's ` +
+        'network away before reading the request: usually a region it does not serve, or a VPN or proxy it blocks. ' +
+        'The sign-in and key were not the problem, so signing in again will not help. Route Codex through a proxy ' +
+        'in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.';
     }
     // The other half of a connection failure: it is this device's network,
     // not Codex and not the agent's settings. Without it the user saw log
