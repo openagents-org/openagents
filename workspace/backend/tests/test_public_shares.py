@@ -283,6 +283,10 @@ def test_web_projects_can_be_shared_and_render_on_the_share_domain(client, works
     assert info["render_url"].endswith(f"/v1/public/shares/{token}/site/index.html")
     js = client.get(f"/v1/public/shares/{token}/site/app.js", headers={"Host": "oa-share.test"})
     assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    # The sandboxed page has an opaque origin: its own fetch() of a sibling file is cross-origin.
+    assert js.headers["access-control-allow-origin"] == "*"
+    fetched = client.get(f"/v1/public/shares/{token}/site/app.js", headers={"Host": "oa-share.test", "Origin": "null"})
+    assert fetched.status_code == 200 and fetched.headers["access-control-allow-origin"] == "*"
     assert client.get(f"/v1/public/shares/{token}/site/__openagents_project__.json", headers={"Host": "oa-share.test"}).status_code == 404
 
 

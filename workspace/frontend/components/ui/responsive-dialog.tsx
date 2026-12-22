@@ -24,12 +24,22 @@ import { cn } from '@/lib/utils';
 const MobileContext = React.createContext(false);
 const useResponsiveMobile = () => React.useContext(MobileContext);
 
-function Dialog(props: React.ComponentProps<typeof D.Dialog>) {
+function Dialog({
+  dismissible,
+  ...props
+}: React.ComponentProps<typeof D.Dialog> & {
+  /**
+   * Mobile only. `false` keeps the drawer open on an overlay tap, Esc and a
+   * pull-down; only a direct `onOpenChange(false)` closes it. The desktop
+   * dialog's equivalent is preventDefault in DialogContent's
+   * onInteractOutside / onEscapeKeyDown, which the drawer does not receive.
+   */
+  dismissible?: boolean;
+}) {
   const isMobile = useIsMobile();
-  const Root = isMobile ? Drawer : D.Dialog;
   return (
     <MobileContext.Provider value={isMobile}>
-      <Root {...props} />
+      {isMobile ? <Drawer dismissible={dismissible} {...props} /> : <D.Dialog {...props} />}
     </MobileContext.Provider>
   );
 }
@@ -72,7 +82,7 @@ function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
     return (
       <div
         data-slot="dialog-header"
-        className={cn('flex shrink-0 flex-col gap-2 p-4 text-start', className)}
+        className={cn('flex shrink-0 flex-col gap-2 p-4 pb-3 text-start', className)}
         {...props}
       />
     );
@@ -113,7 +123,7 @@ function DialogBody({ className, ...props }: React.HTMLAttributes<HTMLDivElement
       <div
         data-slot="dialog-body"
         className={cn(
-          'no-scrollbar min-h-0 grow overflow-y-auto overscroll-contain px-4 pb-4',
+          'no-scrollbar min-h-0 grow overflow-y-auto overscroll-contain px-4 pt-1 pb-4',
           className,
         )}
         {...props}

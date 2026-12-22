@@ -459,6 +459,7 @@ function wslBinDirs() {
     push(home + '/.local/bin');
     push(home + '/.npm-global/bin');
     push(home + '/.openagents/nodejs/node_modules/.bin');
+    push(home + '/.grok/bin');
     push(home + '/.cursor/bin');
     push(home + '/.amp/bin');
     push(home + '/.opencode/bin');

@@ -273,7 +273,7 @@ const HOSTED_PLATFORMS: Array<{ vars: string[]; reason: string }> = [
   { vars: ["COMMAND_CODE_API_KEY"], reason: "commandcode" },
   { vars: ["COPILOT_GITHUB_TOKEN"], reason: "copilot" },
   { vars: ["AMP_API_KEY"], reason: "amp" },
-  { vars: ["CURSOR_API_KEY"], reason: "cursor" },
+  { vars: ["GROK_BUILD_API_KEY", "CURSOR_API_KEY"], reason: "cursor" },
   { vars: ["CODEARTS_CLI_AK", "CODEARTS_CLI_SK"], reason: "codearts" },
   { vars: ["QODER_PERSONAL_ACCESS_TOKEN", "QODERCN_PERSONAL_ACCESS_TOKEN"], reason: "qoder" },
   { vars: ["KIRO_API_KEY"], reason: "kiro" },
@@ -516,6 +516,31 @@ async function probeGemini(o: {
  * misleading request.
  */
 export async function testLLMConnection(
+  env: Record<string, string>,
+  agentType?: string,
+): Promise<LLMTestResult> {
+  const result = await runConnectionTest(env, agentType)
+  return !result.success && clientOnlyRefusal(result.error)
+    ? { success: false, unsupported: true, reason: "clientOnly", error: result.error }
+    : result
+}
+
+/**
+ * A relay that serves only the coding CLIs it recognises, and refused this
+ * test for not being one: `HTTP 403: {"error":{"code":"client_not_allowed",
+ * "message":"本站仅支持编程客户端使用：Codex、Claude Code、OpenCode、…"}}`. Shown
+ * as a failed key, though the agent's own CLI may well be let through. Only
+ * these words: an English "only allows authorized clients" is as likely a key
+ * refused for real. The device-side probe reads it the same way (core
+ * probe.js).
+ */
+const CLIENT_ONLY_REFUSAL = /client_not_allowed|仅支持[^。.\n]{0,24}客户端/i
+
+function clientOnlyRefusal(error: string | undefined): boolean {
+  return CLIENT_ONLY_REFUSAL.test(error || "")
+}
+
+async function runConnectionTest(
   env: Record<string, string>,
   agentType?: string,
 ): Promise<LLMTestResult> {

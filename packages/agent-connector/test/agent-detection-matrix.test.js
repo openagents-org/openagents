@@ -57,6 +57,7 @@ const LOC = {
   opencode: '.opencode/bin',
   kimi: '.kimi-code/bin',
   cursor: '.cursor/bin',
+  grok: '.grok/bin',
   amp: '.amp/bin',
   // uv keys its tool venv by the DISTRIBUTION name, so OpenWorker's is
   // `coworker`. This is the location that exists even when uv's copy into the
@@ -173,7 +174,14 @@ const WHERE = {
     [LOC.localBin, 'npm -g with prefix=~/.local', 'npm'],
     [LOC.winget, 'winget install GitHub.CopilotCLI', 'installer'],
   ],
+  // Grok Build (formerly Cursor; type `cursor`). Its installers keep the CLI in
+  // $GROK_HOME/bin (default ~/.grok/bin) — on Windows that is the only place,
+  // reached through a registry PATH edit a running daemon never sees — and on
+  // macOS/Linux also link it into ~/.local/bin. The legacy cursor.com routes
+  // stay detected for a device that never moved.
   cursor: [
+    [LOC.grok, 'x.ai/cli/unified installer ($GROK_HOME/bin)', 'installer'],
+    [IS_WINDOWS ? null : LOC.localBin, 'x.ai/cli/unified installer (~/.local/bin link)', 'installer'],
     [LOC.cursor, 'cursor.com/install (~/.cursor/bin layout)', 'installer'],
     // What the current cursor.com/install actually does on Unix: unpack into
     // ~/.local/share/cursor-agent/versions/<v> and symlink into ~/.local/bin.

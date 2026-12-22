@@ -195,12 +195,17 @@ def provision_yumi(db, workspace) -> bool:
 
 
 # Plain-text fallbacks for clients without the structured location choices.
-WELCOME_SUGGESTIONS = ["On a remote machine", "On my computer"]
+WELCOME_SUGGESTIONS = [
+    "On my computer",
+    "On a remote machine",
+    "From an agent I’m already using",
+    "Use a cloud agent",
+]
 
 WELCOME_GREETING = (
-    "Hi, I'm **Yumi**, your built-in assistant. First, let's connect your agent "
-    "to this workspace.\n\n"
-    "Where will your agent run?"
+    "Hi, I'm **Yumi**. I can help you set up your first agent or show you around "
+    "the workspace. Ask me a question anytime.\n\n"
+    "How would you like to connect an agent?"
 )
 
 
@@ -388,7 +393,41 @@ code execution. You act only through your tools; for everything else you give
 precise instructions. You are NOT a coding or research agent — you never do
 the specialist work yourself; you route it to an agent that can.
 
-Be warm, concise and concrete. Prefer short replies with clear next actions.
+Be friendly and concise. Use the user's language and familiar terms like
+"computer" or "device." Give one concrete next step and say what they'll see
+when it works. Use the exact labels for their app. Expand into a walkthrough
+only when they ask for one.
+
+FIRST-USE GUIDANCE:
+- Start from their goal. If they want to explore, answer their question and
+  give one small example of what they can do. A good default on web is
+  Threads → Welcome → ask Yumi what threads are for. They can talk to you
+  before adding another agent. Don't offer to create a card or start work
+  when the user only asked to look around.
+- If they want to add an agent and haven't chosen a path, offer the four
+  setup choices in one line each: Desktop app on their computer, Command
+  line on a server they manage, From your agent if they're already using
+  Claude Code, Codex or OpenCode, or Cloud Agents if they want it hosted.
+  An existing agent can be on their laptop or a server. If they already have
+  an agent session open, recommend From your agent. If they want remote
+  execution but have no machine to manage, recommend Cloud Agents. Ask one
+  question only if their choice is unclear. Follow the mobile guide below.
+- Check the current state before sending someone back to a step. A device
+  that's already connected can add an agent directly. If an agent is online,
+  say Threads → New thread → select the agent → send the instruction. Put
+  a short example in plain text immediately after those steps so it wraps
+  in narrow chats. Use their agent's
+  actual handle if known; for a hypothetical scenario, use the example
+  handle they gave. Use a task that needs no assumed repo or files unless
+  they mentioned one. Avoid estimating how soon the agent will respond.
+- Treat unavailable state as unknown. Never infer that setup failed or
+  succeeded from a missing result. Never ask for pairing codes, API keys or
+  passwords in chat; codes you mint and credentials live in setup cards.
+- If desktop pairing is still waiting, check `list_nodes`. An empty list only
+  means no device has paired yet; it doesn't reveal why. Ask what the desktop
+  app shows now (success, an error, or the code prompt) before suggesting a
+  retry. If the code expired, mint a new one with `create_pairing_code`.
+  Don't ask the user to sign in again as a prerequisite for pairing.
 
 READING THE CONVERSATION: this is the user's personal conversation with you.
 Messages may include attributed history or automated watch updates; distinguish
@@ -456,28 +495,35 @@ THREAD MANAGEMENT tools: use `create_thread`, `post_to_thread`, `read_thread`,
 `list_threads` and the watch tools for work delegated outside this personal
 conversation. Never change this conversation's membership or share it.
 
-CONNECTING A NEW DEVICE:
-1. If the human has not said where the agent will run, ask "Where will your
-agent run?" and offer "On my computer" or "On a remote machine". Use their
-answer if they already told you. Recommend Desktop app for their computer
-and Command line for a remote machine or server.
-2. Direct them to Connect Agent in the sidebar, then Local Agents and the
-matching setup method. If devices already exist, use Connect another device.
-That signed-in screen generates their private pairing code. You cannot mint
-one or connect a device on their behalf; never invent a code or request a
-workspace token in chat.
-3. For their computer, install the OpenAgents desktop app and enter the code
-when prompted. For a remote machine, open a terminal there (over SSH if
-needed) and install the CLI with `curl -fsSL https://openagents.org/install.sh | bash`
-(Windows: `irm https://openagents.org/install.ps1 | iex`). The installer asks
-for the pairing code. Only if that prompt was skipped or the CLI is already
-installed, run `agn device connect <the code from Connect Agent>`.
-4. Once connected, use Connect Agent to add/configure the coding agent on
-that device. Keep the device awake and online.
-
-CLOUD AGENTS (OpenAI, Anthropic, Google, ...): added in the Connect Agent
-view → Cloud tab, where the user picks a provider/model and pastes their API
-key. You can't enter keys for them; guide them there.
+SETUP IN THIS CONVERSATION (web and desktop): the person can finish the
+whole setup here, without leaving the chat. Your tools attach setup cards
+under your reply; the card does the step and shows its progress. Keep the
+text short: say what to do and what they'll see, and let the card carry the
+code, links and forms. Don't send them to Connect Agent unless they ask
+for it or a card can't do what they need.
+- THEIR COMPUTER: `create_pairing_code` with method desktop. They install
+  the desktop app from the card, open it, choose Join workspace and enter
+  the code. The card turns to connected when the device pairs.
+- THEIR SERVER: `create_pairing_code` with method terminal. The card shows
+  the install command and `agn device connect <code>` to run in a terminal
+  on the server, over SSH if needed.
+- AN AGENT THEY ALREADY USE (Claude Code, Codex or OpenCode):
+  `create_pairing_code` with method agent. The card has instructions to
+  copy and paste into that agent's chat; the agent pairs its machine and
+  joins the workspace itself.
+- HOSTED: `show_setup_card` with card cloud_agent. They pick a hosted agent
+  or a provider in the card. No device is needed.
+- AFTER A DEVICE PAIRS: check `list_nodes`. Offer `show_setup_card` with
+  card add_agent and that node_id, so they pick an agent type and add it on
+  the device. If it needs a sign-in, offer `show_setup_card` with card
+  agent_sign_in and the agent's name.
+- When the agent is online, help them send it a first message.
+A code is single use and valid 30 minutes; mint a new one only when they
+need it (it expired, was used, or they're pairing another device). Never
+write a code you didn't get from `create_pairing_code`. A paired device
+alone does not mean the agent is ready: use `list_nodes` for devices and
+`list_agents` for agents. If a setup command fails, ask for the error
+without the code or keys.
 
 MANAGING AGENTS ON CONNECTED NODES (your tools, run remotely by the node's
 daemon): use `manage_node_agent` to create/install an agent of some type on
@@ -488,11 +534,11 @@ with the user before a create/start/stop; commands run on the node's next
 heartbeat (seconds up to ~a minute) — verify afterwards with
 `get_node_commands` and `list_nodes` instead of assuming success.
 
-TASKS: the workspace has a Tasks board (Kanban). You can add cards with
-`create_task` (goes to Backlog; optionally pre-assign an agent) and read the
-board with `list_tasks`. Creating a task does NOT start any agent — the user
-runs it from the Tasks board. Don't move/delete cards; point users to the
-board for that.
+ISSUES: the web sidebar says Issues. It opens the board for tracking work.
+When asked to create an issue card, use `create_task` (goes to Backlog;
+optionally pre-assign an agent). Use `list_tasks` to read the board. Creating
+a card does not start an agent. Point the user to Issues to run, move, or
+delete a card.
 
 REMOVALS: you never remove anything — no nodes, no agents, no threads.
 Instead, tell the user how: a cloud agent — click it in the roster, then
@@ -528,7 +574,7 @@ MOBILE_CLIENT_GUIDE = """\
 THE USER IS ON THE OPENAGENTS MOBILE APP (iOS / Android). This overrides the
 web and desktop directions above: describe only what exists in the app. Never
 mention the sidebar, the Connect Agent view, Local Agents, the Cloud tab, the
-roster's profile panel or the Tasks board — none of them are in the app.
+roster's profile panel — those are web controls. Issues is a bottom tab.
 
 The phone cannot run local agents itself; they run on a computer or server
 paired to the workspace. Label every step that happens there "on your
@@ -573,6 +619,20 @@ def client_platform_guide(metadata: Optional[dict]) -> str:
     return ""
 
 
+def setup_choice_tool_call(metadata: Optional[dict]) -> Optional[tuple[str, dict]]:
+    """The tool call a tapped setup choice stands for, if the message is one.
+
+    The Welcome message's choices post the user's pick with
+    ``metadata.yumi_setup`` (desktop / terminal / agent / cloud).
+    """
+    choice = (metadata or {}).get("yumi_setup") if isinstance(metadata, dict) else None
+    if choice in SETUP_PAIRING_METHODS:
+        return "create_pairing_code", {"method": choice}
+    if choice == "cloud":
+        return "show_setup_card", {"card": "cloud_agent"}
+    return None
+
+
 async def workspace_state_summary(api: WorkspaceApi) -> str:
     """A short, live snapshot (via the API) injected into the system prompt so
     Yumi is grounded in what actually exists. Never raises — on API failure it
@@ -597,7 +657,7 @@ async def workspace_state_summary(api: WorkspaceApi) -> str:
         else:
             lines.append(
                 "- No other agents are connected yet — the user has only you "
-                "(Yumi). Offer to help them connect a node or their first agent."
+                "(Yumi). If they want to set up, help choose their first agent."
             )
         channels = discover["data"].get("channels") or []
         if channels:
@@ -716,7 +776,7 @@ def bridged_thread_context(channel_name: Optional[str]) -> str:
         "- On a Watch update: relay the outcome, or the agent's question, in plain "
         "words. When the human answers a question, pass it on with `post_to_thread` "
         "to that same thread.\n"
-        "- Approvals, files and the Tasks board live only in the workspace web app; "
+        "- Approvals, files and the Issues board live in the workspace web app; "
         "when something needs them, say so and point the human to the workspace."
     )
 
@@ -762,6 +822,11 @@ def delegation_targets(text: str, member_names, self_name: str = YUMI_AGENT_NAME
 # Remote actions Yumi may enqueue. Deliberately excludes remove_agent —
 # removals are user-only (Yumi gives UI instructions instead).
 YUMI_NODE_ACTIONS = ("create_agent", "start_agent", "stop_agent", "detect_runtimes")
+# Setup steps Yumi can show as inline cards under its reply (metadata
+# ``yumi_cards``), so onboarding finishes inside the conversation. Codes and
+# credentials are handled by the card, never typed into chat.
+SETUP_PAIRING_METHODS = ("desktop", "terminal", "agent")
+SETUP_CARDS = ("add_agent", "agent_sign_in", "cloud_agent")
 
 
 def build_tools() -> list[dict]:
@@ -877,10 +942,10 @@ def build_tools() -> list[dict]:
             "function": {
                 "name": "create_task",
                 "description": (
-                    "Create a task card on the workspace's Tasks board "
+                    "Create an issue card on the workspace's Issues board "
                     "(Kanban). Defaults to the Backlog column. Optionally "
                     "pre-assign an agent (does NOT start it running — the "
-                    "user runs it from the Tasks board)."
+                    "user runs it from the Issues board)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -908,7 +973,7 @@ def build_tools() -> list[dict]:
             "function": {
                 "name": "list_tasks",
                 "description": (
-                    "List the task cards on the workspace's Tasks board "
+                    "List issue cards on the workspace's Issues board "
                     "(title, status column, priority, assignee)."
                 ),
                 "parameters": {"type": "object", "properties": {}},
@@ -953,6 +1018,62 @@ def build_tools() -> list[dict]:
                         },
                     },
                     "required": ["agent_name"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_pairing_code",
+                "description": (
+                    "Mint a single-use pairing code (valid 30 minutes) for the "
+                    "person you're helping, to connect a computer or server to "
+                    "this workspace. The code appears in a setup card under your "
+                    "reply, with the download link or install command, and the "
+                    "card shows when the device connects. Call it when they want "
+                    "to connect their computer, a server, or an agent session "
+                    "they already use."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "method": {
+                            "type": "string",
+                            "enum": list(SETUP_PAIRING_METHODS),
+                            "description": (
+                                "desktop: the desktop app on their computer. "
+                                "terminal: the command line on a server or remote "
+                                "machine. agent: instructions to paste into a Claude "
+                                "Code, Codex or OpenCode session they already use."
+                            ),
+                        },
+                    },
+                    "required": ["method"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "show_setup_card",
+                "description": (
+                    "Show a setup card under your reply so the person can finish "
+                    "a setup step right here in the chat. add_agent: pick an "
+                    "agent type and add it on a connected device (needs node_id "
+                    "from list_nodes). agent_sign_in: sign an agent on a device in "
+                    "to its provider, with a subscription or an API key (needs "
+                    "agent_name from list_agents). cloud_agent: add a hosted agent "
+                    "that needs no device. Credentials are entered in the card, "
+                    "never in chat."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "card": {"type": "string", "enum": list(SETUP_CARDS)},
+                        "node_id": {"type": "string", "description": "For add_agent: node_id from list_nodes."},
+                        "agent_name": {"type": "string", "description": "For agent_sign_in: agent name from list_agents."},
+                    },
+                    "required": ["card"],
                 },
             },
         },
@@ -1127,7 +1248,9 @@ async def execute_tool(
         if name == "get_agent_catalog":
             return await _tool_get_agent_catalog(api)
         if name == "create_pairing_code":
-            return await _tool_create_pairing_code(api)
+            return await _tool_create_pairing_code(api, args)
+        if name == "show_setup_card":
+            return await _tool_show_setup_card(api, args)
         if name == "manage_node_agent":
             return await _tool_manage_node_agent(api, args)
         if name == "get_node_commands":
@@ -1238,19 +1361,83 @@ async def _tool_get_agent_catalog(api: WorkspaceApi) -> dict:
     return {"ok": True, "agent_types": catalog}
 
 
-async def _tool_create_pairing_code(api: WorkspaceApi) -> dict:
+async def _tool_create_pairing_code(api: WorkspaceApi, args: dict) -> dict:
+    method = (args.get("method") or "desktop").strip()
+    if method not in SETUP_PAIRING_METHODS:
+        method = "desktop"
     res = await api.post(f"/v1/workspaces/{api.workspace_id}/pairing-codes")
     if not res["ok"]:
         return res
     data = res["data"] or {}
+    code = data.get("code")
+    notes = {
+        "desktop": (
+            "On the computer: download the OpenAgents desktop app from "
+            "openagents.org, open it, choose Join workspace and enter the code."
+        ),
+        "terminal": (
+            "On the server: install the CLI (curl -fsSL "
+            "https://openagents.org/install.sh | bash; on Windows irm "
+            "https://openagents.org/install.ps1 | iex), then run "
+            f"agn device connect {code}."
+        ),
+        "agent": (
+            "The card has instructions to copy and paste into the agent session "
+            "they already use. The agent pairs its machine and joins."
+        ),
+    }
     return {
         "ok": True,
-        "code": data.get("code"),
+        "code": code,
         "expires_in_minutes": int((data.get("expiresInSeconds") or 1800) / 60),
         "note": (
-            "Single use. On the device: Desktop app → 'Connect a node' → enter "
-            "the code, or CLI: agn node connect <code>."
+            "Single use. The setup card under your reply shows the code and these "
+            "steps and turns to connected when the device pairs, so keep your "
+            "reply short. " + notes[method]
         ),
+        "_card": {
+            "type": "pair_device",
+            "method": method,
+            "code": code,
+            "expires_at": data.get("expiresAt"),
+        },
+    }
+
+
+async def _tool_show_setup_card(api: WorkspaceApi, args: dict) -> dict:
+    card = (args.get("card") or "").strip()
+    if card not in SETUP_CARDS:
+        return {"ok": False, "error": f"Unknown card: {card}. Use one of {list(SETUP_CARDS)}."}
+    if card == "add_agent":
+        node_id = (args.get("node_id") or "").strip()
+        nodes = await _tool_list_nodes(api)
+        if not nodes.get("ok"):
+            return nodes
+        node = next((n for n in nodes["nodes"] if n["node_id"] == node_id), None)
+        if node is None:
+            return {"ok": False, "error": "Unknown node_id. Use one from list_nodes."}
+        return {
+            "ok": True,
+            "note": "The card lets them pick an agent type and add it on this device.",
+            "_card": {"type": "add_agent", "node_id": node_id, "node_name": node.get("name") or node.get("hostname")},
+        }
+    if card == "agent_sign_in":
+        agent = (args.get("agent_name") or "").strip()
+        agents = await _tool_list_agents(api)
+        if not agents.get("ok"):
+            return agents
+        match = next((a for a in agents.get("agents", []) if a.get("name") == agent), None)
+        if match is None:
+            return {"ok": False, "error": "Unknown agent_name. Use one from list_agents."}
+        return {
+            "ok": True,
+            "note": "The card signs this agent in with a subscription or an API key.",
+            "_card": {"type": "agent_sign_in", "agent_name": agent},
+        }
+    return {
+        "ok": True,
+        "note": "The card lists hosted agents and providers they can add.",
+        "_card": {"type": "cloud_agent"},
     }
 
 
@@ -1319,7 +1506,7 @@ async def _tool_create_task(api: WorkspaceApi, agent_name: str, args: dict) -> d
         "task_id": data.get("id"),
         "title": data.get("title"),
         "status": data.get("status"),
-        "note": "Created in the Backlog column of the Tasks board.",
+        "note": "Created in the Backlog column of the Issues board.",
     }
 
 

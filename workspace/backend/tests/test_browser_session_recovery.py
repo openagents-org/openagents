@@ -271,3 +271,50 @@ async def test_restore_persists_created_identity_when_validation_overwrites_cach
     assert ('close_session', 'created-session') not in calls
     assert ('navigate', 'created-session') in calls
     assert ('get_page_info', 'created-session') in calls
+
+
+@pytest.mark.parametrize('path', ['screenshot', 'snapshot', None])
+def test_reads_hold_no_db_transaction_during_provider_io(client, db, workspace, saved_tab, monkeypatch, path):
+    """Provider calls can take a minute; a transaction held across them pins a
+    pooled connection and slow screenshots exhausted workers' pools."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session as OrmSession
+    tab, _ = saved_tab
+    tab_id = tab.id
+    db.commit()
+    manager = worker(monkeypatch, tab)
+    open_tx, seen = set(), []
+
+    def began(session, transaction, connection):
+        open_tx.add(session)
+
+    def ended(session, transaction):
+        if transaction.parent is None:
+            open_tx.discard(session)
+
+    async def provider(*args, **kwargs):
+        seen.append({s for s in open_tx if s is not db})
+        return {'result': {'url': 'https://example.com/editor', 'title': 'Editor'}}
+
+    manager._bf_call.side_effect = provider
+    async def shot(*_):
+        await provider()
+        return b'png'
+
+    async def tree(*_):
+        await provider()
+        return 'tree'
+
+    manager.screenshot = shot
+    manager.snapshot = tree
+    manager.get_current_url = AsyncMock(return_value=None)
+    event.listen(OrmSession, 'after_begin', began)
+    event.listen(OrmSession, 'after_transaction_end', ended)
+    try:
+        url = f'/v1/browser/tabs/{tab_id}' + (f'/{path}' if path else '?validate=true')
+        result = client.get(url, headers={'X-Workspace-Token': workspace['token']})
+    finally:
+        event.remove(OrmSession, 'after_begin', began)
+        event.remove(OrmSession, 'after_transaction_end', ended)
+    assert result.status_code == 200, result.text
+    assert seen and all(not sessions for sessions in seen), seen

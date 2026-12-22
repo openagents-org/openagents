@@ -18,7 +18,9 @@
  *     (exit 42, "Error resuming session: ...").
  */
 
-const { isFailedRun, failureDetail, classifyRunFailure } = require('./run-failure');
+const {
+  isFailedRun, failureDetail, classifyRunFailure, classifyFailureText, defaultGuidance,
+} = require('./run-failure');
 
 const CLI = 'Gemini CLI';
 
@@ -51,6 +53,37 @@ function classifyGeminiFailure({ code, stderr, error, errorMessages = [], secret
   });
 }
 
+// A stderr line that says the run failed. Stricter than run-failure's
+// TELLING_RE: on a run the CLI called a success, "please" and "not " are as
+// likely to be a Node deprecation notice ("Please use a userland alternative
+// instead.") as a failure.
+const QUIET_FAILURE_RE = /\berror\b|\bfail(?:ed|ure)?\b|denied|unable to|cannot|refused|invalid|not supported|unauthori[sz]ed|no longer supported/i;
+// Lines that look like a failure but are not why a finished run said nothing:
+// Node's own warnings, and retries the run went on to recover from.
+const QUIET_NOISE_RE = /^\(node:\d+\)|\b\w*Warning\b|\bretrying\b|\battempt \d+ failed\b/i;
+
+/**
+ * What to post for a run the CLI called a success that wrote no reply, or null
+ * for the plain "No response generated". Seen on the daily errors dashboard
+ * (2026-12-01): two users' Gemini agents answered every message that way, with
+ * the reason, if the CLI gave one, only in the daemon log. Only stderr lines
+ * that say something failed count, and only they are classified: startup
+ * chatter, Node warnings and recovered retries are not a reason.
+ */
+function quietRunMessage({ stderr, secrets = [] } = {}) {
+  const lines = String(stderr || '').split('\n')
+    .filter((l) => QUIET_FAILURE_RE.test(l) && !QUIET_NOISE_RE.test(l));
+  if (!lines.length) return null;
+  const text = lines.join('\n');
+  const detail = failureDetail({ stderr: text, secrets });
+  if (!detail) return null;
+  const kind = classifyFailureText(text);
+  const lead = kind
+    ? (GUIDANCE[kind] || defaultGuidance(kind, CLI))
+    : `${CLI} finished without a reply.`;
+  return `${lead}\n\nDetails: ${detail}`;
+}
+
 /**
  * Whether a failed resumed run earns one retry from a fresh session: only when
  * the resume itself failed, or when nothing says why. Retrying an auth, quota,
@@ -65,5 +98,6 @@ module.exports = {
   isFailedRun,
   failureDetail,
   classifyGeminiFailure,
+  quietRunMessage,
   retriesWithoutResume,
 };

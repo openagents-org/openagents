@@ -17,7 +17,7 @@
  * Reuses all shared connectivity / dispatch / state machinery in BaseAdapter;
  * only the Amp-specific subprocess invocation and parsing live here.
  *
- * Mirrors the Python adapter: sdk/src/openagents/adapters/amp.py
+ * Mirrors the Python adapter: openagents-sdk/src/openagents/adapters/amp.py
  */
 
 'use strict';

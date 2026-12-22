@@ -6,7 +6,7 @@
     "cline": "Cline Bot 出品的自主编程智能体 CLI。",
     "codex": "OpenAI 的终端编程智能体，支持 CLI 登录或 API 密钥。",
     "copilot": "GitHub 官方 Copilot 编程智能体（新的 copilot CLI，非已停用的 gh copilot 扩展）。",
-    "cursor": "Cursor 的 agent 模式 CLI，与编辑器共享上下文。",
+    "cursor": "Grok Build（原 Cursor），通过 grok 命令行在后台运行。",
     "gemini": "Google 开源命令行智能体，多模态、低延迟。",
     "antigravity": "Google 面向智能体的命令行工具（agy），Gemini CLI 的继任者。",
     "goose": "Block 开源的 AI 开发者智能体（CLI 测试版）。",
@@ -119,13 +119,13 @@
       "label": "模型名称",
       "hint": "要使用的模型（可选，留空则用账号默认模型）。"
     },
-    "CURSOR_API_KEY": {
+    "GROK_BUILD_API_KEY": {
       "label": "API 密钥",
-      "hint": "用于 CLI 认证的 Cursor API 密钥。"
+      "hint": "用于 CLI 认证的 Grok Build API 密钥。"
     },
-    "CURSOR_MODEL": {
+    "GROK_BUILD_MODEL": {
       "label": "模型名称",
-      "hint": "要使用的模型（如 claude-sonnet-4-6、gpt-4o）。"
+      "hint": "要使用的模型（如 grok-4.7、claude-sonnet-5-5）。"
     },
     "DEEPSEEK_API_BASE": {
       "label": "DeepSeek 接口地址",

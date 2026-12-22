@@ -16,6 +16,12 @@ import { RecommendedAgents } from "./components/recommended-agents"
 import { AgentsEmpty } from "./components/agents-empty"
 import { RemoveAgentDialog } from "./components/remove-agent-dialog"
 /** A type's marketplace page: its versions, update, uninstall and history. */
+/** The tools whose past sessions on this computer can be brought into a workspace. */
+const IMPORT_TOOLS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", hermes: "Hermes" }
+function importToolLabel(type: string | null | undefined): string | null {
+  return (type && IMPORT_TOOLS[type]) || null
+}
+
 function openMarketPage(type: string, returnTab?: string): void {
   useUiStore.getState().setInstallFocusAgent(type, returnTab)
   useUiStore.getState().setCurrentTab("install")
@@ -88,8 +94,10 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
     name: string
     type: string
   } | null>(null)
-  const [connectWsOpen, setConnectWsOpen] = useState(false)
-  const [connectWsAgent, setConnectWsAgent] = useState<string>("")
+  const [workspaceJoin, setWorkspaceJoin] = useState<{
+    agentName: string
+    createdFromSetup?: { type: string | null }
+  } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<Agent | null>(null)
   const [search, setSearch] = useState("")
@@ -104,7 +112,7 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
     setPage,
     pageSize,
     setPageSize,
-  } = useAgentsView(agents, search, filter, "recent")
+  } = useAgentsView(agents, search, filter, "added")
 
   useEffect(() => {
     mounted.current = true
@@ -140,8 +148,18 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
     renameAgent,
     disconnectAgent,
     openWorkspace,
+    openWorkspaceInBrowser,
     openAgentChat,
   } = useAgentActions(refresh, showToast, () => setRemoveTarget(null))
+
+  // Just joined a workspace from the Add agent form: open that workspace on
+  // "Import past sessions" for it. Read afresh — the bound workspace is only
+  // known once the join has gone through.
+  const openCreatedForImport = async (name: string): Promise<void> => {
+    const fresh = await window.api.listAgents().catch(() => null)
+    const agent = (fresh || agents).find((a) => a.name === name)
+    if (agent) await openWorkspace(agent, { importSessions: true })
+  }
 
   // One set of row actions for both views.
   const handlers: AgentActionHandlers = {
@@ -151,13 +169,11 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
       setConfigureAgent({ name: a.name, type: a.type })
       setConfigureOpen(true)
     },
-    onConnect: (a) => {
-      setConnectWsAgent(a.name)
-      setConnectWsOpen(true)
-    },
+    onConnect: (a) => setWorkspaceJoin({ agentName: a.name }),
     onRename: (a) => setRenameTarget(a),
     onDisconnect: (a) => disconnectAgent(a.name),
     onOpenWorkspace: (a) => openWorkspace(a),
+    onOpenInBrowser: (a) => void openWorkspaceInBrowser(a),
     onRemove: (a) => setRemoveTarget(a.name),
   }
 
@@ -204,7 +220,10 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
         justCreated.current = false
         setReturnTab(null)
       }}
-      onCreated={(name) => { justCreated.current = true; setConnectWsAgent(name); setConnectWsOpen(true) }} onChanged={() => void refresh()}
+      onCreated={(name) => {
+        justCreated.current = true
+        setWorkspaceJoin({ agentName: name, createdFromSetup: { type: setupType } })
+      }} onChanged={() => void refresh()}
       // The form stays open behind the type's page, unsaved edits and all,
       // and that page's Back returns here.
       onOpenType={(type) => openMarketPage(type, "dashboard")} /></React.Suspense>
@@ -270,13 +289,17 @@ export default function Agents({ showToast, overview = false }: AgentsProps): Re
       </div>
 
 
-      <ConnectWorkspaceDialog
-        open={connectWsOpen}
-        agentName={connectWsAgent}
-        onClose={() => setConnectWsOpen(false)}
+      {workspaceJoin && <ConnectWorkspaceDialog
+        key={workspaceJoin.agentName}
+        agentName={workspaceJoin.agentName}
+        onClose={() => setWorkspaceJoin(current => current === workspaceJoin ? null : current)}
         showToast={showToast}
         onConnected={refresh}
-      />
+        importTool={workspaceJoin.createdFromSetup
+          ? importToolLabel(agents.find((a) => a.name === workspaceJoin.agentName)?.type ?? workspaceJoin.createdFromSetup.type)
+          : null}
+        onImport={() => void openCreatedForImport(workspaceJoin.agentName)}
+      />}
 
       <RemoveAgentDialog
         name={removeTarget}

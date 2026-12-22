@@ -18,3 +18,18 @@ export function subscribeComposerPrefill(listener: Listener): () => void {
     listeners.delete(listener);
   };
 }
+
+type AttachListener = (conversationId: string, files: File[]) => void;
+const attachListeners = new Set<AttachListener>();
+
+/** Queue files in a thread's composer, as if the person had pasted them. */
+export function attachToComposer(conversationId: string, files: File[]): void {
+  for (const l of Array.from(attachListeners)) l(conversationId, files);
+}
+
+export function subscribeComposerAttach(listener: AttachListener): () => void {
+  attachListeners.add(listener);
+  return () => {
+    attachListeners.delete(listener);
+  };
+}

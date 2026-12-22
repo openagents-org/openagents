@@ -20,7 +20,9 @@ import { useBrowserControl } from './use-browser-control';
 import { useBrowserSession } from './use-browser-session';
 import { BrowserTabStrip } from './browser-tab-strip';
 import { BrowserPlaceholder, BrowserStatusBar, BrowserToolbar, type LiveState } from './browser-chrome';
+import { useStreamQuality } from '@/lib/browser-stream-quality';
 import { BrowserViewport } from './browser-viewport';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 /**
  * The shared browser: a tab strip, an address bar, the live page, and
@@ -28,6 +30,7 @@ import { BrowserViewport } from './browser-viewport';
  */
 export function BrowserView({ artifactTabId }: { artifactTabId?: string } = {}) {
   const t = useT();
+  const stream = useStreamQuality();
   const confirm = useConfirm();
   const {
     browserTabs, browserContexts, browserTabLimits, agents,
@@ -199,24 +202,25 @@ export function BrowserView({ artifactTabId }: { artifactTabId?: string } = {}) 
       {!artifactTabId && <DetailHeader
         title={<>
           <Globe className={cn('size-4 shrink-0', navigating ? 'animate-pulse text-warning' : 'text-foreground/70')} />
-          <p className="truncate text-sm font-medium">{tab?.title || asleepEntry?.context.name || t('browser.cloudBrowser')}</p>
+          <p className="truncate text-sm font-medium">{t('browser.cloudBrowser')}</p>
         </>}
       >
         {!isMobile && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => void toggleFullscreen()}
-            className="text-muted-foreground"
-            aria-label={fullscreen ? t('browser.restoreSize') : t('browser.expandFullPage')}
-            title={fullscreen ? t('browser.restoreSize') : t('browser.expandFullPage')}
-          >
-            {fullscreen ? <Minimize2 /> : <Maximize2 />}
-          </Button>
+          <WithTooltip label={fullscreen ? t('browser.restoreSize') : t('browser.expandFullPage')}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void toggleFullscreen()}
+              className="text-muted-foreground"
+              aria-label={fullscreen ? t('browser.restoreSize') : t('browser.expandFullPage')}
+            >
+              {fullscreen ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+          </WithTooltip>
         )}
       </DetailHeader>}
 
-      {!artifactTabId && <FeatureTourBanner feature="browser" />}
+      {!artifactTabId && <FeatureTourBanner feature="browser" subtle />}
 
       {!artifactTabId && (
         <BrowserTabStrip
@@ -264,6 +268,7 @@ export function BrowserView({ artifactTabId }: { artifactTabId?: string } = {}) 
           sendInput={sendInput}
           agentActive={activity.active}
           activityLabel={activityLabel}
+          quality={stream.quality}
         />
       )}
       {!tab && (
@@ -276,7 +281,8 @@ export function BrowserView({ artifactTabId }: { artifactTabId?: string } = {}) 
           onNewTab={() => setDialogOpen(true)}
         />
       )}
-      {tab && <BrowserStatusBar tab={tab} liveState={liveState} controlling={controlling} />}
+      {tab && <BrowserStatusBar tab={tab} liveState={liveState} controlling={controlling}
+        quality={tab.liveUrl && !stream.forced ? stream.quality : undefined} onQuality={stream.setQuality} />}
 
       <NewBrowserTabDialog open={dialogOpen} onOpenChange={setDialogOpen} />
     </div>

@@ -19,6 +19,8 @@
  *     not this turn's output, and must not reach the channel.
  *   - A session id the CLI no longer has fails session/load with JSON-RPC
  *     -32603 and data "Failed to start session: Session not found: <id>".
+ *     One another Kiro process has open fails with "Session is active in
+ *     another process (PID <n>)".
  *   - Without `--trust-all-tools` every tool call that needs approval arrives
  *     as a `session/request_permission` request offering allow_once /
  *     allow_always / reject_once; the tool_call update that precedes it
@@ -261,6 +263,19 @@ function isStaleSessionError(error) {
   return /session not found|no session found/i.test(text);
 }
 
+/**
+ * True when session/load refused because another Kiro process holds the
+ * session: "Failed to start session: Session is active in another process
+ * (PID 46900)" — the user's own `kiro-cli chat`, say. The channel moves to a
+ * new session, rebuilt from its recap, instead of failing the message (daily
+ * errors dashboard, 2026-12-01).
+ */
+function isSessionBusyError(error) {
+  if (!error) return false;
+  const text = `${error.message || ''} ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data || '')}`;
+  return /session is active in another process/i.test(text);
+}
+
 /** Flatten a JSON-RPC error into one line of text for classification. */
 function rpcErrorText(error) {
   if (!error) return '';
@@ -313,6 +328,7 @@ module.exports = {
   interpretUpdate,
   permissionOutcome,
   isStaleSessionError,
+  isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
 };

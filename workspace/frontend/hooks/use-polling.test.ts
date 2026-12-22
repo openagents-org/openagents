@@ -179,3 +179,72 @@ it('does not leave the old loop running when a refocus restarts polling', async 
   expect(h.dm.mock.calls.length - start).toBe(1);   // a leaked loop would poll here too
   await act(async () => root.unmount());
 });
+
+it('uses the workspace live stream instead of its own stream or polling, for threads and DMs', async () => {
+  const { LiveStreamContext } = await import('@/lib/live-stream-context');
+  const eventFns = new Set<(e: Record<string, unknown>) => void>();
+  const stream = {
+    onEvent: (fn: (e: Record<string, unknown>) => void) => { eventFns.add(fn); return () => eventFns.delete(fn); },
+    onResync: () => () => {},
+  };
+  const host = document.createElement('div');
+  root = createRoot(host);
+  function View({ sessionId }: { sessionId: string }) {
+    const state = useMessagePolling({ sessionId });
+    return React.createElement('div', null, state.messages.map(m => m.content).join(','));
+  }
+  const render = (sessionId: string) => act(async () => root.render(React.createElement(
+    LiveStreamContext.Provider, { value: { stream: stream as never, state: 'live' } },
+    React.createElement(View, { sessionId }),
+  )));
+  await render('thread');
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(FakeSource.instances).toHaveLength(0);
+  expect(h.poll).not.toHaveBeenCalled();
+  const send = (event: Record<string, unknown>) => act(async () => { eventFns.forEach(fn => fn(event)); });
+  await send({ id: 'e1', type: 'workspace.message.posted', source: 'human:me@example.com', target: 'channel/thread',
+    timestamp: 1, payload: { content: 'live hello' } });
+  await send({ id: 'e2', type: 'workspace.message.posted', source: 'human:me@example.com', target: 'channel/other',
+    timestamp: 2, payload: { content: 'elsewhere' } });
+  expect(host.textContent).toBe('live hello');
+
+  await render(SESSION);
+  const afterHistory = h.dm.mock.calls.length; // the DM's initial history load
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(h.dm.mock.calls.length).toBe(afterHistory); // and no polling after it
+  await send({ id: 'e3', type: 'workspace.message.posted', source: 'openagents:bot', target: 'human:me@example.com',
+    visibility: 'direct', timestamp: 3, payload: { content: 'dm via live' } });
+  expect(host.textContent).toContain('dm via live');
+});
+
+// Agent test 2026-12-09: with Hermes's DM open, OpenCode's DM reply to the same
+// person showed up in it. Both replies are addressed to that person; only the
+// sender tells which DM each belongs to.
+it('keeps another agent\'s DM reply to you out of the open DM', async () => {
+  const { LiveStreamContext } = await import('@/lib/live-stream-context');
+  const eventFns = new Set<(e: Record<string, unknown>) => void>();
+  const stream = {
+    onEvent: (fn: (e: Record<string, unknown>) => void) => { eventFns.add(fn); return () => eventFns.delete(fn); },
+    onResync: () => () => {},
+  };
+  const host = document.createElement('div');
+  root = createRoot(host);
+  function View() {
+    const state = useMessagePolling({ sessionId: SESSION });
+    return React.createElement('div', null, state.messages.map(m => m.content).join(','));
+  }
+  await act(async () => root.render(React.createElement(
+    LiveStreamContext.Provider, { value: { stream: stream as never, state: 'live' } },
+    React.createElement(View),
+  )));
+  const send = (event: Record<string, unknown>) => act(async () => { eventFns.forEach(fn => fn(event)); });
+  await send({ id: 'o1', type: 'workspace.message.posted', source: 'openagents:opencode', target: 'human:me@example.com',
+    visibility: 'direct', timestamp: 1, payload: { content: 'from opencode' } });
+  await send({ id: 'b1', type: 'workspace.message.posted', source: 'openagents:bot', target: 'human:me@example.com',
+    visibility: 'direct', timestamp: 2, payload: { content: 'from bot' } });
+  await send({ id: 'm1', type: 'workspace.message.posted', source: 'human:me@example.com', target: 'openagents:bot',
+    visibility: 'direct', timestamp: 3, payload: { content: 'to bot' } });
+  await send({ id: 'm2', type: 'workspace.message.posted', source: 'human:me@example.com', target: 'openagents:opencode',
+    visibility: 'direct', timestamp: 4, payload: { content: 'to opencode' } });
+  expect(host.textContent).toBe('from bot,to bot');
+});

@@ -53,8 +53,12 @@
     "back": "Back",
     "previewLabel": "OpenAgents Workspace showing navigation, threads, and a conversation with Claude and Codex",
     "previewCaption": "Workspace preview · Sample content",
-    "joinWithCode": "Join a workspace with a pairing code",
-    "signIn": "Sign in to OpenAgents on desktop"
+    "continueWithBrowser": "Continue with Google, GitHub, or Apple",
+    "browserHint": "Finishes in your browser. Already signed in on the web? You'll go straight in.",
+    "emailSignIn": "Sign in with email",
+    "emailSignUp": "Sign up with email",
+    "hasCode": "Have a pairing code?",
+    "joinWithCode": "Join a workspace directly"
   },
   "workspaceLoadFailed": "Unable to open Workspace. Please try again.",
   "workspaceBundleMissing": "This installation is missing the Workspace component. Please reinstall OpenAgents.",

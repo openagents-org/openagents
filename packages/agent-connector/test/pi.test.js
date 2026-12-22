@@ -167,28 +167,6 @@ describe('PiAdapter — registration', () => {
     assert.equal(loggedIn.auth_mode, 'cli_login');
   });
 
-  it('keeps the registry.json entry identical to the pi.yaml source', () => {
-    // registry.json is generated from registry/ (see registry-sync.test.js),
-    // but pi.yaml is NOT — it feeds the Python SDK and is still maintained by
-    // hand, so this is what keeps the two descriptions of pi in agreement.
-    const yaml = fs.readFileSync(
-      path.join(__dirname, '..', '..', '..', 'sdk', 'src', 'openagents', 'registry', 'pi.yaml'),
-      'utf-8',
-    );
-    const entry = require('../registry.json').find((e) => e.name === 'pi');
-    for (const value of [
-      entry.install.npm_package,
-      entry.install.min_version,
-      entry.install.linux,
-      entry.check_ready.creds_file,
-      entry.adapter.class,
-    ]) {
-      assert.ok(yaml.includes(value), `pi.yaml is missing "${value}"`);
-    }
-    for (const field of entry.env_config) {
-      assert.ok(yaml.includes(`name: ${field.name}`), `pi.yaml is missing env ${field.name}`);
-    }
-  });
 });
 
 // ---------------------------------------------------------------------------

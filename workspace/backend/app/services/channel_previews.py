@@ -5,9 +5,16 @@ from app.models import EventRecord
 
 
 def latest_channel_query(workspace_id, event_type, visibility_filters=(), *,
-                         postgres=False, events=None):
+                         postgres=False, events=None, hidden_targets=()):
+    """`hidden_targets` are whole channels the viewer may not see.
+
+    They are dropped as targets, not as a per-event filter: as an event filter
+    the newest-first scan of a hidden channel matches nothing and so reads that
+    channel's entire history before giving up.
+    """
     events = events if events is not None else EventRecord.__table__
     e = events.c
+    hidden_targets = sorted(hidden_targets)
     # Keep this literal predicate identical to the partial index predicate.
     # No user input is interpolated into SQL.
     channel_filter = e.target.like(literal_column("'channel/%'"))
@@ -29,11 +36,15 @@ def latest_channel_query(workspace_id, event_type, visibility_filters=(), *,
         latest = (select(e.id).where(*filters, e.target == targets.c.target)
                   .order_by(e.timestamp.desc(), e.id.desc()).limit(1)
                   .correlate(targets).lateral())
-        winners = (select(latest.c.id).select_from(targets.join(latest, true()))
-                   .cte('preview_winners'))
+        winners = select(latest.c.id).select_from(targets.join(latest, true()))
+        if hidden_targets:
+            winners = winners.where(targets.c.target.notin_(hidden_targets))
+        winners = winners.cte('preview_winners')
     else:
         # SQLite has no LATERAL. Rank only narrow IDs, then fetch the payloads
         # of winning rows. Use the same deterministic tie-break as PostgreSQL.
+        if hidden_targets:
+            filters += (e.target.notin_(hidden_targets),)
         ranked = select(e.id, func.row_number().over(
             partition_by=e.target,
             order_by=(e.timestamp.desc(), e.id.desc()),

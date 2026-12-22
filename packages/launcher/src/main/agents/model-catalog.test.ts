@@ -11,6 +11,7 @@ vi.mock("./llm-test", () => ({ httpRequestJson }))
 
 import {
   listAgentModels,
+  parseCursorModels,
   parseOpencodeModels,
   parseStepCodeModels,
 } from "./model-catalog"
@@ -125,10 +126,11 @@ describe("listAgentModels — the form's auth path decides the source", () => {
     const runCli = vi.fn().mockResolvedValue("auto - Auto (default)")
     await listAgentModels(
       "cursor",
-      { CURSOR_API_KEY: "key-from-form" },
+      { GROK_BUILD_API_KEY: "key-from-form" },
       { runCli },
       "key",
     )
+    // The form's GROK_BUILD_API_KEY reaches grok as CURSOR_API_KEY, the name it reads.
     expect(runCli).toHaveBeenCalledWith("cursor", ["--list-models"], {
       CURSOR_API_KEY: "key-from-form",
     })
@@ -138,7 +140,7 @@ describe("listAgentModels — the form's auth path decides the source", () => {
     const runCli = vi.fn().mockResolvedValue("auto - Auto (default)")
     await listAgentModels(
       "cursor",
-      { CURSOR_API_KEY: "key-from-form" },
+      { GROK_BUILD_API_KEY: "key-from-form" },
       { runCli },
       "login",
     )
@@ -299,6 +301,29 @@ describe("listAgentModels — cursor, via its own CLI", () => {
     )
     expect(r.models).toEqual([])
     expect(r.source).toBe("none")
+  })
+
+  // Grok Build (formerly Cursor) — verbatim `grok --list-models`, grok 2.0.21.
+  it("reads grok's bulleted list, default starred", async () => {
+    const out = [
+      "You are logged in with cursor.com.",
+      "",
+      "Default model: grok-4.7",
+      "",
+      "Available models:",
+      "  - default",
+      "  * grok-4.7 (default)",
+      "  - claude-opus-5-5",
+    ].join("\n")
+    const r = await listAgentModels("cursor", {}, { runCli: vi.fn().mockResolvedValue(out) })
+    expect(r.source).toBe("cli")
+    expect(r.models.map((m) => m.id)).toEqual(["default", "grok-4.7", "claude-opus-5-5"])
+  })
+
+  it("a signed-out grok's lone placeholder is no list", async () => {
+    // grok exits 0 here, both signed out and for a key it refused.
+    const out = "You are not authenticated.\n\nDefault model: default\n\nAvailable models:\n  * default (default)\n"
+    expect(parseCursorModels(out)).toEqual([])
   })
 })
 

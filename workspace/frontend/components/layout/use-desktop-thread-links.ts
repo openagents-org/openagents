@@ -46,7 +46,10 @@ export function useDesktopThreadLinks(): void {
       if (!(anchor instanceof HTMLAnchorElement)) return;
       const { workspace: current } = latest.current;
       if (!current) return;
-      const href = anchor.href;
+      // Message bodies write workspace links as app paths (`/acme/threads/…`);
+      // read those against the web app's origin, not this window's.
+      const raw = anchor.getAttribute('href') ?? '';
+      const href = raw.startsWith('/') && !raw.startsWith('//') ? new URL(raw, shareOrigin()).toString() : anchor.href;
       const link = workspaceThreadLink(href, [shareOrigin()], [current.slug, current.workspaceId].filter(Boolean) as string[]);
       if (!link) return;
       event.preventDefault();

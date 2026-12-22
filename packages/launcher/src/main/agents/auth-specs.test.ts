@@ -4,6 +4,7 @@ import {
   CORE_AGENTS,
   CREDENTIAL_ENV,
   DUAL_LOGIN_AGENTS,
+  HOSTED_LOGIN_AGENTS,
   keylessAuth,
   launcherAuthFields,
 } from "./auth-specs"
@@ -224,5 +225,42 @@ describe("fields a sign-in cannot make optional", () => {
   it("leaves the other dual-login agents' fields optional", () => {
     for (const type of ["claude", "codex", "gemini"])
       expect(Object.values(required(type)).some(Boolean)).toBe(false)
+  })
+})
+
+/**
+ * `hermes status`, abridged from a real run (hermes-agent 2026-08). Only OAuth
+ * providers print "✓ logged in"; one configured with an API key shows up in the
+ * Environment block's "Provider:" line, which reads "Auto" with nothing set up.
+ */
+describe("hermes sign-in probe", () => {
+  const spec = HOSTED_LOGIN_AGENTS.hermes
+  const status = (provider: string, portal: string) =>
+    `◆ Environment\n  Project:      /Users/a/.hermes/hermes-agent\n  Model:        deepseek-v4-pro\n  Provider:     ${provider}\n\n`
+    + `◆ API Keys\n  OpenRouter    ✗ (not set)\n  DeepSeek      ✓ sk-b...c41d\n\n`
+    + `◆ Auth Providers\n  Nous Portal   ${portal}\n  OpenAI Codex  ✗ not logged in (run: hermes model)\n`
+
+  // Agent test HM-3: the launcher said "not signed in" while Hermes answered.
+  it("counts a provider set up with an API key", () => {
+    expect(loginVerdict(spec, status("DeepSeek", "✗ not logged in (run: hermes portal)"), 0)).toBe(true)
+    expect(loginVerdict(spec, status("Custom endpoint", "✗ not logged in (run: hermes portal)"), 0)).toBe(true)
+  })
+
+  it("counts an OAuth sign-in, as before", () => {
+    expect(loginVerdict(spec, status("Auto", "✓ logged in"), 0)).toBe(true)
+  })
+
+  it("reads nothing configured as signed out, also with CRLF and colour", () => {
+    expect(loginVerdict(spec, status("Auto", "✗ not logged in (run: hermes portal)"), 0)).toBe(false)
+    const windows = status("Auto", "✗ not logged in (run: hermes portal)").replace(/\n/g, "\r\n")
+    expect(loginVerdict(spec, windows, 0)).toBe(false)
+    const esc = String.fromCharCode(27)
+    const coloured = status(`${esc}[33mAuto${esc}[0m`, "✗ not logged in (run: hermes portal)")
+    expect(loginVerdict(spec, coloured, 0)).toBe(false)
+  })
+
+  it("does not count a provider whose key is not set", () => {
+    const out = status("OpenRouter", "✗ not logged in (run: hermes portal)")
+    expect(loginVerdict(spec, out, 0)).toBe(false)
   })
 })

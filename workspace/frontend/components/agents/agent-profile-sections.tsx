@@ -4,14 +4,14 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Check, Copy, KeyRound, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 import type { CloudAgentConfig } from '@/lib/types';
+import { ProfileCollapsibleSection, ProfileSection } from './agent-profile-section';
 
 export interface InfoItem { icon: ReactNode; label: string; value: string; copyable?: boolean }
 
@@ -20,39 +20,26 @@ export function ConnectionDetailsCard({ items }: { items: InfoItem[] }) {
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   return (
-    <Card size="sm" className="gap-0 py-0">
-      <CardHeader className="border-b py-2.5">
-        <span className="text-xs font-medium">{t('agents.connectionDetails')}</span>
-      </CardHeader>
-      <CardContent className="divide-y py-3">
-        {items.map((item) => (
-          <div key={item.label} className="flex items-start gap-3 px-3.5 py-3">
-            <div className="flex w-20 shrink-0 items-center gap-1.5 pt-px">
-              <span className="text-muted-foreground">{item.icon}</span>
-              <span className="text-xs text-muted-foreground">{item.label}</span>
+    <ProfileCollapsibleSection title={t('agents.connectionDetails')}>
+      <dl className="flex flex-col gap-4">
+        {items.map((item) => {
+          const copyLabel = t('agents.copyField', { field: item.label });
+          return (
+            <div key={item.label} className="min-w-0">
+              <dt className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">{item.icon}{item.label}</dt>
+              <dd className="flex min-w-0 items-start justify-between gap-2">
+                <span className="min-w-0 break-all font-mono text-xs leading-relaxed">{item.value}</span>
+                {item.copyable && (
+                  <WithTooltip label={copyLabel}><Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={copyLabel} onClick={() => copyToClipboard(item.value)}>
+                        {isCopied ? <Check /> : <Copy />}
+                      </Button></WithTooltip>
+                )}
+              </dd>
             </div>
-            <div className="flex min-w-0 flex-1 items-start gap-1">
-              <span className={cn(
-                'text-sm leading-snug break-all',
-                item.label !== 'Type' ? 'font-mono' : 'font-medium capitalize',
-              )}>
-                {item.value}
-              </span>
-              {item.copyable && (
-                <Button
-                  variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground"
-                  title={t('agents.copyField', { field: item.label })}
-                  aria-label={t('agents.copyField', { field: item.label })}
-                  onClick={() => copyToClipboard(item.value)}
-                >
-                  {isCopied ? <Check /> : <Copy />}
-                </Button>
-              )}
-            </div>
-          </div>
-        ))}
-      </CardContent>
-    </Card>
+          );
+        })}
+      </dl>
+    </ProfileCollapsibleSection>
   );
 }
 
@@ -81,11 +68,8 @@ export function CloudConfigCard({ agentName, config, onUpdated }: { agentName: s
   }, [agentName, newApiKey, onUpdated]);
 
   return (
-    <Card size="sm" className="gap-0 py-0">
-      <CardHeader className="border-b py-2.5">
-        <span className="text-xs font-medium">{t('agents.cloudConfiguration')}</span>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 py-3">
+    <ProfileSection title={t('agents.cloudConfiguration')}>
+      <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">{t('agents.fieldApiKey')}</span>
@@ -106,10 +90,10 @@ export function CloudConfigCard({ agentName, config, onUpdated }: { agentName: s
                 className="h-7 min-w-0 flex-1 font-mono text-xs"
                 autoFocus
               />
-              <Button onClick={handleUpdateApiKey} disabled={savingKey || !newApiKey} size="xs">
+              <Button onClick={handleUpdateApiKey} disabled={savingKey || !newApiKey} size="sm">
                 {savingKey ? <Spinner /> : t('common.save')}
               </Button>
-              <Button onClick={() => { setEditingKey(false); setNewApiKey(''); }} variant="outline" size="xs">
+              <Button onClick={() => { setEditingKey(false); setNewApiKey(''); }} variant="outline" size="sm">
                 {t('common.cancel')}
               </Button>
             </div>
@@ -125,8 +109,8 @@ export function CloudConfigCard({ agentName, config, onUpdated }: { agentName: s
             <p className="line-clamp-3 text-xs whitespace-pre-wrap text-foreground">{config.systemPrompt}</p>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </ProfileSection>
   );
 }
 
@@ -135,17 +119,11 @@ export function CloudConfigCard({ agentName, config, onUpdated }: { agentName: s
 export function DangerZoneCard({ onRemove }: { onRemove: () => void }) {
   const t = useT();
   return (
-    <Card size="sm" className="gap-0 py-0 ring-destructive/30">
-      <CardHeader className="border-b py-2.5">
-        <span className="text-xs font-medium text-destructive">{t('agents.dangerZone')}</span>
-      </CardHeader>
-      <CardContent className="flex items-center justify-between gap-3 py-3">
+    <ProfileCollapsibleSection title={t('agents.dangerZone')}>
+      <div className="flex flex-col items-start gap-3">
         <p className="text-xs leading-relaxed text-muted-foreground">{t('agents.removeAgentHint')}</p>
-        <Button variant="destructive" size="sm" className="shrink-0" onClick={onRemove}>
-          <Trash2 data-icon="inline-start" />
-          {t('agents.remove')}
-        </Button>
-      </CardContent>
-    </Card>
+        <Button variant="destructive" size="sm" onClick={onRemove}><Trash2 data-icon="inline-start" />{t('agents.remove')}</Button>
+      </div>
+    </ProfileCollapsibleSection>
   );
 }

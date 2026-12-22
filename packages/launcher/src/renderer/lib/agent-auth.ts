@@ -17,7 +17,7 @@ export { AUTH_MODE_KEY, CLI_LOGIN }
  * login-only and keep the wizard.
  *
  * Note: a catalog entry's own `env_config` can't be trusted here — Cursor's
- * registry entry still lists CURSOR_API_KEY even though the launcher hides it
+ * registry entry still lists GROK_BUILD_API_KEY even though the launcher hides it
  * (getEnvFields → []). Always pass the resolved getEnvFields result.
  */
 export function isLoginOnlyAgent(
