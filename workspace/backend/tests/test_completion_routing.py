@@ -121,6 +121,48 @@ def test_retry_with_new_event_id_does_not_dispatch_twice(db, setup):
     assert model.await_count == 1
 
 
+def test_explicit_leading_mention_routes_without_completion(db, setup):
+    """A fresh agent post that opens with an @mention routes deterministically.
+
+    completion_targets only arbitrates completed replies it can correlate; an
+    agent's explicit hand-off must not strand on __no_response__ when that
+    gate is closed.
+    """
+    ws, ch, _, model = setup
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}',
+                        '@agent-worker please review the OAuth change.')
+    assert route(db, setup, event) == ['agent-worker']
+    model.assert_not_awaited()
+
+
+def test_explicit_targets_metadata_routes_without_completion(db, setup):
+    """metadata.explicit_targets — the workspace_handoff contract — routes."""
+    ws, ch, _, model = setup
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}',
+                        'Implemented OAuth; handing off for review.')
+    event.metadata['explicit_targets'] = ['agent-worker']
+    assert route(db, setup, event) == ['agent-worker']
+    model.assert_not_awaited()
+
+
+def test_explicit_empty_targets_wake_nobody(db, setup):
+    """An agent declaring explicit_targets: [] explicitly asks for no wakeup."""
+    ws, ch, _, model = setup
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}',
+                        'Implemented OAuth. Let me know if you want anything else.')
+    event.metadata['explicit_targets'] = []
+    assert route(db, setup, event) == ['__no_response__']
+    model.assert_not_awaited()
+
+
+def test_completion_still_arbitrates_non_explicit_replies(db, setup):
+    """Completed replies without explicit addressing keep completion routing."""
+    ws, ch, _, model = setup
+    event = completion(ws, ch)
+    assert route(db, setup, event) == ['agent-worker']
+    assert model.await_count == 1
+
+
 def test_parallel_assignees_finish_before_followup_decision(db, setup):
     ws, ch, root, model = setup
     root.metadata_ = {'target_agents': ['agent-master', 'agent-worker']}
