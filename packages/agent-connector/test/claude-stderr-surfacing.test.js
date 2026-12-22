@@ -103,6 +103,11 @@ describe('ClaudeAdapter._formatClaudeError', () => {
     assert.doesNotMatch(out, /key may be invalid/);
   });
 
+  test('says Kiro\'s used-up credits are out of credit, not a rate limit', () => {
+    const out = adapter._formatClaudeError('API Error: Request rejected (429) · Kiro: Kiro credits used up in us-east-1; eu-central-1 not enabled');
+    assert.match(out, /out of credit/);
+  });
+
   test('says a spent relay account is out of credit', () => {
     const out = adapter._formatClaudeError('Failed to authenticate. API Error: 403 organization balance exhausted（CRE-f7e299a8f4）');
     assert.match(out, /out of credit/);

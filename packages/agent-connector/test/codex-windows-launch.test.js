@@ -79,6 +79,13 @@ describe('CodexAdapter._resolveExec', () => {
     assert.equal(argv[3], `""${shim}" "-C" "C:\\Users\\Windows 10\\work" "-c" "x=""y""""`);
   });
 
+  // The shim found at startup was removed by a reinstall: cmd.exe would only
+  // say "is not recognized", so it fails as ENOENT and the turn looks again.
+  it('fails a shim that is no longer there as ENOENT instead of handing it to cmd.exe', () => {
+    const gone = path.join(dir, 'gone', 'codex.cmd');
+    assert.throws(() => bare()._resolveExec(gone, true), (e) => e.code === 'ENOENT');
+  });
+
   it('spawns a native binary as is', () => {
     assert.deepEqual(bare()._resolveExec('C:\\tools\\codex.exe', true), { file: 'C:\\tools\\codex.exe', args: [], shell: false });
     assert.deepEqual(bare()._resolveExec('/usr/local/bin/codex', false), { file: '/usr/local/bin/codex', args: [], shell: false });

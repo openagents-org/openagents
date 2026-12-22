@@ -7,15 +7,15 @@ import { MessageReactionsProvider } from './message-reactions';
 import { ChatMessage } from './chat-message';
 import { IntermediateSteps } from './intermediate-steps';
 import { WorkingBubble } from './working-bubble';
+import { ThreadDeliveryProvider } from './thread-delivery';
 import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Spinner } from '@/components/ui/spinner';
 import { ArrowDown } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { WorkspaceMessage, WorkspaceAgent } from '@/lib/types';
 import { isControlMessage } from '@/lib/control-messages';
-import { requestDecisions, requestStatus, shareRequestOf } from '@/lib/share-requests';
 import { useT } from '@/lib/i18n';
 import { filterThreadSteps, groupKey, groupMessages, isTerminalStatus } from './chat-message-groups';
 import { useChatScroll } from './use-chat-scroll';
@@ -55,10 +55,11 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   // Separate loading indicators (optimistic) from real messages
   const [locallyRecalled, setLocallyRecalled] = useState<Set<string>>(new Set());
   const visibleMessages = useMemo(() => applyMessageRecalls(messages, locallyRecalled), [messages, locallyRecalled]);
-  const recall = async (message: WorkspaceMessage) => {
+  // Stable, so the memoized rows don't all re-render whenever the list does.
+  const recall = useCallback(async (message: WorkspaceMessage) => {
     await workspaceApi.recallMessage(message.messageId);
     setLocallyRecalled(previous => new Set([...previous, message.messageId]));
-  };
+  }, []);
   const loadingMessages = useMemo(() => visibleMessages.filter((m) => m.messageType === 'loading'), [visibleMessages]);
   // Assignment events dispatch the original request internally; they are not
   // another conversation message. Keep any actual approval cards visible.
@@ -69,13 +70,15 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
     (!m.metadata?.routing_assignment || m.messageType === 'approval' || !!m.metadata?.approval)
   ), [visibleMessages]);
 
+  // Delivery states read assignment events too: an agent handed a message
+  // later is timed from its own assignment (see thread-delivery).
+  const deliveryMessages = useMemo(() => visibleMessages.filter((m) => m.messageType !== 'loading' && !isControlMessage(m)), [visibleMessages]);
+
   // Filter: skip empty steps and thinking that only previewed the reply
   const filteredMessages = useMemo(() => filterThreadSteps(realMessages), [realMessages]);
 
   // Group into chat messages and intermediate step clusters
   const groups = useMemo(() => groupMessages(filteredMessages), [filteredMessages]);
-  // OpenAgents Share: decisions on guests' held requests, from the thread's notices.
-  const shareDecisions = useMemo(() => requestDecisions(messages), [messages]);
 
   const hasTerminalStatus = realMessages.some(isTerminalStatus);
 
@@ -103,9 +106,11 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
   const { highlightedMessage } = target;
 
   return (
+    <ThreadDeliveryProvider messages={deliveryMessages} agents={agents ?? []}>
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
+        data-chat-scroll
         tabIndex={0}
         className={cn('h-full overflow-y-auto', className)}
       >
@@ -190,7 +195,6 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
                       onReply={onReply}
                       onSaveKnowledge={onSaveKnowledge}
                       onRecall={recall}
-                      shareRequestStatus={(() => { const req = shareRequestOf(group.message); return req ? requestStatus(req, shareDecisions) : undefined; })()}
                     />
                   ) : (
                     <IntermediateSteps
@@ -220,9 +224,12 @@ function ChatMessagesContent({ messages, agents, agentDisplayFallback, className
         </div>
       )}
     </div>
+    </ThreadDeliveryProvider>
   );
 }
 
-export function ChatMessages(props: ChatMessagesProps) {
+// Memoized: the thread view re-renders on every keystroke in the composer,
+// and the list only needs to when its own props change.
+export const ChatMessages = memo(function ChatMessages(props: ChatMessagesProps) {
   return <MessageReactionsProvider messages={props.messages}><ChatMessagesContent key={props.messages[0]?.sessionId} {...props} /></MessageReactionsProvider>;
-}
+});

@@ -11,6 +11,19 @@ export const ARTIFACT_PIN_EVENT = 'workspace:artifact-pin-changed';
 export function openArtifactPreview(artifact: ArtifactReference) {
   window.dispatchEvent(new CustomEvent(ARTIFACT_OPEN_EVENT, { detail: artifact }));
 }
+/**
+ * A surface that shows a thread outside the threads view (the monitor's
+ * full-screen thread) takes artifact opens while it is up: the preview panel
+ * they normally go to belongs to the threads view and sits behind it, so the
+ * click looked dead. One taker at a time; the returned function releases it.
+ */
+type ArtifactOpenTaker = (artifact: ArtifactReference) => void;
+let artifactOpenTaker: ArtifactOpenTaker | null = null;
+export function takeArtifactOpens(taker: ArtifactOpenTaker): () => void {
+  artifactOpenTaker = taker;
+  return () => { if (artifactOpenTaker === taker) artifactOpenTaker = null; };
+}
+export const currentArtifactOpenTaker = () => artifactOpenTaker;
 export function isDocumentFile(file: Pick<WorkspaceFile,'filename'|'contentType'>) {
   return file.contentType === WEB_PROJECT_TYPE || file.contentType === LIVE_PREVIEW_TYPE || file.contentType.startsWith('text/') || /\.(md|mdx|html?|txt|pdf|json|csv)$/i.test(file.filename) || file.contentType === 'application/pdf';
 }

@@ -3,7 +3,7 @@ const names: Record<string, string> = {
   codex: 'Codex',
   opencode: 'OpenCode',
   hermes: 'Hermes',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   deepseek: 'DeepSeek',
   openclaw: 'OpenClaw',
   gemini: 'Gemini',

@@ -51,6 +51,7 @@ export function ThreadListEmpty({ tab, isSearching, search, onClearSearch, onNew
     starred: t('threads.emptyStarred'),
     archived: t('threads.emptyArchived'),
     dms: t('threads.emptyDms'),
+    hidden: t('threads.emptyHidden'),
   };
   const action = isSearching ? (
     <div className="flex flex-wrap justify-center gap-2">

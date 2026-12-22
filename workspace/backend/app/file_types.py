@@ -96,8 +96,19 @@ def extension_of(filename: str) -> str:
     return base[dot + 1:].lower()
 
 
+# Artifacts stored as FileRecords with their own content type. They carry a
+# .zip / .json name, so they must be recognised before the extension lookup,
+# as the frontend's getFileKind does.
+WEB_ARTIFACT_TYPES = frozenset({
+    "application/vnd.openagents.web-project+zip",
+    "application/vnd.openagents.live-preview+json",
+})
+
+
 def kind_for(filename: str, content_type: Optional[str] = None) -> str:
     """Resolve a file to its kind — extension first, content type as fallback."""
+    if (content_type or "").lower() in WEB_ARTIFACT_TYPES:
+        return "web"
     name = filename or ""
     lowered = name.lower()
     if lowered.startswith("http://") or lowered.startswith("https://"):

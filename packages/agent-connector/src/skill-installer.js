@@ -38,7 +38,8 @@ const MAX_ZIP_COMPRESSION_RATIO = 200;               // expanded / stored
  * Resolve the skills directory for a given agent type, rooted at the agent's
  * working directory. Different runtimes look in different places:
  *  - claude  → <workingDir>/.claude/skills   (Claude Code auto-discovers here)
- *  - cursor  → <workingDir>/.cursor/skills   (Cursor auto-discovers here)
+ *  - cursor  → <workingDir>/.cursor/skills   (Grok Build, formerly Cursor, discovers
+ *              <name>/SKILL.md here; so did the legacy cursor-agent)
  *  - codex   → <workingDir>/.codex/skills    (no native discovery; the Codex
  *              adapter injects these into the prompt — see codex.js)
  *  - default → <workingDir>/.agent/skills

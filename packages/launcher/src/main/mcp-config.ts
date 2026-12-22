@@ -82,8 +82,10 @@ export const MCP_TARGETS: McpTarget[] = [
     entry: (s) => ({ type: 'http', url: s.url, ...(s.headers ? { headers: s.headers } : {}) }),
   },
   {
+    // Grok Build (formerly Cursor) still reads ~/.cursor/mcp.json, below its
+    // own ~/.grok/config.toml (TOML, which this JSON merge leaves alone).
     id: 'cursor',
-    label: 'Cursor',
+    label: 'Grok Build',
     file: home('.cursor', 'mcp.json'),
     entry: (s) => ({ url: s.url, ...(s.headers ? { headers: s.headers } : {}) }),
   },

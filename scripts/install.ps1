@@ -426,11 +426,14 @@ function Detect-Agent {
     $script:agentCount++
 }
 
-# Build Cursor extra paths (native installer location)
-$cursorExtraPaths = @()
+# Grok Build (formerly Cursor) extra paths: its installer keeps grok.exe in
+# %GROK_HOME%\bin (default ~\.grok\bin) and only edits the registry PATH; the
+# legacy Cursor CLI's native installer used %LOCALAPPDATA%\cursor-agent.
+$grokHome = if ($env:GROK_HOME) { $env:GROK_HOME } else { Join-Path $env:USERPROFILE ".grok" }
+$grokExtraPaths = @(Join-Path $grokHome "bin\grok.exe")
 if ($env:LOCALAPPDATA) {
-    $cursorExtraPaths += Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.cmd"
-    $cursorExtraPaths += Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.exe"
+    $grokExtraPaths += Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.cmd"
+    $grokExtraPaths += Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.exe"
 }
 
 Detect-Agent -Name "Claude Code"    -Binary "claude"
@@ -443,7 +446,7 @@ Detect-Agent -Name "Copilot CLI"    -Binary "copilot"
 Detect-Agent -Name "Amp"            -Binary "amp"
 Detect-Agent -Name "OpenCode"       -Binary "opencode"
 Detect-Agent -Name "Hermes Agent"   -Binary "hermes"
-Detect-Agent -Name "Cursor"         -Binary "cursor-agent" -ExtraPaths $cursorExtraPaths
+Detect-Agent -Name "Grok Build"     -Binary "grok" -ExtraPaths $grokExtraPaths
 
 # =========================================================================
 # Done

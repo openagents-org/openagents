@@ -61,7 +61,7 @@
       }
     },
 
-    "cursor": { "skip": "authenticates only against Cursor's own cloud — needs a real cursor.com key" },
+    "cursor": { "skip": "Grok Build (formerly Cursor) authenticates only against its own service — needs a real Grok Build key" },
     "antigravity": { "skip": "Google browser sign-in only — no unattended path yet" }
   }
 }
