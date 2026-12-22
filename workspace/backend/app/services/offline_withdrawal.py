@@ -50,8 +50,9 @@ MESSAGE_POSTED = "workspace.message.posted"
 NO_RESPONSE = "__no_response__"
 NOTICE_SOURCE = "system:workspace"
 
-# Same horizon as the connector's replay limit: anything older is skipped by
-# the agent on its own, so there is nothing to take back.
+# Same horizon as the connector's replay limit: an agent that is back skips what
+# is older, so the thread is not searched further. The one request a person
+# hands over is taken back however old it is (see _still_holds).
 PENDING_WINDOW_MS = 60 * 60 * 1000
 # Rows read per query while walking the window. The walk covers the whole
 # window, so a busy thread never hides an older request behind newer chatter.
@@ -254,6 +255,21 @@ def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> boo
     return not _offline(member) or channel.name in (member.busy_channels or [])
 
 
+def _still_holds(db, workspace, channel, agent_name: str, row) -> bool:
+    """The agent is offline and has not started this request.
+
+    However old it is: the connector applies its replay limit to the first page
+    it reads when it is back, so an old request further down would still run.
+    _acted_on says whether it was started, as in _picked_up, so that a request
+    does not count as untouched there and as started here."""
+    member = _member(db, workspace.id, agent_name)
+    return (_offline(member) and channel.name not in (member.busy_channels or [])
+            and agent_name in _targets(row)
+            and (row.payload or {}).get("message_type", "chat") == "chat"
+            and not (row.metadata_ or {}).get("recalled")
+            and not _acted_on(db, workspace, channel, agent_name, row))
+
+
 def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> List[ApprovalRequest]:
     """The approvals that agents wait for before they start on this very message."""
     names = [n for n in names if n]
@@ -342,10 +358,11 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
     total = 0
     for agent_name in candidates:
         waiting = _waiting_for(db, workspace, channel, agent_name, before_ts=event.timestamp, source=sender)
-        if not waiting:
+        handed = [original] if original is not None and _still_holds(
+            db, workspace, channel, agent_name, original) else []
+        if not waiting and not handed:
             continue
-        handed = [r for r in waiting if original is not None and r.id == original.id]
-        rest = [r for r in waiting if r not in handed]
+        rest = [r for r in waiting if original is None or r.id != original.id]
         parts, kind, to = [], "offline_agent_pending", _names(routed or mentioned)
         withdrawn, deferred = [], []
         if handed and routed:

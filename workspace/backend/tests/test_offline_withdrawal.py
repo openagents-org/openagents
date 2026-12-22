@@ -257,14 +257,34 @@ class TestHandOver:
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
         assert notices(workspace, ch, "offline_agent_pending") == []
 
-    def test_requests_older_than_the_replay_limit_are_left_to_the_connector(self, client, workspace, team):
+    # The connector skips requests over an hour old only on the first page it
+    # reads when it is back; behind 500 others, an old one still runs.
+    def test_a_request_older_than_the_replay_limit_is_handed_over_too(self, client, workspace, team):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
-        s = TestingSessionLocal()
-        row = s.get(EventRecord, first)
-        row.timestamp -= 2 * 60 * 60 * 1000
-        s.commit(); s.close()
+        backdate(first, 120)
         post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
+        assert first not in agent_poll(client, workspace, "agent-alpha")
+        assert len(notices(workspace, ch, "offline_agent_handed_over")) == 1
+        assert notices(workspace, ch, "offline_agent_pending") == []
+
+    @pytest.mark.parametrize("took_it", ["at work within the hour", "answered it later"])
+    def test_an_old_request_the_agent_took_is_left_alone(self, client, workspace, team, took_it):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        after, meta = (90, {"in_reply_to": first}) if took_it == "answered it later" else (10, {})
+        age(workspace, ch, after)
+        agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat", meta)
+        age(workspace, ch, 120 - after)
+        post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert "withdrawn_from" not in record(first)[0]
+
+    def test_an_old_request_nobody_replied_to_is_left_to_the_connector(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        backdate(first, 120)
+        post(client, workspace, ch, "mia", "@agent-beta take over")
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
         assert notices(workspace, ch, "offline_agent_pending") == []
 
@@ -378,6 +398,7 @@ class TestHandOverWaitsForApproval:
 
     # WeJot Windows retest (12-22): any post by the offline agent counted as it
     # taking the request, its connector's "Skipped 1 message" notice included.
+    @pytest.mark.parametrize("gone_again", [False, True])
     @pytest.mark.parametrize("came_back,started", [
         ("not at all", True),
         ("too late, says nothing", True),
@@ -389,7 +410,8 @@ class TestHandOverWaitsForApproval:
         ("in time, finished after the hour", False),
         ("in time, still at work", False),
     ])
-    def test_approved_more_than_an_hour_after_the_request(self, client, workspace, team, gated, came_back, started):
+    def test_approved_more_than_an_hour_after_the_request(self, client, workspace, team, gated,
+                                                          came_back, started, gone_again):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
         post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
@@ -415,10 +437,16 @@ class TestHandOverWaitsForApproval:
             agent_post(client, workspace, ch, "agent-alpha", "Reading the login page")
             age(workspace, ch, 55)
 
+        if gone_again:
+            set_online(workspace, "agent-alpha", False)
+
         self.approve(client, workspace)
 
         assert len(agent_poll(client, workspace, "agent-beta")) == (1 if started else 0)
         assert len(notices(workspace, ch, "offline_agent_handover_taken")) == (0 if started else 1)
+        if gone_again or not started:
+            # Whoever does the job, only one of them can still be given it.
+            assert (first in agent_poll(client, workspace, "agent-alpha")) is not started
 
     @pytest.mark.parametrize("over_ms,taken", [(0, True), (1, False)])
     def test_the_hour_ends_where_the_connector_ends_it(self, db, workspace, team, over_ms, taken):
