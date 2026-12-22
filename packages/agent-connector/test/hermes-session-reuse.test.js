@@ -578,3 +578,58 @@ describe('Hermes: a message too long for the command line', () => {
     assert.equal(await a._supportsQueryFile(), false);
   });
 });
+
+describe('Hermes: a CLI that moved after the agent started', () => {
+  const HermesAdapter = require('../src/adapters/hermes');
+  const missing = { stopped: false, exitCode: -1, text: '', sessionId: null, detail: 'spawn hermes.exe ENOENT', missing: true };
+
+  function moved(found, workingDir = tmp) {
+    const a = Object.create(HermesAdapter.prototype);
+    const ran = [];
+    Object.assign(a, {
+      workingDir, _hermesBin: '/old/hermes', _log() {}, _findHermesBinary: () => found,
+      _runHermes: async () => { ran.push(a._hermesBin); return a._hermesBin === '/new/hermes' ? { exitCode: 0, text: 'hi' } : missing; },
+    });
+    return { a, ran };
+  }
+
+  it('is looked up again and the message runs there', async () => {
+    const { a, ran } = moved('/new/hermes');
+    assert.equal((await a._runHermesFound('p', CHANNEL)).text, 'hi');
+    assert.deepEqual(ran, ['/old/hermes', '/new/hermes']);
+  });
+
+  it('works for two channels at once, whichever looks first', async () => {
+    const { a } = moved('/new/hermes');
+    a._runHermes = async () => {
+      const bin = a._hermesBin;
+      await new Promise((r) => setImmediate(r));
+      return bin === '/new/hermes' ? { exitCode: 0, text: 'hi' } : missing;
+    };
+    const runs = await Promise.all([a._runHermesFound('p', 'c1'), a._runHermesFound('p', 'c2')]);
+    assert.deepEqual(runs.map((r) => r.text), ['hi', 'hi']);
+  });
+
+  it('is looked up before the turn, for the steps ahead of the run', () => {
+    const { a } = moved('/new/hermes');
+    a._hermesBin = path.join(tmp, 'gone', 'hermes');
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, '/new/hermes');
+    a._hermesBin = process.execPath;
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, process.execPath);
+  });
+
+  it('says so when it is nowhere, and keeps the path to look again', async () => {
+    const { a, ran } = moved(null);
+    await assert.rejects(a._runHermesFound('p', CHANNEL), /is missing or cannot be run.*updating/s);
+    assert.equal(ran.length, 1);
+    assert.equal(a._hermesBin, '/old/hermes');
+  });
+
+  it('names a missing working directory instead of the CLI', async () => {
+    const { a } = moved('/new/hermes', path.join(tmp, 'no-such-folder'));
+    await assert.rejects(a._runHermesFound('p', CHANNEL), /working directory does not exist/);
+    assert.equal(a._hermesBin, '/old/hermes');
+  });
+});

@@ -128,3 +128,23 @@ test('adapter captures the original trigger and retries with its current session
   assert.equal(sent[1][4].sessionId, 'new-session');
   assert.equal(sent[0][4].idempotencyKey, sent[1][4].idempotencyKey);
 });
+
+test('a reply survives a rename Windows refuses while a scanner holds the file', async t => {
+  let sent;
+  const { outbox, directory } = fixture(t, { send: async entry => { sent = entry; } });
+  const rename = fs.renameSync;
+  t.after(() => { fs.renameSync = rename; });
+  let refusals = 0;
+  fs.renameSync = (...args) => {
+    if (refusals++ < 2) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    return rename(...args);
+  };
+  await outbox.enqueue({ channel: 'general', content: 'Kept' });
+  assert.equal(sent.content, 'Kept');
+  // Refused every time: written in place instead, nothing left behind.
+  sent = null;
+  fs.renameSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  await outbox.enqueue({ channel: 'general', content: 'Kept too' });
+  assert.equal(sent.content, 'Kept too');
+  assert.deepEqual(fs.readdirSync(directory), []);
+});

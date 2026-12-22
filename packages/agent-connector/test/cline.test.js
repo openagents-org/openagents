@@ -778,3 +778,25 @@ function waitFor(cond, timeoutMs) {
     tick();
   });
 }
+
+describe('ClineAdapter — npm .cmd shims', () => {
+  const target = (text) => ClineAdapter.prototype._shimTarget(text);
+
+  it("runs the package's extensionless entry, not the shim's own node.exe", () => {
+    // Verbatim shape of what `npm i -g cline` writes.
+    const shim = [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+      'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\cline\\bin\\cline" %*',
+    ].join('\r\n');
+    assert.equal(target(shim), 'node_modules\\cline\\bin\\cline');
+  });
+
+  it('still reads .js and native .exe targets, and the older %~dp0 style', () => {
+    assert.equal(target('"%_prog%"  "%dp0%\\node_modules\\cline\\dist\\cli.mjs" %*'), 'node_modules\\cline\\dist\\cli.mjs');
+    assert.equal(target('"%dp0%\\node_modules\\cline\\bin\\cline.exe"   %*'), 'node_modules\\cline\\bin\\cline.exe');
+    assert.equal(target('@node "%~dp0fake-cline.js" %*'), 'fake-cline.js');
+    assert.equal(target('IF EXIST "%dp0%\\node.exe" ('), null);
+  });
+});
