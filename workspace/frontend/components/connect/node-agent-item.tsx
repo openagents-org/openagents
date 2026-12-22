@@ -1,16 +1,20 @@
 'use client';
-import { Pencil, RotateCcw, Trash2, X } from 'lucide-react';
+import { History, Pencil, RotateCcw, Trash2, X } from 'lucide-react';
 import { AgentIcon } from '@/components/icons/agent-icons';
 import { AgentSharingButton } from '@/components/sharing/agent-sharing-button';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { useT } from '@/lib/i18n';
 import type { NodeAgent } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { destructiveIconClass } from '@/lib/destructive-icon';
 import { ExpandableError } from './expandable-error';
 import type { AgentToggle } from './use-agent-toggles';
+import { useAgentHealth } from '@/lib/agent-health-store';
+import { probeFailed } from '@/lib/collab';
 
 /**
  * One agent on a device: who it is and its state, the model it runs, a failing
@@ -25,6 +29,7 @@ export function NodeAgentItem({
   onToggle,
   onEdit,
   onRemove,
+  onImport,
 }: {
   agent: NodeAgent;
   online: boolean;
@@ -35,10 +40,25 @@ export function NodeAgentItem({
   onToggle: (action: AgentToggle['action']) => void;
   onEdit: () => void;
   onRemove: () => void;
+  /** Its tool keeps local sessions and the device is yours: bring them in. */
+  onImport?: () => void;
 }) {
   const t = useT();
   const running = a.status === 'running';
-  const tone = online && running ? 'success' : online && a.status === 'error' ? 'destructive' : 'secondary';
+  const checking = !!useAgentHealth().get(a.name)?.checking;
+  // Running is not yet usable: the step after "starting" is the health check,
+  // so a running agent reads checking, available, needs attention or (no check
+  // has passed yet) not verified.
+  const health = online && running
+    ? checking ? 'checking' : probeFailed(a.probe) ? 'failed' : a.probe?.ok === true ? 'passed' : 'unverified'
+    : null;
+  const tone = health === 'passed' ? 'success'
+    : health === 'failed' || (online && a.status === 'error') ? 'destructive'
+    : health === 'checking' ? 'info' : 'secondary';
+  const label = health === 'checking' ? t('collab.checking')
+    : health === 'failed' ? t('connect.nodeAgentNeedsAttention')
+    : health === 'passed' ? t('collab.online')
+    : health === 'unverified' ? t('collab.unverified') : statusLabel;
 
   return (
     <Item variant="outline" size="sm" role="listitem" className="bg-background">
@@ -47,18 +67,20 @@ export function NodeAgentItem({
       </ItemMedia>
       <ItemContent className="min-w-0 gap-0.5">
         <ItemTitle className="max-w-full">
-          <button disabled={busy} onClick={onEdit} className="truncate text-left hover:underline">
-            {a.displayName || `@${a.name}`}
-          </button>
+          <Button variant="link" disabled={busy} onClick={onEdit} className="h-auto max-w-full justify-start p-0 text-foreground">
+            <span className="truncate">{a.displayName || `@${a.name}`}</span>
+          </Button>
         </ItemTitle>
         <ItemDescription className="truncate text-xs">
           {a.displayName ? `@${a.name} · ${a.type}` : a.type}
         </ItemDescription>
       </ItemContent>
       <ItemActions>
-        <Badge variant={tone}>
-          <span className={cn('size-1.5 rounded-full', tone === 'success' ? 'bg-success' : tone === 'destructive' ? 'bg-destructive' : 'bg-muted-foreground/60')} />
-          {statusLabel}
+        <Badge variant={tone} title={health ? statusLabel : undefined}>
+          {health === 'checking' ? <Spinner data-icon="inline-start" /> : (
+            <span className={cn('size-1.5 rounded-full', tone === 'success' ? 'bg-success' : tone === 'destructive' ? 'bg-destructive' : 'bg-muted-foreground/60')} />
+          )}
+          {label}
         </Badge>
       </ItemActions>
 
@@ -106,18 +128,23 @@ export function NodeAgentItem({
           <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
             <Pencil data-icon="inline-start" />{t('connect.nodeEdit')}
           </Button>
+          {onImport && (
+            <WithTooltip label={t('importSessions.action')}><Button size="icon-sm" variant="ghost" disabled={busy || !online} onClick={onImport}
+              aria-label={t('importSessions.action')} data-testid="node-agent-import">
+              <History />
+            </Button></WithTooltip>
+          )}
           <AgentSharingButton agentName={a.name} />
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={onRemove}
-            disabled={busy}
-            className="ms-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            title={t('connect.remove')}
-            aria-label={t('connect.remove')}
-          >
-            <Trash2 />
-          </Button>
+          <WithTooltip label={t('connect.remove')}><Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={onRemove}
+                disabled={busy}
+                className={cn('ms-auto', destructiveIconClass)}
+                aria-label={t('connect.remove')}
+              >
+                <Trash2 />
+              </Button></WithTooltip>
         </div>
       </ItemFooter>
     </Item>

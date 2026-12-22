@@ -24,6 +24,7 @@
     "configure": "配置",
     "disconnect": "退出工作区",
     "openWorkspace": "打开工作区",
+    "openInBrowser": "在浏览器中打开",
     "enterWorkspace": "进入工作区",
     "connect": "加入工作区",
     "remove": "移除",
@@ -204,7 +205,10 @@
     "connect": "连接",
     "pairToggle": "使用配对码加入",
     "pairToggleHint": "如果你有工作区的配对码，可通过配对码加入。",
-    "agentCount": "{{count}} 个本机智能体"
+    "agentCount": "{{count}} 个本机智能体",
+    "importOffer": "已加入。要把这台电脑上过往的 {{tool}} 会话导入工作区，在那里查看并继续吗？",
+    "importNow": "导入过往会话",
+    "importLater": "以后再说"
   },
   "detail": {
     "back": "返回智能体市场",
@@ -422,7 +426,7 @@
   "credentials": {
     "unprobeable": {
       "codebuddy": "CodeBuddy 向腾讯自有服务认证，此处无法校验密钥——保存后启动智能体即可验证。注意 CODEBUDDY_BASE_URL 指向的是另一套 CodeBuddy 部署（企业版或私有化），不是 OpenAI 兼容接口：模型网关或中转站的密钥在这里用不了。",
-      "cursor": "Cursor 通过自有服务登录，没有可供校验密钥的接口——保存后启动智能体即可验证。",
+      "cursor": "Grok Build 通过自有服务登录，没有可供校验密钥的接口——保存后启动智能体即可验证。",
       "amp": "Amp 向 Sourcegraph 自有服务认证，其密钥由运行 CLI 时校验——保存后启动智能体，或运行 `amp login`。",
       "commandcode": "Command Code 用自有账号服务校验密钥，此处没有可测的接口——保存后启动智能体，或运行 `command-code login`。",
       "copilot": "Copilot 使用你的 GitHub 账号认证，令牌由 GitHub 在首次使用时校验，此处没有模型接口可探测——保存后启动智能体即可验证。",
@@ -431,7 +435,8 @@
       "cline": "Cline 面向你选定的服务商，该服务商无法在此直接测试——保存后启动智能体即可验证，或运行 `cline auth`。",
       "codearts": "CodeArts Agent 使用华为云访问密钥（AK/SK）认证，由华为云在智能体运行时校验，此处没有可测的接口——保存后启动智能体即可验证。",
       "qoder": "Qoder 的个人访问令牌由 Qoder 自己的服务在智能体运行时校验，此处没有可测的接口——保存后启动智能体即可验证，也可以改用 `qodercli login`（国内版为 `qoderclicn login`）登录。",
-      "kiro": "Kiro 的 API Key 由 Kiro 自己的服务在智能体运行时校验，此处没有可测的接口——保存后启动智能体即可验证，也可以改用 `kiro-cli login` 登录。"
+      "kiro": "Kiro 的 API Key 由 Kiro 自己的服务在智能体运行时校验，此处没有可测的接口——保存后启动智能体即可验证，也可以改用 `kiro-cli login` 登录。",
+      "clientOnly": "这个接口只接受它认可的编程客户端的请求，所以拒绝了这里的直连测试，这不代表密钥有问题。保存设置后给智能体发一条消息，能正常回复即说明可用。"
     },
     "unprobeableTitle": "该智能体无需在此测试",
     "endpointMismatch": {
@@ -440,7 +445,7 @@
     "noEndpoint": {
       "commandcode": "Command Code 的自定义服务商（BYOK）配置在它自己的 ~/.commandcode/providers.json 中，请求直接从本机发出，因此这里没有接口地址字段。配好之后，在上面的模型里填「服务商/模型」即可，例如 openrouter/deepseek-v4-flash。",
       "cline": "Cline 的服务商与接口地址由 `cline auth` 配置，因此这里没有接口地址字段。上面的服务商只是在已配置好的项中选择。",
-      "cursor": "Cursor 通过自有服务认证，不支持自定义接口地址，因此这里没有该字段。",
+      "cursor": "Grok Build 通过自有服务认证，不支持自定义接口地址，因此这里没有该字段。",
       "copilot": "Copilot 使用你的 GitHub 账号，端点由 GitHub 决定，因此这里没有接口地址字段。",
       "codearts": "CodeArts Agent 使用华为云自有的模型服务，因此这里没有接口地址字段。在上面的模型里填「服务商/模型」即可，运行 `codearts models` 可查看账号能用的模型。",
       "qoder": "Qoder 使用你 Qoder 账号里的模型，不接受自定义接口地址，因此这里没有该字段。其它服务商的 API Key 无法用于它；运行 `qodercli --list-models` 可查看账号能用的模型。",

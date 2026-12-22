@@ -15,6 +15,7 @@ import type { KnowledgeEntry, WorkspaceAgent, WorkspaceSession } from '@/lib/typ
 import type { MentionPerson } from '@/lib/people-mentions';
 import { HumanAvatar } from './human-avatar';
 import type { MentionItem } from './use-composer-mentions';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 interface ComposerMentionMenuProps {
   offerAll: boolean;
@@ -36,12 +37,14 @@ function MentionRow({ active, title, onPick, className, children }: {
   children: React.ReactNode;
 }) {
   return (
-    <Item asChild size="xs" data-active={active} className={cn('cursor-pointer text-left hover:bg-muted data-[active=true]:bg-muted', className)}>
-      {/* mousedown (not click) so the textarea keeps focus and the caret. */}
-      <button type="button" title={title} onMouseDown={(e) => { e.preventDefault(); onPick(); }}>
-        {children}
-      </button>
-    </Item>
+    <WithTooltip label={title} side="right">
+      <Item asChild size="xs" data-active={active} className={cn('cursor-pointer text-left hover:bg-muted data-[active=true]:bg-muted', className)}>
+        {/* mousedown (not click) so the textarea keeps focus and the caret. */}
+        <button type="button" onMouseDown={(e) => { e.preventDefault(); onPick(); }}>
+          {children}
+        </button>
+      </Item>
+    </WithTooltip>
   );
 }
 
@@ -55,9 +58,23 @@ export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessi
   const peopleStart = offerAll ? 1 : 0;
   const agentsStart = peopleStart + people.length;
   const knowledgeStart = agentsStart + agents.length;
+  const listRef = React.useRef<HTMLDivElement>(null);
+
+  // Arrow keys move the highlight; keep it in view by scrolling this list
+  // only (scrollIntoView would also move the thread behind it).
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!list || !row) return;
+    if (activeIndex === 0) { list.scrollTop = 0; return; }
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [activeIndex, people.length, agents.length, knowledge.length]);
 
   return (
-    <div className="absolute inset-x-0 bottom-full z-50 mb-2 flex max-h-70 flex-col gap-0.5 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
+    <div ref={listRef} className="absolute inset-x-0 bottom-full z-50 mb-2 flex max-h-70 flex-col gap-0.5 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
       {offerAll && (
         <MentionRow active={activeIndex === 0} onPick={() => onPick({ type: 'all' })}>
           <ItemMedia><Users className="size-6" /></ItemMedia>
@@ -90,10 +107,12 @@ export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessi
         // v1.1 M3: availability dot + short label; unreachable agents stay
         // selectable but read muted, with the "request waits" hint.
         const availability = availabilityOf(agent);
-        const unreachable = availability === 'offline' || availability === 'device_offline';
+        const unreachable = availability === 'offline' || availability === 'device_offline' || availability === 'unavailable';
         const hint = availability === 'device_offline'
           ? t('collab.presence.deviceOfflineHint')
-          : availability === 'offline' ? t('collab.presence.offlineHint') : undefined;
+          : availability === 'offline' ? t('collab.presence.offlineHint')
+          : availability === 'unavailable' ? t('collab.presence.unavailableHint')
+          : availability === 'unverified' ? t('collab.presence.unverifiedHint') : undefined;
         const label = agentLabel(agent);
         return (
           <MentionRow key={agent.agentName} title={hint} active={activeIndex === agentsStart + i} onPick={() => onPick({ type: 'agent', agent })} className={cn(unreachable && 'opacity-70')}>

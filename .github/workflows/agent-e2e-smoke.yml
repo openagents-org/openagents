@@ -11,19 +11,27 @@ on:
     branches: [develop]
     paths:
       - "packages/agent-connector/**"
-      - "workspace/**"
+      # The agent talks only to the backend; frontend-only changes can't
+      # affect this test.
+      - "workspace/backend/**"
       - "tests/e2e/**"
       - ".github/workflows/agent-e2e-smoke.yml"
   pull_request:
     branches: [develop]
     paths:
       - "packages/agent-connector/**"
-      - "workspace/**"
+      # The agent talks only to the backend; frontend-only changes can't
+      # affect this test.
+      - "workspace/backend/**"
       - "tests/e2e/**"
       - ".github/workflows/agent-e2e-smoke.yml"
 
 env:
   AGENT_TYPE: ${{ inputs.agent_type || 'claude' }}
+  # The reply check is best-effort and non-fatal. On pull requests it only
+  # waited out its 5-minute timeout, so PRs run install/create/connect/start;
+  # pushes to develop and manual runs still try the reply.
+  SMOKE_RESPOND: ${{ github.event_name == 'pull_request' && 'skip' || 'run' }}
   # Claude (default) authenticates via ANTHROPIC_* — reuse the isolated E2E_*
   # gateway creds the launcher matrix uses. LLM_* stay for the hermes path.
   # No ANTHROPIC_MODEL: let Claude Code use its default (matches the green

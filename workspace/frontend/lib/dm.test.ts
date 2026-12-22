@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dmCounterpart, dmPair, dmSessionId, isMyAddress, myAddress } from './dm';
+import { dmCounterpart, dmPair, dmSessionId, dmStopTargetAgentName, isMyAddress, myAddress } from './dm';
 
 describe('myAddress', () => {
   it('uses the email for signed-in people', () => {
@@ -58,6 +58,29 @@ it('keeps a self DM writable and uses the same pair when reopening it', () => {
   expect(dmPair(session)).toEqual([me, me]);
   expect(dmCounterpart(session, me)).toBe(me);
   expect(dmCounterpart(session, 'human:sam@example.com')).toBeNull();
+});
+
+describe('dmStopTargetAgentName', () => {
+  const me = 'human:alice@x.io';
+  it('names the agent on the other end of a DM (#1080)', () => {
+    expect(dmStopTargetAgentName(dmSessionId(me, 'openagents:kiro-comp01'), me)).toBe('kiro-comp01');
+    // The sorted pair the frontend actually builds — `human:` sorts before
+    // `openagents:` — is exactly the composite id the connector used to miss.
+    expect(dmSessionId(me, 'openagents:kiro-comp01')).toBe('dm:human:alice@x.io,openagents:kiro-comp01');
+  });
+  it('is null for a DM with another person, not an agent', () => {
+    expect(dmStopTargetAgentName(dmSessionId(me, 'human:bob@x.io'), me)).toBeNull();
+  });
+  it('is null for a thread/channel id, which carries its own participants list', () => {
+    expect(dmStopTargetAgentName('thread-1', me)).toBeNull();
+  });
+  it('is null when the viewer is not part of the pair', () => {
+    expect(dmStopTargetAgentName('dm:human:bob@x.io,openagents:scout', me)).toBeNull();
+  });
+  it('is null for no session id', () => {
+    expect(dmStopTargetAgentName(null, me)).toBeNull();
+    expect(dmStopTargetAgentName(undefined, me)).toBeNull();
+  });
 });
 
 it('never treats internal system control traffic as the viewer’s DM', () => {

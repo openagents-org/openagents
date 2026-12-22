@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquarePlus, Search } from 'lucide-react';
+import { List, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
+import { AppHeaderActions, AppHeaderTitle } from '@/components/layout/app-header';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
-import { sessionActivityTime } from '@/lib/conversation-list';
+import { isIssueWorkSession, isRoutineSession, monitorOrder } from '@/lib/conversation-list';
 import { useT } from '@/lib/i18n';
 import { MonitorTile } from './monitor-tile';
 import { MonitorOverlay } from './monitor-overlay';
@@ -16,7 +18,7 @@ import { useMonitorTiles } from './use-monitor-tiles';
 export type { TileData } from './use-monitor-tiles';
 
 export function MonitorGrid() {
-  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId } = useWorkspace();
+  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode } = useWorkspace();
   const { openNewThread } = useLayout();
   const t = useT();
   const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
@@ -24,11 +26,17 @@ export function MonitorGrid() {
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // The threads the thread list shows. An agent's routine queue
+  // (`routines:<agent>`, titled with the agent's name) and issue work are not
+  // conversations to watch: they have their own views. The check here used
+  // to match only `routine:`, so the queues took tiles on the grid.
   const activeSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) => s.status === 'active' && !s.sessionId.startsWith('routine:'))
-      .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [sessions]);
+    // Threads waiting for the person come first, then the ones being worked on, then the rest.
+    return monitorOrder(
+      sessions.filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s)),
+      completedSessionIds, activeSessionIds,
+    );
+  }, [sessions, completedSessionIds, activeSessionIds]);
 
   const tileCount = activeSessions.length >= 9 ? 9 : 6;
   const topSessions = useMemo(() => activeSessions.slice(0, tileCount), [activeSessions, tileCount]);
@@ -53,6 +61,8 @@ export function MonitorGrid() {
     }
     seenSessionRef.current = currentSessionId;
   }, [currentSessionId]);
+
+  const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
 
   // Keyboard shortcuts: 1-9 opens corresponding tile overlay, / opens search, n starts a new thread
   useEffect(() => {
@@ -92,6 +102,7 @@ export function MonitorGrid() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [topSessions, overlaySessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+
   // Focus search input when opened
   useEffect(() => {
     if (searchOpen) {
@@ -99,12 +110,8 @@ export function MonitorGrid() {
     }
   }, [searchOpen]);
 
-  // All active sessions for search (beyond the top 6)
-  const allActiveSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) => s.status === 'active')
-      .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [sessions]);
+  // Search covers every thread, beyond the ones on the grid.
+  const allActiveSessions = activeSessions;
 
   const filteredSessions = useMemo(() => {
     if (!searchQuery.trim()) return allActiveSessions;
@@ -122,15 +129,58 @@ export function MonitorGrid() {
     handleTileClick(sessionId);
   };
 
-  const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
   const gridIds = useMemo(() => new Set(topSessions.map((s) => s.sessionId)), [topSessions]);
-  const fab = 'absolute bottom-3 z-10 rounded-full shadow-lg';
+  // What the wall is showing, in the header: how many of the threads are on
+  // it, and how many of all threads are working or finished and unopened —
+  // including ones that did not make the grid.
+  const workingCount = activeSessions.filter((s) => activeSessionIds.has(s.sessionId)).length;
+  const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
+  const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
+
 
   return (
     <>
-      <div className="relative flex h-full flex-col">
+      {/* The app header carries the view's name, its counts and its controls,
+          so nothing floats over the tiles. "Thread list" is the way back. */}
+      <AppHeaderTitle>
+        <h3 className="font-heading shrink-0 text-base font-medium text-foreground">{t('monitor.title')}</h3>
+        <p className="flex min-w-0 items-center gap-3 truncate text-xs text-muted-foreground">
+          <span className="truncate tabular-nums">{t('monitor.showing', { shown: topSessions.length, total: activeSessions.length })}</span>
+          {workingCount > 0 && (
+            <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
+              <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-foreground/60" />
+              {t('monitor.working', { count: workingCount })}
+            </span>
+          )}
+          {finishedCount > 0 && (
+            <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-success">
+              <span aria-hidden className="size-1.5 rounded-full bg-success" />
+              {t('monitor.finished', { count: finishedCount })}
+            </span>
+          )}
+        </p>
+      </AppHeaderTitle>
+      <AppHeaderActions>
+        <WithTooltip label={t('monitor.searchThreads')}>
+          <Button variant="ghost" size="icon-sm" onClick={openSearch} aria-label={t('monitor.searchThreads')}>
+            <Search />
+          </Button>
+        </WithTooltip>
+        <Button variant="outline" size="sm" onClick={openNewThread}>
+          <Plus data-icon="inline-start" />
+          {t('threads.newThread')}
+        </Button>
+        <WithTooltip label={t('monitor.exitHint')}>
+          <Button variant="outline" size="sm" onClick={() => setMonitorMode(false)}>
+            <List data-icon="inline-start" />
+            {t('monitor.exit')}
+          </Button>
+        </WithTooltip>
+      </AppHeaderActions>
+
+      <div className="relative flex h-full flex-col bg-background p-3">
         {/* Tile grid */}
-        <div className={cn('grid min-h-0 flex-1 grid-cols-3 gap-2.5', tileCount === 9 ? 'grid-rows-3' : 'grid-rows-2')}>
+        <div className={cn('grid min-h-0 flex-1 grid-cols-3 gap-3', tileCount === 9 ? 'grid-rows-3' : 'grid-rows-2')}>
           {topSessions.map((session, idx) => (
             <MonitorTile
               key={session.sessionId}
@@ -146,38 +196,25 @@ export function MonitorGrid() {
           {Array.from({ length: Math.max(0, tileCount - topSessions.length) }).map((_, i) => (
             <div
               key={`empty-${i}`}
-              className="flex items-center justify-center rounded-xl border border-dashed border-input text-xs text-muted-foreground/40"
+              className="flex items-center justify-center rounded-xl border border-dashed border-border/70 text-xs text-muted-foreground/50"
             >
               {t('monitor.noThread')}
             </div>
           ))}
         </div>
 
-        {/* FABs — bottom right: new thread, then search */}
-        {!searchOpen && (
-          <>
-            <Button size="icon-lg" onClick={openNewThread} className={cn(fab, 'right-15')} title={t('threads.newThread')} aria-label={t('threads.newThread')}>
-              <MessageSquarePlus />
-            </Button>
-            <Button size="icon-lg" onClick={() => { setSearchOpen(true); setSearchQuery(''); }} className={cn(fab, 'right-3')} title={t('monitor.searchThreads')} aria-label={t('monitor.searchThreads')}>
-              <Search />
-            </Button>
-          </>
-        )}
-
-        {searchOpen && (
-          <MonitorSearchPanel
-            inputRef={searchInputRef}
-            query={searchQuery}
-            onQuery={setSearchQuery}
-            sessions={filteredSessions}
-            gridIds={gridIds}
-            lastMessageBySession={lastMessageBySession}
-            agents={agents}
-            onSelect={handleSearchSelect}
-            onClose={closeSearch}
-          />
-        )}
+        <MonitorSearchPanel
+          open={searchOpen}
+          inputRef={searchInputRef}
+          query={searchQuery}
+          onQuery={setSearchQuery}
+          sessions={filteredSessions}
+          gridIds={gridIds}
+          lastMessageBySession={lastMessageBySession}
+          agents={agents}
+          onSelect={handleSearchSelect}
+          onClose={closeSearch}
+        />
       </div>
 
       {overlaySessionId && overlaySession && (

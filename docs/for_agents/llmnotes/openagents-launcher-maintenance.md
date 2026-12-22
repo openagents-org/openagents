@@ -48,8 +48,8 @@ runs on every PR, or that an old test count describes current coverage.
 
 ## Release tracks
 
-- Workspace backend: merge into `develop`, then use the protected promotion
-  workflow to advance `openagents-release`; DigitalOcean performs the backend rollout.
+- Workspace backend: merge into `develop`. The hosted product is deployed from a
+  separate private repository that pulls from `develop`.
 - Launcher installers: `.github/workflows/desktop-build.yml` responds to
   `launcher-v*` / `desktop-v*` tags and manual dispatch. Creating an installer tag
   is separate from deploying the hosted Workspace UI/backend.

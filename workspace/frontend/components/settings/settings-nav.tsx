@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import {
-  CircleUser, ClipboardCheck, Globe, KeyRound, Lock, MonitorSmartphone, Plug, Settings2,
+  ChartNoAxesColumn, CircleUser, ClipboardCheck, Globe, KeyRound, Lock, MonitorSmartphone, Plug, Settings2,
   ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
 } from 'lucide-react';
 import { canAccessSettingsSection } from '@/components/settings/admin-context';
@@ -13,14 +13,15 @@ import { cn } from '@/lib/utils';
 type Section = { slug: string; labelKey: MessageKey; icon: LucideIcon };
 
 /** Personal settings first (every member has them), then the workspace's own,
- * which only owners and admins see. */
-const GROUPS: { labelKey: MessageKey; sections: Section[] }[] = [
+ * which only owners and admins see. The search palette lists them too. */
+export const SETTINGS_GROUPS: { labelKey: MessageKey; sections: Section[] }[] = [
   {
     labelKey: 'admin.navGroupPersonal',
     sections: [
       { slug: 'profile', labelKey: 'admin.navProfile', icon: CircleUser },
       { slug: 'preferences', labelKey: 'admin.navPreferences', icon: SlidersHorizontal },
       { slug: 'connected-apps', labelKey: 'admin.navConnectedApps', icon: Plug },
+      { slug: 'usage', labelKey: 'usage.navLabel', icon: ChartNoAxesColumn },
     ],
   },
   {
@@ -50,7 +51,7 @@ export function SettingsNav({
   query: string;
 }) {
   const t = useT();
-  const groups = GROUPS
+  const groups = SETTINGS_GROUPS
     .map((group) => ({ ...group, sections: group.sections.filter(({ slug }) => canAccessSettingsSection(me, slug)) }))
     .filter((group) => group.sections.length > 0);
 

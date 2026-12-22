@@ -9,6 +9,7 @@ import { YumiGuide } from './yumi-guide';
 import { ChatInput } from './chat-input';
 import { ReplyCitation, citationFor } from './reply-citation';
 import { ThreadStatusBar } from './thread-status-bar';
+import { ThreadRunStrip } from './thread-run-strip';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useMessagePolling } from '@/hooks/use-polling';
 import { useThreadBrowserMessages } from '@/hooks/use-thread-browser-messages';
@@ -16,10 +17,14 @@ import { useComposingSignal } from '@/hooks/use-composing-signal';
 import { Spinner } from '@/components/ui/spinner';
 import { ShareDialog } from './share-dialog';
 import { HumanProfile } from './human-profile';
-import { arrangeQueuedMessages } from './use-queued-messages';
+import { arrangeQueuedMessages, queueHolder } from './use-queued-messages';
 import { useLayout } from '@/components/layout/layout-context';
+import { RoutineDetails } from '@/components/routines/routine-details';
+import { useRoutines } from '@/components/routines/use-routines';
+import { useRoutineNavigation } from '@/components/routines/use-routine-navigation';
 import { RoutineDialog } from '@/components/routines/routine-dialog';
 import type { RoutineItem, WorkspaceMessage } from '@/lib/types';
+import { isYumiWelcome } from '@/lib/yumi-onboarding';
 import { useT } from '@/lib/i18n';
 import { useBrief } from './work-brief';
 import { useMe } from '@/hooks/use-me';
@@ -32,25 +37,31 @@ import { usePendingQueue } from './use-pending-queue';
 import { useThreadActivity } from './use-thread-activity';
 import { useThreadDm } from './use-thread-dm';
 import { useChatSend, type ReplyTargets } from './use-chat-send';
+import { useMessageListActions } from './use-message-list-actions';
+import { AcentaStarterCards } from './acenta-starter-cards';
 import { ChatViewHeader } from './chat-view-header';
+import { SaveKnowledgeDialog } from './save-knowledge-dialog';
 import { ConnectAgentNotice, OfflineAgentsBanner, ProbeFailureBanner, type FailingProbe } from './chat-view-banners';
 import { NoThreadSelected, ThreadEmpty } from './chat-view-empty';
 
 export { resetOptimisticStoreForTests } from './chat-message-cache';
 
 export function ChatView() {
-  const { workspace, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge } = useWorkspace();
+  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge, refreshAgents } = useWorkspace();
   const hasConnectedAgent = agents.some((agent) => !agent.builtin && agent.status === 'online');
   const needsConnection = !workspaceLoading && !workspaceLoadError && !hasConnectedAgent;
   const t = useT();
-  const [showCreateRoutine, setShowCreateRoutine] = useState(false);
   // Snapshot on open: polling replaces routine objects, and the dialog resets
   // its form whenever the routine it is given changes.
   const [editingRoutine, setEditingRoutine] = useState<RoutineItem | null>(null);
   // An open routine queue is edited right here, not only from the Routines list.
-  const currentRoutine = currentSessionId ? routines.find((r) => r.channelName === currentSessionId) ?? null : null;
+  const queueRoutines = routines.filter(r => r.channelName === currentSessionId && r.status !== 'cancelled');
+  const currentRoutine = queueRoutines.length === 1 ? queueRoutines[0] : null;
   const { agentProbes, dismissedProbes, dismissProbe, retesting, retestAgent } = useAgentProbes();
-  const { openView, viewMode, openNewThread } = useLayout();
+  const { openView, viewMode, openNewThread, selectedRoutineId, setSelectedRoutineId, isMobile } = useLayout();
+  useRoutines();
+  const { openRoutineThread, editInThread } = useRoutineNavigation();
+  const selectedRoutine = routines.find(r => r.id === selectedRoutineId && r.sourceChannelName === currentSessionId && r.status !== 'cancelled');
   const currentSessionIdRef = useSessionPrefetch(sessions, currentSessionId);
 
   // Look up cached messages for the current session (read once per session switch)
@@ -95,7 +106,8 @@ export function ChatView() {
       : currentSession?.participants?.length === 1 && currentSession.participants[0] === agent.agentName
   ));
   const [profileEmail, setProfileEmail] = useState<string | null>(null);
-  useEffect(() => { setProfileEmail(null); }, [currentSessionId, viewMode]);
+  const [knowledgeSource, setKnowledgeSource] = useState<WorkspaceMessage | null>(null);
+  useEffect(() => { setProfileEmail(null); setKnowledgeSource(null); }, [currentSessionId, viewMode]);
 
   // ── v1.1 M5: the thread's brief and who directs it ──
   // The brief carries director_email, so both the "Directed by" chip and the
@@ -112,7 +124,10 @@ export function ChatView() {
   const browserMessages = useThreadBrowserMessages(displayMessages);
   const { sessionPendingQueue, setPendingQueue } = usePendingQueue(currentSessionId);
   // Queued messages wait in the Queue tab, not in the chat log.
-  const chatLogMessages = useMemo(() => arrangeQueuedMessages(displayMessages, sessionPendingQueue), [displayMessages, sessionPendingQueue]);
+  const chatLogMessages = useMemo(
+    () => arrangeQueuedMessages(displayMessages, sessionPendingQueue, queueHolder(agents, currentSessionId, displayMessages)),
+    [displayMessages, sessionPendingQueue, agents, currentSessionId],
+  );
   useThreadActivity(currentSessionId, chatLogMessages, displayMessages);
 
   const handleSend = useChatSend({
@@ -120,6 +135,7 @@ export function ChatView() {
     setOptimisticMessages, setPendingQueue, setScrollKey, setCurrentSessionId, markSessionUnarchived,
     forceRefresh, prevSessionIdRef, setCurrentDraft,
   });
+  const listActions = useMessageListActions({ currentSessionId, currentDraft, handleDraftChange, setReplyTargets, focusComposer, handleSend });
 
 
   if (!currentSessionId) {
@@ -130,20 +146,32 @@ export function ChatView() {
   const failingProbes: FailingProbe[] = participants.flatMap((name) => {
     const entry = agentProbes.get(name);
     if (!entry || entry.probe.ok !== false || entry.probe.code === 'static_only') return [];
-    const dismissKey = JSON.stringify([workspaceKey, currentSessionId, entry.nodeId, name, entry.probe.at]);
+    // Keyed by when the failure began, not by the last test: the device tests
+    // a failing agent again on its own, and a banner closed for one expired
+    // sign-in came back with every test that found it still expired.
+    const dismissKey = JSON.stringify([workspaceKey, currentSessionId, entry.nodeId, name, entry.probe.since || entry.probe.at]);
     return dismissedProbes.has(dismissKey) ? [] : [{ name, entry, dismissKey }];
   });
-  // Yumi guidance — pinned above the thread when the built-in assistant is a
-  // participant; collapsible, remembered per browser.
-  const hasYumi = !isDM && agents.some((a) => a.builtin && participants.includes(a.agentName));
+  const yumi = agents.find((agent) => agent.builtin && agent.agentName === 'yumi');
+  const isYumiDm = !!yumi && isDM && dmCounterpart === `openagents:${yumi.agentName}`;
+  const hasYumi = !!yumi && (isYumiDm || (!isDM && participants.includes(yumi.agentName)));
+  const lastMessage = chatLogMessages.at(-1);
+  const hasInlineWelcome = !!lastMessage && isYumiWelcome(lastMessage, yumi);
+  const showYumiGuide = hasYumi && !loading && !hasInlineWelcome && (!isYumiDm || displayMessages.length > 0);
   const canCompose = !isDM || dmWritable;
-  const appendMention = (email: string) => {
-    const separator = currentDraft && !/\s$/.test(currentDraft) ? ' ' : '';
-    handleDraftChange(`${currentDraft}${separator}@${email} `);
-  };
+  const acentaWelcome = dmWritable && dmCounterpart?.startsWith('openagents:acenta-')
+    ? displayMessages.find(message => message.metadata?.acenta_welcome === true &&
+        message.senderAddress === dmCounterpart && Array.isArray(message.metadata.suggestions))
+    : undefined;
+  const starterPrompts = Array.isArray(acentaWelcome?.metadata?.suggestions)
+    ? acentaWelcome.metadata.suggestions.filter((entry): entry is string => typeof entry === 'string').slice(0, 4)
+    : [];
+  const hasTriedStarter = !!acentaWelcome && displayMessages.some(message =>
+    message.senderType === 'human' || message.senderType === 'user'
+  );
 
   return (
-    <AgentMessageAccessProvider><div data-thread-conversation className="flex h-full flex-col">
+    <AgentMessageAccessProvider><div className="flex h-full min-w-0"><div data-thread-conversation className={`min-w-0 flex-1 h-full flex-col ${selectedRoutine && isMobile ? 'hidden' : 'flex'}`}>
       <ChatViewHeader
         sessionId={currentSessionId}
         session={currentSession}
@@ -158,40 +186,33 @@ export function ChatView() {
 
       {!needsConnection && <OfflineAgentsBanner participants={participants} agents={agents} />}
       <ProbeFailureBanner failing={failingProbes} retesting={retesting} onRetest={retestAgent} onDismiss={dismissProbe} />
-      {needsConnection && !dmWithPerson && <ConnectAgentNotice onConnect={() => openView('connect')} />}
+      {needsConnection && !dmWithPerson && !hasYumi && <ConnectAgentNotice onConnect={() => openView('connect')} />}
 
       {/* Messages */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <ThreadLiveBrowser key={`live-browser:${currentSessionId}`} messages={browserMessages} />
-        {hasYumi && <YumiGuide />}
+        {showYumiGuide && <YumiGuide showSetup={!agents.some((agent) => !agent.builtin)} canStartThread={hasConnectedAgent}
+          onSetupChoice={canCompose ? (method, label) => { void handleSend(label, [], [], [], { metadata: { yumi_setup: method } }); } : undefined} />}
         {loading ? (
           <div className="flex flex-1 items-center justify-center">
             <Spinner className="size-6 text-muted-foreground" />
           </div>
         ) : displayMessages.length === 0 ? (
-          <ThreadEmpty dm={dm} agents={agents} hasConnectedAgent={hasConnectedAgent} onQuick={(text) => handleSend(text)} />
+          <ThreadEmpty dm={dm} agents={agents} hasConnectedAgent={hasConnectedAgent} onQuick={(text, metadata) => handleSend(text, [], [], [], metadata ? { metadata } : {})} />
         ) : (
           <ChatMessages
             messages={chatLogMessages}
             agents={agents}
+            agentDisplayFallback={dm.ownedAcenta}
             scrollKey={scrollKey}
             loadOlder={loadOlder}
             hasOlder={hasOlder}
             loadingOlder={loadingOlder}
             targetSessionId={currentSessionId}
-            onReply={canCompose ? (message) => {
-              setReplyTargets(previous => ({ ...previous, [currentSessionId]: message }));
-              const email = message.senderType === 'agent' ? normalizeAgentAddress(message.senderAddress || message.senderName) : (message.senderAddress || '').replace(/^human:/, '');
-              if (email && (message.senderType === 'agent' || email.includes('@')) && !currentDraft.includes(`@${email}`)) appendMention(email);
-              focusComposer();
-            } : undefined}
-            onMentionPerson={canCompose ? (email) => {
-              appendMention(email);
-              focusComposer();
-            } : undefined}
-            onSuggestion={(text) => {
-              void handleSend(text);
-            }}
+            onReply={canCompose ? listActions.onReply : undefined}
+            onSaveKnowledge={canCompose ? setKnowledgeSource : undefined}
+            onMentionPerson={canCompose ? listActions.onMentionPerson : undefined}
+            onSuggestion={canCompose ? listActions.onSuggestion : undefined}
             className="flex-1 overflow-y-auto px-4 py-3 lg:px-8"
           />
         )}
@@ -203,7 +224,21 @@ export function ChatView() {
             cramped on a 27" 4K, where the pane itself is 2000px+ wide. */}
         {canCompose && (
           <div className="mx-auto w-full max-w-3xl px-3 pt-1 pb-2 lg:px-5 lg:pb-3 xl:max-w-4xl 2xl:max-w-6xl">
+            <ThreadRunStrip channel={currentSessionId} isDM={isDM} agents={agents} messages={displayMessages}
+              onRefresh={async () => (await Promise.all([forceRefresh(), refreshAgents().catch(() => undefined)]))[0]}
+              participants={isDM ? (dmCounterpart?.startsWith('openagents:') ? [normalizeAgentAddress(dmCounterpart)] : []) : participants} />
             <ThreadStatusBar channelName={currentSessionId} />
+            {hasTriedStarter && acentaWelcome && starterPrompts.length > 0 && (
+              <details key={currentSessionId} className="mb-1 text-sm">
+                <summary className="w-fit cursor-pointer rounded px-1.5 py-1 font-medium text-muted-foreground hover:text-foreground">
+                  {t('connect.acentaStarterTitle')}
+                </summary>
+                <div className="max-h-[40dvh] overflow-y-auto">
+                  <AcentaStarterCards agentName={acentaWelcome.senderName} suggestions={starterPrompts}
+                    onSuggestion={text => { void handleSend(text); }} />
+                </div>
+              </details>
+            )}
             {replyTarget && <ReplyCitation citation={citationFor(replyTarget)} onCancel={() => setReplyTargets(previous => ({ ...previous, [currentSessionId]: undefined }))} />}
             <ChatInput conversationId={currentSessionId}
               onSend={handleSend}
@@ -213,26 +248,17 @@ export function ChatView() {
               onDraftChange={handleDraftChange}
               onFocusChange={(focused) => focused ? notifyFocus() : notifyBlur()}
               focusKey={focusKey}
-              onCreateRoutine={() => setShowCreateRoutine(true)}
+              onCreateRoutine={() => { handleDraftChange(`${currentDraft}${currentDraft ? '\n\n' : ''}${t('routineHub.newPrompt')}`); focusComposer(); }}
               hint={composerHint}
+              threadMessages={sessionMessages}
               disabled={!currentUser.name.trim()}
             />
           </div>
         )}
 
         <HumanProfile email={profileEmail} onClose={() => setProfileEmail(null)} />
-
-        <RoutineDialog
-          open={showCreateRoutine}
-          onOpenChange={setShowCreateRoutine}
-          agents={agents}
-          conversationHistory={(() => {
-            const recent = sessionMessages.filter((m) => m.messageType === 'chat').slice(-20);
-            if (!recent.length) return undefined;
-            return recent.map((m) => `${m.senderName}: ${m.content}`).join('\n');
-          })()}
-          onCreateRoutine={createRoutine}
-        />
+        <SaveKnowledgeDialog message={knowledgeSource} agents={agents} onClose={() => setKnowledgeSource(null)}
+          onSend={(text, agentName, message) => handleSend(text, [agentName], [], [], { replyTo: message })} />
 
         {editingRoutine && (
           <RoutineDialog
@@ -252,6 +278,6 @@ export function ChatView() {
           sessionId={currentSessionId}
         />
       </div>
-    </div></AgentMessageAccessProvider>
+    </div>{selectedRoutine && <RoutineDetails key={selectedRoutine.id} routine={selectedRoutine} onClose={() => setSelectedRoutineId(null)} onOpenThread={openRoutineThread} onEditInThread={editInThread} onLinkThread={() => {}}/>}</div></AgentMessageAccessProvider>
   );
 }

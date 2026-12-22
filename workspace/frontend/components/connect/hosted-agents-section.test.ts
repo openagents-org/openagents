@@ -13,7 +13,14 @@ vi.mock('@/lib/api', () => ({ workspaceApi: api }));
 vi.mock('@/components/ui/dialogs-provider', () => ({ useConfirm: () => confirm }));
 vi.mock('@/lib/i18n', () => ({
   useT: () => (key: string) => key,
+  useI18n: () => ({ locale: 'en-US' }),
   useFormatters: () => ({ formatDate: () => 'Dec 3' }),
+}));
+const layout = vi.hoisted(() => ({ openView: vi.fn(), setSelectedAgentName: vi.fn(), setThreadFilter: vi.fn(), openMobileDetail: vi.fn() }));
+const setCurrentSessionId = vi.hoisted(() => vi.fn());
+vi.mock('@/components/layout/layout-context', () => ({ useLayout: () => layout }));
+vi.mock('@/lib/workspace-context', () => ({
+  useWorkspace: () => ({ currentUser: { id: 'owner@example.com', isAuthenticated: true }, setCurrentSessionId }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -26,7 +33,7 @@ async function render() {
 }
 
 function button(label: string) {
-  return [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label || b.title === label)!;
+  return [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label)!;
 }
 
 beforeEach(() => {
@@ -40,6 +47,8 @@ beforeEach(() => {
   api.removeHostedAgent.mockReset().mockResolvedValue(undefined);
   confirm.mockReset();
   onChanged.mockReset();
+  setCurrentSessionId.mockReset();
+  Object.values(layout).forEach((fn) => fn.mockReset());
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -50,18 +59,24 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('launches a named agent and refreshes the workspace roster', async () => {
+it('accepts a Chinese name without spaces and refreshes the workspace roster', async () => {
   await render();
   expect(container.querySelector('input')).toBeNull();
   await act(async () => button('connect.acentaGetStarted').click());
   const input = document.querySelector<HTMLInputElement>('input')!;
   expect(button('connect.acentaContinue').disabled).toBe(true);
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' Research helper ');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '研究 助手');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => button('connect.acentaContinue').click());
-  expect(api.launchHostedAgent).toHaveBeenCalledWith('Research helper');
+  expect(api.launchHostedAgent).not.toHaveBeenCalled();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '研究助手_01');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('connect.acentaContinue').click());
+  expect(api.launchHostedAgent).toHaveBeenCalledWith('研究助手_01');
   expect(onChanged).toHaveBeenCalled();
 });
 
@@ -227,4 +242,64 @@ it('shows no plan for an agent that was never paid for', async () => {
   await render();
   expect(container.textContent).toContain('connect.acentaBalance');
   expect(container.textContent).not.toContain('connect.acentaPlan');
+});
+
+
+it('shows the running Acenta offer only to people who still qualify', async () => {
+  const usage = { hasAccount: false, billingEnabled: true, balanceEnabled: true, balanceCents: 0, spentThisMonthCents: 0,
+    autoTopup: false, agents: [], manageUrl: null };
+  const offer = { name: 'Black Friday', percentOff: 40, months: 6, tiers: ['standard', 'smart'],
+    endsAt: new Date(Date.now() + 86400000).toISOString(), eligible: true, url: 'https://acenta.ai/pricing',
+    monthlyPrices: { standard: { price_cents: 2500, offer_cents: 1500 }, smart: { price_cents: 4500, offer_cents: 2700 } } };
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferBlackFriday');
+  await act(async () => button('connect.acentaOfferPrices').click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('input')).not.toBeNull();
+  expect(dialog.textContent).toContain('Standard');
+  expect(dialog.textContent).toContain('Smart');
+  expect(button('connect.acentaContinue').disabled).toBe(true);
+  expect(dialog.querySelector('a[href="https://acenta.ai/pricing"]')).toBeNull();
+  expect(api.launchHostedAgent).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, eligible: false } });
+  await render();
+  expect(container.textContent).not.toContain('connect.acentaOfferBlackFriday');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, endsAt: new Date(Date.now() - 1000).toISOString() } });
+  await render();
+  expect(container.textContent).not.toContain('connect.acentaOfferBlackFriday');
+});
+
+
+it('opens the DM with an agent right after adding it, where its welcome arrives', async () => {
+  api.listMyAcentaAgents.mockResolvedValue({ hasAccount: true, agentLimit: 3, agents: [
+    { id: 'a1', name: 'Helper', agentName: 'acenta-a1', state: 'ready', tier: 'standard', url: '', here: false, workspaces: 0 },
+  ] });
+  api.connectAcentaAgent.mockResolvedValue({ agentName: 'acenta-a1', presence: 'online' });
+  await render();
+  const add = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => /add/i.test(b.textContent || '') || /add/i.test(b.getAttribute('aria-label') || ''));
+  await act(async () => { add!.click(); });
+  expect(api.connectAcentaAgent).toHaveBeenCalledWith('a1');
+  expect(setCurrentSessionId).toHaveBeenCalledWith('dm:human:owner@example.com,openagents:acenta-a1');
+  expect(layout.openView).toHaveBeenCalledWith('threads');
+});
+
+it('names the Cyber Monday offer, and any other offer by its own name', async () => {
+  const usage = { hasAccount: false, billingEnabled: true, balanceEnabled: true, balanceCents: 0, spentThisMonthCents: 0,
+    autoTopup: false, agents: [], manageUrl: null };
+  const offer = { name: 'Cyber Monday', percentOff: 40, months: 6, tiers: ['standard', 'smart'],
+    endsAt: new Date(Date.now() + 86400000).toISOString(), eligible: true, url: 'https://acenta.ai/pricing' };
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferCyberMonday');
+  expect(container.textContent).not.toContain('connect.acentaOfferBlackFriday');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  api.getMyAcentaUsage.mockResolvedValue({ ...usage, offer: { ...offer, name: 'Holiday Sale' } });
+  await render();
+  expect(container.textContent).toContain('connect.acentaOfferNamed');
 });

@@ -1,5 +1,7 @@
 'use client';
 
+import type { ReactNode } from 'react';
+
 import { MessageCircle, MoreVertical, Pin, Star } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { agentLabel } from '@/lib/helpers';
@@ -18,6 +20,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { DmUnreadMarker, UnreadDot, rowTimeClass } from './thread-row';
 import { ROW_BASE, ROW_IDLE, ROW_SELECTED, dmDisplayTitle, dmRowId } from './thread-list-utils';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 interface DmRowProps {
   convo: DMConversation;
@@ -27,9 +30,16 @@ interface DmRowProps {
   pendingDm: string | null;
   onSelect: (dmId: string) => void;
   onPreference: (dmId: string, update: { pinned?: boolean; starred?: boolean }) => void;
+  /** "Move to project" entries for the row menu, as on thread rows. */
+  projectActions?: ReactNode;
 }
 
-export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference }: DmRowProps) {
+/** The first 200 characters, cut between characters (never inside an emoji). */
+function previewLine(text: string) {
+  return Array.from(text).slice(0, 200).join('');
+}
+
+export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference, projectActions }: DmRowProps) {
   const { agents, currentSessionId, unreadDmSessionIds, unreadDmCounts, unreadSignals, currentUser } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -78,7 +88,7 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
       ) : counterpartIsPerson ? (
         <div className="relative mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full">
           <HumanAvatar email={counterpart ? addressName(counterpart) : rawTitle} />
-          {online && <span className="absolute right-0 bottom-0 size-2 rounded-full bg-success ring-2 ring-background" aria-label={t('agents.online')} title={t('agents.online')} />}
+          {online && <WithTooltip label={t('agents.online')}><span className="absolute right-0 bottom-0 size-2 rounded-full bg-success ring-2 ring-background" aria-label={t('agents.online')} /></WithTooltip>}
         </div>
       ) : (
         <div className="mt-0.5 shrink-0">
@@ -100,8 +110,10 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
             {shortcutKey && <Kbd>{shortcutKey}</Kbd>}
           </div>
         </div>
+        {/* Cut before it renders: a whole long message in a line that ends in an
+            ellipsis is still laid out in full, on every resize of the window. */}
         <p className={cn('truncate text-xs leading-snug', isUnread ? 'text-foreground/80' : 'text-muted-foreground')}>
-          {sender}: {displayHumanMentions(convo.lastMessage.content, humanNames)}
+          {sender}: {previewLine(displayHumanMentions(convo.lastMessage.content.slice(0, 400), humanNames))}
         </p>
       </div>
       {/* Same slot and button as the thread rows' menu. */}
@@ -126,6 +138,7 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
               <DropdownMenuItem disabled={!!pendingDm} onSelect={() => onPreference(dmId, { starred: !convo.starred })}>
                 <Star />{t(convo.starred ? 'threads.unstar' : 'threads.star')}
               </DropdownMenuItem>
+              {projectActions}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -18,16 +18,18 @@ import { AgentMessageRow } from './agent-message-row';
 interface ChatMessageProps {
   message: WorkspaceMessage;
   agents?: WorkspaceAgent[];
+  fallbackLabel?: string;
   /** True only for the trailing message — gates the suggestion chips. */
   isLast?: boolean;
   /** Send a suggested prompt as the user's message (tap-to-ask chips). */
-  onSuggestion?: (text: string) => void;
+  onSuggestion?: (text: string, metadata?: Record<string, unknown>) => void;
   onMentionPerson?: (email: string) => void;
   onReply?: (message: WorkspaceMessage) => void;
+  onSaveKnowledge?: (message: WorkspaceMessage) => void;
   onRecall?: (message: WorkspaceMessage) => Promise<void>;
 }
 
-export const ChatMessage = memo(function ChatMessage({ message, agents = [], isLast = false, onSuggestion, onMentionPerson, onReply, onRecall }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, agents = [], fallbackLabel, isLast = false, onSuggestion, onMentionPerson, onReply, onSaveKnowledge, onRecall }: ChatMessageProps) {
   const { currentUser } = useWorkspace();
   const t = useT();
   const { formatTime } = useFormatters();
@@ -86,8 +88,10 @@ export const ChatMessage = memo(function ChatMessage({ message, agents = [], isL
       displayContent={displayContent}
       yumiWelcome={yumiWelcome}
       isLast={isLast}
+      fallbackLabel={fallbackLabel}
       onSuggestion={onSuggestion}
       onReply={onReply}
+      onSaveKnowledge={onSaveKnowledge}
     />
   );
 });

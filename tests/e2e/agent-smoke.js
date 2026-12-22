@@ -21,7 +21,10 @@ const POLL_INTERVAL_MS = 5000;
 const POLL_TIMEOUT_MS = 300_000;
 const INSTALL_TIMEOUT_MS = 600_000;
 const DAEMON_SETTLE_MS = 5000;
+// Upper bound on waiting for the started agent to show as online; the wait
+// ends as soon as it does.
 const AGENT_READY_MS = 25000;
+const AGENT_READY_POLL_MS = 2000;
 const LOG_DIR = path.resolve(".e2e-logs");
 
 const AGENTS = {
@@ -53,6 +56,10 @@ const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || "";
 const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || "";
 const E2E_WS_TOKEN = process.env.E2E_WS_TOKEN;
 const E2E_WS_SLUG = process.env.E2E_WS_SLUG;
+// "skip" leaves out the best-effort reply check (steps 10-17). The workflow
+// sets it on pull requests: the check is non-fatal, and when the agent does not
+// answer it waited out its full timeout on every PR while proving nothing.
+const SMOKE_RESPOND = (process.env.SMOKE_RESPOND || "run").toLowerCase();
 const WORKSPACE_API_BASE_URL =
   process.env.WORKSPACE_API_BASE_URL ||
   "https://workspace-endpoint.openagents.org";
@@ -223,6 +230,19 @@ async function fetchEvents(params) {
     fatal(`GET /v1/events returned ${res.status}: ${sanitize(JSON.stringify(res.data))}`);
   }
   return res.data;
+}
+
+// Whether the workspace lists the agent as online. Errors read as "not yet".
+async function agentOnline(agentName) {
+  try {
+    const qs = new URLSearchParams({ network: E2E_WS_SLUG }).toString();
+    const res = await httpRequest("GET", `${WORKSPACE_API_BASE_URL}/v1/discover?${qs}`, { headers: apiHeaders() });
+    const agents = (res.data && res.data.data && res.data.data.agents) || [];
+    return agents.some((a) => (a.address === `openagents:${agentName}` || a.name === agentName)
+      && String(a.status || "").toLowerCase() === "online");
+  } catch {
+    return false;
+  }
 }
 
 async function postEvent(body) {
@@ -488,16 +508,27 @@ async function main() {
     logRun("--- Step: start agent ---");
     runCommand(["agn", "start", agentName]);
 
-    // -- 9b. Wait for agent poll loop to be ready -----------------------------
-    logRun(`Waiting ${AGENT_READY_MS / 1000}s for agent to join workspace and start polling...`);
-    await new Promise((r) => setTimeout(r, AGENT_READY_MS));
+    // -- 9b. Wait for the agent to come online ----------------------------------
+    // Polls instead of sleeping a fixed time; still capped, and not a gate:
+    // whether it joined is reported either way for diagnosis.
+    logRun(`Waiting up to ${AGENT_READY_MS / 1000}s for the agent to come online...`);
+    const readyStart = Date.now();
+    let online = false;
+    while (Date.now() - readyStart < AGENT_READY_MS) {
+      if (await agentOnline(agentName)) { online = true; break; }
+      await new Promise((r) => setTimeout(r, AGENT_READY_POLL_MS));
+    }
+    const waited = ((Date.now() - readyStart) / 1000).toFixed(1);
+    logRun(online ? `Agent online after ${waited}s` : `::warning:: Agent not listed as online after ${waited}s`);
 
     // Respond flow (steps 10-17) is BEST-EFFORT. install/create/configure/
     // connect/start above are the hard gate; the LLM reply is flaky per-agent
     // (claude's persistent-mode path currently hangs via agn; hermes is
     // intermittent) and is comprehensively gated by the nightly launcher matrix.
     // So a failure here is a WARNING, not a per-PR gate failure.
-    try {
+    if (SMOKE_RESPOND === "skip") {
+      logRun("Reply check skipped (SMOKE_RESPOND=skip; it still runs on pushes to develop).");
+    } else try {
     // -- 10. Baseline cursor ---------------------------------------------------
     logRun("--- Step: get baseline cursor ---");
     const baseline = await fetchEvents({

@@ -58,12 +58,16 @@ const { spawn } = require('../wsl');
 const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt } = require('./workspace-prompt');
-const { defaultAgentWorkdir, whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
+const {
+  defaultAgentWorkdir, whichBinary, whereBinary, getEnhancedEnv, resolveManagedNpmPackageBin,
+} = require('../paths');
 const {
   buildCodeBuddyArgs,
   classifyCodeBuddyRun,
   classifyCodeBuddyVersion,
   interpretCodeBuddyFrame,
+  isValidModelId,
+  parseCmdShimTarget,
   parseFrame,
   redactArgs,
   redactSecrets,
@@ -96,7 +100,8 @@ const VERSION_PROBE_TTL_MS = 60000;
 // something else a user put on PATH.
 const BIN_NAMES = ['codebuddy', 'codebuddy-code', 'cbc'];
 
-const INSTALL_HINT = 'npm install -g @tencent-ai/codebuddy-code';
+const PACKAGE_NAME = '@tencent-ai/codebuddy-code';
+const INSTALL_HINT = `npm install -g ${PACKAGE_NAME}`;
 
 class CodeBuddyAdapter extends BaseAdapter {
   /**
@@ -191,7 +196,7 @@ class CodeBuddyAdapter extends BaseAdapter {
       this._stoppingChannels.add(channel);
       await this._stopProcess(proc);
       delete this._channelProcesses[channel];
-      delete this._channelQueues[channel];
+      this._dropChannelQueue(channel);
       try { await this.sendResponse(channel, message); } catch {}
     }
   }
@@ -288,6 +293,14 @@ class CodeBuddyAdapter extends BaseAdapter {
       path.join(home, '.openagents', 'nodejs', 'node_modules'),
     ];
 
+    // The package's own entry point, as its package.json declares it. Running
+    // it under Node skips the shim entirely. On Windows that is the only safe
+    // route: through cmd.exe the multi-line system prompt is cut at its first
+    // newline (the argv puts it last so nothing else is lost with it). So
+    // there it wins over the .cmd shim, as long as there is a Node to run it.
+    const managedEntry = resolveManagedNpmPackageBin('codebuddy', PACKAGE_NAME, BIN_NAMES[0]);
+    if (IS_WINDOWS && managedEntry && this._findNodeBin()) return managedEntry;
+
     // Tier 0: npm shim inside an OpenAgents-managed prefix.
     for (const root of prefixes) {
       for (const name of BIN_NAMES) {
@@ -296,13 +309,8 @@ class CodeBuddyAdapter extends BaseAdapter {
       }
     }
 
-    // Tier 0b: the package's own entry point. Running it under Node skips the
-    // shim entirely, which on Windows avoids cmd.exe's 8191-char command line —
-    // and the system prompt this adapter passes in argv is kilobytes long.
-    for (const root of prefixes) {
-      const entry = path.join(root, '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
-      if (fs.existsSync(entry)) return entry;
-    }
+    // Tier 0b: the managed package installed without a .bin shim.
+    if (managedEntry) return managedEntry;
 
     // Tier 1: PATH, via the codepage-safe lookup (a non-ASCII username would
     // otherwise be mangled into an ENOENT) using the enriched PATH.
@@ -359,11 +367,10 @@ class CodeBuddyAdapter extends BaseAdapter {
       try {
         const cmdDir = path.dirname(path.resolve(binPath));
         const content = fs.readFileSync(binPath, 'utf-8');
-        const jsMatch = content.match(/%dp0%\\([^\s"*?]+(?:\.m?js)?)/i);
-        if (jsMatch) {
-          const target = path.resolve(cmdDir, jsMatch[1]);
-          if (fs.existsSync(target) && !target.toLowerCase().endsWith('.exe')) return [nodeBin, target];
-        }
+        // Only a script Node can run. A shim forwarding to another .cmd is left
+        // to cmd.exe, as before, rather than handed to Node as JavaScript.
+        const target = parseCmdShimTarget(content, cmdDir);
+        if (target && this._isNodeScript(target)) return [nodeBin, target];
       } catch {}
       return null;
     }
@@ -377,6 +384,16 @@ class CodeBuddyAdapter extends BaseAdapter {
       if (this._isNodeShebangScript(target)) return [nodeBin, target];
     } catch {}
     return null;
+  }
+
+  /** True for a file Node can run directly — a .js/.mjs/.cjs, or a node-shebang script. */
+  _isNodeScript(filePath) {
+    try {
+      if (!fs.statSync(filePath).isFile()) return false;
+    } catch {
+      return false;
+    }
+    return /\.[cm]?js$/i.test(filePath) || this._isNodeShebangScript(filePath);
   }
 
   /** True when a file begins with a `#!...node` shebang. */
@@ -400,7 +417,14 @@ class CodeBuddyAdapter extends BaseAdapter {
   _spawnableCmd(binPath, args) {
     const resolved = this._resolveToNodeCmd(binPath);
     if (resolved) return [...resolved, ...args];
-    if (IS_WINDOWS && binPath.toLowerCase().endsWith('.cmd')) return ['cmd.exe', '/c', binPath, ...args];
+    if (IS_WINDOWS && binPath.toLowerCase().endsWith('.cmd')) {
+      if (!this._warnedCmdFallback) {
+        this._warnedCmdFallback = true;
+        this._log(`Running ${path.basename(binPath)} through cmd.exe: no Node ${MIN_NODE_MAJOR}+ or no script found in the shim. `
+          + 'cmd.exe cuts the multi-line system prompt at its first newline, so the agent may miss part of its workspace briefing.', 'warn');
+      }
+      return ['cmd.exe', '/c', binPath, ...args];
+    }
     return [binPath, ...args];
   }
 
@@ -808,6 +832,15 @@ class CodeBuddyAdapter extends BaseAdapter {
     });
 
     const model = (this.workspaceModel || this.agentEnv.CODEBUDDY_MODEL || '').trim();
+    if (model && !isValidModelId(model)) {
+      // Never hand it to the CLI: on the cmd.exe fallback a quote, `&` or
+      // newline in it would be re-parsed by cmd.exe.
+      this._log(`Refusing to start: invalid model id ${JSON.stringify(redactSecrets(truncate(model, 80)))}`, 'warn');
+      await this.sendError(channel,
+        `Invalid CodeBuddy model id "${truncate(model, 80)}". A model id may only contain letters, digits `
+        + 'and . _ - : / @ + [ ]. Pick another model in the workspace or fix CODEBUDDY_MODEL.');
+      return;
+    }
     const effort = (this.agentEnv.CODEBUDDY_EFFORT || '').trim();
     const maxTurns = parseInt(this.agentEnv.CODEBUDDY_MAX_TURNS || '', 10);
 

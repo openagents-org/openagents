@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { DeviceOfflineHint } from '@/components/agents/agent-roster-hints'; // v1.1 M1
 import { AgentUsabilityLine } from '@/components/sharing/agent-access-section';
@@ -15,6 +16,19 @@ import { agentLabel } from '@/lib/helpers';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent } from '@/lib/types';
+import { availabilityDotClass, availabilityLabel, type AgentAvailability } from '@/lib/collab';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
+
+const AVAILABILITY_TONE: Record<AgentAvailability, 'success' | 'info' | 'warning' | 'destructive' | 'secondary'> = {
+  online: 'success',
+  busy: 'info',
+  checking: 'info',
+  waiting: 'warning',
+  unverified: 'secondary',
+  unavailable: 'destructive',
+  device_offline: 'destructive',
+  offline: 'secondary',
+};
 
 /**
  * Avatar, name and status. The display name is edited inline: any script is
@@ -54,11 +68,12 @@ export function AgentProfileHeader({ agent, canManage, refreshWorkspace }: { age
     }
   }, [agent, nameDraft, refreshWorkspace, t]);
 
-  const isOnline = agent.status === 'online';
+  const availability = useAgentAvailability()(agent);
+  const tone = AVAILABILITY_TONE[availability];
   return (
-    <div className="px-5 pb-4">
+    <div className="min-w-0">
       <div className="flex items-center gap-3">
-        <AgentAvatar name={agent.agentName} size={40} status={agent.status} showStatus />
+        <AgentAvatar name={agent.agentName} size={44} availability={availability} showStatus />
         <div className="min-w-0 flex-1">
           {editingName ? (
             <div className="flex items-center gap-1.5">
@@ -75,24 +90,23 @@ export function AgentProfileHeader({ agent, canManage, refreshWorkspace }: { age
                 className="h-7 min-w-0 flex-1 px-1.5 text-sm font-semibold"
                 autoFocus
               />
-              <Button onClick={handleSaveDisplayName} disabled={savingName} size="xs" className="shrink-0">
+              <Button onClick={handleSaveDisplayName} disabled={savingName} size="sm" className="shrink-0">
                 {savingName ? t('common.saving') : t('common.save')}
               </Button>
             </div>
           ) : (
-            <div className="group/name flex min-w-0 items-center gap-1.5">
-              <h3 className="truncate text-sm leading-tight font-semibold">{agentLabel(agent)}</h3>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h3 className="truncate text-lg leading-tight font-semibold">{agentLabel(agent)}</h3>
               {canManage && (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => setEditingName(true)}
-                  className="text-muted-foreground opacity-0 transition-opacity group-hover/name:opacity-100 focus-visible:opacity-100"
-                  title={t('agents.editDisplayName')}
-                  aria-label={t('agents.editDisplayName')}
-                >
-                  <Pencil />
-                </Button>
+                <WithTooltip label={t('agents.editDisplayName')}><Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setEditingName(true)}
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label={t('agents.editDisplayName')}
+                    >
+                      <Pencil />
+                    </Button></WithTooltip>
               )}
             </div>
           )}
@@ -100,9 +114,9 @@ export function AgentProfileHeader({ agent, canManage, refreshWorkspace }: { age
             <p className="mt-0.5 truncate text-xs text-muted-foreground">@{agent.agentName}</p>
           )}
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge variant={isOnline ? 'success' : 'secondary'}>
-              <span className={cn('size-1.5 rounded-full', isOnline ? 'bg-success' : 'bg-muted-foreground/60')} />
-              {agent.status}
+            <Badge variant={tone}>
+              <span className={cn('size-1.5 rounded-full', availabilityDotClass(availability))} />
+              {availabilityLabel(t, availability, agent.queueDepth ?? 0)}
             </Badge>
             {/* Permission model v1.1: who can use it (replaces the personal badge) */}
             <AgentUsabilityLine agentName={agent.agentName} />

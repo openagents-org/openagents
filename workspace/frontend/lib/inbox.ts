@@ -49,17 +49,20 @@ export function inboxDestination(
   return { kind: 'thread', channel };
 }
 
-type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms';
+type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden';
 
 /**
  * The thread-list tab to show beside a thread opened from the inbox: keep the
  * reader's tab when the thread is listed there, otherwise one that lists it,
- * so the opened thread is never missing from the list next to it.
+ * so the opened thread is never missing from the list next to it. A thread
+ * hidden on this device is listed only under Hidden.
  */
 export function threadFilterFor(
   session: Pick<WorkspaceSession, 'status' | 'starred' | 'isChannel'>,
   current: ThreadFilter,
+  hiddenHere = false,
 ): ThreadFilter {
+  if (hiddenHere) return 'hidden';
   if (session.status === 'archived') return 'archived';
   if (current === 'channels' && session.isChannel) return current;
   if (current === 'starred' && session.starred) return current;

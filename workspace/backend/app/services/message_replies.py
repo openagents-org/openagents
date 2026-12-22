@@ -12,10 +12,8 @@ def attach_reply(event, db, workspace, channel=None):
         return
     if not isinstance(reference, str):
         raise EventRejected('workspace_mod', 'invalid_reply')
-    original = db.execute(select(EventRecord).where(
-        EventRecord.id == reference, EventRecord.network_id == workspace.id,
-        EventRecord.type == 'workspace.message.posted',
-    )).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    original = event_by_id(db, reference, workspace.id, type='workspace.message.posted')
     if not original:
         raise EventRejected('workspace_mod', 'reply_message_unavailable')
     if event.target.startswith('channel/'):

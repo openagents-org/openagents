@@ -2,6 +2,8 @@
 
 import { useMemo } from 'react';
 import { ProjectPreview } from '@/components/artifacts/project-preview';
+import { LivePreview } from '@/components/artifacts/live-preview';
+import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
@@ -14,7 +16,10 @@ import { ImageStage } from './image-stage';
 import { AudioStage, VideoStage } from './media-stage';
 import { isHtml, type LoadStrategy } from './preview-load';
 import { MarkdownEditStage, TextStage, UnsupportedStage } from './preview-stages';
+import { MarkdownConflictAlert } from './markdown-conflict-alert';
 import { SheetStage, delimiterFor } from './sheet-stage';
+import { isXlsx } from './xlsx';
+import { XlsxStage } from './xlsx-stage';
 import type { usePreviewContent } from './use-preview-content';
 
 /** The stage for an open file — whichever renderer its kind calls for. */
@@ -63,6 +68,7 @@ export function FilePreviewBody({
   }, [files, kind, filename]);
 
   if (contentType === WEB_PROJECT_TYPE) return <ProjectPreview id={file.id} />;
+  if (contentType === LIVE_PREVIEW_TYPE) return <LivePreview id={file.id} />;
   if (loading || (strategy === 'url' && !media.url && !media.failed)) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -169,7 +175,14 @@ export function FilePreviewBody({
 
     case 'markdown':
       if (content === null) return null;
-      if (draft !== null) return <MarkdownEditStage draft={draft} onChange={setDraft} onSave={handleSave} />;
+      if (draft !== null) {
+        return (
+          <div className="flex h-full min-h-0 flex-col">
+            {preview.conflict && <MarkdownConflictAlert saving={preview.saving} onOverwrite={() => void preview.overwriteLatest()} onDiscard={() => void preview.discardForLatest()} />}
+            <div className="min-h-0 flex-1"><MarkdownEditStage draft={draft} onChange={setDraft} onSave={handleSave} /></div>
+          </div>
+        );
+      }
       return (
         <div className="mx-auto max-w-3xl p-5 text-sm">
           <MarkdownContent content={content} agentNames={[]} />
@@ -181,11 +194,14 @@ export function FilePreviewBody({
       if (delimiter && content !== null) {
         return <SheetStage content={content} delimiter={delimiter} />;
       }
+      if (isXlsx(contentType, filename)) {
+        return <XlsxStage key={file.id} fileId={file.id} size={file.size} onDownload={handleDownload} />;
+      }
       return (
         <UnsupportedStage
           filename={filename}
           contentType={contentType}
-          reason="Excel workbooks can't be rendered in the browser — download it to open in a spreadsheet app."
+          reason="This spreadsheet format can't be rendered in the browser — download it to open in a spreadsheet app."
           onDownload={handleDownload}
         />
       );

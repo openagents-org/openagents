@@ -1,21 +1,73 @@
 'use client';
 
-import { memo, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
+import { memo, type ComponentProps, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
+import type { Root } from 'mdast';
+import { toast } from 'sonner';
 import { getAgentColor } from '@/lib/helpers';
+import { desktopHost } from '@/lib/desktop-host';
+import { inAppLinkPath, opensInBrowser } from '@/lib/resource-link';
+import { shareOrigin } from '@/lib/share-origin';
+import { translateActive } from '@/lib/i18n/active-locale';
 import { cn } from '@/lib/utils';
+import { normalizeChatMath, chatMathLayout, remarkMathOptions } from './chat-math';
 import { MarkdownCodeBlock } from './markdown-code-block';
 import { MermaidBlock } from './mermaid-block';
 import { getMermaidSource, hasOpenMermaidFence } from './mermaid-utils';
 import { MarkdownImage } from './markdown-image';
+import { Separator } from '@/components/ui/separator';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // Stable plugin arrays — avoids re-creating on every render
-const remarkPlugins = [remarkGfm];
+const remarkPlugins: ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  remarkGfm, [remarkMath, remarkMathOptions], chatMathLayout,
+];
+const rehypePlugins: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [
+  [rehypeKatex, { trust: false, maxSize: 20, maxExpand: 1000 }],
+];
+
+/** Parse the full Markdown first so shortening it never breaks a fence or link. */
+function remarkExcerpt({ limit }: { limit: number }) {
+  return (tree: Root) => {
+    const firstHidden = tree.children.findIndex(node => (node.position?.end.offset ?? 0) > limit);
+    if (firstHidden === -1) return;
+    const block = tree.children[firstHidden];
+    let visible = Math.max(1, firstHidden);
+    if (block.type === 'paragraph' && (block.position?.start.offset ?? 0) < limit) {
+      const boundary = block.children.findIndex(child => (child.position?.end.offset ?? 0) > limit);
+      if (boundary !== -1) {
+        const inline = block.children[boundary];
+        const start = inline.position?.start.offset ?? limit;
+        const children = block.children.slice(0, boundary);
+        if (inline.type === 'text' && start < limit) {
+          const excerpt = inline.value.slice(0, limit - start).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+          children.push({ type: 'text', value: `${excerpt}…` });
+        } else if (inline.type === 'inlineMath' && start < limit) {
+          // A formula is kept whole: half of one cannot be typeset.
+          children.push(inline);
+        }
+        if (children.length) {
+          block.children = children;
+          visible = firstHidden + 1;
+        }
+      }
+    }
+    tree.children = [
+      ...tree.children.slice(0, visible),
+      ...tree.children.slice(visible).filter(node => node.type === 'definition'),
+    ];
+  };
+}
 
 interface MarkdownContentProps {
   content: string;
   agentNames: string[];
+  excerptLimit?: number;
+  textOnlyImages?: boolean;
   /** agentName → display label; mentions render as @<label> (Slack-style)
    * while the underlying text keeps the ASCII agent name. */
   agentLabels?: Record<string, string>;
@@ -24,6 +76,8 @@ interface MarkdownContentProps {
   /** The viewer's own mention handle (their email). Mentions of it render
    * with a stronger, Slack-style highlight. */
   selfMention?: string;
+  /** Inline code naming one of these files opens it, e.g. `report.md`. */
+  fileRefs?: Record<string, () => void>;
 }
 
 /** Render human and agent handles in prose, preserving code and links. */
@@ -35,7 +89,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
 
   const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   escaped.push('[aA][lL][lL]');
-  const mentionRegex = new RegExp(`(?<![\\p{L}\\p{N}_@.-])(@(?:${escaped.join('|')}))(?![\\p{L}\\p{N}_@-]|\\.[\\p{L}\\p{N}])`, 'gu');
+  // ASCII-only boundaries, matching the backend's mention parser: CJK text
+  // need not put spaces around a mention ("你好@codex请看"), while ASCII
+  // letters/digits/`.` before the `@` (emails) or after it (longer handles) block it.
+  const mentionRegex = new RegExp(`(?<![A-Za-z0-9_@.+-])(@(?:${escaped.join('|')}))(?![A-Za-z0-9_@+-]|\\.[A-Za-z0-9_])`, 'gu');
 
   let keyCounter = 0;
 
@@ -87,7 +144,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
       }
       return parts;
     }
-    if (isValidElement<{ children?: ReactNode; node?: { tagName?: string } }>(node) && !['code', 'pre', 'a'].includes(node.props.node?.tagName || String(node.type))) {
+    if (isValidElement<{ children?: ReactNode; className?: string; node?: { tagName?: string } }>(node)) {
+      if (['code', 'pre', 'a'].includes(node.props.node?.tagName || String(node.type))) return node;
+      // Keep KaTeX layout, MathML and the original TeX annotation intact.
+      if (/(?:^|\s)katex(?:-display|-error)?(?:\s|$)/.test(node.props.className ?? '')) return node;
       return cloneElement(node, {}, processNode(node.props.children));
     }
     return node;
@@ -96,8 +156,10 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
   return processNode(children);
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({ content, agentNames, agentLabels, humanNames, selfMention, excerptLimit, textOnlyImages, fileRefs }: MarkdownContentProps) {
   const hasStreamingMermaidFence = hasOpenMermaidFence(content);
+  // Finding the math needs a parse of its own; do it once per message text.
+  const markdown = useMemo(() => normalizeChatMath(content), [content]);
 
   const components: Components = useMemo(() => ({
     // Block elements
@@ -118,7 +180,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
         {children}
       </blockquote>
     ),
-    hr: () => <hr className="my-3 border-border" />,
+    hr: () => <Separator className="my-3" />,
 
     // Lists
     ul: ({ children }) => (
@@ -133,26 +195,21 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 
     // Tables
     table: ({ children }) => (
-      <div className="my-3 overflow-x-auto rounded-md border border-border">
-        <table className="min-w-full text-sm">{children}</table>
+      <div className="my-3 overflow-hidden rounded-md border border-border">
+        <Table>{children}</Table>
       </div>
     ),
-    thead: ({ children }) => (
-      <thead className="bg-muted">{children}</thead>
-    ),
-    tbody: ({ children }) => <tbody>{children}</tbody>,
-    tr: ({ children }) => (
-      <tr className="border-b border-border last:border-0">
-        {children}
-      </tr>
-    ),
+    thead: ({ children }) => <TableHeader className="bg-muted">{children}</TableHeader>,
+    tbody: ({ children }) => <TableBody>{children}</TableBody>,
+    tr: ({ children }) => <TableRow className="hover:bg-transparent">{children}</TableRow>,
+    // Prose cells wrap; the component's nowrap is for data grids.
     th: ({ children }) => (
-      <th className="px-3 py-1.5 text-left font-semibold text-xs text-muted-foreground">
+      <TableHead className="h-auto px-3 py-1.5 text-xs font-semibold whitespace-normal text-muted-foreground">
         {children}
-      </th>
+      </TableHead>
     ),
     td: ({ children }) => (
-      <td className="px-3 py-1.5">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</td>
+      <TableCell className="px-3 py-1.5 whitespace-normal">{renderMentions(children, agentNames, agentLabels, humanNames, selfMention)}</TableCell>
     ),
 
     // Code
@@ -164,6 +221,17 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
           <code className={cn('text-sm', className)} {...props}>
             {children}
           </code>
+        );
+      }
+      const text = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : null;
+      // Exact match only: a fenced block's text ends in a newline, so it never turns into a link.
+      const open = text && fileRefs ? fileRefs[text] : undefined;
+      if (open) {
+        return (
+          <button type="button" onClick={open} data-file-ref={text!}
+            className="inline rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+            {children}
+          </button>
         );
       }
       return (
@@ -186,33 +254,43 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
     },
 
     // Links
-    a: ({ href, children }) => (
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-primary underline underline-offset-2 hover:text-primary/80"
-      >
-        {children}
-      </a>
-    ),
+    a: ({ href, children }) => {
+      // The desktop app serves the workspace itself, so a workspace link sent
+      // to a new window went nowhere; it opens in place through the app's
+      // router instead. The web keeps opening links in a new tab.
+      const desktop = !!desktopHost();
+      const appPath = desktop ? inAppLinkPath(href, shareOrigin()) : null;
+      const refused = desktop && !appPath && !!href && !href.startsWith('#') && !opensInBrowser(href);
+      return (
+        <a
+          href={appPath ?? href}
+          target={appPath ? undefined : '_blank'}
+          rel="noopener noreferrer"
+          onClick={refused ? (event) => { event.preventDefault(); toast.error(translateActive('chat.linkUnsupported', { link: href })); } : undefined}
+          className="text-primary underline underline-offset-2 hover:text-primary/80"
+        >
+          {children}
+        </a>
+      );
+    },
 
     // Inline
     img: ({ src, alt, title }) => (
-      <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
+      textOnlyImages ? (alt || null) : <MarkdownImage src={src} alt={alt} title={title} className="max-w-full h-auto rounded-md" />
     ),
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention]);
+  }), [agentNames, agentLabels, hasStreamingMermaidFence, humanNames, selfMention, textOnlyImages, fileRefs]);
 
   return (
-    <div className="markdown-content">
+    <div className="markdown-content [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 [&_.katex-display>.katex]:min-w-max">
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+        remarkPlugins={excerptLimit ? [...(remarkPlugins ?? []), [remarkExcerpt, { limit: excerptLimit }]] : remarkPlugins}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
-        {content}
+        {markdown}
       </ReactMarkdown>
     </div>
   );
@@ -227,10 +305,14 @@ export const MarkdownContent = memo(function MarkdownContent({ content, agentNam
 function arePropsEqual(prev: MarkdownContentProps, next: MarkdownContentProps): boolean {
   return (
     prev.content === next.content &&
+    prev.excerptLimit === next.excerptLimit &&
+    prev.textOnlyImages === next.textOnlyImages &&
     prev.agentNames.length === next.agentNames.length &&
     prev.agentNames.every((name, i) => name === next.agentNames[i]) &&
     prev.agentNames.every((name) => prev.agentLabels?.[name] === next.agentLabels?.[name]) &&
     JSON.stringify(prev.humanNames || {}) === JSON.stringify(next.humanNames || {}) &&
-    prev.selfMention === next.selfMention
+    prev.selfMention === next.selfMention &&
+    // Callbacks are recreated with the file list; compare the names they link.
+    Object.keys(prev.fileRefs || {}).join('\n') === Object.keys(next.fileRefs || {}).join('\n')
   );
 }

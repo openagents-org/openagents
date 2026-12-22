@@ -1,5 +1,6 @@
 'use client';
 
+import { useHiddenThreads } from './hidden-threads';
 import { isRoutineSession, isIssueWorkSession } from '@/lib/conversation-list';
 
 import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +10,7 @@ import { StopRequestTracker, confirmsStop } from './stop-requests';
 import { useOpenAgentsAuth } from './openagents-auth-context';
 import { generateUserId, getStoredIdentity, storeIdentity } from './identity';
 import { networkAgentToWorkspaceAgent, networkChannelToSession } from './types';
+import { workLooksStale } from './stale-work';
 import { desktopHost, requestedDesktopThread } from './desktop-host';
 import { requestedResource } from './resource-link';
 import { isOpaqueThreadId, requestedThreadId, resolveThreadLink } from './thread-link';
@@ -16,16 +18,18 @@ import { toast } from 'sonner';
 import { useT } from './i18n';
 import { newDesktopAgentReply } from './desktop-agent-reply';
 import { useUploadQueue } from '@/hooks/use-upload-queue';
-import { dmCounterpart, isMyAddress, myAddress } from './dm';
+import { dmCounterpart, dmStopTargetAgentName, isMyAddress, myAddress } from './dm';
 import { dmUnreadCounts } from './dm-unread';
 import { threadUnreadState } from './thread-unread';
 import { adoptRemoteMarkers, queueRead } from './read-state';
 import { unreadCutoffMs } from './unread-window';
 import { useDiscoveryPolling } from '@/hooks/use-discovery-polling';
+import { LiveStream, type LiveState } from '@/lib/live-stream';
+import { LiveStreamContext } from '@/lib/live-stream-context';
 import { forgetWorkspaceSnapshot, readWorkspaceSnapshot, snapshotKey, writeWorkspaceSnapshot, type WorkspaceSnapshot } from './workspace-snapshot';
 import { groupSignals, withoutLocallyRead, type UnreadSignals } from './signals';
 import type { PendingUpload } from '@/hooks/use-upload-queue';
-import type { ApprovalRequest, BrowserPersistentContext, BrowserTab, BrowserTabLimits, DMConversation, KanbanTask, Workflow, WorkflowStep, KnowledgeEntry, NotificationItem, OnlineUser, RoutineDraft, RoutineItem, TodoItem, TrashEntry, Workspace, WorkspaceAgent, WorkspaceFile, WorkspaceIdentity, WorkspaceSession } from './types';
+import type { ApprovalRequest, BrowserPersistentContext, BrowserTab, BrowserTabLimits, DMConversation, KanbanTask, Workflow, WorkflowStep, KnowledgeEntry, NotificationItem, OnlineUser, RoutineDraft, RoutineItem, TodoItem, TrashEntry, Workspace, WorkspaceAgent, WorkspaceFile, WorkspaceFileStorage, WorkspaceIdentity, WorkspaceSession } from './types';
 
 /** Background polls refetch lists that rarely change. A new-but-equal array
  *  re-renders every consumer of this (unmemoized) context, hidden views
@@ -153,6 +157,8 @@ interface LastMessageInfo {
   isStatus?: boolean;
   /** Sender is an agent. Only an agent's message can confirm a stop. */
   isAgent?: boolean;
+  /** When the message was sent (unix ms), to tell a stale progress update. */
+  at?: number;
 }
 
 interface WorkspaceContextValue {
@@ -164,6 +170,7 @@ interface WorkspaceContextValue {
   onlineUsers: OnlineUser[];
   sessions: WorkspaceSession[];
   files: WorkspaceFile[];
+  fileStorage: WorkspaceFileStorage | null;
   selectedFileId: string | null;
   selectedKnowledgeId: string | null;
   currentFilePath: string;
@@ -175,9 +182,11 @@ interface WorkspaceContextValue {
   stoppingSessionIds: Set<string>;
   completedSessionIds: Set<string>;
   monitorMode: boolean;
+  /** Switch the threads view between the thread list and the monitor grid (kept per browser). */
+  setMonitorMode: (on: boolean) => void;
   acknowledgeCompletion: (sessionId: string) => void;
   agentModes: Record<string, string>;
-  updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean) => void;
+  updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => void;
   setSessionActive: (sessionId: string, active: boolean) => void;
   /** The server unarchived this thread because a person wrote in it: show it as active. */
   markSessionUnarchived: (sessionId: string) => void;
@@ -190,11 +199,11 @@ interface WorkspaceContextValue {
   setSelectedKnowledgeId: (id: string | null) => void;
   setCurrentFilePath: (path: string) => void;
   /** Fork a thread and open the copy; resolves to the new thread's name. */
-  forkSession: (sessionId: string, title?: string) => Promise<string>;
+  forkSession: (sessionId: string, title?: string, maxMessages?: number) => Promise<string>;
   createSession: (opts?: { title?: string; titleManuallySet?: boolean; master?: string; participants?: string[]; humanParticipants?: string[]; resumeFrom?: string; visibility?: ChannelVisibility; directorEmail?: string; groups?: string[] }) => Promise<WorkspaceSession>;
   /** Request that a thread be opened with an agent as soon as it joins — used
    *  by guided onboarding for the user's first agent. */
-  requestFirstThread: (agentName: string) => void;
+  requestFirstThread: (agentName: string, onReady?: () => void) => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   updateSession: (sessionId: string, updates: { starred?: boolean; pinned?: boolean; isChannel?: boolean; status?: string }) => Promise<void>;
   addParticipant: (sessionId: string, agentName: string) => Promise<void>;
@@ -205,7 +214,7 @@ interface WorkspaceContextValue {
   refreshWorkspace: () => Promise<void>;
   workspaceLoadError: { message: string; status: number | null } | null;
   retryWorkspace: () => void;
-  refreshAgents: () => Promise<void>;
+  refreshAgents: (opts?: { panels?: boolean }) => Promise<void>;
   refreshFiles: () => Promise<void>;
   /** Queue a batch into `folder` and draw it going up; see {@link PendingUpload}. */
   enqueueUploads: (files: File[], folder: string) => void;
@@ -338,6 +347,9 @@ interface WorkspaceContextValue {
  */
 const STOP_ACK_TIMEOUT_MS = 12_000;
 
+/** localStorage key (per workspace) for the monitor view choice. */
+const MONITOR_MODE_KEY = 'oa.monitorMode';
+
 /** localStorage key for the DM / mention sound (next to `oa_notification_sound`). */
 export const SIGNAL_SOUND_KEY = 'oa_signal_sound';
 
@@ -382,6 +394,11 @@ export function WorkspaceProvider({
     return { ...identityUser, name: rosterName };
   }, [identityUser, me?.displayName]);
   const currentUserRef = useRef(currentUser);
+  // Threads this person hid on this device: off the list, so off its unread counts too.
+  const { hidden: hiddenThreads } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
+  const listedThread = useCallback((s: WorkspaceSession) => s.status === 'active' && !isRoutineSession(s)
+    && !isIssueWorkSession(s) && !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:')
+    && !hiddenThreads.has(s.sessionId), [hiddenThreads]);
   currentUserRef.current = currentUser;
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [sessions, setSessions] = useState<WorkspaceSession[]>([]);
@@ -516,6 +533,7 @@ export function WorkspaceProvider({
   const [completedSessionIds, setCompletedSessionIds] = useState<Set<string>>(new Set());
   const [agentModes, setAgentModes] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [fileStorage, setFileStorage] = useState<WorkspaceFileStorage | null>(null);
   const [trashEntries, setTrashEntries] = useState<TrashEntry[]>([]);
   const [pendingFolderOps, setPendingFolderOps] = useState<PendingFolderOp[]>([]);
   const folderOpIdRef = useRef(0);
@@ -525,9 +543,10 @@ export function WorkspaceProvider({
    * it's dropped instead of being allowed to flash the old folders back.
    */
   const filesEpochRef = useRef(0);
-  const commitFiles = useCallback((next: WorkspaceFile[], epoch: number) => {
+  const commitFiles = useCallback((next: WorkspaceFile[], epoch: number, storage?: WorkspaceFileStorage) => {
     if (epoch !== filesEpochRef.current) return;
     setFiles(prev => keepIfSame(prev, next));
+    setFileStorage(prev => keepIfSame(prev, storage ?? null));
   }, []);
   /** When the discovery poll last re-listed every file (see refreshDiscovery). */
   const filesPolledAtRef = useRef(0);
@@ -722,7 +741,7 @@ export function WorkspaceProvider({
     };
   }, [currentUser.id, currentUser.name]);
 
-  const updateLastMessage = useCallback((sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean) => {
+  const updateLastMessage = useCallback((sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => {
     // Only the agent can confirm a stop. Treating any non-status message as
     // confirmation let the user's own just-sent message clear the latch and
     // cancel the retry and give-up timers, with nothing actually stopped.
@@ -739,15 +758,40 @@ export function WorkspaceProvider({
       if (!content && !prev[sessionId]) return prev;
       const existing = prev[sessionId];
       const truncated = content.slice(0, 100);
-      if (existing && existing.content === truncated && existing.senderName === senderName && existing.isStatus === isStatus) {
+      if (existing && existing.content === truncated && existing.senderName === senderName && existing.isStatus === isStatus && existing.at === at) {
         return prev;
       }
       return {
         ...prev,
-        [sessionId]: { senderName, content: truncated, isStatus },
+        [sessionId]: { senderName, content: truncated, isStatus, at },
       };
     });
   }, []);
+
+  // Threads whose last progress update still stands. See workLooksStale: an
+  // update is dropped once its agent is offline or reports no run in the
+  // thread. Re-checked on a timer too, since the grace period can run out with
+  // nothing else changing.
+  const [staleCheckAt, setStaleCheckAt] = useState(() => Date.now());
+  const hasActiveSessions = activeSessionIds.size > 0;
+  useEffect(() => {
+    if (!hasActiveSessions) return;
+    const timer = setInterval(() => setStaleCheckAt(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [hasActiveSessions]);
+  const liveSessionIds = useMemo(() => {
+    const now = Math.max(staleCheckAt, Date.now());
+    let live: Set<string> | null = null;
+    for (const sessionId of activeSessionIds) {
+      const last = lastMessageBySession[sessionId];
+      if (!last?.isStatus) continue;
+      const agent = agents.find((a) => a.agentName === last.senderName);
+      if (!workLooksStale(agent, sessionId, last.at, now)) continue;
+      live = live ?? new Set(activeSessionIds);
+      live.delete(sessionId);
+    }
+    return live ?? activeSessionIds;
+  }, [activeSessionIds, lastMessageBySession, agents, staleCheckAt]);
 
   const setSessionActive = useCallback((sessionId: string, active: boolean) => {
     setActiveSessionIds((prev) => {
@@ -779,12 +823,22 @@ export function WorkspaceProvider({
 
     const session = targetSessionId ? sessions.find((s) => s.sessionId === targetSessionId) : null;
     const participants = session?.participants || [];
-    // Deliberately NOT falling back to every agent when the participant list is
-    // missing. Several adapters still ignore the channel a stop names and stop
-    // everything they are running, so broadcasting would let one thread's Stop
-    // kill an uninvolved agent's work in another thread.
+    // A DM isn't a channel, so it has no row in `sessions` and therefore no
+    // participants here — its agent lives in the session id itself
+    // (`dm:<a>,<b>`). Resolve that one counterpart instead of falling back to
+    // every agent: several adapters still ignore the channel a stop names and
+    // stop everything they are running, so broadcasting would let one thread's
+    // Stop kill an uninvolved agent's work in another thread.
+    const myAddr = myAddress(currentUserRef.current);
+    const dmAgentName = targetSessionId && !session
+      ? dmStopTargetAgentName(targetSessionId, myAddr)
+      : null;
+    // The connector keys DM work by the other party alone (`dm:<sender>`, the
+    // viewer here), never by this pair id, so name the DM the way it does —
+    // connectors already installed don't map the pair id back themselves.
+    const stopChannel = dmAgentName ? `dm:${myAddr}` : targetSessionId || undefined;
     const targetAgents = targetSessionId
-      ? agents.filter((a) => participants.includes(a.agentName))
+      ? agents.filter((a) => participants.includes(a.agentName) || a.agentName === dmAgentName)
       : agents;
 
     // Resolved BEFORE anything is shown as stopping. With no agent to ask,
@@ -813,10 +867,7 @@ export function WorkspaceProvider({
     const generation = stopRequestsRef.current.claim(sessionIds);
 
     const sendStop = () => Promise.allSettled(
-      targetAgents.map((a) => {
-        const channel = targetSessionId || undefined;
-        return workspaceApi.sendAgentControl(a.agentName, 'stop', { channel });
-      })
+      targetAgents.map((a) => workspaceApi.sendAgentControl(a.agentName, 'stop', { channel: stopChannel }))
     );
     await sendStop();
 
@@ -913,11 +964,17 @@ export function WorkspaceProvider({
 
   // Declared before refreshDiscovery (which polls it) and filled in below.
   const refreshSignalsRef = useRef<() => Promise<void>>(async () => {});
+  const discoverySeqRef = useRef({ started: 0, applied: 0 });
 
   /** Refresh agents and channels from the discover endpoint. */
-  const refreshDiscovery = useCallback(async () => {
+  const refreshDiscovery = useCallback(async (opts?: { panels?: boolean }) => {
+    const seq = ++discoverySeqRef.current.started;
     try {
       const discovery = await workspaceApi.discover(lastReadRef.current);
+      // A newer read already landed: this older answer would undo it, e.g.
+      // bring back an agent just removed from a thread.
+      if (seq < discoverySeqRef.current.applied) return;
+      discoverySeqRef.current.applied = seq;
       const nextAgents = discovery.agents.map(networkAgentToWorkspaceAgent);
       setAgents(prev => keepIfSame(prev, nextAgents));
 
@@ -1047,7 +1104,7 @@ export function WorkspaceProvider({
                 });
               }
               const isAgent = (pick.source || '').startsWith('openagents:');
-              return { sessionId: ch.sessionId, senderName: sender, content, isStatus, isAgent };
+              return { sessionId: ch.sessionId, senderName: sender, content, isStatus, isAgent, at: pick.timestamp };
             } catch { /* ignore */ }
             return null;
           })
@@ -1056,7 +1113,7 @@ export function WorkspaceProvider({
         for (let i = 0; i < previews.length; i++) {
           const p = previews[i];
           if (p && p.content) {
-            batch[p.sessionId] = { senderName: p.senderName, content: p.content.slice(0, 100), isStatus: p.isStatus, isAgent: p.isAgent };
+            batch[p.sessionId] = { senderName: p.senderName, content: p.content.slice(0, 100), isStatus: p.isStatus, isAgent: p.isAgent, at: p.at };
           }
           // Mark timestamp as known only after successful fetch (so failures retry next poll)
           if (p) {
@@ -1118,37 +1175,41 @@ export function WorkspaceProvider({
         }
       }
 
-      // Also refresh files, browser tabs, persistent contexts, and DM conversations so sidebar counts stay current
-      //
-      // The file list is the expensive one: a page per 200 files, re-listed
-      // in full. Every 5 s while agents work, on a workspace with thousands of
-      // files, that kept the network busy and re-rendered the whole app each
-      // time. Explicit refreshFiles() calls (uploads, deletes, the refresh
-      // button) are not throttled; only this background poll is.
-      // Unchanged lists keep their old array (keepIfSame), so a poll that
-      // finds nothing new re-renders nothing.
-      if (Date.now() - filesPolledAtRef.current >= FILES_POLL_INTERVAL_MS) {
-        filesPolledAtRef.current = Date.now();
-        const filesEpoch = filesEpochRef.current;
-        workspaceApi.listFiles().then((r) => commitFiles(r.files, filesEpoch)).catch(() => {});
+      // With the live stream connected, panels refresh on their own wake-up
+      // topics and this tick skips them (see the live stream effect below).
+      if (opts?.panels !== false) {
+        // Also refresh files, browser tabs, persistent contexts, and DM conversations so sidebar counts stay current
+        //
+        // The file list is the expensive one: a page per 200 files, re-listed
+        // in full. Every 5 s while agents work, on a workspace with thousands of
+        // files, that kept the network busy and re-rendered the whole app each
+        // time. Explicit refreshFiles() calls (uploads, deletes, the refresh
+        // button) are not throttled; only this background poll is.
+        // Unchanged lists keep their old array (keepIfSame), so a poll that
+        // finds nothing new re-renders nothing.
+        if (Date.now() - filesPolledAtRef.current >= FILES_POLL_INTERVAL_MS) {
+          filesPolledAtRef.current = Date.now();
+          const filesEpoch = filesEpochRef.current;
+          workspaceApi.listFiles().then((r) => commitFiles(r.files, filesEpoch, r.storage)).catch(() => {});
+        }
+        workspaceApi.listBrowserTabs().then((r) => { setBrowserTabs(prev => keepIfSame(prev, r.tabs)); if (r.limits) setBrowserTabLimits(prev => keepIfSame(prev, r.limits!)); }).catch(() => {});
+        workspaceApi.listBrowserContexts().then((r) => setBrowserContexts(prev => keepIfSame(prev, r.contexts))).catch(() => {});
+        workspaceApi.listConversations(undefined, lastReadRef.current).then(receiveDMConversations).catch(() => {});
+        workspaceApi.listTodos().then((r) => setTodos(prev => keepIfSame(prev, r.todos))).catch(() => {});
+        workspaceApi.listTasks().then((r) => setTasks(prev => keepIfSame(prev, r.tasks))).catch(() => {});
+        workspaceApi.listWorkflows().then((r) => setWorkflows(prev => keepIfSame(prev, r.workflows))).catch(() => {});
+        workspaceApi.listRoutines().then((r) => setRoutines(prev => keepIfSame(prev, r.routines))).catch(() => {});
+        workspaceApi.listKnowledge().then((r) => setKnowledge(prev => keepIfSame(prev, r.entries))).catch(() => {});
+        workspaceApi.listNotifications().then((r) => {
+          setNotifications(r.notifications);
+          setNotificationsLoaded(true);
+          setUnreadNotificationCount(r.unreadCount);
+        }).catch(() => {});
+        workspaceApi.listApprovals({ status: 'pending' }).then((r) => {
+          setPendingApprovals(r.approvals);
+          setPendingApprovalsByAgent(r.pendingByAgent);
+        }).catch(() => {});
       }
-      workspaceApi.listBrowserTabs().then((r) => { setBrowserTabs(prev => keepIfSame(prev, r.tabs)); if (r.limits) setBrowserTabLimits(prev => keepIfSame(prev, r.limits!)); }).catch(() => {});
-      workspaceApi.listBrowserContexts().then((r) => setBrowserContexts(prev => keepIfSame(prev, r.contexts))).catch(() => {});
-      workspaceApi.listConversations(undefined, lastReadRef.current).then(receiveDMConversations).catch(() => {});
-      workspaceApi.listTodos().then((r) => setTodos(prev => keepIfSame(prev, r.todos))).catch(() => {});
-      workspaceApi.listTasks().then((r) => setTasks(prev => keepIfSame(prev, r.tasks))).catch(() => {});
-      workspaceApi.listWorkflows().then((r) => setWorkflows(prev => keepIfSame(prev, r.workflows))).catch(() => {});
-      workspaceApi.listRoutines().then((r) => setRoutines(prev => keepIfSame(prev, r.routines))).catch(() => {});
-      workspaceApi.listKnowledge().then((r) => setKnowledge(prev => keepIfSame(prev, r.entries))).catch(() => {});
-      workspaceApi.listNotifications().then((r) => {
-        setNotifications(r.notifications);
-        setNotificationsLoaded(true);
-        setUnreadNotificationCount(r.unreadCount);
-      }).catch(() => {});
-      workspaceApi.listApprovals({ status: 'pending' }).then((r) => {
-        setPendingApprovals(r.approvals);
-        setPendingApprovalsByAgent(r.pendingByAgent);
-      }).catch(() => {});
       void refreshSignalsRef.current();
     } catch {
       // Non-critical — keep existing state
@@ -1157,12 +1218,14 @@ export function WorkspaceProvider({
 
   // Alias for backward compat
   const refreshAgents = refreshDiscovery;
+  const refreshDiscoveryRef = React.useRef(refreshDiscovery);
+  refreshDiscoveryRef.current = refreshDiscovery;
 
   const refreshFiles = useCallback(async () => {
     const epoch = filesEpochRef.current;
     try {
       const result = await workspaceApi.listFiles();
-      commitFiles(result.files, epoch);
+      commitFiles(result.files, epoch, result.storage);
     } catch {
       // Non-critical
     }
@@ -1262,12 +1325,8 @@ export function WorkspaceProvider({
   }, [refreshWorkflows]);
 
   const refreshRoutines = useCallback(async () => {
-    try {
-      const result = await workspaceApi.listRoutines();
-      setRoutines(result.routines);
-    } catch {
-      // Non-critical
-    }
+    const result = await workspaceApi.listRoutines();
+    setRoutines(prev => keepIfSame(prev, result.routines));
   }, []);
 
   const createRoutine = useCallback(async (params: RoutineDraft) => {
@@ -1485,18 +1544,18 @@ export function WorkspaceProvider({
     try {
       await workspaceApi.purgeTrash({ trashIds });
     } finally {
-      await refreshTrash();
+      await Promise.all([refreshTrash(), refreshFiles()]);
     }
-  }, [refreshTrash]);
+  }, [refreshTrash, refreshFiles]);
 
   const emptyTrash = useCallback(async () => {
     setTrashEntries([]);
     try {
       await workspaceApi.purgeTrash({ all: true });
     } finally {
-      await refreshTrash();
+      await Promise.all([refreshTrash(), refreshFiles()]);
     }
-  }, [refreshTrash]);
+  }, [refreshTrash, refreshFiles]);
 
   /** Files as the user sees them: server truth with the in-flight folder ops
    *  already applied. Unchanged identity while nothing is pending. */
@@ -1618,6 +1677,7 @@ export function WorkspaceProvider({
       // Don't display the previous workspace's optional data while these load.
       filesEpochRef.current += 1;
       setFiles([]);
+      setFileStorage(null);
       setTrashEntries([]);
       setBrowserTabs([]);
       setSelectedBrowserTabId(null);
@@ -1679,7 +1739,7 @@ export function WorkspaceProvider({
         let requestedThread = linkedThread
           ? resolveThreadLink(threadLocation, channelSessions.map((s) => s.sessionId), myAddress(currentUserRef.current))
           : requestedDesktopThread(window.location.hash, channelSessions.map((s) => s.sessionId));
-        if (linkedThread && isOpaqueThreadId(linkedThread)) {
+        if (linkedThread && !requestedThread && isOpaqueThreadId(linkedThread)) {
           try { requestedThread = (await workspaceApi.resolveThreadLink(linkedThread)).session_id; }
           catch { /* Legacy channel IDs still use access-filtered discovery above. */ }
           if (cancelled) return;
@@ -1721,7 +1781,7 @@ export function WorkspaceProvider({
         // A slow browser or file store must not hold the full-page spinner.
         const filesEpoch = filesEpochRef.current;
         filesPolledAtRef.current = Date.now();
-        loadOptional(workspaceApi.listFiles(), (r) => commitFiles(r.files, filesEpoch));
+        loadOptional(workspaceApi.listFiles(), (r) => commitFiles(r.files, filesEpoch, r.storage));
         loadOptional(workspaceApi.listTrash(), (r) => setTrashEntries(r.entries));
         loadOptional(workspaceApi.listBrowserTabs(), (r) => { setBrowserTabs(r.tabs); if (r.limits) setBrowserTabLimits(r.limits); });
         loadOptional(workspaceApi.listBrowserContexts(), (r) => setBrowserContexts(r.contexts));
@@ -1863,20 +1923,15 @@ export function WorkspaceProvider({
   // Only threads the list actually shows may light the nav: counting archived,
   // routine or task sessions would leave the dot stuck on with nothing visible.
   const hasUnreadInThreads = useMemo(
-    () => unreadDmSessionIds.size > 0 || sessions.some((s) =>
-      s.status === 'active' &&
-      !isRoutineSession(s) &&
-      !s.sessionId.startsWith('task:') &&
-      !isIssueWorkSession(s) &&
-      unreadSessionIds.has(s.sessionId)),
-    [sessions, unreadSessionIds, unreadDmSessionIds],
+    () => unreadDmSessionIds.size > 0 || sessions.some((s) => listedThread(s) && unreadSessionIds.has(s.sessionId)),
+    [sessions, unreadSessionIds, unreadDmSessionIds, listedThread],
   );
 
   const unreadThreadsTotal = useMemo(() =>
-    sessions.filter(s => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s) && !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:'))
+    sessions.filter(listedThread)
       .reduce((sum, s) => sum + (unreadThreadCounts[s.sessionId] || (unreadSessionIds.has(s.sessionId) ? 1 : 0)), 0)
       + Array.from(unreadDmSessionIds).reduce((sum, id) => sum + (unreadDmCounts[id] || 1), 0),
-    [sessions, unreadThreadCounts, unreadSessionIds, unreadDmCounts, unreadDmSessionIds]);
+    [sessions, unreadThreadCounts, unreadSessionIds, unreadDmCounts, unreadDmSessionIds, listedThread]);
 
   // Baseline DMs first seen in this browser at their last message, and keep the
   // open DM read as messages arrive (server time can run ahead of ours).
@@ -1958,7 +2013,83 @@ export function WorkspaceProvider({
   const hasActiveAgentsRef = React.useRef(false);
   hasActiveAgentsRef.current = Object.values(lastMessageBySession).some((m) => m.isStatus);
 
-  useDiscoveryPolling(refreshDiscovery, !loading && !error, hasActiveAgentsRef);
+  // Live stream: one connection per tab carries thread/DM events and panel
+  // wake-ups. On unless the server reports it off (settings.realtime_stream
+  // === false: no Redis, or LIVE_STREAM_ENABLED=false). While it is live the
+  // discovery tick becomes a slow safety refresh; otherwise polling continues.
+  const realtimeEnabled = workspace?.settings?.realtime_stream !== false;
+  const [liveStream, setLiveStream] = useState<LiveStream | null>(null);
+  const [liveState, setLiveState] = useState<LiveState>('stopped');
+  const liveActiveRef = React.useRef(false);
+  liveActiveRef.current = liveState === 'live';
+  useEffect(() => {
+    if (!apiReady || !realtimeEnabled) {
+      setLiveStream(null);
+      setLiveState('stopped');
+      return;
+    }
+    const stream = new LiveStream({ request: () => workspaceApi.getLiveStreamRequest() });
+    const offState = stream.onState(setLiveState);
+    const onVisible = () => { if (document.visibilityState === 'visible') stream.kick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    stream.start();
+    setLiveStream(stream);
+    return () => {
+      offState();
+      document.removeEventListener('visibilitychange', onVisible);
+      stream.stop();
+    };
+  }, [apiReady, realtimeEnabled, workspaceId, token, bearerToken]);
+
+  const panelRefreshersRef = React.useRef<Record<string, () => unknown>>({});
+  panelRefreshersRef.current = {
+    discover: () => refreshDiscovery({ panels: false }),
+    conversations: refreshDMConversations,
+    todos: refreshTodos,
+    tasks: refreshTasks,
+    workflows: refreshWorkflows,
+    routines: refreshRoutines,
+    knowledge: refreshKnowledge,
+    notifications: refreshNotifications,
+    approvals: refreshApprovals,
+    files: refreshFiles,
+    browser_tabs: refreshBrowserTabs,
+    browser_contexts: refreshBrowserContexts,
+  };
+  useEffect(() => {
+    if (!liveStream) return;
+    // Coalesce bursts (an agent posting status lines every second) into at
+    // most one refetch per topic every few seconds.
+    const MIN_GAP_MS: Record<string, number> = { discover: 3_000 };
+    const lastRun: Record<string, number> = {};
+    const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+    const run = (topic: string) => {
+      delete timers[topic];
+      lastRun[topic] = Date.now();
+      try { void panelRefreshersRef.current[topic]?.(); } catch { /* best effort */ }
+    };
+    const offWake = liveStream.onWake((topics) => {
+      // A hidden tab keeps only unread state live; panel wake-ups are dropped
+      // and the full refresh on return (useDiscoveryPolling) catches them up.
+      const hidden = document.visibilityState === 'hidden';
+      for (const topic of topics) {
+        if (hidden && topic !== 'discover') continue;
+        if (!panelRefreshersRef.current[topic] || timers[topic]) continue;
+        const gap = MIN_GAP_MS[topic] ?? 1_500;
+        const wait = Math.max(500, (lastRun[topic] ?? 0) + gap - Date.now());
+        timers[topic] = setTimeout(() => run(topic), wait);
+      }
+    });
+    // Reconnected or told it may have missed something: refresh everything once.
+    const offSync = liveStream.onResync(() => { void refreshDiscoveryRef.current(); });
+    return () => {
+      offWake();
+      offSync();
+      Object.values(timers).forEach(clearTimeout);
+    };
+  }, [liveStream]);
+
+  useDiscoveryPolling(refreshDiscovery, !loading && !error, hasActiveAgentsRef, liveActiveRef);
 
   const createSession = useCallback(async (opts?: { title?: string; titleManuallySet?: boolean; master?: string; participants?: string[]; humanParticipants?: string[]; resumeFrom?: string; visibility?: ChannelVisibility; directorEmail?: string; groups?: string[] }) => {
     // Only set a channel leader when one is explicitly requested (e.g. the
@@ -1987,8 +2118,8 @@ export function WorkspaceProvider({
     return session;
   }, [agents, currentUser.id]);
 
-  const forkSession = useCallback(async (sessionId: string, title?: string) => {
-    const fork = await workspaceApi.forkChannel(sessionId, title);
+  const forkSession = useCallback(async (sessionId: string, title?: string, maxMessages?: number) => {
+    const fork = await workspaceApi.forkChannel(sessionId, title, maxMessages);
     await refreshDiscovery();
     setCurrentSessionId(fork.name);
     return fork.name;
@@ -1997,22 +2128,21 @@ export function WorkspaceProvider({
   // Guided onboarding: after the user's first agent is connected, open a thread
   // with it automatically once it joins the workspace. One-shot; only ever set
   // by the onboarding flow, so it never fires when adding agents later.
-  const [firstThreadAgent, setFirstThreadAgent] = useState<string | null>(null);
-  const firstThreadFiredRef = useRef(false);
-  const requestFirstThread = useCallback((agentName: string) => {
-    firstThreadFiredRef.current = false;
-    setFirstThreadAgent(agentName);
+  const [firstThreadRequest, setFirstThreadRequest] = useState<{ name: string; onReady?: () => void } | null>(null);
+  const firedFirstThread = useRef<typeof firstThreadRequest>(null);
+  const requestFirstThread = useCallback((name: string, onReady?: () => void) => {
+    setFirstThreadRequest({ name, onReady });
   }, []);
   useEffect(() => {
-    if (!firstThreadAgent || firstThreadFiredRef.current) return;
-    if (!agents.some((a) => a.agentName === firstThreadAgent)) return;  // wait until it joins
-    firstThreadFiredRef.current = true;
-    const name = firstThreadAgent;
-    setFirstThreadAgent(null);
+    if (!firstThreadRequest || firedFirstThread.current === firstThreadRequest) return;
+    const { name, onReady } = firstThreadRequest;
+    if (!agents.some((a) => a.agentName === name && a.status === 'online')) return;
+    firedFirstThread.current = firstThreadRequest;
+    setFirstThreadRequest(null);
     // Titled explicitly — an untitled thread would show the raw channel name
     // ("channel-abc1234") to a brand-new user as their very first thread.
-    createSession({ title: `New Thread with ${name}`, master: name, participants: [name] }).catch(() => {});
-  }, [firstThreadAgent, agents, createSession]);
+    createSession({ title: `New Thread with ${name}`, master: name, participants: [name] }).then(() => onReady?.()).catch(() => {});
+  }, [firstThreadRequest, agents, createSession]);
 
   const renameWorkspace = useCallback(async (name: string) => {
     setWorkspace((prev) => (prev ? { ...prev, name } : prev));
@@ -2096,20 +2226,28 @@ export function WorkspaceProvider({
   }, []);
 
   const updateSession = useCallback(async (sessionId: string, updates: { starred?: boolean; pinned?: boolean; isChannel?: boolean; status?: string }) => {
+    // Archive and delete need the thread owner's rights. Applying them before
+    // the server agreed showed the thread gone, then brought it back with no
+    // word when the request was refused; wait for the answer instead.
+    if (updates.status !== undefined) {
+      await workspaceApi.updateChannel(sessionId, updates);
+      // A discovery read already out predates this change; don't let it undo it.
+      discoverySeqRef.current.applied = discoverySeqRef.current.started + 1;
+      setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? { ...s, ...updates } : s)));
+      // Leave it only if it is still the open thread once the server answers.
+      if ((updates.status === 'deleted' || updates.status === 'archived') && currentSessionIdRef.current === sessionId) {
+        // Next is a thread the list shows, never one hidden here or a task/routine session.
+        const next = sessions.find((s) => s.sessionId !== sessionId && listedThread(s));
+        setCurrentSessionId(next ? next.sessionId : null);
+      }
+      return;
+    }
     // Capture previous state for rollback
     const previousSession = sessions.find((s) => s.sessionId === sessionId);
     // Optimistic update
     setSessions((prev) =>
       prev.map((s) => (s.sessionId === sessionId ? { ...s, ...updates } : s))
     );
-    // If deleting the current session, switch away
-    const previousSessionId = currentSessionId;
-    if (updates.status === 'deleted' || updates.status === 'archived') {
-      if (currentSessionId === sessionId) {
-        const remaining = sessions.filter((s) => s.sessionId !== sessionId && s.status === 'active');
-        setCurrentSessionId(remaining.length > 0 ? remaining[0].sessionId : null);
-      }
-    }
     try {
       await workspaceApi.updateChannel(sessionId, updates);
     } catch (error) {
@@ -2118,13 +2256,10 @@ export function WorkspaceProvider({
         setSessions((prev) =>
           prev.map((s) => (s.sessionId === sessionId ? previousSession : s))
         );
-        if (previousSessionId !== currentSessionId) {
-          setCurrentSessionId(previousSessionId);
-        }
       }
-      if (updates.pinned !== undefined || updates.isChannel !== undefined) throw error;
+      throw error;
     }
-  }, [currentSessionId, sessions]);
+  }, [sessions, listedThread]);
 
   const addParticipant = useCallback(async (sessionId: string, agentName: string) => {
     // Optimistic update
@@ -2172,7 +2307,24 @@ export function WorkspaceProvider({
     }
   }, []);
 
-  const monitorMode = !!(workspace?.settings?.monitorMode);
+  // Monitor view is each person's own choice of how to look at their threads,
+  // kept in this browser. It used to be a workspace setting only an admin
+  // could change (under Experimental); that setting is still the starting
+  // point for someone who has not chosen yet.
+  const monitorKey = workspace?.workspaceId ? `${MONITOR_MODE_KEY}:${workspace.workspaceId}` : null;
+  const [monitorChoice, setMonitorChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!monitorKey) { setMonitorChoice(null); return; }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(monitorKey); } catch { /* storage unavailable */ }
+    setMonitorChoice(stored === null ? null : stored === '1');
+  }, [monitorKey]);
+  const monitorMode = monitorChoice ?? !!(workspace?.settings?.monitorMode);
+  const setMonitorMode = useCallback((on: boolean) => {
+    setMonitorChoice(on);
+    if (!monitorKey) return;
+    try { localStorage.setItem(monitorKey, on ? '1' : '0'); } catch { /* storage unavailable */ }
+  }, [monitorKey]);
 
   const acknowledgeCompletion = useCallback((sessionId: string) => {
     markSessionRead(sessionId);
@@ -2216,6 +2368,7 @@ export function WorkspaceProvider({
   }, [refreshDiscovery]);
 
   return (
+    <LiveStreamContext.Provider value={{ stream: liveStream, state: liveState }}>
     <WorkspaceContext.Provider
       value={{
         workspace,
@@ -2226,16 +2379,18 @@ export function WorkspaceProvider({
         onlineUsers,
         sessions,
         files: visibleFiles,
+        fileStorage,
         selectedFileId,
         selectedKnowledgeId,
         currentSessionId,
         loading,
         error,
         lastMessageBySession,
-        activeSessionIds,
+        activeSessionIds: liveSessionIds,
         stoppingSessionIds,
         completedSessionIds,
         monitorMode,
+        setMonitorMode,
         acknowledgeCompletion,
         agentModes,
         updateLastMessage,
@@ -2353,5 +2508,6 @@ export function WorkspaceProvider({
     >
       {children}
     </WorkspaceContext.Provider>
+    </LiveStreamContext.Provider>
   );
 }

@@ -8,13 +8,13 @@ Additionally, the thread UI only treats images and HTML as previewable — markd
 
 ## What Was Implemented
 
-### 1. File tracking in base adapter (`sdk/src/openagents/adapters/base.py`)
+### 1. File tracking in base adapter (openagents-sdk `src/openagents/adapters/base.py`)
 
 - Added `_channel_uploaded_files` dict to track files uploaded during message handling
 - Added `track_uploaded_file(channel, file_info)` method
 - Modified `_send_response()` to pop tracked files and pass them as `attachments` to `client.send_message()`
 
-### 2. File collection in Claude adapter (`sdk/src/openagents/adapters/claude.py`)
+### 2. File collection in Claude adapter (openagents-sdk `src/openagents/adapters/claude.py`)
 
 - Added `_collect_uploaded_files(channel)` method that queries `GET /v1/files` for files uploaded by this agent to this channel
 - Tracks already-attached file IDs in `_attached_file_ids` to avoid duplicates across responses

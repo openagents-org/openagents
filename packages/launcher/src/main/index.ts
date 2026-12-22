@@ -78,7 +78,7 @@ import {
 } from "./notifications"
 import { PORTABLE_NODE_DIR } from "./agents/paths"
 import { stopLeftoverDaemon } from "./agents/daemon-process"
-import { bundledCoreDir, readCoreVersion } from "./agents/runtime"
+import { bundledCoreDir, coreTiers, readCoreVersion } from "./agents/runtime"
 import {
   markUiReached,
   reportStartupError,
@@ -98,6 +98,8 @@ import {
   registerWorkspaceScheme,
   serveWorkspaceBundle,
 } from "./workspace-bundle"
+import { installMicrophonePermission } from "./microphone-permission"
+import { createWorkspaceBundleUpdater, type WorkspaceBundleUpdater } from "./bundle-ota"
 import { normalizeWorkspaceEndpoint } from "./agents/env-normalize"
 import { attachRendererLogging, rendererLogPath } from "./renderer-log"
 import { crashLoopGuard, startStallWatchdog } from "./responsiveness"
@@ -283,6 +285,8 @@ const githubBindingsStore = new GitHubBindingsStore()
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let agentManager: AgentManager | null = null
+/** Keeps the Workspace bundle current between launcher releases. Set once ready. */
+let workspaceBundles: WorkspaceBundleUpdater | null = null
 let cliLogin: CliLoginManager | null = null
 let coreVersion: string | null = null
 // Last launcher-update version we notified about, so re-emitted
@@ -568,15 +572,41 @@ async function checkCoreUpdate(): Promise<void> {
       },
     )
 
-    if (coreVersion && latest && latest !== coreVersion) {
-      if (mainWindow) {
-        mainWindow.webContents.send("core-update-available", {
-          current: coreVersion,
-          latest,
-        })
-      }
-    }
+    const latestVersion = String(latest || "").trim()
+    // What loads now, read again: the core can change outside the app's own
+    // update (`agn` or npm by hand).
+    const current = readCoreVersion() || coreVersion
+    // Only a newer core is an offer. A plain "differs" also offered the npm
+    // `latest` when it trailed the core packaged with the app — a downgrade the
+    // loader would not even run (see coreTiers).
+    const had = _coreUpdateOffer
+    // A dev checkout runs the repo's own core, which loads ahead of any
+    // installed one whatever its version (see coreTiers): an update would
+    // install and then not load, and report that as a failure.
+    const devCore = coreTiers()[0]?.source === "local"
+    _coreUpdateOffer =
+      !devCore && current && latestVersion && isUpgradeAvailable(current, latestVersion)
+        ? { current, latest: latestVersion }
+        : null
+    // A withdrawn offer is sent too, so the banner does not outlive it.
+    if (_coreUpdateOffer || had) sendCoreUpdateOffer()
   } catch {}
+}
+
+/**
+ * The core update found by the last check, until it is applied. The core only
+ * updated itself when the app started, and this offer reached a renderer that
+ * never showed it — so a computer that kept the app open for weeks kept
+ * reporting errors the core had long since fixed (daily errors 2026-12-01:
+ * about a third of the Claude/Codex connection errors came from cores older
+ * than 0.2.240).
+ */
+let _coreUpdateOffer: { current: string; latest: string } | null = null
+
+/** Tell the window about the pending core update, or null for none. */
+function sendCoreUpdateOffer(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send("core-update-available", _coreUpdateOffer)
 }
 
 function createWindow(): void {
@@ -668,9 +698,13 @@ function createWindow(): void {
   // Repaint the overlay once the page is up, for a window created before the
   // stored theme took effect: its buttons wear a colour nothing on screen
   // explains. Whatever the renderer has since said about a dialog is kept.
-  mainWindow.webContents.on("did-finish-load", () =>
-    refreshTitleBarOverlay(mainWindow),
-  )
+  mainWindow.webContents.on("did-finish-load", () => {
+    refreshTitleBarOverlay(mainWindow)
+    // A window reopened from the tray is a new renderer: it has not heard
+    // about an update found while it was closed, and the next check is hours
+    // away.
+    sendCoreUpdateOffer()
+  })
 
   // Full screen hides the window buttons on every platform, which leaves the
   // strip the app reserves for them holding nothing. Tell the renderer so it
@@ -1636,6 +1670,8 @@ function setupIPC(): void {
     if (key === "workspaceEndpoint" && agentManager) {
       agentManager.reloadCore()
     }
+    // A downloaded Workspace bundle is the hosted front end; see reconsider.
+    if (key === "workspaceEndpoint") workspaceBundles?.reconsider()
     if (key === "startOnBoot") applyStartOnBoot()
     // Which surface announces an update rides on the updater state, so the
     // switch in Settings has to reach it — otherwise the banner keeps behaving
@@ -2264,7 +2300,7 @@ function setupIPC(): void {
     }
   })
 
-  // Drop a stale/invalid API key (e.g. CURSOR_API_KEY) so a hosted-login agent
+  // Drop a stale/invalid API key (e.g. GROK_BUILD_API_KEY) so a hosted-login agent
   // uses its browser-login session instead. See clearHostedLoginApiKey.
   ipcMain.handle("agents:login-clear-key", (_e, type, agentName) => {
     if (!agentManager) return { success: false }
@@ -2281,6 +2317,18 @@ function setupIPC(): void {
     // non-ASCII home path survives on Windows — the `.cmd` shim does not.
     const npm = resolveNpmInvocation()
     if (!npm) return { success: false, error: "npm runtime not found" }
+    // The daemon stops BEFORE npm replaces its files: a running daemon loads
+    // modules lazily and spawns `agn` children from the same directory, so
+    // mid-install it would mix the old core with the new one.
+    // Only a daemon that was running is started again afterwards: one the user
+    // had stopped stays stopped.
+    let stopped = false
+    if (agentManager) {
+      try {
+        const result = (await agentManager.stopAll()) as { success?: boolean }
+        stopped = !!result?.success
+      } catch {}
+    }
     try {
       await execFileAsync(
         npm.node,
@@ -2291,6 +2339,10 @@ function setupIPC(): void {
           PORTABLE_NODE_DIR,
           `${CORE_PKG}@latest`,
           "--ignore-scripts",
+          // The registry startup picked for this network (a mirror where the
+          // default is slow); without it the update went to npmjs.org.
+          "--registry",
+          npmRegistryBase(),
         ],
         {
           timeout: 120000,
@@ -2306,15 +2358,34 @@ function setupIPC(): void {
       // the published core trails the one packaged with the app, the app's copy
       // is still the one that runs. See coreTiers.
       coreVersion = readCoreVersion()
-      if (agentManager) {
-        try {
-          await agentManager.stopAll()
-        } catch {}
-        agentManager._ensureDaemon().catch(() => {})
+      if (agentManager) agentManager.reloadCore()
+      // Settings → Runtime reads the core version from this cache.
+      _runtimeCache.stableAt = 0
+      _runtimeCache.latestAt = 0
+      if (_coreUpdateOffer && coreVersion && !isUpgradeAvailable(coreVersion, _coreUpdateOffer.latest)) {
+        _coreUpdateOffer = null
       }
-      return { success: true, version: coreVersion }
+      // npm finished but the core that loads is still behind the offer: not
+      // an update, whatever npm said. The offer stays, and the renderer keeps
+      // it rather than clearing it on the strength of `success` alone.
+      if (_coreUpdateOffer) {
+        return {
+          success: false,
+          version: coreVersion,
+          error: `v${_coreUpdateOffer.latest} was installed, but v${coreVersion || "?"} is still the one that loads`,
+          // The renderer words it in the user's language from these.
+          errorCode: "still_loading_old",
+          installed: _coreUpdateOffer.latest,
+          pending: _coreUpdateOffer,
+        }
+      }
+      return { success: true, version: coreVersion, pending: null }
     } catch (e: unknown) {
       return { success: false, error: (e as Error).message }
+    } finally {
+      // Back up on whichever core is there now, updated or not: a failed
+      // update must not leave every agent offline.
+      if (stopped && agentManager) agentManager._ensureDaemon().catch(() => {})
     }
   })
 
@@ -2334,8 +2405,8 @@ function setupIPC(): void {
   ): void => {
     const { spawn } = require("child_process")
     // Resolve the CLI to an ABSOLUTE binary path so the terminal never depends
-    // on PATH. A CLI's own installer only edits the *registry* PATH (Cursor
-    // drops itself under %LOCALAPPDATA%\cursor-agent) or lands in a per-agent
+    // on PATH. A CLI's own installer only edits the *registry* PATH (Grok Build
+    // drops itself under ~\.grok\bin) or lands in a per-agent
     // runtime prefix — either way a freshly-spawned terminal inherits a PATH
     // that can't see it, and a bare command dies with "'x' is not recognized as
     // an internal or external command". An absolute path sidesteps it entirely.
@@ -2379,8 +2450,11 @@ function setupIPC(): void {
       const localAppData =
         process.env.LOCALAPPDATA || path.join(home, "AppData", "Local")
       const cliBins = [
-        // Cursor: native win32 installer → %LOCALAPPDATA%\cursor-agent (the
-        // executables are copied to the root, not the versions\ subdir). The
+        // Grok Build (formerly Cursor): its installer keeps grok.exe in
+        // %GROK_HOME%\bin, by default ~\.grok\bin.
+        path.join(process.env.GROK_HOME || path.join(home, ".grok"), "bin"),
+        // Legacy Cursor CLI: native win32 installer → %LOCALAPPDATA%\cursor-agent
+        // (the executables are copied to the root, not the versions\ subdir). The
         // curl|bash layout uses ~/.local\bin or ~/.cursor\bin.
         path.join(localAppData, "cursor-agent"),
         path.join(home, ".local", "bin"),
@@ -2680,6 +2754,7 @@ function setupIPC(): void {
       return requireManager()._ensureDaemon()
     },
     nudgeNode: () => agentManager?.nudgeNodeHeartbeat(),
+    bundles: workspaceBundles ?? undefined,
     // The launcher's own look and feel, which the hosted workspace shares.
     // `nativeTheme.themeSource` is already the mode the renderer put there
     // (see theme:set-source), so main does not keep a second copy of it.
@@ -2722,8 +2797,16 @@ if (!gotLock) {
 }
 
 app.whenReady().then(async () => {
+  // Which Workspace bundle to serve — a verified download newer than the one
+  // that shipped, or that one — decided before the first page asks for it.
+  workspaceBundles = createWorkspaceBundleUpdater({
+    endpoint: () => normalizeWorkspaceEndpoint(store.get("workspaceEndpoint")),
+    autoUpdate: () => store.get("autoUpdate") !== false,
+  })
   // The bundled workspace app, served off disk over that scheme.
   serveWorkspaceBundle()
+  installMicrophonePermission()
+  workspaceBundles.start()
   // Local control server (--control-port=N / OPENAGENTS_CONTROL_PORT): a
   // curl-able status/driving surface for remote tests and diagnostics. Started
   // FIRST, before the first-run bootstrap (portable Node download can take
