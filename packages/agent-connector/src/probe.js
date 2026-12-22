@@ -135,7 +135,7 @@ function authFlavor(entry, agentEnv) {
   return hasKeyField ? 'api_key' : 'cli_login';
 }
 
-// A key with a character no HTTP header can carry, such as Chinese text pasted
+// A value no HTTP header can carry. Often the key, such as Chinese text pasted
 // into the key field. fetch says "Cannot convert argument to a ByteString
 // because the character at index 7 has a value of 23567…" (daily errors
 // dashboard, 2026-12-22; index 7 is right after "Bearer "), Node's http
@@ -143,6 +143,16 @@ function authFlavor(entry, agentEnv) {
 const KEY_CHARACTER = /cannot convert argument to a bytestring|invalid character in header content \["?(?:authorization|x-api-key)/i;
 const KEY_CHARACTER_MESSAGE = 'The API key contains a character that cannot be part of a key (Chinese text or a '
   + 'full-width symbol, for example), so the request was never sent. Paste the key again, on its own.';
+
+/**
+ * Whether one of the agent's own keys holds such a character. The error does
+ * not name the header, and a custom one with a Chinese name in it fails the
+ * same way, so the key is blamed only when it is the key.
+ */
+function keyHasBadCharacter(env) {
+  return Object.entries(env || {}).some(([name, value]) => /(?:KEY|TOKEN)$/i.test(name)
+    && typeof value === 'string' && /[^\t\x20-\x7e\x80-\xff]/.test(value.trim()));
+}
 
 /**
  * Classify a failed live check into a code. Pattern-matches the combined
@@ -221,7 +231,6 @@ function classifyOutputText(text) {
   // "Invalid credential" (singular) and "This API key has expired" (or
   // api_key_expired) are how OpenCode's providers say it; both read as
   // "undetermined".
-  if (KEY_CHARACTER.test(text)) return CODE.INVALID_API_KEY;
   if (/invalid.{0,12}(api.?key|x-api-key|token)|incorrect api key|authentication[_ ]?error|invalid credentials?\b|api[ _-]?key.{0,20}expired|\b401\b|unauthorized|forbidden|\b403\b/.test(text)) return CODE.INVALID_API_KEY;
   // A sign-in that exists but has run out — Claude Code: "Failed to
   // authenticate: OAuth session expired and could not be refreshed", or "this
@@ -977,7 +986,9 @@ async function probeAgentType(connector, type, opts = {}) {
     durationMs: Date.now() - startedAt,
     guidance: [],
     ...fields,
-    ...(KEY_CHARACTER.test(fields.message || '') ? { message: KEY_CHARACTER_MESSAGE } : {}),
+    ...(!fields.ok && KEY_CHARACTER.test(fields.message || '') && keyHasBadCharacter(agentEnv)
+      ? { code: CODE.INVALID_API_KEY, message: KEY_CHARACTER_MESSAGE, guidance: buildGuidance(CODE.INVALID_API_KEY, entry, agentEnv) }
+      : {}),
   });
 
   const entry = connector.registry.getEntry(type);

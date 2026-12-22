@@ -7,7 +7,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { classifyFailure, failureMessage, CODE } = require('../src/probe');
+const { classifyFailure, failureMessage, probeAgentType, CODE } = require('../src/probe');
 
 const msg = (res, code) => failureMessage({ code: 1, stdout: '', stderr: '', ...res }, code, 120000);
 
@@ -200,12 +200,27 @@ describe('connection test: window titles, a key no header can carry, a refusal w
     assert.equal(msg({ stdout: `${title}Not logged in · Please run /login` }, code), 'Not logged in · Please run /login');
   });
 
-  it('Chinese text in the key field is a bad key, not an unknown CLI error', () => {
-    for (const said of [
-      'Cannot convert argument to a ByteString because the character at index 7 has a value of 23567 which is greater than 255.',
-      'Invalid character in header content ["Authorization"]',
-    ]) assert.equal(classifyFailure(said), CODE.INVALID_API_KEY, said);
-    assert.notEqual(classifyFailure('Invalid character in header content ["x-title"]'), CODE.INVALID_API_KEY);
+  it('Chinese text in the key field is a bad key; the same error from another header is not', async () => {
+    const said = 'Cannot convert argument to a ByteString because the character at index 7 has a value of 23567 which is greater than 255.';
+    const utils = require('../src/utils');
+    const real = utils.testLLMConnection;
+    utils.testLLMConnection = async () => ({ success: false, error: said });
+    const run = (key) => {
+      const entry = { name: 'codex', label: 'Codex', env_config: [{ name: 'OPENAI_API_KEY', password: true }], probe: { skip_cli_with_key: true }, check_ready: {} };
+      return probeAgentType({
+        registry: { getEntry: () => entry, getResolveRules: () => [] },
+        healthCheck: () => ({ installed: true, ready: true }),
+        getAgentEnv: () => ({}), resolveAgentEnv: (_t, env) => env, installer: { which: () => null },
+      }, 'codex', { agentEnv: { OPENAI_API_KEY: key, OPENAI_BASE_URL: 'https://relay.example/v1' } });
+    };
+    try {
+      const bad = await run('小米 sk-abc');
+      assert.equal(bad.code, CODE.INVALID_API_KEY, JSON.stringify(bad));
+      assert.match(bad.message, /cannot be part of a key/);
+      const other = await run('sk-abcdefgh12345');
+      assert.notEqual(other.code, CODE.INVALID_API_KEY);
+      assert.match(other.message, /ByteString/);
+    } finally { utils.testLLMConnection = real; }
   });
 
   it('a long list of models does not push out the sentence before it', () => {

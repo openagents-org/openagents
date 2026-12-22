@@ -505,5 +505,9 @@ describe('Antigravity: location refusals and quiet runs (2026-12-20/21)', () => 
     assert.match(quietAgyMessage({ stderr: 'error: Individual quota reached. Resets in 3h.' }), /used up its quota/);
     assert.equal(quietAgyMessage({ stderr: 'starting up\n(node:1) Warning: something failed\nattempt 1 failed, retrying' }), null);
     assert.equal(quietAgyMessage({ stderr: '' }), null);
+    // A finished run: quoted, never "send it again" or "sign in".
+    for (const line of ['error: Post "https://x.googleapis.com/v1": EOF', 'tool failed: PERMISSION_DENIED']) {
+      assert.match(quietAgyMessage({ stderr: line }), /^Antigravity CLI finished without a reply\.\n\nDetails: /);
+    }
   });
 });

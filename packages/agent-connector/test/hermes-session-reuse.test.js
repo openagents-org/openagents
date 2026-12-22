@@ -599,11 +599,32 @@ describe('Hermes: a CLI that moved after the agent started', () => {
     assert.deepEqual(ran, ['/old/hermes', '/new/hermes']);
   });
 
-  it('says so when it is nowhere, and looks again next time', async () => {
+  it('works for two channels at once, whichever looks first', async () => {
+    const { a } = moved('/new/hermes');
+    a._runHermes = async () => {
+      const bin = a._hermesBin;
+      await new Promise((r) => setImmediate(r));
+      return bin === '/new/hermes' ? { exitCode: 0, text: 'hi' } : missing;
+    };
+    const runs = await Promise.all([a._runHermesFound('p', 'c1'), a._runHermesFound('p', 'c2')]);
+    assert.deepEqual(runs.map((r) => r.text), ['hi', 'hi']);
+  });
+
+  it('is looked up before the turn, for the steps ahead of the run', () => {
+    const { a } = moved('/new/hermes');
+    a._hermesBin = path.join(tmp, 'gone', 'hermes');
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, '/new/hermes');
+    a._hermesBin = process.execPath;
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, process.execPath);
+  });
+
+  it('says so when it is nowhere, and keeps the path to look again', async () => {
     const { a, ran } = moved(null);
     await assert.rejects(a._runHermesFound('p', CHANNEL), /is missing or cannot be run.*updating/s);
     assert.equal(ran.length, 1);
-    assert.equal(a._hermesBin, null);
+    assert.equal(a._hermesBin, '/old/hermes');
   });
 
   it('names a missing working directory instead of the CLI', async () => {

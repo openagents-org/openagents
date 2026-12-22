@@ -412,7 +412,10 @@ function quietAgyMessage({ stderr, secrets = [] } = {}) {
     .filter((l) => QUIET_FAILURE_RE.test(l) && !QUIET_NOISE_RE.test(l)).join('\n');
   if (!said) return null;
   const { kind, message } = classifyAgyFailure({ code: 0, stderr: said, secrets });
-  if (kind !== 'unknown') return message;
+  // The run itself succeeded, so a line about the network, a sign-in or a
+  // model can be a tool's, or a request agy recovered from: quoted, not acted
+  // on. Only a refusal by the account or the location explains the silence.
+  if (kind === 'quota' || kind === 'eligibility') return message;
   const detail = redactSecrets(stderrTail(said), secrets);
   return detail ? `Antigravity CLI finished without a reply.\n\nDetails: ${detail}` : null;
 }

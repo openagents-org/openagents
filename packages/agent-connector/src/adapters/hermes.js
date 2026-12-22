@@ -880,14 +880,28 @@ class HermesAdapter extends BaseAdapter {
   }
 
   /**
-   * Run Hermes, looking its CLI up again when the one found earlier is gone.
+   * Look the CLI up again when the one found earlier is gone.
    *
    * The path is resolved once and kept. A Hermes that updated or was
    * reinstalled elsewhere since then failed every message with "spawn
    * …\hermes.exe ENOENT" until the daemon restarted (daily errors dashboard,
-   * 2026-12-20). Nothing ran, so running it again repeats no work.
+   * 2026-12-20). Done before a turn, since saving the endpoint and reading
+   * `--query-file` support start the CLI too. The old path stays when nothing
+   * is found, so the turn names what is missing.
    */
+  _refreshHermesBin() {
+    const bin = this._hermesBin;
+    if (!bin || isWslBinary(bin) || !path.isAbsolute(bin) || fs.existsSync(bin)) return;
+    const found = this._findHermesBinary();
+    if (!found || found === bin) return;
+    this._log(`Hermes is no longer at ${bin}; running ${found}`);
+    this._hermesBin = found;
+  }
+
+  /** Run Hermes; when its CLI went away since the lookup, once more from where it is now. */
   async _runHermesFound(prompt, channelName, resumeId, prefillFile, queryFile) {
+    // This run's own path: another channel may replace the shared one meanwhile.
+    const tried = this._hermesBin;
     const run = await this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
     if (!run.missing || run.stopped) return run;
     // A missing cwd is reported as the binary's ENOENT too.
@@ -896,16 +910,14 @@ class HermesAdapter extends BaseAdapter {
       throw classifiedError(`Hermes could not start: this agent's working directory does not exist (${dir}). `
         + "Create it, or pick another folder in the agent's settings, then try again.");
     }
-    const gone = this._hermesBin;
-    this._hermesBin = this._findHermesBinary();
-    if (this._hermesBin && this._hermesBin !== gone) {
-      this._log(`Hermes is no longer at ${gone}; running ${this._hermesBin}`);
+    // Nothing ran, so running it again repeats no work.
+    const found = this._findHermesBinary();
+    if (found && found !== tried) {
+      this._log(`Hermes is no longer at ${tried}; running ${found}`);
+      this._hermesBin = found;
       return this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
     }
-    // Not found, or found where it could not be started. The next message
-    // looks again.
-    this._hermesBin = null;
-    throw classifiedError(`Hermes could not start: ${gone} is missing or cannot be run. If Hermes is updating, wait for `
+    throw classifiedError(`Hermes could not start: ${tried} is missing or cannot be run. If Hermes is updating, wait for `
       + `it to finish and send the message again; otherwise reinstall it: ${HERMES_INSTALL_HINT}`);
   }
 
@@ -914,6 +926,7 @@ class HermesAdapter extends BaseAdapter {
    * the bookkeeping that follows from it.
    */
   async _attemptTurn(channelName, content, resumeId) {
+    this._refreshHermesBin();
     const instructions = this._buildWorkspaceInstructions(channelName);
     const prefillFile = await this._writePrefill(instructions);
     let run;
