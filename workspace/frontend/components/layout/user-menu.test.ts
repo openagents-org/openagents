@@ -4,12 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { UserMenu } from './user-menu';
 import type { WorkspaceMe } from '@/lib/types';
-const state = vi.hoisted(() => ({ me: null as WorkspaceMe | null, push: vi.fn() }));
+const state = vi.hoisted(() => ({ me: null as WorkspaceMe | null, push: vi.fn(), insideApp: false }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'light', setTheme: vi.fn() }) }));
 vi.mock('@/hooks/use-me', () => ({ useMe: () => state.me }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ workspace: { slug: 'demo' }, token: 'saved-token' }) }));
-vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ user: { email: 'sam@example.com' }, isOpenAgentsDomain: true }) }));
+vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ user: { email: 'sam@example.com' }, isOpenAgentsDomain: true, insideApp: state.insideApp }) }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key, useI18n: () => ({ locale: 'en-US' }) }));
 vi.mock('@/components/ui/dialogs-provider', () => ({ useConfirm: () => vi.fn() }));
 vi.mock('./language-menu', () => ({ LanguageMenuSub: () => null }));
@@ -41,4 +41,18 @@ it('retains workspace administration for an admin', async () => {
   expect(document.body.textContent).toContain('userMenu.workspaceSettings');
   expect(document.body.textContent).toContain('userMenu.inviteMembers');
   expect(document.body.textContent).toContain('userMenu.copyToken');
+});
+it('offers Sign out on the web, and not inside the mobile app, where the account is the app\'s', async () => {
+  await render('member');
+  expect(document.body.textContent).toContain('userMenu.signOut');
+  await act(async () => root.unmount());
+  document.body.innerHTML = '';
+  state.insideApp = true;
+  try {
+    await render('member');
+    expect(document.body.textContent).not.toContain('userMenu.signOut');
+    expect(document.body.textContent).toContain('userMenu.personalSettings');
+  } finally {
+    state.insideApp = false;
+  }
 });
