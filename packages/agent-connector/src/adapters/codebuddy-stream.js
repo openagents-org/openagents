@@ -684,13 +684,48 @@ class ToolDenialTracker {
 }
 
 /**
+ * A tool name as it goes into a code span in the notice: one line, and no
+ * backtick of its own to close the span early.
+ */
+function noticeToolName(name) {
+  return truncate(redactSecrets(String(name || '')).replace(/\s+/g, ' ').replace(/`/g, "'").trim(), 60) || 'a tool';
+}
+
+/**
+ * Tools that only look: plan mode (`--permission-mode plan`) lets them run,
+ * so a refusal of one is as unexpected there as anywhere.
+ */
+const PLAN_MODE_READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch']);
+
+/**
+ * The refusals worth telling the user about, given the permission mode the
+ * run was started in.
+ *
+ * Plan mode is the CLI being asked to refuse: writes, edits, shell commands
+ * and anything else that acts (and, headless, `ExitPlanMode` itself) come
+ * back with the same "Permission to use … has been denied" as a real
+ * refusal. That is the mode working, not a step that failed, so on a plan
+ * turn only a refusal of a tool that just reads is kept. Every other mode
+ * keeps them all.
+ *
+ * @param {{toolName: string}[]} denials
+ * @param {string} permissionMode  what the run was started with (requestedPermissionMode)
+ */
+function reportableDenials(denials, permissionMode) {
+  const list = Array.isArray(denials) ? denials : [];
+  if (permissionMode !== 'plan') return list;
+  return list.filter((d) => PLAN_MODE_READ_ONLY_TOOLS.has(d.toolName));
+}
+
+/**
  * The line put at the top of a reply when tools were refused and nothing in the
  * run made up for it.
  *
  * The run itself still ends "successfully" and the model's answer often reads
  * as if the work was done ("I've updated the sheet"), so without this the user
  * finds out only when the file is unchanged. Returns null when nothing was
- * refused.
+ * refused. Plain Markdown with no wrapper of its own: the caller sets it
+ * off as a blockquote (blockquoteNotice).
  *
  * @param {{toolName: string, needsApproval: boolean}[]} denials
  */
@@ -698,10 +733,12 @@ function permissionDenialNotice(denials) {
   if (!Array.isArray(denials) || denials.length === 0) return null;
   const counts = new Map();
   for (const d of denials) {
-    const name = truncate(redactSecrets(d.toolName), 60);
+    const name = noticeToolName(d.toolName);
     counts.set(name, (counts.get(name) || 0) + 1);
   }
-  const tools = [...counts].map(([name, n]) => (n > 1 ? `${name} (×${n})` : name)).join(', ');
+  // Names go in code spans: an MCP tool is `mcp__server__tool`, and its
+  // underscores would otherwise open and close Markdown emphasis mid-name.
+  const tools = [...counts].map(([name, n]) => (n > 1 ? `\`${name}\` (×${n})` : `\`${name}\``)).join(', ');
   let notice = `CodeBuddy's permission checks blocked ${tools} in this run, so those steps did not happen — `
     + 'anything below that depends on them was not done.';
   if (denials.some((d) => d.needsApproval)) {
@@ -709,6 +746,11 @@ function permissionDenialNotice(denials) {
       + 'so they have to be allowed in CodeBuddy\'s own permission settings on this computer.';
   }
   return notice;
+}
+
+/** A notice set off from the answer under it, as a Markdown blockquote. */
+function blockquoteNotice(notice) {
+  return String(notice).split('\n').map((line) => `> ${line}`).join('\n');
 }
 
 /**
@@ -946,5 +988,7 @@ module.exports = {
   ToolDenialTracker,
   permissionDenialNotice,
   requestedPermissionMode,
+  reportableDenials,
+  blockquoteNotice,
   classifyCodeBuddyRun,
 };

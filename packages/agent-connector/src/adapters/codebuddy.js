@@ -69,8 +69,10 @@ const {
   isValidModelId,
   parseCmdShimTarget,
   parseFrame,
+  blockquoteNotice,
   permissionDenialNotice,
   requestedPermissionMode,
+  reportableDenials,
   redactArgs,
   redactSecrets,
   resolveCodeBuddyEnv,
@@ -929,8 +931,18 @@ class CodeBuddyAdapter extends BaseAdapter {
       // that answer, and the turn is not reported as completed: `completed`
       // fires the "task finished" push and lets the workspace hand the request
       // on as done.
-      const denialNotice = permissionDenialNotice(run.denials);
-      const withNotice = (text) => (denialNotice ? `_${denialNotice}_\n\n${text}` : text);
+      //
+      // Not on a plan turn, where refusing writes and commands is what was
+      // asked of the CLI: those refusals neither lead the reply nor make it
+      // an error. A refused read is still unexpected there and still said.
+      const permissionMode = requestedPermissionMode(args);
+      const denials = reportableDenials(run.denials, permissionMode);
+      const expected = (run.denials || []).length - denials.length;
+      if (expected) this._log(`${expected} refused call(s) not reported: the run was in ${permissionMode} mode, which refuses them by design`);
+      const denialNotice = permissionDenialNotice(denials);
+      // A blockquote, not `_…_`: a tool name with underscores (an MCP tool)
+      // ended the emphasis in the middle of the line.
+      const withNotice = (text) => (denialNotice ? `${blockquoteNotice(denialNotice)}\n\n${text}` : text);
       if (run.resolvedDenials) this._log(`${run.resolvedDenials} refused call(s) were made up for by a later call of the same tool on the same target`);
 
       if (verdict.ok) {

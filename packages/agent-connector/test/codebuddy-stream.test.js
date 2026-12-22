@@ -14,6 +14,8 @@ const {
   interpretCodeBuddyFrame,
   parseCmdShimTarget,
   permissionDenialNotice,
+  blockquoteNotice,
+  reportableDenials,
   requestedPermissionMode,
   ToolDenialTracker,
   parseFrame,
@@ -608,7 +610,7 @@ describe('permissionDenialNotice', () => {
       { toolUseId: '2', toolName: 'PowerShell', needsApproval: false },
       { toolUseId: '3', toolName: 'Write', needsApproval: false },
     ]);
-    assert.match(notice, /blocked PowerShell \(×2\), Write in this run/);
+    assert.match(notice, /blocked `PowerShell` \(×2\), `Write` in this run/);
     assert.match(notice, /did not happen/);
     assert.doesNotMatch(notice, /approve/);
   });
@@ -617,6 +619,38 @@ describe('permissionDenialNotice', () => {
     const notice = permissionDenialNotice([{ toolUseId: '1', toolName: 'Write', needsApproval: true }]);
     assert.match(notice, /no one to ask/);
     assert.match(notice, /permission settings on this computer/);
+  });
+
+  it('puts each tool name in a code span so its underscores stay literal', () => {
+    const notice = permissionDenialNotice([
+      { toolUseId: '1', toolName: 'mcp__server__do_thing', needsApproval: false },
+      { toolUseId: '2', toolName: 'odd`name\nsecond line', needsApproval: false },
+    ]);
+    assert.match(notice, /blocked `mcp__server__do_thing`, `odd'name second line` in this run/);
+    // No emphasis wrapper of its own, and one line: it is set off as a blockquote.
+    assert.doesNotMatch(notice, /^_|_$/);
+    assert.equal(blockquoteNotice(notice), `> ${notice}`);
+    assert.equal(blockquoteNotice('a\nb'), '> a\n> b');
+  });
+});
+
+describe('reportableDenials', () => {
+  const denials = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'ExitPlanMode', 'mcp__s__t', 'Read', 'Grep']
+    .map((toolName, i) => ({ toolUseId: String(i), toolName, needsApproval: false }));
+
+  it('keeps every refusal outside plan mode', () => {
+    for (const mode of ['bypassPermissions', 'default', 'acceptEdits', undefined]) {
+      assert.deepEqual(reportableDenials(denials, mode), denials);
+    }
+  });
+
+  it('keeps only refused reads in plan mode, where refusing the rest is the mode working', () => {
+    assert.deepEqual(reportableDenials(denials, 'plan').map((d) => d.toolName), ['Read', 'Grep']);
+    assert.equal(permissionDenialNotice(reportableDenials(denials.slice(0, 8), 'plan')), null);
+  });
+
+  it('takes a missing list as none', () => {
+    assert.deepEqual(reportableDenials(undefined, 'plan'), []);
   });
 });
 

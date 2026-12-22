@@ -149,6 +149,16 @@ files is fine), and the exit code only when that is missing. Any other refusal p
 request on as done. The daemon log records each refusal, and the permission
 mode the run asked for beside the one the CLI reported.
 
+The line is a blockquote with each tool name in a code span, so an MCP tool's
+name (`mcp__server__tool`) reads whole.
+
+Plan mode is the exception. `--permission-mode plan` is the CLI being asked to
+refuse writes, edits, commands and anything else that acts, and headless it may
+refuse `ExitPlanMode` too, all with the same wording. On a plan turn those
+refusals are the mode working: they are logged, but they neither lead the reply
+nor make it an error. Only a refused read-only tool (`Read`, `Glob`, `Grep`,
+`LS`, `NotebookRead`, `WebFetch`, `WebSearch`) is still reported there.
+
 ## Storage
 
 | Path | Contents |

@@ -234,6 +234,24 @@ process.stdin.on('end', () => {
                              { tool_name: 'ImageGen', tool_use_id: 'h2', tool_input: {} }] });
     process.exit(0);
   }
+  if (scenario === 'refused_acting_tools' || scenario === 'refused_read' || scenario === 'refused_mcp') {
+    // The same refusals whatever mode the run is in: writes, a command and
+    // leaving plan mode; a plain read; an MCP tool.
+    const calls = scenario === 'refused_read'
+      ? [['Read', { file_path: 'notes.md' }]]
+      : scenario === 'refused_mcp'
+        ? [['mcp__openagents-workspace__workspace_write_file', { path: 'a.md' }], ['mcp__openagents-workspace__workspace_write_file', { path: 'b.md' }]]
+        : [['Write', { file_path: 'plan.md' }], ['Edit', { file_path: 'src/app.js', old_string: 'a', new_string: 'b' }],
+           ['Bash', { command: 'npm test' }], ['ExitPlanMode', { plan: 'the plan' }]];
+    init();
+    calls.forEach(([name, input], i) => {
+      w({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p' + i, name, input }] } });
+      w({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p' + i, content: [{ type: 'text',
+          text: 'Permission to use ' + name + ' has been denied because the session is in ' + mode + ' mode.' }] }] } });
+    });
+    w({ type: 'result', subtype: 'success', is_error: false, result: 'Here is the plan.', session_id: sid });
+    process.exit(0);
+  }
   if (scenario === 'unknown_frames') {
     init();
     w({ type: 'brand_new_frame', payload: { a: 1 } });
@@ -560,7 +578,7 @@ describe('CodeBuddyAdapter — replies', () => {
     assert.equal(a._captured.error.length, 0);
     assert.equal(a._captured.response.length, 1);
     const reply = a._captured.response[0];
-    assert.match(reply, /^_CodeBuddy's permission checks blocked Write, PowerShell in this run, so those steps did not happen/);
+    assert.match(reply, /^> CodeBuddy's permission checks blocked `Write`, `PowerShell` in this run, so those steps did not happen/);
     assert.match(reply, /no one to ask/);
     assert.match(reply, /\n\nI have updated the sheet\.$/);
     // Not `completed`: that fires the "task finished" push and lets the
@@ -581,7 +599,7 @@ describe('CodeBuddyAdapter — replies', () => {
   it('does not report a run complete because some other file was written instead', async () => {
     const a = makeAdapter({ scenario: 'denied_then_other_file' });
     await a._handleMessage({ content: 'update the sheet', sessionId: 'thread' });
-    assert.match(a._captured.response[0], /^_CodeBuddy's permission checks blocked Write in this run/);
+    assert.match(a._captured.response[0], /^> CodeBuddy's permission checks blocked `Write` in this run/);
     assert.deepEqual(a._captured.statusKinds, ['error']);
   });
 
@@ -595,7 +613,7 @@ describe('CodeBuddyAdapter — replies', () => {
     it(`does not report a run complete when ${what}`, async () => {
       const a = makeAdapter({ scenario });
       await a._handleMessage({ content: 'do it', sessionId: 'thread' });
-      assert.match(a._captured.response[0], /^_CodeBuddy's permission checks blocked /);
+      assert.match(a._captured.response[0], /^> CodeBuddy's permission checks blocked `/);
       assert.deepEqual(a._captured.statusKinds, ['error']);
     });
   }
@@ -625,9 +643,46 @@ describe('CodeBuddyAdapter — replies', () => {
     const a = makeAdapter({ scenario: 'denied_by_host' });
     await a._handleMessage({ content: 'save it', sessionId: 'thread' });
     const reply = a._captured.response[0];
-    assert.match(reply, /blocked Write, ImageGen in this run/);
+    assert.match(reply, /blocked `Write`, `ImageGen` in this run/);
     assert.doesNotMatch(reply, /×/);
     assert.deepEqual(a._captured.statusKinds, ['error']);
+  });
+
+  it('does not call a plan turn failed because plan mode refused writes, a command and ExitPlanMode', async () => {
+    // Refusing them is what `--permission-mode plan` is for: flagged, every
+    // plan turn that tried one would read as an error.
+    const a = makeAdapter({ scenario: 'refused_acting_tools', mode: 'plan' });
+    await a._handleMessage({ content: 'plan the change', sessionId: 'thread' });
+    assert.ok(readCapture(a).args.includes('plan'), 'the run was started in plan mode');
+    assert.deepEqual(a._captured.response, ['Here is the plan.']);
+    assert.deepEqual(a._captured.statusKinds, ['completed']);
+    assert.deepEqual(a._captured.error, []);
+    assert.ok(a._captured.logs.some((l) => /4 refused call\(s\) not reported: the run was in plan mode/.test(l)));
+  });
+
+  it('flags the same refusals on an execute turn', async () => {
+    const a = makeAdapter({ scenario: 'refused_acting_tools' });
+    await a._handleMessage({ content: 'make the change', sessionId: 'thread' });
+    assert.match(a._captured.response[0], /^> CodeBuddy's permission checks blocked `Write`, `Edit`, `Bash`, `ExitPlanMode` in this run/);
+    assert.match(a._captured.response[0], /\n\nHere is the plan\.$/);
+    assert.deepEqual(a._captured.statusKinds, ['error']);
+  });
+
+  it('still reports a refused read on a plan turn, which plan mode allows', async () => {
+    const a = makeAdapter({ scenario: 'refused_read', mode: 'plan' });
+    await a._handleMessage({ content: 'plan the change', sessionId: 'thread' });
+    assert.match(a._captured.response[0], /^> CodeBuddy's permission checks blocked `Read` in this run/);
+    assert.deepEqual(a._captured.statusKinds, ['error']);
+  });
+
+  it('keeps an MCP tool name whole in the notice', async () => {
+    // Wrapped in `_…_`, the underscores in the name closed the emphasis early.
+    const a = makeAdapter({ scenario: 'refused_mcp' });
+    await a._handleMessage({ content: 'save both', sessionId: 'thread' });
+    const notice = a._captured.response[0].split('\n\n')[0];
+    assert.equal(notice.split('\n').length, 1);
+    assert.match(notice, /^> CodeBuddy's permission checks blocked `mcp__openagents-workspace__workspace_write_file` \(×2\) in this run/);
+    assert.doesNotMatch(notice, /^_|_$/);
   });
 
   it('leaves a clean run\'s answer untouched and logs the mode asked for beside the one reported', async () => {
