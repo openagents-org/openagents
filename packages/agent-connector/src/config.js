@@ -2,15 +2,19 @@
 
 const fs = require('fs');
 const path = require('path');
+const { renamedEnv } = require('./env-renames');
+const { BUSY_CODES, BUSY_WAITS_MS, pause, replaceFile } = require('./replace-file');
 
-// Windows refuses to replace or open a file another process holds open (the
-// daemon and its `agn` children read daemon.yaml all the time). Such a refusal
-// passes in milliseconds, so both sides wait a little and try again.
-const BUSY_CODES = ['EPERM', 'EACCES', 'EBUSY'];
-const BUSY_WAITS_MS = [10, 25, 50, 100, 200];
-
-function pause(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {}
+/**
+ * Each agent's env with the settings its type renamed under their new names
+ * (env-renames.js), so a daemon.yaml written before a rename reads as current
+ * and the next save writes the new names.
+ */
+function withRenamedAgentEnv(config) {
+  for (const agent of (config && config.agents) || []) {
+    if (agent && agent.env) agent.env = renamedEnv(agent.type, agent.env);
+  }
+  return config;
 }
 
 /**
@@ -45,7 +49,7 @@ class Config {
         // An empty file is tried again only briefly: a writer's in-place
         // rewrite is over within that, and a file that really is empty must
         // not slow down every read.
-        if (text.trim() || last || attempt >= 2) return parseYaml(text);
+        if (text.trim() || last || attempt >= 2) return withRenamedAgentEnv(parseYaml(text));
       } catch (err) {
         if (last || !BUSY_CODES.includes(err.code)) {
           console.error('Failed to load config:', err.message);
@@ -84,21 +88,7 @@ class Config {
     fs.mkdirSync(this.configDir, { recursive: true });
     const text = serializeYaml(config);
     const tmp = `${this.configFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text, 'utf-8');
-    for (let attempt = 0; attempt <= BUSY_WAITS_MS.length; attempt++) {
-      if (attempt > 0) pause(BUSY_WAITS_MS[attempt - 1]);
-      try {
-        fs.renameSync(tmp, this.configFile);
-        return;
-      } catch (err) {
-        if (!BUSY_CODES.includes(err.code)) {
-          try { fs.unlinkSync(tmp); } catch {}
-          throw err;
-        }
-      }
-    }
-    try { fs.unlinkSync(tmp); } catch {}
-    fs.writeFileSync(this.configFile, text, 'utf-8');
+    replaceFile(this.configFile, tmp, text);
   }
 
   addAgent({ name, type, role, path: agentPath, env }) {
@@ -108,7 +98,7 @@ class Config {
     }
     const entry = { name, type: type || 'openclaw', role: role || 'worker' };
     if (agentPath) entry.path = agentPath;
-    if (env && Object.keys(env).length > 0) entry.env = env;
+    if (env && Object.keys(env).length > 0) entry.env = renamedEnv(entry.type, env);
     config.agents.push(entry);
     this.save(config);
     return entry;
@@ -137,7 +127,7 @@ class Config {
     const agent = config.agents.find((a) => a.name === name);
     if (!agent) throw new Error(`Agent '${name}' not found`);
 
-    const merged = { ...(agent.env || {}), ...(env || {}) };
+    const merged = { ...(agent.env || {}), ...renamedEnv(agent.type, env || {}) };
     const cleaned = {};
     for (const [key, value] of Object.entries(merged)) {
       if (value !== null && value !== undefined && value !== '') cleaned[key] = value;

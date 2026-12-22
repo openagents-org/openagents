@@ -1,10 +1,16 @@
 """Viewer-specific thread unread counts and agent-reply attribution."""
+import hashlib
 import json
+import logging
+from time import monotonic, time
 from sqlalchemy import and_, or_, select, text
+from sqlalchemy.exc import DBAPIError
+from app import cache
 from app.models import EventRecord
 from app.services.message_identity import human_sender_email
 from app.services.unread_window import unread_cutoff_ms
 
+logger = logging.getLogger(__name__)
 _PYTHON_WHITESPACE = ''.join(chr(i) for i in range(0x3001) if chr(i).isspace())
 
 
@@ -68,6 +74,64 @@ def reply_requester(db, workspace_id, source, target, metadata):
 UNREAD_CAP = 100
 
 
+# A thread's unread count is polled every few seconds, and counting it means
+# reading every message row after the read marker — in a busy agent thread
+# mostly status and thinking rows that do not count. So the result is kept per
+# viewer and thread up to a "counted through" time, and a later poll only reads
+# the rows that arrived after it. The entry belongs to one read marker, so
+# reading the thread starts a fresh count.
+#
+# SETTLE_MS: rows newer than this are counted on every poll but never stored,
+# so a row committed late (or stamped by a node whose clock runs behind) is
+# still picked up. RECOUNT_MS: each entry is recounted in full this often,
+# which bounds what a stored count can miss — a message that left the 30-day
+# window, or history imported with old timestamps.
+SETTLE_MS = 60_000
+RECOUNT_MS = 30 * 60_000
+# Threads not counted yet (first load, a moved read marker, a due recount) are
+# read in small groups, each saved as soon as it is done, and only for
+# COLD_BUDGET_MS per request. A thread that did not fit is left out of the
+# answer — the client then shows no count for it — and is counted by one of
+# the next polls. Before, one such load failed the whole request, every time.
+COLD_BATCH = 10
+COLD_BUDGET_MS = 4_000
+_KEPT_ENTRIES = 600
+
+
+def _now_ms():
+    return int(time() * 1000)
+
+
+def _state_key(workspace_id, viewer_email):
+    who = hashlib.sha256(viewer_email.encode('utf-8')).hexdigest()[:24]
+    return f'thread-activity:v1:{workspace_id}:{who}'
+
+
+def _load_state(key):
+    raw = cache.get_bytes(key)
+    if not raw:
+        return {}
+    try:
+        state = json.loads(raw)
+        return state if isinstance(state, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _save_state(key, state, now):
+    live = {name: entry for name, entry in state.items() if entry[4] > now}
+    if len(live) > _KEPT_ENTRIES:
+        newest = sorted(live, key=lambda name: live[name][4], reverse=True)[:_KEPT_ENTRIES]
+        live = {name: live[name] for name in newest}
+    cache.set_bytes(key, json.dumps(live, separators=(',', ':')).encode('utf-8'), RECOUNT_MS / 1000)
+
+
+def _recount_at(name, now):
+    # Spread the full recounts of one person's threads over time.
+    spread = int(hashlib.sha256(name.encode('utf-8')).hexdigest()[:8], 16) % (RECOUNT_MS // 2)
+    return now + RECOUNT_MS // 2 + spread
+
+
 def thread_activity(db, workspace_id, channels, markers, viewer_email):
     markers = {c.name: markers[c.name] for c in channels if c.name in markers}
     result = {name: {'read_at': at, 'unread_count': 0, 'completion_at': None} for name, at in markers.items()}
@@ -75,15 +139,85 @@ def thread_activity(db, workspace_id, channels, markers, viewer_email):
         return result
     cutoff = unread_cutoff_ms()
     viewer_email = (viewer_email or '').lower()
-    if db.get_bind().dialect.name == 'postgresql':
-        query, params = _unread_summary_query(workspace_id, markers, viewer_email, cutoff)
-        for target, count, completion in db.execute(text(query), params):
-            entry = result[target.removeprefix('channel/')]
-            entry.update(unread_count=count, completion_at=completion)
-        return result
-    # SQLite deployments retain the same semantics without PostgreSQL JSONB.
-    # Production returns only aggregate rows, never full historical messages.
-    return _thread_activity_python(db, workspace_id, markers, viewer_email, result, cutoff)
+    postgres = db.get_bind().dialect.name == 'postgresql'
+    now = _now_ms()
+    settled = now - SETTLE_MS
+    key = _state_key(workspace_id, viewer_email)
+    state = _load_state(key)
+
+    # name -> (scan after, count so far, completion so far, full recount due)
+    warm, cold = {}, {}
+    for name, at in markers.items():
+        entry = state.get(name)
+        valid = (isinstance(entry, list) and len(entry) == 5 and entry[0] == at
+                 and entry[4] > now and at <= entry[1] <= now)
+        if valid:
+            warm[name] = (entry[1], entry[2], entry[3], entry[4])
+        else:
+            cold[name] = (at, 0, None, _recount_at(name, now))
+
+    def count(group, timeout_ms=None):
+        after = {name: base[0] for name, base in group.items()}
+        if postgres:
+            query, params = _unread_summary_query(workspace_id, after, viewer_email, cutoff, settled)
+            if timeout_ms is None:
+                found = db.execute(text(query), params).all()
+            else:
+                found = _within(db, timeout_ms, text(query), params)
+                if found is None:
+                    return False
+            rows = [(t.removeprefix('channel/'), *rest) for t, *rest in found]
+        else:
+            # SQLite deployments retain the same semantics without PostgreSQL JSONB.
+            # Production returns only aggregate rows, never full historical messages.
+            rows = _thread_activity_python(db, workspace_id, after, viewer_email, cutoff, settled)
+        for name, fresh, fresh_done, kept, kept_done in rows:
+            lower, base, base_done, due = group[name]
+            done = max((t for t in (base_done, fresh_done) if t), default=None)
+            result[name].update(unread_count=min(UNREAD_CAP, base + fresh), completion_at=done)
+            # Only what is older than `settled` is stored. When the scan hit
+            # its cap the stored count is a lower bound, which is enough: the
+            # rows it left out are older than UNREAD_CAP newer ones.
+            state[name] = [markers[name], max(lower, settled), min(UNREAD_CAP, base + kept),
+                           max((t for t in (base_done, kept_done) if t), default=None), due]
+        try:
+            _save_state(key, state, now)
+        except Exception:  # the count is right either way; only the saving is lost
+            logger.debug('thread activity state not saved', exc_info=True)
+        return True
+
+    if warm:
+        count(warm)
+    names, started = list(cold), monotonic()
+    for i in range(0, len(names), COLD_BATCH):
+        left = COLD_BUDGET_MS - (monotonic() - started) * 1000
+        group = {name: cold[name] for name in names[i:i + COLD_BATCH]}
+        if left <= 0 or not count(group, max(int(left), 500)):
+            for name in names[i:]:
+                del result[name]
+            logger.info('thread activity: %d of %d first counts left for a later poll (workspace %s)',
+                        len(names) - i, len(names), workspace_id)
+            break
+    return result
+
+
+def _within(db, timeout_ms, query, params):
+    """Rows of one query, or None when it did not finish in `timeout_ms`.
+
+    The savepoint keeps a cancelled statement from aborting the request's
+    transaction, and takes the shortened timeout back with it.
+    """
+    from app.db_timeouts import STATEMENT_TIMEOUT_MS
+    try:
+        with db.begin_nested():
+            db.execute(text(f'SET LOCAL statement_timeout = {int(timeout_ms)}'))
+            rows = db.execute(query, params).all()
+            db.execute(text(f'SET LOCAL statement_timeout = {int(STATEMENT_TIMEOUT_MS)}'))
+            return rows
+    except DBAPIError as error:
+        if getattr(getattr(error, 'orig', None), 'pgcode', None) != '57014':  # query_canceled
+            raise
+        return None
 
 
 def _json_truthy(expression):
@@ -92,16 +226,17 @@ def _json_truthy(expression):
     return f"COALESCE({expression} NOT IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb, '\"\"'::jsonb, '[]'::jsonb, '{{}}'::jsonb), false)"
 
 
-def _unread_summary_query(workspace_id, markers, viewer_email, cutoff):
-    """Indexed per-channel aggregates; keep each channel's exact read marker.
+def _unread_summary_query(workspace_id, markers, viewer_email, cutoff, settled):
+    """Indexed per-channel aggregates over the rows after each channel's time.
 
-    LATERAL bounds each scan by workspace/target/type/timestamp, matching the
-    existing events index. Only messages in the last 30 days and after the
-    person's read marker count; the response echoes the original marker so
-    clients can reject stale results without treating the cutoff as a read.
+    `markers` maps a channel to the time its scan starts after: the person's
+    read marker, or the time an earlier poll already counted through. LATERAL
+    bounds each scan by workspace/target/type/timestamp, matching the existing
+    events index. Only messages in the last 30 days count. Each row carries
+    the totals twice: for every row found, and for rows up to `settled` only.
     """
     params = {'workspace_id': str(workspace_id), 'viewer_email': viewer_email, 'cutoff': cutoff,
-              'unread_cap': UNREAD_CAP,
+              'unread_cap': UNREAD_CAP, 'settled': settled,
               # Match str.strip(), including Unicode whitespace, in SQL btrim.
               'strip_chars': _PYTHON_WHITESPACE}
     values = []
@@ -126,14 +261,21 @@ def _unread_summary_query(workspace_id, markers, viewer_email, cutoff):
               f"ELSE COALESCE({', '.join(candidates)}) END END")
     message_type = "e.payload->'message_type'"
     query = f"""
-        SELECT marker.target, summary.unread_count, summary.completion_at
+        SELECT marker.target, summary.unread_count, summary.completion_at,
+               summary.settled_count, summary.settled_completion_at
         FROM (VALUES {', '.join(values)}) AS marker(target, read_at)
         CROSS JOIN LATERAL (
             SELECT count(*) AS unread_count,
                    max(CASE WHEN :viewer_email != ''
                             AND left(recent.source, 11) = 'openagents:'
                             AND recent.requester_email = :viewer_email
-                       THEN recent.timestamp END) AS completion_at
+                       THEN recent.timestamp END) AS completion_at,
+                   count(*) FILTER (WHERE recent.timestamp <= :settled) AS settled_count,
+                   max(CASE WHEN :viewer_email != ''
+                            AND left(recent.source, 11) = 'openagents:'
+                            AND recent.requester_email = :viewer_email
+                       THEN recent.timestamp END)
+                       FILTER (WHERE recent.timestamp <= :settled) AS settled_completion_at
             FROM (
                 -- Newest first, at most UNREAD_CAP rows: clients show "99+"
                 -- beyond 99, so counting further only re-read thread history.
@@ -156,7 +298,8 @@ def _unread_summary_query(workspace_id, markers, viewer_email, cutoff):
     return query, params
 
 
-def _thread_activity_python(db, workspace_id, markers, viewer_email, result, cutoff):
+def _thread_activity_python(db, workspace_id, markers, viewer_email, cutoff, settled):
+    """Same rows as `_unread_summary_query`: (name, count, completion, settled count, settled completion)."""
     events = db.execute(select(EventRecord).where(
         EventRecord.network_id == workspace_id,
         EventRecord.type == 'workspace.message.posted',
@@ -164,16 +307,21 @@ def _thread_activity_python(db, workspace_id, markers, viewer_email, result, cut
         EventRecord.timestamp >= cutoff,
         or_(*(and_(EventRecord.target == f'channel/{name}', EventRecord.timestamp > at) for name, at in markers.items())),
     ).order_by(EventRecord.timestamp.desc())).scalars()
+    totals = {name: [0, None, 0, None] for name in markers}
     for event in events:
         payload = event.payload or {}
         if (payload.get('message_type') or 'chat') != 'chat' or not payload.get('content'):
             continue
         if viewer_email and sender_email(event) == viewer_email:
             continue
-        entry = result[event.target.removeprefix('channel/')]
-        if entry['unread_count'] >= UNREAD_CAP:
+        entry = totals[event.target.removeprefix('channel/')]
+        if entry[0] >= UNREAD_CAP:
             continue  # same cap as PostgreSQL: only the newest UNREAD_CAP count
-        entry['unread_count'] += 1
+        is_settled = event.timestamp <= settled
+        entry[0] += 1
+        entry[2] += is_settled
         if event.source.startswith('openagents:') and viewer_email and (event.metadata_ or {}).get('requester_email') == viewer_email:
-            entry['completion_at'] = max(entry['completion_at'] or 0, event.timestamp)
-    return result
+            entry[1] = max(entry[1] or 0, event.timestamp)
+            if is_settled:
+                entry[3] = max(entry[3] or 0, event.timestamp)
+    return [(name, *entry) for name, entry in totals.items()]

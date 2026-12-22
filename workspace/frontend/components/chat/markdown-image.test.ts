@@ -65,5 +65,7 @@ it('shows the file failure state when access is denied', async () => {
   fetchMock.mockResolvedValue({ ok: false, status: 403 });
   await render(id);
   expect(host.querySelector('img')).toBeNull();
-  expect(host.querySelector('[role="status"]')?.textContent).toBe('files.loadFailed');
+  // A refusal says so and is not offered for retry: asking again changes nothing.
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('files.imageDenied');
+  expect(host.querySelector('[role="status"] button')).toBeNull();
 });

@@ -172,18 +172,25 @@ export function credsVerdict(
   return value
 }
 
+// Colour codes and Windows line ends, taken off before any pattern reads the
+// output: "Provider:     Auto\r" is not "Auto" to a `$` anchor.
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g")
+const cleanStatus = (out: string): string => out.replace(ANSI_RE, "").replace(/\r/g, "")
+
 export function loginVerdict(
-  spec: Pick<HostedLoginSpec, "loggedInPattern" | "loggedOutPattern">,
-  out: string,
+  spec: Pick<HostedLoginSpec, "loggedInPattern" | "loggedOutPattern" | "signedIn">,
+  raw: string,
   code: number | null,
 ): boolean | null {
+  const out = cleanStatus(raw)
   if (spec.loggedInPattern?.test(out)) return true
+  if (spec.signedIn?.(out)) return true
   if (spec.loggedOutPattern?.test(out)) return false
   const definitive = !!out.trim() && code === 0
   if (!definitive) return null
   // A clean run that matched nothing means the opposite of whichever direction
   // the spec is written in.
-  if (spec.loggedInPattern) return false
+  if (spec.loggedInPattern || spec.signedIn) return false
   if (spec.loggedOutPattern) return true
   return null
 }
@@ -328,15 +335,20 @@ export class LoginProbe {
       // Sign-in read off disk, for a CLI with no status command (Gemini,
       // CodeBuddy). The saved env comes along because a session can be valid
       // for one of an agent's configured services and not another.
+      // A spec with a status command as well (OpenCode, whose 2.x keeps its
+      // sign-ins outside the file) asks the CLI when the file does not confirm
+      // one — and only the CLI's "signed in" overrides the file's verdict.
+      let fromDisk: boolean | null | undefined
       if (spec.credsFiles?.length) {
-        settle(
-          credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type)),
-        )
-        return
+        fromDisk = credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type))
+        if (fromDisk === true || !spec.statusArgs.length) {
+          settle(fromDisk)
+          return
+        }
       }
 
       if (!bin) {
-        settle(null)
+        settle(fromDisk ?? null)
         return
       }
       try {
@@ -354,7 +366,7 @@ export class LoginProbe {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          settle(value)
+          settle(fromDisk === undefined || value === true ? value : fromDisk)
         }
         const timer = setTimeout(() => {
           try {
@@ -367,7 +379,7 @@ export class LoginProbe {
         child.on("error", () => finish(null))
         child.on("close", (code) => finish(loginVerdict(spec, out, code)))
       } catch {
-        settle(null)
+        settle(fromDisk ?? null)
       }
     })
   }

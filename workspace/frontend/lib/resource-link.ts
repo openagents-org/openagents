@@ -56,3 +56,31 @@ export function withoutRequestedView(location: string): string {
     return url.toString();
   } catch { return location; }
 }
+
+/**
+ * A link in written content (issue text, a message) that points into this
+ * workspace app, as the path the app routes: `/acme/issues/3` as written, or
+ * the same page as a full URL on `appOrigin`. Null for anything else.
+ */
+export function inAppLinkPath(href: string | undefined, appOrigin: string): string | null {
+  if (!href) return null;
+  let path: string;
+  if (href.startsWith('/') && !href.startsWith('//')) path = href;
+  else {
+    try {
+      const url = new URL(href);
+      if (url.origin !== new URL(appOrigin).origin) return null;
+      path = `${url.pathname}${url.search}`;
+    } catch { return null; }
+  }
+  // Only a workspace's own pages: public share pages and the hosted-only
+  // ones keep opening in the browser, where they work.
+  const [, first, view] = path.split('?')[0].split('/');
+  if (!first || RESERVED_ROOTS.has(first) || !IN_APP_VIEWS.has(view ?? '')) return null;
+  return path;
+}
+const RESERVED_ROOTS = new Set(['share', 'invite', 'jam', 'jams', 'api', 'design-preview', 'settings']);
+const IN_APP_VIEWS = new Set(['files', 'knowledge', 'issues', 'threads']);
+
+/** What the desktop app can hand to the system browser; anything else it refuses. */
+export const opensInBrowser = (href: string) => /^https?:\/\//i.test(href);

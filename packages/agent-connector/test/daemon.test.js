@@ -591,6 +591,17 @@ describe('Daemon', () => {
     assert.deepEqual(roster[0].cliModels, ACCOUNT_MODELS);
   });
 
+  it('_buildRoster carries Kiro CLI models for the signed-in account', () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'kiro-worker', type: 'kiro', env: { OPENAGENTS_AUTH_MODE: 'cli_login' } });
+    config.setAgentNetwork('kiro-worker', 'ws1');
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    seedCliModels(daemon, 'kiro-worker');
+    const roster = withProcessEnv(NO_CREDENTIALS, () => daemon._buildRoster({ workspace_slug: 'ws1' }));
+    assert.equal(roster.length, 1);
+    assert.deepEqual(roster[0].cliModels, ACCOUNT_MODELS);
+  });
+
   it('_buildRoster keeps that list from an agent on a key or a relay', () => {
     const config = new Config(tmpDir);
     config.addAgent({ name: 'keyed', type: 'codex', env: { LLM_API_KEY: 'sk-own-key-123456' } });
@@ -858,7 +869,7 @@ describe('Daemon', () => {
       { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: null },
       { type: 'pi', installed: true, ready: true, loginCommand: 'agn login pi', cliModels: piModels },
       { type: 'gemini', installed: true, ready: true, loginCommand: 'agn login gemini' },
-      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}) },
+      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}) },
       // A choice of accounts is named, so the workspace can ask which one.
       // On Windows only ChatGPT's runs without a terminal, so there is no choice.
       { type: 'opencode', installed: false, ready: false, loginCommand: 'agn login opencode', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true, browserLoginMethods: ['chatgpt', 'copilot'] } : process.platform === 'win32' ? { browserLogin: true } : {}) },
@@ -1574,6 +1585,85 @@ describe('Daemon', () => {
     } finally { globalThis.fetch = realFetch; }
     assert.equal(requests[0].url, 'https://api.anthropic.com/v1/models?limit=100');
     assert.equal(reported.ok, true);
+  });
+
+  // A Cursor key went to api.openai.com/v1/models like any other key and came
+  // back "HTTP 401: Incorrect API key provided … platform.openai.com".
+  it('_runNodeCommand list_models asks the Cursor CLI, never a model API, for a Cursor key', async () => {
+    const config = new Config(tmpDir);
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    let typedEndpoint = 'unset';
+    daemon._listCursorModels = async ({ apiKey, endpoint }) => { keys.push(apiKey); typedEndpoint = endpoint; return { models: [{ id: 'auto', label: 'Auto' }] }; };
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => { requests.push(url); return jsonResponse(401, {}); };
+    try {
+      await daemon._runNodeCommand(
+        { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+        { commandId: 'cm', action: 'list_models', args: { type: 'cursor', baseUrl: 'https://relay.example.com/v1', apiKey: 'crsr_typed_123456' } },
+      );
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(requests.length, 0);
+    assert.deepEqual(keys, ['crsr_typed_123456']);
+    // A typed endpoint is not used: the agent would never run on it.
+    assert.equal(typedEndpoint, undefined);
+    assert.equal(reported.ok, true);
+    assert.deepEqual(reported.data.models, [{ id: 'auto', label: 'Auto' }]);
+    assert.ok(!JSON.stringify(reported).includes('crsr_typed_123456'));
+  });
+
+  it('_runNodeCommand list_models lists a Cursor agent with its own key, and says why when it cannot', async () => {
+    const config = new Config(tmpDir);
+    config.addAgent({ name: 'cu', type: 'cursor', env: { CURSOR_API_KEY: 'crsr_agent_123456' } });
+    config.setAgentNetwork('cu', 'ws1');
+    const daemon = new Daemon(config, new EnvManager(tmpDir), new Registry(tmpDir));
+    let reported = null;
+    daemon._nodeClients.set('n1', { nodeCommandResult: async (id, tok, res) => { reported = res; } });
+    const keys = [];
+    let seenEnv = null;
+    daemon._listCursorModels = async ({ apiKey, agentEnv }) => { keys.push(apiKey); seenEnv = agentEnv; return { models: [], error: 'Cursor rejected this API key.' }; };
+    await daemon._runNodeCommand(
+      { node_id: 'n1', workspace_id: 'w1', token: 'tok', endpoint: 'https://ws', workspace_slug: 'ws1' },
+      { commandId: 'cm', action: 'list_models', args: { name: 'cu' } },
+    );
+    assert.deepEqual(keys, ['crsr_agent_123456']);
+    // Its own settings travel with it (an endpoint, a proxy) — a key saved
+    // under the old name as GROK_BUILD_API_KEY (Grok Build, formerly Cursor).
+    assert.equal(seenEnv.GROK_BUILD_API_KEY, 'crsr_agent_123456');
+    assert.equal(seenEnv.CURSOR_API_KEY, undefined);
+    assert.equal(reported.ok, false);
+    assert.equal(reported.message, 'Cursor rejected this API key.');
+  });
+
+  it('_listCursorModels runs the CLI without the daemon\'s own Cursor key, with the agent\'s settings', async () => {
+    const daemon = new Daemon(new Config(tmpDir), new EnvManager(tmpDir), new Registry(tmpDir));
+    const probe = require('../src/probe');
+    const realRun = probe.runCommand;
+    const saved = { key: process.env.CURSOR_API_KEY, token: process.env.CURSOR_AUTH_TOKEN };
+    process.env.CURSOR_API_KEY = 'crsr_stale_daemon_key';
+    process.env.CURSOR_AUTH_TOKEN = 'stale-daemon-token';
+    const { Installer } = require('../src/installer');
+    const realWhich = Installer.prototype.which;
+    Installer.prototype.which = () => '/opt/cursor/cursor-agent';
+    let seen = null;
+    probe.runCommand = async (cmd, args, opts) => { seen = opts.env; return { code: 0, stdout: 'Available models\n\nauto - Auto', stderr: '' }; };
+    try {
+      const signedIn = await daemon._listCursorModels({ agentEnv: { HTTPS_PROXY: 'http://proxy:8080' } });
+      assert.deepEqual(signedIn.models, [{ id: 'auto', label: 'Auto' }]);
+      assert.equal(seen.CURSOR_API_KEY, undefined);
+      assert.equal(seen.CURSOR_AUTH_TOKEN, undefined);
+      assert.equal(seen.HTTPS_PROXY, 'http://proxy:8080');
+      await daemon._listCursorModels({ apiKey: 'crsr_typed' });
+      assert.equal(seen.CURSOR_API_KEY, 'crsr_typed');
+    } finally {
+      probe.runCommand = realRun;
+      Installer.prototype.which = realWhich;
+      if (saved.key === undefined) delete process.env.CURSOR_API_KEY; else process.env.CURSOR_API_KEY = saved.key;
+      if (saved.token === undefined) delete process.env.CURSOR_AUTH_TOKEN; else process.env.CURSOR_AUTH_TOKEN = saved.token;
+    }
   });
 
   it('_runNodeCommand reports error when a step fails', async () => {

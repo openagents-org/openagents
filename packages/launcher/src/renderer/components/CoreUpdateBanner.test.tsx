@@ -35,6 +35,11 @@ function mount(
   return updateCore
 }
 
+/** The offer is a pill in the bar; its buttons are in the dialog it opens. */
+function openOffer(): void {
+  fireEvent.click(screen.getByTestId("core-update-pill"))
+}
+
 async function settle(): Promise<void> {
   await act(async () => {
     await Promise.resolve()
@@ -60,18 +65,20 @@ describe("CoreUpdateBanner", () => {
   it("updates on the click and clears the offer once it worked", async () => {
     const updateCore = mount()
     await settle()
+    openOffer()
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /update now/i }))
     })
     await settle()
     expect(updateCore).toHaveBeenCalledTimes(1)
     expect(useAgentsStore.getState().coreUpdateInfo).toBeNull()
-    expect(screen.queryByRole("button", { name: /update now/i })).toBeNull()
+    expect(screen.queryByTestId("core-update-pill")).toBeNull()
   })
 
   it("keeps the offer when the update failed", async () => {
     mount(IDLE, vi.fn().mockResolvedValue({ success: false, error: "offline" }))
     await settle()
+    openOffer()
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /update now/i }))
     })
@@ -91,6 +98,7 @@ describe("CoreUpdateBanner", () => {
       }),
     )
     await settle()
+    openOffer()
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /update now/i }))
     })
@@ -110,6 +118,7 @@ describe("CoreUpdateBanner", () => {
   it("stays put off for that version after Later", async () => {
     mount()
     await settle()
+    openOffer()
     fireEvent.click(screen.getByRole("button", { name: /later/i }))
     expect(screen.queryByText(/0\.2\.252/)).toBeNull()
   })

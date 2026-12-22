@@ -1,17 +1,18 @@
 'use strict';
 
 /**
- * Cursor readiness. `cursor-agent login` signs in without any API key, and the
- * registry used to recognise only CURSOR_API_KEY — so a signed-in user read
- * "installed but not signed in" in the workspace, and the re-check refused to
- * even try a run. The signed-in account is recorded under `authInfo` in
- * ~/.cursor/cli-config.json.
+ * Grok Build (formerly Cursor) readiness. `grok login` (and the legacy
+ * `cursor-agent login`) signs in without any API key, and the registry used to
+ * recognise only CURSOR_API_KEY — so a signed-in user read "installed but not
+ * signed in" in the workspace, and the re-check refused to even try a run.
+ * grok records the sign-in under `cursor::session` in ~/.grok/auth.json
+ * (grok 2.0.21).
  *
- * That record is a profile the CLI caches, not the sign-in. The tokens are in
- * the OS keychain on macOS, %APPDATA%\Cursor\auth.json on Windows and
- * ~/.config/cursor/auth.json on Linux, and `cursor-agent status` answers from
- * those alone. So without `authInfo` the CLI is asked, and only when it does
- * not answer is the state unknown.
+ * The file can be missing while a sign-in exists elsewhere (GROK_HOME moves
+ * it; the legacy CLI kept its tokens in the OS keychain on macOS), and
+ * `grok whoami` / `cursor-agent whoami` answer from where they really are. So
+ * without that record the CLI is asked, and only when it does not answer is
+ * the state unknown.
  */
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
@@ -72,20 +73,20 @@ afterEach(() => {
 });
 
 describe('Cursor readiness', () => {
-  it('reads the CLI config that `cursor-agent login` writes', () => {
-    assert.equal(cursor.check_ready.creds_file, '~/.cursor/cli-config.json');
-    assert.equal(cursor.check_ready.creds_key, 'authInfo');
+  it('reads the sign-in that `grok login` writes', () => {
+    assert.equal(cursor.check_ready.creds_file, '~/.grok/auth.json');
+    assert.equal(cursor.check_ready.creds_key, 'cursor::session');
   });
 
-  it('signed in with cursor-agent login (no API key) → Ready', () => {
-    const p = path.join(tmpDir, 'cli-config.json');
-    fs.writeFileSync(p, JSON.stringify({ version: 1, authInfo: { email: 'ada@example.com' } }));
+  it('signed in with grok login (no API key) → Ready', () => {
+    const p = path.join(tmpDir, 'auth.json');
+    fs.writeFileSync(p, JSON.stringify({ 'cursor::session': { auth_mode: 'oauth', email: 'ada@example.com' } }));
     const r = evaluate(p);
     assert.equal(r.ready, true);
     assert.equal(r.auth_mode, 'cli_login');
   });
 
-  it('config without authInfo → unknown, so a re-check still tries a run', () => {
+  it('a file without the session → unknown, so a re-check still tries a run', () => {
     const r = evaluate(configWithoutAuthInfo());
     assert.equal(r.ready, false);
     assert.equal(r.auth_status, 'unknown');
@@ -100,11 +101,13 @@ describe('Cursor readiness', () => {
 
 describe('Cursor readiness — asking the CLI', () => {
   it('declares the status check the desktop app already uses', () => {
-    assert.deepEqual(cursor.check_ready.status_args, ['status']);
+    // `whoami` is what both grok and cursor-agent answer ("Not logged in" /
+    // "Logged in as …"); grok has no `status`.
+    assert.deepEqual(cursor.check_ready.status_args, ['whoami']);
     assert.match('Not logged in', new RegExp(cursor.check_ready.logged_out_pattern, 'i'));
   });
 
-  it('signed in, but the config has no authInfo → Ready on the CLI\'s word', () => {
+  it('signed in, but the file has no session → Ready on the CLI\'s word', () => {
     const r = evaluate(configWithoutAuthInfo(), fakeCli('Logged in as ada@example.com'));
     assert.equal(r.ready, true);
     assert.equal(r.auth_mode, 'cli_login');
@@ -112,7 +115,7 @@ describe('Cursor readiness — asking the CLI', () => {
   });
 
   it('signed in, and the config is somewhere else entirely → Ready', () => {
-    // XDG_CONFIG_HOME or CURSOR_CONFIG_DIR moves cli-config.json out of ~/.cursor.
+    // GROK_HOME moves auth.json out of ~/.grok.
     const r = evaluate(path.join(tmpDir, 'missing.json'), fakeCli('Logged in as ada@example.com'));
     assert.equal(r.ready, true);
   });
@@ -126,7 +129,7 @@ describe('Cursor readiness — asking the CLI', () => {
     const r = evaluate(configWithoutAuthInfo(), fakeCli('Not logged in'));
     assert.equal(r.ready, false);
     assert.equal(r.auth_status, 'no_credentials');
-    assert.match(r.message, /cursor-agent login/);
+    assert.match(r.message, /grok login/);
   });
 
   it('half a sign-in (no refresh token) is not signed in', () => {
@@ -156,9 +159,9 @@ describe('Cursor readiness — asking the CLI', () => {
     assert.equal(r.auth_status, 'unknown');
   });
 
-  it('authInfo on disk is enough — the CLI is not started for it', () => {
-    const p = path.join(tmpDir, 'cli-config.json');
-    fs.writeFileSync(p, JSON.stringify({ version: 1, authInfo: { email: 'ada@example.com' } }));
+  it('the session on disk is enough — the CLI is not started for it', () => {
+    const p = path.join(tmpDir, 'auth.json');
+    fs.writeFileSync(p, JSON.stringify({ 'cursor::session': { auth_mode: 'oauth' } }));
     const inst = new Installer(mockRegistry, tmpDir);
     inst.env.getEffective = () => ({});
     inst._checkLoginStatus = () => { throw new Error('the CLI must not be asked'); };
@@ -229,6 +232,21 @@ describe('Cursor readiness — how the status check is started', () => {
     const [call] = spawnAs('win32', bin);
     assert.equal(call[0], `"${bin}" status`);
     assert.equal(call[1].shell, true);
+  });
+
+  it('Windows: runs grok.exe itself, no shell, never the legacy CLI\'s node', () => {
+    // A cursor-agent install beside it must not be started in grok's place.
+    const legacy = path.join(tmpDir, 'cursor-agent', 'versions', '2026.10.01-e373342');
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, 'node.exe'), '');
+    fs.writeFileSync(path.join(legacy, 'index.js'), '');
+    const bin = path.join(tmpDir, 'grok.exe');
+    fs.writeFileSync(bin, '');
+    const [call, ...rest] = spawnAs('win32', bin, { LOCALAPPDATA: tmpDir });
+    assert.equal(rest.length, 0);
+    assert.equal(call[0], bin);
+    assert.deepEqual(call[1], ['status']);
+    assert.equal(call[2].shell, false);
   });
 
   it('elsewhere: runs the binary with its args, no shell', () => {

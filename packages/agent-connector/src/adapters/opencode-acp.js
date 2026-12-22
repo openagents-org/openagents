@@ -284,8 +284,9 @@ class OpenCodeAcpRunner {
       if (!resumable || resumable.briefing !== briefingHash) {
         blocks.push({ type: 'text', text: `<openagents_workspace_briefing>\n${briefing}\n</openagents_workspace_briefing>` });
       }
+      // Every turn, not only a new session's: a guest's turn takes the file away.
+      a._ensureWorkspaceSkill(channel);
       if (!resumable) {
-        a._ensureWorkspaceSkill(channel);
         const seed = a._seedTranscript(channel, {
           known: this._sessions,
           binary: bin,

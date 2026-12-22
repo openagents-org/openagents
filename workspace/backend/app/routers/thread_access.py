@@ -6,7 +6,7 @@
           owner_email: owner (hand over) or admin (forced transfer) — audited as
           event `network.channel.transfer`
     POST  /v1/channels/{name}/join {network}      public threads: self-join
-    POST  /v1/channels/{name}/fork {network, title?}  copy a thread you can read
+    POST  /v1/channels/{name}/fork {network, title?, max_messages?}  copy a thread you can read
     GET   /v1/admin/private-threads?network=      admin: METADATA of private threads
 
 `visibility` accepts 'private' | 'public' and the legacy alias 'workspace'
@@ -232,6 +232,8 @@ def join_thread(
 class ThreadForkRequest(BaseModel):
     network: str
     title: Optional[str] = Field(default=None, max_length=200)
+    # Copy only this many of the newest messages; omitted copies everything.
+    max_messages: Optional[int] = Field(default=None, ge=0, le=10000)
 
 
 @router.post("/channels/{channel}/fork")
@@ -257,7 +259,7 @@ def fork_thread(
         return json_response(ResponseCode.FORBIDDEN, "Personal Yumi conversations cannot be forked")
     from app.routers.workspaces import _format_channel
     from app.services.thread_fork import fork_channel
-    fork = fork_channel(db, ch, ctx.viewer.email, title=body.title)
+    fork = fork_channel(db, ch, ctx.viewer.email, title=body.title, max_messages=body.max_messages)
     db.commit()
     db.refresh(fork)
     logger.info("thread_access: %s forked %s into %s", ctx.viewer.email, ch.name, fork.name)

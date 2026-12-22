@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => h.ws }));
-vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
+vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key, useFormatters: () => ({ timeAgo: () => '' }) }));
 vi.mock('@/hooks/use-me', () => ({ useMe: () => ({ email: 'user@example.test', role: 'owner' }) }));
 vi.mock('@/hooks/use-team-roster', () => ({ useHumanNames: () => ({}), useTeamRoster: () => [] }));
 vi.mock('./work-brief', () => ({ useBrief: () => ({ brief: null }) }));
@@ -233,7 +233,9 @@ it('replying to an agent preserves the citation and targets that agent even with
   await act(async () => h.send!('Please explain this part'));
   expect(h.sent).toHaveLength(1);
   expect(h.sent[0][3]).toEqual(['bot']);
-  expect(h.sent[0].at(-1)).toBe('agent-answer');
+  // reply_to, then metadata, then the send's idempotency key.
+  expect(h.sent[0].at(-3)).toBe('agent-answer');
+  expect(h.sent[0].at(-1)).toMatch(/^[0-9a-f-]{36}$/);
 });
 
 it('keeps routing attached to the sent message across thread switches until the server decides', async () => {

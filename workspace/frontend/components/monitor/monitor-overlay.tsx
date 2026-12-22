@@ -15,13 +15,24 @@ import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
 import { useMessagePolling } from '@/hooks/use-polling';
 import { workspaceApi } from '@/lib/api';
-import { Square } from 'lucide-react';
+import { ListOrdered, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import type { WorkspaceMessage, WorkspaceSession } from '@/lib/types';
 import { pendingResponderName, expectsAgentResponse } from '@/lib/pending-responder';
+import { normalizeAgentAddress } from '@/components/chat/chat-message-cache';
+import { ThreadRowMenu } from '@/components/threads/thread-row-menu';
+import { usePendingQueue } from '@/components/chat/use-pending-queue';
+import { agentBusyInThread, arrangeQueuedMessages, queueHolder, useQueuedMessages } from '@/components/chat/use-queued-messages';
+import { QueuedMessageCards } from '@/components/chat/queued-message-cards';
+import { ArtifactContent } from '@/components/artifacts/artifact-content';
+import { ArtifactFileActions } from '@/components/artifacts/artifact-file-actions';
+import { ArtifactShareButton, type ShareableArtifact } from '@/components/artifacts/artifact-share-button';
+import { takeArtifactOpens, type ArtifactReference } from '@/lib/thread-artifacts';
+import { projectDisplayName } from '@/lib/web-projects';
+import { basename } from '@/components/files/file-utils';
 
 interface MonitorOverlayProps {
   sessionId: string;
@@ -33,18 +44,38 @@ interface MonitorOverlayProps {
 }
 
 export function MonitorOverlay({ sessionId, session, initialMessages, open, onOpenChange }: MonitorOverlayProps) {
-  const { agents, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
+  const { agents, files, knowledge, browserTabs, currentUser, activeSessionIds, stoppingSessionIds, stopAllAgents, renameSession, createRoutine, markSessionUnarchived } = useWorkspace();
   const t = useT();
   const [showCreateRoutine, setShowCreateRoutine] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const { messages, loading, forceRefresh, generation } = useMessagePolling({
+  const { messages, loading, forceRefresh, generation, loadOlder, hasOlder, loadingOlder } = useMessagePolling({
     sessionId: open ? sessionId : null,
     initialMessages,
   });
 
   const [optimisticMessages, setOptimisticMessages] = useState<WorkspaceMessage[]>([]);
+
+  // A file, web project, document or browser opened from this thread shows
+  // beside the conversation, here. The threads view's preview panel is
+  // behind this full-screen thread, so opening one there showed nothing.
+  const [artifact, setArtifact] = useState<ArtifactReference | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    return takeArtifactOpens(setArtifact);
+  }, [open]);
+  useEffect(() => { setArtifact(null); }, [sessionId]);
+  const artifactTitle = useMemo(() => {
+    if (!artifact) return '';
+    if (artifact.kind === 'file') {
+      const file = files.find((f) => f.id === artifact.id);
+      return file ? projectDisplayName(basename(file.filename), file.contentType) : '';
+    }
+    if (artifact.kind === 'knowledge') return knowledge.find((k) => k.id === artifact.id)?.title || '';
+    const tab = browserTabs.find((b) => b.id === artifact.id);
+    return tab?.title || tab?.url || '';
+  }, [artifact, files, knowledge, browserTabs]);
   const [scrollKey, setScrollKey] = useState(0);
   const [focusKey, setFocusKey] = useState(0);
 
@@ -53,6 +84,29 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
     if (generation > 0) setScrollKey((k) => k + 1);
   }, [generation]);
   const displayMessages = useMemo(() => [...messages, ...optimisticMessages], [messages, optimisticMessages]);
+
+  // The thread opens on what its tile had: the last 50 events, steps
+  // included, which is often a single reply. Fetch one page of earlier
+  // messages straight away so there is a conversation to scroll through;
+  // scrolling up (or "Load older messages") fetches the rest.
+  const backfilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) { backfilledRef.current = null; return; }
+    if (!hasOlder || loadingOlder || backfilledRef.current === sessionId) return;
+    backfilledRef.current = sessionId;
+    void loadOlder().then(() => setScrollKey((k) => k + 1));
+  }, [open, sessionId, hasOlder, loadingOlder, loadOlder]);
+
+  // The message queue, exactly as the chat window keeps it: a message sent
+  // while an agent here is busy waits in the queue row above the composer
+  // (where it can be cancelled) instead of sitting in the log as if it had
+  // been read, and returns to the log where the agent starts on it.
+  const { sessionPendingQueue, setPendingQueue } = usePendingQueue(sessionId);
+  const chatLogMessages = useMemo(
+    () => arrangeQueuedMessages(displayMessages, sessionPendingQueue, queueHolder(agents, sessionId, displayMessages)),
+    [displayMessages, sessionPendingQueue, agents, sessionId],
+  );
+  const { queued, cancel: cancelQueued } = useQueuedMessages(sessionId, displayMessages, sessionPendingQueue, agents);
 
   // Clear optimistic messages progressively:
   // 1. Remove optimistic user msg once the real user message arrives from the server
@@ -155,9 +209,22 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
         metadata: { _userContent: userContent },
       };
 
+      // An agent here that is mid-task will queue anything routed to it; the
+      // routing result below confirms or clears this guess (as in useChatSend).
+      const busyHere = new Set(agents
+        .filter((a) => (session.participants || []).includes(a.agentName) && agentBusyInThread(a, sessionId, displayMessages))
+        .map((a) => a.agentName));
+      const mentionedAgents = mentions.map((m) => normalizeAgentAddress(m) || m);
+      const maybeQueued = busyHere.size > 0 && !!userContent.trim()
+        && (mentionedAgents.length ? mentionedAgents.some((name) => busyHere.has(name)) : mentionedHumans.length === 0);
+      const pendingId = `pending-${timestamp}`;
+      if (maybeQueued) {
+        setPendingQueue((prev) => [...prev, { id: pendingId, sessionId, content: userContent, sentAt: timestamp }]);
+      }
+
       setOptimisticMessages([
         userOptimisticMsg,
-        ...(expectsAgentResponse({ content, mentions, mentionedHumans, responseMode: /^(?:dm|routines?|task):/.test(sessionId) ? undefined : session.responseMode || 'proactive' }) ? [loadingOptimisticMsg] : []),
+        ...(!maybeQueued && expectsAgentResponse({ content, mentions, mentionedHumans, responseMode: /^(?:dm|routines?|task):/.test(sessionId) ? undefined : session.responseMode || 'proactive' }) ? [loadingOptimisticMsg] : []),
       ]);
       setScrollKey((k) => k + 1);
 
@@ -186,16 +253,23 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
         );
         if (sent.metadata?.thread_unarchived) markSessionUnarchived(sessionId);
         if (sent.metadata?.router_unavailable) toast.warning(t('responseMode.routerUnavailable'));
+        // Still queued only if routing picked a busy agent; otherwise show it now.
+        const routedTo: string[] = Array.isArray(sent.metadata?.target_agents) ? sent.metadata.target_agents : [];
+        if (maybeQueued && !routedTo.some((name) => busyHere.has(name))) {
+          setPendingQueue((prev) => prev.filter((p) => p.id !== pendingId));
+        }
         if (Array.isArray(sent.metadata?.target_agents) && sent.metadata.target_agents.includes('__no_response__')) {
           setOptimisticMessages((prev) => prev.filter((m) => m.messageId !== loadingOptimisticMsg.messageId));
         }
         forceRefresh();
       } catch {
+        setPendingQueue((prev) => prev.filter((p) => p.id !== pendingId));
         setOptimisticMessages([]);
       }
     },
-    [sessionId, currentUser.id, currentUser.name, forceRefresh, agents, session.participants, session.master, session.responseMode]
+    [sessionId, currentUser.id, currentUser.name, forceRefresh, agents, session.participants, session.master, session.responseMode, displayMessages, setPendingQueue]
   );
+
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -242,19 +316,28 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
               </Button>
             );
           })()}
+          {/* The thread's own menu, as on its row in the thread list: rename,
+              fork, pin, star, archive, delete. A fork opens here in place of
+              this thread; deleting closes the overlay. */}
+          <ThreadRowMenu session={session} />
         </div>
 
-        {/* Messages */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex min-h-0 flex-1">
+        {/* Messages — marked as a thread conversation so links to files and
+            documents in it open as artifacts, as they do in the chat window. */}
+        <div data-thread-conversation className={`min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${artifact ? 'hidden md:flex' : 'flex'}`}>
           {loading && messages.length === 0 ? (
             <div className="flex items-center justify-center flex-1">
               <Spinner className="size-6 text-muted-foreground" />
             </div>
           ) : (
             <ChatMessages
-              messages={displayMessages}
+              messages={chatLogMessages}
               agents={agents}
               scrollKey={scrollKey}
+              loadOlder={loadOlder}
+              hasOlder={hasOlder}
+              loadingOlder={loadingOlder}
               className="flex-1 overflow-y-auto px-5 py-3"
             />
           )}
@@ -262,9 +345,43 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
           {/* Input */}
           <div className="px-4 py-3 border-t">
             <div className="max-w-3xl mx-auto w-full">
-              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
+              {queued.length > 0 && (
+                <section aria-label={t('threadResources.queue')} className="mb-2">
+                  <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <ListOrdered className="size-3.5" />
+                    {t('threadResources.queue')}
+                    <span className="tabular-nums">{queued.length}</span>
+                  </h3>
+                  <ul className="flex snap-x gap-2 overflow-x-auto pb-1">
+                    <QueuedMessageCards queued={queued} onCancel={(queueId) => void cancelQueued(queueId)} />
+                  </ul>
+                </section>
+              )}
+              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} threadMessages={messages} />
             </div>
           </div>
+        </div>
+        {artifact && (
+          <aside data-artifact-preview aria-label={t('artifactPanel.title')} className="flex min-h-0 min-w-0 flex-1 flex-col border-l bg-background">
+            <header className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={artifactTitle}>{artifactTitle || t('artifactPanel.title')}</span>
+              {/* Download and Share, as the thread's own artifact panel offers:
+                  a file an agent produced can leave the conversation from here. */}
+              <ArtifactFileActions artifact={artifact} />
+              {artifact.kind !== 'browser' && (
+                <ArtifactShareButton choices={[{ ref: artifact as ShareableArtifact['ref'], title: artifactTitle || t('artifactPanel.title') }]} selected={artifact} />
+              )}
+              <WithTooltip label={t('artifactPanel.close')}>
+                <Button variant="ghost" size="icon-sm" aria-label={t('artifactPanel.close')} onClick={() => setArtifact(null)}>
+                  <X />
+                </Button>
+              </WithTooltip>
+            </header>
+            <div className="min-h-0 flex-1">
+              <ArtifactContent key={`${artifact.kind}:${artifact.id}`} artifact={artifact} revision={0} />
+            </div>
+          </aside>
+        )}
         </div>
       </DialogContent>
 

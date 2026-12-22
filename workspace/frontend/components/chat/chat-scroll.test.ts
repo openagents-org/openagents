@@ -103,3 +103,75 @@ it.each(['/?message=older', '/acme/threads/thread-id/messages/older'])('loads ea
   expect(scrollToIndex).toHaveBeenCalledWith(0,{align:'center'});
   expect(viewport().scrollTop).toBe(0);
 });
+
+it('stops following when the reader scrolls up by middle-click autoscroll', async () => {
+  await render(); await flush(); expect(viewport().scrollTop).toBe(600);
+  const row = document.createElement('div');
+  viewport().append(row);
+  await act(async () => {
+    row.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove'));
+    viewport().scrollTop = 150; viewport().dispatchEvent(new Event('scroll'));
+  });
+  height = 2400; await resize();
+  expect(viewport().scrollTop).toBe(150);
+});
+
+it('keeps following when the view moves up with no input (rows re-measured above it)', async () => {
+  await render(); await flush();
+  height = 1600; // a big chunk lands at the bottom, not pinned yet
+  await act(async () => { viewport().scrollTop = 450; viewport().dispatchEvent(new Event('scroll')); });
+  await resize();
+  expect(viewport().scrollTop).toBe(1200);
+});
+
+it('keeps following after a click on empty space in the list', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+  await render(); await flush();
+  await act(async () => { viewport().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 300 })); window.dispatchEvent(new MouseEvent('mouseup')); });
+  height = 2400; await resize();
+  expect(viewport().scrollTop).toBe(2000);
+});
+
+it('counts Page Up from a focused link inside a message as leaving the bottom', async () => {
+  await render(); await flush();
+  const link = document.createElement('a');
+  viewport().append(link);
+  await act(async () => { link.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })); });
+  height = 2400; await resize();
+  expect(viewport().scrollTop).toBe(600);
+});
+
+it('keeps the reading position in the same commit that prepends older history', async () => {
+  let resolveLoad!: () => void;
+  const loadOlder = vi.fn(() => new Promise<void>((resolve) => { resolveLoad = resolve; }));
+  const older = { ...message(), messageId: 'older' };
+  await act(async () => root.render(React.createElement(ChatMessages, { messages: [message()], hasOlder: true, loadOlder })));
+  await flush();
+  await act(async () => { viewport().dispatchEvent(new WheelEvent('wheel', { deltaY: -200 })); viewport().scrollTop = 50; viewport().dispatchEvent(new Event('scroll')); });
+  expect(loadOlder).toHaveBeenCalledTimes(1);
+  height = 1800; // the page of older rows adds 800px above the reader
+  await act(async () => root.render(React.createElement(ChatMessages, { messages: [older, message()], hasOlder: true, loadOlder })));
+  // No frame has run yet: the offset was already corrected before paint.
+  expect(viewport().scrollTop).toBe(850);
+  await act(async () => { resolveLoad(); });
+  await flush();
+  expect(viewport().scrollTop).toBe(850);
+});
+
+it('keeps following when a middle-click opened a link or a drag began outside the list', async () => {
+  await render(); await flush();
+  const link = document.createElement('a'); link.href = 'https://example.com';
+  viewport().append(link);
+  const divider = document.createElement('div'); document.body.append(divider);
+  await act(async () => {
+    link.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    divider.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { buttons: 1 }));
+    viewport().scrollTop = 150; viewport().dispatchEvent(new Event('scroll'));
+  });
+  height = 2400; await resize();
+  expect(viewport().scrollTop).toBe(2000);
+  divider.remove();
+});
