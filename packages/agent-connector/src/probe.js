@@ -829,7 +829,9 @@ function failureMessage(res, code, timeoutMs) {
   // A web page an endpoint answered with is cut down to its title first: Codex
   // quotes it a line per line of markup, and a line of markup ("<head><title>
   // 403 Forbidden</title></head>") was quoted in place of the line that said
-  // which request failed.
+  // which request failed. On one line with what came before it, the page is
+  // then worded by htmlPageSummary below, title included; left over several
+  // lines, a title below the line that was picked did not reach the message.
   const grouped = (s) => {
     const said = summarizeHtmlPages(s).split(/\r?\n/).map((l) => scrub(probeLine(l)))
       .filter((l) => l && !BENIGN_OUTPUT.test(l) && !mostlyEncoded(l) && !/^at\s+\S/.test(l));

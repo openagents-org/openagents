@@ -39,7 +39,9 @@ describe('connection test: the reason, not the notice before it', () => {
     assert.equal(code, CODE.REGION_BLOCKED);
     assert.equal(
       msg({ stderr }, code),
-      'ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html><title>403 Forbidden</title>…</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      'ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: '
+      + 'The endpoint answered with a web page (HTTP 403, "403 Forbidden") instead of an API response. '
+      + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.',
     );
   });
 

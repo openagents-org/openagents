@@ -820,6 +820,60 @@ describe('Codex — a device that cannot reach the model service', () => {
     assert.doesNotMatch(detail, /turned this device's network away/);
   });
 
+  // The page has to be the failure itself, not something a tool was answered
+  // with on the way to a failure of another kind.
+  it('does not blame the network for a 403 page a tool logged before the run failed for another reason', () => {
+    const fetched = '2026-12-07T06:40:11.123456Z ERROR codex_core::tools::web_fetch: fetch https://example.com/report failed: unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>, url: https://example.com/report';
+    const work = Array.from({ length: 8 }, (_, i) => `2026-12-07T06:41:0${i}.000000Z ERROR codex_core::exec: command ${i} exited with code 1`);
+
+    // A reason of the run's own, with the page logged right before it.
+    const own = CodexAdapter._failureDetail({
+      errorMessage: 'Your input exceeds the context window of this model. Please adjust your input and try again.',
+      stderr: fetched, exitCode: 1,
+    });
+    assert.doesNotMatch(own, /turned this device's network away/);
+
+    // A connection dropped long after the fetch: lost, not blocked.
+    const dropped = CodexAdapter._failureDetail({
+      errorMessage: 'stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)',
+      stderr: [fetched, ...work].join('\n'), exitCode: 1,
+    });
+    assert.doesNotMatch(dropped, /turned this device's network away/);
+    assert.match(dropped, /lost its connection/);
+
+    // No error event at all: the reason comes from the end of stderr.
+    const fromStderr = CodexAdapter._failureDetail({
+      stderr: [fetched, ...work, 'ERROR: stream disconnected before completion: request timed out'].join('\n'), exitCode: 1,
+    });
+    assert.doesNotMatch(fromStderr, /turned this device's network away/);
+  });
+
+  it('does blame the network when the 403 page is what the run failed on', () => {
+    const page = '<html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>';
+    // Earlier work in the log does not hide it.
+    const work = Array.from({ length: 8 }, (_, i) => `2026-12-07T06:41:0${i}.000000Z ERROR codex_core::exec: command ${i} exited with code 1`);
+    const last = CodexAdapter._failureDetail({
+      stderr: [...work, `ERROR: unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses?api_key=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789`].join('\n'),
+      exitCode: 1,
+    });
+    assert.match(last, /turned this device's network away/);
+    assert.match(last, /<html><title>403 Forbidden<\/title>…<\/html>/);
+    // What is quoted is still redacted.
+    assert.doesNotMatch(last, /abcdefghijklmnopqrstuvwxyz0123456789/);
+
+    // Retries that quote the page, then the run gives up.
+    const retried = CodexAdapter._failureDetail({
+      errorMessage: 'workspace routing discovery failed',
+      stderr: [
+        ...work,
+        ...Array.from({ length: 5 }, (_, i) => `ERROR: Reconnecting... ${i + 1}/5 (unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses)`),
+        'ERROR: workspace routing discovery failed',
+      ].join('\n'),
+      exitCode: 1,
+    });
+    assert.match(retried, /turned this device's network away/);
+  });
+
   it('reads a retry as a status, and anything else as nothing', () => {
     assert.equal(
       CodexAdapter._reconnectStatus('Reconnecting... 2/5 (workspace routing discovery failed)'),
