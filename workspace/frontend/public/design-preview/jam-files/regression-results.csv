@@ -1,4 +1,0 @@
-Scenario,Expected,Observed,Result
-Launcher offline,Thread readable,Thread readable,Pass
-First reconnect,One reply,One reply,Pass
-Second reconnect,No extra reply,No extra reply,Pass

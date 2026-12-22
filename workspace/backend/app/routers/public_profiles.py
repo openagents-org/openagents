@@ -17,6 +17,7 @@ from app.access import resolve_current_user
 from app.database import get_db
 from app.models import ProfileHandleHold, ProfileHandlePrompt, ProfileLink, PublicProfile, User
 from app.response import ResponseCode, json_response, success_response
+from app.services import profile_links
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Profiles"])
@@ -161,6 +162,8 @@ def _own_profile(db: Session, user: User, profile: PublicProfile | None) -> dict
         "promptHandle": profile is None and db.get(ProfileHandlePrompt, user.id) is None,
         "handle": profile.handle if profile else None,
         "bio": profile.bio if profile else "",
+        "about": link.about or "",
+        "links": profile_links.published(link.links),
         # Kept for older clients: pages are now shown unless hidden.
         "isPublic": not link.hidden,
         "suggestedHandle": None if profile else suggest_handle(db, user),
@@ -169,11 +172,18 @@ def _own_profile(db: Session, user: User, profile: PublicProfile | None) -> dict
     }
 
 
+ABOUT_LIMIT = 1000
+
+
 class ProfileUpdate(BaseModel):
     # Omit the handle to change only visibility (or the bio, once a handle exists).
     handle: str | None = Field(default=None, max_length=64)
     bio: str | None = Field(default=None, max_length=160)
     hidden: bool | None = None
+    # A longer description and links to other accounts; neither needs a handle.
+    # An empty string, or an empty link, removes it.
+    about: str | None = Field(default=None, max_length=ABOUT_LIMIT)
+    links: dict[str, str | None] | None = None
     # Ignored: older clients sent is_public=false by default, which would hide
     # pages that are now shown unless their owner hides them.
     is_public: bool | None = None
@@ -190,13 +200,31 @@ def get_own_profile(response: Response, db: Session = Depends(get_db), authoriza
     return success_response(payload)
 
 
-def _save_without_handle(db: Session, user: User, body: ProfileUpdate):
+def _checked_links(body: ProfileUpdate):
+    """(links, None) when the links are acceptable or absent, else (None, error response)."""
+    if body.links is None:
+        return None, None
+    try:
+        return profile_links.normalize_all(body.links), None
+    except profile_links.LinkError as problem:
+        return None, json_response(ResponseCode.BAD_REQUEST, str(problem))
+
+
+def _save_details(link: ProfileLink, body: ProfileUpdate, links: dict | None) -> None:
+    if body.about is not None:
+        link.about = body.about.strip() or None
+    if links is not None:
+        link.links = links or None
+
+
+def _save_without_handle(db: Session, user: User, body: ProfileUpdate, links: dict | None):
     profile = db.get(PublicProfile, user.id)
     if body.bio is not None and body.bio.strip() and profile is None:
         return json_response(ResponseCode.BAD_REQUEST, "Claim a handle to add a bio.")
     link = ensure_link(db, user.id)
     if body.hidden is not None:
         link.hidden = body.hidden
+    _save_details(link, body, links)
     if profile is not None:
         if body.bio is not None:
             profile.bio = body.bio.strip()
@@ -214,8 +242,13 @@ def save_own_profile(body: ProfileUpdate, db: Session = Depends(get_db), authori
         return json_response(ResponseCode.UNAUTHORIZED, "Sign in to manage your profile.")
     if body.bio is not None and "\x00" in body.bio:
         return json_response(ResponseCode.BAD_REQUEST, "Remove invalid characters from your bio.")
+    if body.about is not None and "\x00" in body.about:
+        return json_response(ResponseCode.BAD_REQUEST, "Remove invalid characters from your description.")
+    links, refused = _checked_links(body)
+    if refused is not None:
+        return refused
     if body.handle is None:
-        return _save_without_handle(db, user, body)
+        return _save_without_handle(db, user, body, links)
     handle = normalize_handle(body.handle)
     if not handle:
         return json_response(ResponseCode.BAD_REQUEST, "Choose 3–28 letters, numbers or hyphens. This handle may be reserved.")
@@ -246,6 +279,7 @@ def save_own_profile(body: ProfileUpdate, db: Session = Depends(get_db), authori
     link = ensure_link(db, user.id)
     if body.hidden is not None:
         link.hidden = body.hidden
+    _save_details(link, body, links)
     profile.is_public = not link.hidden
     try:
         db.flush()
@@ -319,5 +353,7 @@ def read_public_profile(handle: str, response: Response, db: Session = Depends(g
         "handle": profile.handle if profile else None,
         "displayName": display_name or (profile.handle if profile else "") or "OpenAgents member",
         "bio": profile.bio if profile else "",
+        "about": link.about or "",
+        "links": profile_links.published(link.links),
         "avatarUrl": safe_avatar,
     })

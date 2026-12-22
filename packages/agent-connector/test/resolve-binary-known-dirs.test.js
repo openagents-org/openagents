@@ -72,27 +72,27 @@ describe('resolveBinaryInKnownDirs', () => {
 });
 
 /**
- * Cursor's Windows installer downloads the CLI with Invoke-WebRequest, and a
- * failed download is a NON-terminating error in PowerShell: the script prints
- * "Happy coding!" and exits 0, leaving an empty %LOCALAPPDATA%\cursor-agent\.
- * Observed directly — an "unexpected EOF or 0 bytes" IOException on line 22 of
- * their script, followed by the success banner. aider/amp/hermes already
- * verify-before-mark for exactly this; cursor was the one left out, so the
- * marker got written and the launcher offered a sign-in for a missing CLI.
+ * The Cursor Windows installer downloaded the CLI with Invoke-WebRequest, and a
+ * failed download is a NON-terminating error in PowerShell: the script printed
+ * "Happy coding!" and exited 0, leaving an empty %LOCALAPPDATA%\cursor-agent\.
+ * Grok Build's (`irm …/install.ps1 | iex`) reports a failure and still exits 0
+ * under iex. aider/amp/hermes already verify-before-mark for exactly this;
+ * cursor was the one left out, so the marker got written and the launcher
+ * offered a sign-in for a missing CLI.
  */
-describe('cursor verify-before-mark', () => {
+describe('Grok Build (cursor) verify-before-mark', () => {
   const { Installer } = require('../src/installer');
   const inst = Object.create(Installer.prototype);
 
   test('reports no binary when the install left nothing behind', () => {
-    inst._whichBinary = () => null;
+    inst._whichGrok = () => null;
     assert.strictEqual(inst._verifyCursorBinary(), null);
   });
 
   test('accepts a resolved binary that is really on disk', () => {
-    const real = path.join(os.tmpdir(), `oa-cursor-${process.pid}`);
+    const real = path.join(os.tmpdir(), `oa-grok-${process.pid}`);
     fs.writeFileSync(real, '');
-    inst._whichBinary = () => real;
+    inst._whichGrok = () => real;
     try {
       assert.deepStrictEqual(inst._verifyCursorBinary(), { path: real });
     } finally {
@@ -101,14 +101,21 @@ describe('cursor verify-before-mark', () => {
   });
 
   test('rejects a resolved path that no longer exists', () => {
-    inst._whichBinary = () => path.join(os.tmpdir(), `oa-gone-${process.pid}`);
+    inst._whichGrok = () => path.join(os.tmpdir(), `oa-gone-${process.pid}`);
+    assert.strictEqual(inst._verifyCursorBinary(), null);
+  });
+
+  test('a legacy cursor-agent does not pass for the grok that failed to install', () => {
+    inst._whichGrok = () => null;
+    inst._whichBinary = () => path.join(os.tmpdir(), 'cursor-agent');
     assert.strictEqual(inst._verifyCursorBinary(), null);
   });
 
   test('the failure message names the cause and where it looked', () => {
     const msg = inst._cursorBinaryNotFoundMessage();
     assert.match(msg, /could not be found/);
-    assert.match(msg, /exits 0 even when the download failed/);
-    assert.match(msg, /cursor-agent/);
+    assert.match(msg, /still exit 0/);
+    assert.match(msg, /grok/);
+    assert.match(msg, /\.grok/);
   });
 });

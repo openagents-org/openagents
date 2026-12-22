@@ -16,13 +16,14 @@ import { ApprovalCard } from './approval-card';
 import { CopyMessageButton } from './copy-message-button';
 import { CopyMessageLink } from './copy-message-link';
 import { HandoffCard } from './handoff-card';
-import { MarkdownContent } from './markdown-content';
+import { LONG_AGENT_MESSAGE_CHARS, LongMessageContent } from './long-message-content';
 import { MessageAttachments, type MessageAttachment } from './message-attachments';
 import { CompletionAudience } from './message-audience';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
 import { YumiAgentLocation } from './yumi-agent-location';
 import { YumiSetupCards, yumiSetupCards } from './yumi-setup-cards';
 import { messageModel } from './message-model';
+import { ReplyUsage } from './reply-usage';
 
 export interface AgentMessageRowProps {
   message: WorkspaceMessage;
@@ -70,6 +71,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
           </span>
           {agent && <AgentOwnershipBadge agent={agent} model={messageModel(message, agent)} />}
           {timestamp && <span className="font-normal">{timestamp}</span>}
+          <ReplyUsage usage={message.metadata?.usage} />
         </MessageHeader>
         <Bubble variant="ghost" className="w-full">
           <BubbleContent className="w-full overflow-visible">
@@ -84,7 +86,7 @@ export function AgentMessageRow({ message, agents, agent, agentNames, agentLabel
             ) : (
               <>
                 <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-                <MarkdownContent content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
+                <LongMessageContent messageId={message.messageId} threshold={LONG_AGENT_MESSAGE_CHARS} content={displayContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />
                 <MessageAttachments items={attachments} senderAgentName={message.senderName} />
                 <MessageArtifacts content={message.content} attachedIds={attachedIds} />
                 {/* Setup steps Yumi attached; only the built-in may draw them. */}

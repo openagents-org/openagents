@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Poll a public branch (develop by default) and build/deploy the same SHA. No GitHub token required."""
+"""Poll a branch (public develop by default) and build/deploy the same SHA.
+
+The public repository needs no token. PREVIEW_REPO_URL points the tracker at another
+GitHub repository; for a private one use the SSH form and give the host a read-only
+deploy key through GIT_SSH_COMMAND.
+"""
 import fcntl
 import json
 import os
@@ -13,7 +18,13 @@ import time
 
 ROOT = Path('/opt/openagents-preview-isolated')
 REPO = ROOT / 'source.git'
-URL = 'https://github.com/openagents-org/openagents.git'
+DEFAULT_URL = 'https://github.com/openagents-org/openagents.git'
+
+
+def require_url(value):
+    if not re.fullmatch(r'(https://github\.com/|git@github\.com:)[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.git', value):
+        raise ValueError('Invalid preview repository')
+    return value
 
 
 def require_branch(value):
@@ -34,10 +45,11 @@ def main():
             print('A preview build is already running.')
             return
         branch = require_branch(os.environ.get('PREVIEW_BRANCH', 'develop'))
+        url = require_url(os.environ.get('PREVIEW_REPO_URL', DEFAULT_URL))
         os.environ['GIT_TERMINAL_PROMPT'] = '0'
         if not REPO.exists():
             run(['git', 'init', '--bare', str(REPO)])
-        run(['git', '-C', str(REPO), '-c', 'credential.helper=', 'fetch', '--depth=1', URL,
+        run(['git', '-C', str(REPO), '-c', 'credential.helper=', 'fetch', '--depth=1', url,
              f'+refs/heads/{branch}:refs/heads/{branch}'])
         sha = subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', f'refs/heads/{branch}'], text=True).strip()
         if len(sha) != 40 or any(ch not in '0123456789abcdef' for ch in sha):

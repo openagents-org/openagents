@@ -9,15 +9,15 @@ import { YumiGuide } from './yumi-guide';
 import { ChatInput } from './chat-input';
 import { ReplyCitation, citationFor } from './reply-citation';
 import { ThreadStatusBar } from './thread-status-bar';
+import { ThreadRunStrip } from './thread-run-strip';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useMessagePolling } from '@/hooks/use-polling';
 import { useThreadBrowserMessages } from '@/hooks/use-thread-browser-messages';
 import { useComposingSignal } from '@/hooks/use-composing-signal';
 import { Spinner } from '@/components/ui/spinner';
 import { ShareDialog } from './share-dialog';
-import { isGuestAddress } from '@/lib/guest-sender';
 import { HumanProfile } from './human-profile';
-import { arrangeQueuedMessages } from './use-queued-messages';
+import { arrangeQueuedMessages, queueHolder } from './use-queued-messages';
 import { useLayout } from '@/components/layout/layout-context';
 import { RoutineDetails } from '@/components/routines/routine-details';
 import { useRoutines } from '@/components/routines/use-routines';
@@ -37,19 +37,17 @@ import { usePendingQueue } from './use-pending-queue';
 import { useThreadActivity } from './use-thread-activity';
 import { useThreadDm } from './use-thread-dm';
 import { useChatSend, type ReplyTargets } from './use-chat-send';
+import { useMessageListActions } from './use-message-list-actions';
 import { AcentaStarterCards } from './acenta-starter-cards';
 import { ChatViewHeader } from './chat-view-header';
+import { SaveKnowledgeDialog } from './save-knowledge-dialog';
 import { ConnectAgentNotice, OfflineAgentsBanner, ProbeFailureBanner, type FailingProbe } from './chat-view-banners';
-import { KeepWorkspaceBanner } from '@/components/share/keep-workspace-banner';
-import { WorkspaceGuestRequests } from '@/components/share/workspace-guest-requests';
-import { isSharedThreadName } from '@/lib/guest-links';
-import { isReleasedCopy } from '@/lib/share-requests';
 import { NoThreadSelected, ThreadEmpty } from './chat-view-empty';
 
 export { resetOptimisticStoreForTests } from './chat-message-cache';
 
 export function ChatView() {
-  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge } = useWorkspace();
+  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge, refreshAgents } = useWorkspace();
   const hasConnectedAgent = agents.some((agent) => !agent.builtin && agent.status === 'online');
   const needsConnection = !workspaceLoading && !workspaceLoadError && !hasConnectedAgent;
   const t = useT();
@@ -108,7 +106,8 @@ export function ChatView() {
       : currentSession?.participants?.length === 1 && currentSession.participants[0] === agent.agentName
   ));
   const [profileEmail, setProfileEmail] = useState<string | null>(null);
-  useEffect(() => { setProfileEmail(null); }, [currentSessionId, viewMode]);
+  const [knowledgeSource, setKnowledgeSource] = useState<WorkspaceMessage | null>(null);
+  useEffect(() => { setProfileEmail(null); setKnowledgeSource(null); }, [currentSessionId, viewMode]);
 
   // ── v1.1 M5: the thread's brief and who directs it ──
   // The brief carries director_email, so both the "Directed by" chip and the
@@ -125,8 +124,10 @@ export function ChatView() {
   const browserMessages = useThreadBrowserMessages(displayMessages);
   const { sessionPendingQueue, setPendingQueue } = usePendingQueue(currentSessionId);
   // Queued messages wait in the Queue tab, not in the chat log.
-  // A guest request approved by the owner is re-posted for the agent; the original stays in the log.
-  const chatLogMessages = useMemo(() => arrangeQueuedMessages(displayMessages.filter((m) => !isReleasedCopy(m)), sessionPendingQueue), [displayMessages, sessionPendingQueue]);
+  const chatLogMessages = useMemo(
+    () => arrangeQueuedMessages(displayMessages, sessionPendingQueue, queueHolder(agents, currentSessionId, displayMessages)),
+    [displayMessages, sessionPendingQueue, agents, currentSessionId],
+  );
   useThreadActivity(currentSessionId, chatLogMessages, displayMessages);
 
   const handleSend = useChatSend({
@@ -134,6 +135,7 @@ export function ChatView() {
     setOptimisticMessages, setPendingQueue, setScrollKey, setCurrentSessionId, markSessionUnarchived,
     forceRefresh, prevSessionIdRef, setCurrentDraft,
   });
+  const listActions = useMessageListActions({ currentSessionId, currentDraft, handleDraftChange, setReplyTargets, focusComposer, handleSend });
 
 
   if (!currentSessionId) {
@@ -167,10 +169,6 @@ export function ChatView() {
   const hasTriedStarter = !!acentaWelcome && displayMessages.some(message =>
     message.senderType === 'human' || message.senderType === 'user'
   );
-  const appendMention = (email: string) => {
-    const separator = currentDraft && !/\s$/.test(currentDraft) ? ' ' : '';
-    handleDraftChange(`${currentDraft}${separator}@${email} `);
-  };
 
   return (
     <AgentMessageAccessProvider><div className="flex h-full min-w-0"><div data-thread-conversation className={`min-w-0 flex-1 h-full flex-col ${selectedRoutine && isMobile ? 'hidden' : 'flex'}`}>
@@ -186,18 +184,6 @@ export function ChatView() {
       />
       <ThreadResources key={currentSessionId} messages={browserMessages} queueMessages={displayMessages} pendingQueue={sessionPendingQueue} />
 
-      {workspace && workspaceToken && !workspace.creatorEmail
-        && Boolean((workspace.settings as Record<string, unknown> | undefined)?.openagents_share) && (
-        <KeepWorkspaceBanner
-          workspaceId={workspace.workspaceId}
-          slug={workspace.slug}
-          threadName={currentSessionId || undefined}
-          token={workspaceToken}
-          share={Boolean((workspace.settings as Record<string, unknown> | undefined)?.openagents_share)}
-          claimed={Boolean(workspace.creatorEmail)}
-        />
-      )}
-      {!isDM && currentSessionId && isSharedThreadName(currentSessionId) && <WorkspaceGuestRequests key={currentSessionId} channel={currentSessionId} />}
       {!needsConnection && <OfflineAgentsBanner participants={participants} agents={agents} />}
       <ProbeFailureBanner failing={failingProbes} retesting={retesting} onRetest={retestAgent} onDismiss={dismissProbe} />
       {needsConnection && !dmWithPerson && !hasYumi && <ConnectAgentNotice onConnect={() => openView('connect')} />}
@@ -223,30 +209,10 @@ export function ChatView() {
             hasOlder={hasOlder}
             loadingOlder={loadingOlder}
             targetSessionId={currentSessionId}
-            onReply={canCompose ? (message) => {
-              setReplyTargets(previous => ({ ...previous, [currentSessionId]: message }));
-              const email = message.senderType === 'agent' ? normalizeAgentAddress(message.senderAddress || message.senderName) : (message.senderAddress || '').replace(/^human:/, '');
-              // A shared-thread guest has no mentionable address; the citation names them.
-              if (email && !isGuestAddress(email) && (message.senderType === 'agent' || email.includes('@')) && !currentDraft.includes(`@${email}`)) appendMention(email);
-              focusComposer();
-            } : undefined}
-            onSaveKnowledge={canCompose ? (message) => {
-              const agentName = normalizeAgentAddress(message.senderAddress || message.senderName);
-              if (!agentName) return;
-              const excerpt = message.content.replace(/\s+/g, ' ').trim();
-              void handleSend(t('reactions.saveKnowledgePrompt', {
-                agent: agentName,
-                id: message.messageId,
-                excerpt: excerpt.length > 160 ? `${excerpt.slice(0, 160)}…` : excerpt,
-              }), [agentName], [], [], { replyTo: message });
-            } : undefined}
-            onMentionPerson={canCompose ? (email) => {
-              appendMention(email);
-              focusComposer();
-            } : undefined}
-            onSuggestion={canCompose ? (text, metadata) => {
-              void handleSend(text, [], [], [], metadata ? { metadata } : {});
-            } : undefined}
+            onReply={canCompose ? listActions.onReply : undefined}
+            onSaveKnowledge={canCompose ? setKnowledgeSource : undefined}
+            onMentionPerson={canCompose ? listActions.onMentionPerson : undefined}
+            onSuggestion={canCompose ? listActions.onSuggestion : undefined}
             className="flex-1 overflow-y-auto px-4 py-3 lg:px-8"
           />
         )}
@@ -258,6 +224,9 @@ export function ChatView() {
             cramped on a 27" 4K, where the pane itself is 2000px+ wide. */}
         {canCompose && (
           <div className="mx-auto w-full max-w-3xl px-3 pt-1 pb-2 lg:px-5 lg:pb-3 xl:max-w-4xl 2xl:max-w-6xl">
+            <ThreadRunStrip channel={currentSessionId} isDM={isDM} agents={agents} messages={displayMessages}
+              onRefresh={async () => (await Promise.all([forceRefresh(), refreshAgents().catch(() => undefined)]))[0]}
+              participants={isDM ? (dmCounterpart?.startsWith('openagents:') ? [normalizeAgentAddress(dmCounterpart)] : []) : participants} />
             <ThreadStatusBar channelName={currentSessionId} />
             {hasTriedStarter && acentaWelcome && starterPrompts.length > 0 && (
               <details key={currentSessionId} className="mb-1 text-sm">
@@ -281,12 +250,15 @@ export function ChatView() {
               focusKey={focusKey}
               onCreateRoutine={() => { handleDraftChange(`${currentDraft}${currentDraft ? '\n\n' : ''}${t('routineHub.newPrompt')}`); focusComposer(); }}
               hint={composerHint}
+              threadMessages={sessionMessages}
               disabled={!currentUser.name.trim()}
             />
           </div>
         )}
 
         <HumanProfile email={profileEmail} onClose={() => setProfileEmail(null)} />
+        <SaveKnowledgeDialog message={knowledgeSource} agents={agents} onClose={() => setKnowledgeSource(null)}
+          onSend={(text, agentName, message) => handleSend(text, [agentName], [], [], { replyTo: message })} />
 
         {editingRoutine && (
           <RoutineDialog

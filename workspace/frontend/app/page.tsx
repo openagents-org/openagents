@@ -234,10 +234,13 @@ function MembershipHome({
   idToken,
   userEmail,
   onSignOut,
+  canSignOut = true,
 }: {
   idToken: string;
   userEmail: string;
   onSignOut: () => void;
+  /** False inside the mobile app, where the account is the app's. */
+  canSignOut?: boolean;
 }) {
   const router = useRouter();
   const t = useT();
@@ -437,13 +440,15 @@ function MembershipHome({
               </div>
               <span className="text-sm text-neutral-600 hidden sm:inline">{userEmail}</span>
             </div>
-            <button
-              onClick={handleSignOut}
-              title={t('userMenu.signOut')}
-              className="inline-flex size-8 items-center justify-center rounded-md border-2 border-black bg-white text-neutral-700 transition-all hover:bg-neutral-100 hover:shadow-[2px_2px_0_0_#000]"
-            >
-              <LogOut className="size-4" />
-            </button>
+            {canSignOut && (
+              <button
+                onClick={handleSignOut}
+                title={t('userMenu.signOut')}
+                className="inline-flex size-8 items-center justify-center rounded-md border-2 border-black bg-white text-neutral-700 transition-all hover:bg-neutral-100 hover:shadow-[2px_2px_0_0_#000]"
+              >
+                <LogOut className="size-4" />
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -603,7 +608,7 @@ export default function HomePage() {
   // On the OpenAgents-hosted app, `/` is the enforced-login Membership Home.
   if (oa.isOpenAgentsDomain) {
     if (!oa.user || !oa.idToken) return <SignInGate signIn={oa.signIn} />;
-    return <MembershipHome idToken={oa.idToken} userEmail={oa.user.email} onSignOut={oa.signOut} />;
+    return <MembershipHome idToken={oa.idToken} userEmail={oa.user.email} onSignOut={oa.signOut} canSignOut={!oa.insideApp} />;
   }
 
   // Self-hosted workspaces accept an existing token without a hosted account.

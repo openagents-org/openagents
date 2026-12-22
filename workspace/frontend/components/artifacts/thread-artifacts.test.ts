@@ -40,6 +40,20 @@ it('ignores late default responses from a previous thread and respects a manual 
   await act(async()=>{resolveOne({artifact:{kind:'file',id:'old'}});resolveTwo({artifact:{kind:'file',id:'default'}});});
   expect(mocks.layout.openArtifact.mock.calls).toEqual([[{kind:'browser',id:'manual'}]]);
 });
+it('hands an opened artifact to a surface that took over opens, and back once it lets go',async()=>{
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  const { takeArtifactOpens } = await import('@/lib/thread-artifacts');
+  const taken: unknown[] = [];
+  const release = takeArtifactOpens(artifact => taken.push(artifact));
+  await act(async()=>openArtifactPreview({kind:'file',id:'project'}));
+  expect(taken).toEqual([{kind:'file',id:'project'}]);
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
+  release();
+  await act(async()=>openArtifactPreview({kind:'file',id:'project'}));
+  expect(taken).toHaveLength(1);
+  expect(mocks.layout.openArtifact.mock.calls).toEqual([[{kind:'file',id:'project'}]]);
+});
 it('opens a helpful panel for an unavailable pin without exposing its reference',async()=>{
   mocks.get.mockResolvedValue({artifact:null,unavailable:true});
   await act(async()=>root.render(React.createElement(Controller)));
@@ -133,6 +147,19 @@ it('opens a live preview or web project an agent shares while the thread is open
   await act(async()=>root.render(React.createElement(Controller)));
   expect(mocks.layout.openArtifact).toHaveBeenLastCalledWith({kind:'file',id:'live'});
   expect(mocks.layout.openArtifact).toHaveBeenCalledTimes(2);
+});
+it('does not open an agent\'s preview over an unsaved Markdown draft',async()=>{
+  const {holdUnsavedDraft}=await import('@/lib/unsaved-draft');
+  mocks.get.mockResolvedValue({artifact:null});
+  await act(async()=>root.render(React.createElement(Controller)));
+  const ask=vi.fn(()=>true), release=holdUnsavedDraft(ask);
+  try {
+    mocks.workspace.files=[previewFile('site',WEB)];
+    await act(async()=>root.render(React.createElement(Controller)));
+  } finally { release(); }
+  // Left alone, and without a question nobody prompted.
+  expect(mocks.layout.openArtifact).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
 });
 it('does not open previews from people, other threads, other file types or long ago',async()=>{
   mocks.get.mockResolvedValue({artifact:null});

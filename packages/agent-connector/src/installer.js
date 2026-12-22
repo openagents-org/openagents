@@ -15,9 +15,11 @@ const {
   resolveManagedNpmPackageBin,
   isNodeShebangScript,
   whereAll,
+  grokHome,
 } = require('./paths');
 const { isWslBinary, bridgedCommandString, wslHomeUnc } = require('./wsl');
 const { canBlock } = require('./probe-mode');
+const { readProbe, writeProbe, clearProbes } = require('./probe-cache');
 const { EnvManager } = require('./env');
 const { nodeDistUrls, installRegistry, userConfiguredRegistry } = require('./mirrors');
 const { resolveInstallableVersion, fetchPackument, unpinnedPackage } = require('./node-engines');
@@ -229,9 +231,34 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/**
+ * How long a `--version` answer shared through probe-cache.js stands while the
+ * binary on disk is unchanged. Bounded because the signature cannot see every
+ * update: a shell-script shim stays the same file when what it runs is replaced.
+ */
+const SHARED_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Identity of the file a binary path runs — resolved path, size and mtime — or
+ * null when it cannot be told. Null on Windows: an npm `.cmd` shim is not
+ * rewritten when its package updates, and a WSL path is not a file here.
+ */
+function binarySignature(binary) {
+  if (process.platform === 'win32') return null;
+  try {
+    const real = fs.realpathSync(String(binary));
+    const st = fs.statSync(real, { bigint: true });
+    if (!st.isFile()) return null;
+    return `${real}:${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Drop the version and sign-in caches (called on install/uninstall). */
 function clearVersionCache() {
   versionCache.clear();
+  clearProbes('version');
   loginStatusCache.clear();
   keychainItemCache.clear();
 }
@@ -594,40 +621,45 @@ class Installer {
   }
 
   /**
-   * Confirm a real cursor-agent binary landed, for verify-before-mark.
+   * Confirm a real Grok Build CLI (`grok`) landed, for verify-before-mark.
    *
-   * Cursor's Windows one-liner (`irm 'https://cursor.com/install?win32=true' |
-   * iex`) downloads the CLI with Invoke-WebRequest. When that download fails —
-   * an "unexpected EOF or 0 bytes" IOException is what users behind a filtering
-   * network get — PowerShell treats it as NON-terminating: the script carries
-   * on, prints "Start using Cursor Agent" and "Happy coding!", and exits 0. All
-   * that's left on disk is an empty %LOCALAPPDATA%\cursor-agent\versions\.
+   * The Windows one-liner (`irm https://x.ai/cli/unified/install.ps1 | iex`)
+   * reports a failure to stderr and returns, but under `iex` nothing turns that
+   * into an exit code: the install command exits 0 with no binary. The legacy
+   * Cursor one-liner failed the same way ("Happy coding!" after a download
+   * error, leaving an empty %LOCALAPPDATA%\cursor-agent\versions\).
+   *
+   * Only `grok` itself counts. A cursor-agent left on the device from before
+   * would otherwise pass for the install that just failed.
    *
    * Same defect hermes and amp already guard against here. Without this the
-   * marker gets written, the launcher reports Cursor installed, offers a
+   * marker gets written, the launcher reports Grok Build installed, offers a
    * sign-in, and the only way the user finds out is a terminal saying
-   * "'cursor-agent' is not recognized".
+   * "'grok' is not recognized".
    */
   _verifyCursorBinary() {
     try { clearBinaryLookupCache(); } catch {}
-    const resolved = this._whichBinary('cursor');
+    const resolved = this._whichGrok();
     if (resolved && fs.existsSync(resolved)) return { path: resolved };
     return null;
   }
 
+  /** The grok CLI: where its installer puts it ($GROK_HOME/bin), else anywhere known. */
+  _whichGrok() {
+    const exe = process.platform === 'win32' ? '.exe' : '';
+    const own = path.join(grokHome(), 'bin', `grok${exe}`);
+    if (fs.existsSync(own)) return own;
+    return whichBinary('grok');
+  }
+
   _cursorBinaryNotFoundMessage() {
-    const localAppData =
-      process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    const isWin = process.platform === 'win32';
-    const expected = isWin
-      ? path.join(localAppData, 'cursor-agent')
-      : path.join(os.homedir(), '.local', 'bin', 'cursor-agent');
+    const expected = path.join(grokHome(), 'bin');
     return (
-      'Cursor install command completed, but the cursor-agent binary could not be found\n' +
-      "(its installer prints \"Happy coding!\" and exits 0 even when the download failed —\n" +
-      'look for "unexpected EOF" or a network error in the log above).\n\n' +
+      'Grok Build install command completed, but the grok binary could not be found\n' +
+      '(its installer can report a failed download and still exit 0 —\n' +
+      'look for an "install.ps1:" / "Error:" line or a network error in the log above).\n\n' +
       `Expected under:\n${expected}\n\n` +
-      'Retry the install, or check that cursor.com is reachable from this network.'
+      'Retry the install, or check that x.ai is reachable from this network.'
     );
   }
 
@@ -819,11 +851,22 @@ class Installer {
     const cached = versionCache.get(key);
     if (cached && (Date.now() - cached.ts) < VERSION_CACHE_TTL_MS) return cached.version;
 
+    // The same file as when another process last asked: its version has not
+    // changed, so do not run it again. See probe-cache.js.
+    const sig = binarySignature(binary);
+    if (sig) {
+      const shared = readProbe('version', key, { maxAgeMs: SHARED_VERSION_TTL_MS, sig });
+      if (typeof shared === 'string') {
+        versionCache.set(key, { version: shared, ts: Date.now() });
+        return shared;
+      }
+    }
+
     if (!canBlock()) {
       // A node CLI's `--version` takes 0.5s+ (seconds for one inside WSL).
       // Report the last known version — or unknown, which healthCheck already
       // handles — and let the next check pick up the answer.
-      this._refreshVersion(key, versionCmd);
+      this._refreshVersion(key, versionCmd, sig);
       return cached ? cached.version : null;
     }
 
@@ -839,11 +882,13 @@ class Installer {
     } catch {}
 
     versionCache.set(key, { version, ts: Date.now() });
+    // Only an answer is kept: a probe that failed may work next time.
+    if (sig && version) writeProbe('version', key, version, { sig });
     return version;
   }
 
   /** _detectVersion's probe, off the calling thread. */
-  _refreshVersion(key, versionCmd) {
+  _refreshVersion(key, versionCmd, sig) {
     if (versionRefresh.has(key)) return;
     versionRefresh.add(key);
     try {
@@ -854,10 +899,9 @@ class Installer {
         windowsHide: true,
       }, (err, stdout) => {
         versionRefresh.delete(key);
-        versionCache.set(key, {
-          version: err ? null : parseVersionOutput(String(stdout).trim()),
-          ts: Date.now(),
-        });
+        const version = err ? null : parseVersionOutput(String(stdout).trim());
+        versionCache.set(key, { version, ts: Date.now() });
+        if (sig && version) writeProbe('version', key, version, { sig });
       });
       if (child.stdin) child.stdin.end();
     } catch {
@@ -1425,7 +1469,7 @@ class Installer {
 
   /**
    * Run a status check without a shell wherever one is not needed. On Windows
-   * Cursor's launcher is cursor-agent.cmd → PowerShell → node.exe, the chain
+   * the legacy Cursor launcher is cursor-agent.cmd → PowerShell → node.exe, the chain
    * the adapter no longer starts a turn through; when its node.exe + index.js
    * can be found, node is started directly here too. A WSL binary, or any
    * other Windows launcher (.cmd shims need cmd.exe), keeps the command line.
@@ -1442,6 +1486,8 @@ class Installer {
     };
     if (bridgedCommandString(binary, args)) return run(command, { ...opts, shell: true });
     if (process.platform === 'win32') {
+      // A native executable (grok.exe) needs no shell to start.
+      if (/\.exe$/i.test(binary)) return run(binary, args, { ...opts, shell: false });
       const own = resolveCursorNodeEntry(binary, opts.env);
       if (!own) return run(command, { ...opts, shell: true });
       const [node, entry] = own;
@@ -1873,15 +1919,15 @@ class Installer {
             );
             if (shimWarning && onData) onData(`${shimWarning}\n`);
           }
-          // Cursor-only: same failure shape as hermes above — its installer
-          // exits 0 after a failed download. See _verifyCursorBinary.
+          // Grok Build (type `cursor`) only: same failure shape as hermes above —
+          // its installer exits 0 after a failed download. See _verifyCursorBinary.
           if (agentType === 'cursor') {
             const cursor = this._verifyCursorBinary();
             if (!cursor) {
               failVerify(this._cursorBinaryNotFoundMessage());
               return;
             }
-            if (onData) onData(`\nCursor CLI resolved: ${cursor.path}\n`);
+            if (onData) onData(`\nGrok Build CLI resolved: ${cursor.path}\n`);
           }
           if (rawCmd.startsWith('npm install')) {
             const fixed = fixSpawnHelpers(installCwd);
