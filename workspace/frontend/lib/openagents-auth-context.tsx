@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { appSession, inMobileApp } from './app-host';
 import { desktopHost } from './desktop-host';
 import { workspaceApi } from './api';
 import {
@@ -64,6 +65,25 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
     const isDomain = OPENAGENTS_HOSTNAMES.includes(hostname);
     setIsOpenAgentsDomain(isDomain);
+
+    // Inside the mobile app (one of its mini-apps): the app holds the sign-in and hands it over.
+    if (inMobileApp()) {
+      let stopped = false;
+      const load = async (): Promise<string | null> => {
+        const s = await appSession().catch(() => null);
+        if (stopped) return null;
+        setUser(s ? { email: s.email, displayName: s.displayName || s.email, photoURL: null } : null);
+        setIdToken(s?.token ?? null);
+        setLoading(false);
+        return s?.token ?? null;
+      };
+      void load();
+      workspaceApi.setBearerRefresher(load);
+      return () => {
+        stopped = true;
+        workspaceApi.clearBearerRefresher(load);
+      };
+    }
 
     if (!isDomain) {
       setLoading(false);
@@ -218,6 +238,13 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   }, [hasSession]);
 
   const signIn = useCallback(async () => {
+    // The app signs in on its own screen; a mini-app only reads what it holds.
+    if (inMobileApp()) {
+      const s = await appSession().catch(() => null);
+      setUser(s ? { email: s.email, displayName: s.displayName || s.email, photoURL: null } : null);
+      setIdToken(s?.token ?? null);
+      return;
+    }
     const host = desktopHost();
     if (host) { host.signIn(); return; }
     const { signInWithGoogle, getIdToken, getFreshIdToken, getResolvedEmail } = await import('./firebase');
@@ -262,6 +289,8 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
     setSession(null);
     setUser(null);
     setIdToken(null);
+    // Signing out of a mini-app leaves the app signed in.
+    if (inMobileApp()) return;
     const host = desktopHost();
     if (host) { host.signOut(); return; }
     const { signOutUser } = await import('./firebase');

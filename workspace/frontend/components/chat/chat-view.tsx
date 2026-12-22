@@ -37,6 +37,7 @@ import { usePendingQueue } from './use-pending-queue';
 import { useThreadActivity } from './use-thread-activity';
 import { useThreadDm } from './use-thread-dm';
 import { useChatSend, type ReplyTargets } from './use-chat-send';
+import { useMessageListActions } from './use-message-list-actions';
 import { AcentaStarterCards } from './acenta-starter-cards';
 import { ChatViewHeader } from './chat-view-header';
 import { SaveKnowledgeDialog } from './save-knowledge-dialog';
@@ -134,6 +135,7 @@ export function ChatView() {
     setOptimisticMessages, setPendingQueue, setScrollKey, setCurrentSessionId, markSessionUnarchived,
     forceRefresh, prevSessionIdRef, setCurrentDraft,
   });
+  const listActions = useMessageListActions({ currentSessionId, currentDraft, handleDraftChange, setReplyTargets, focusComposer, handleSend });
 
 
   if (!currentSessionId) {
@@ -167,10 +169,6 @@ export function ChatView() {
   const hasTriedStarter = !!acentaWelcome && displayMessages.some(message =>
     message.senderType === 'human' || message.senderType === 'user'
   );
-  const appendMention = (email: string) => {
-    const separator = currentDraft && !/\s$/.test(currentDraft) ? ' ' : '';
-    handleDraftChange(`${currentDraft}${separator}@${email} `);
-  };
 
   return (
     <AgentMessageAccessProvider><div className="flex h-full min-w-0"><div data-thread-conversation className={`min-w-0 flex-1 h-full flex-col ${selectedRoutine && isMobile ? 'hidden' : 'flex'}`}>
@@ -211,20 +209,10 @@ export function ChatView() {
             hasOlder={hasOlder}
             loadingOlder={loadingOlder}
             targetSessionId={currentSessionId}
-            onReply={canCompose ? (message) => {
-              setReplyTargets(previous => ({ ...previous, [currentSessionId]: message }));
-              const email = message.senderType === 'agent' ? normalizeAgentAddress(message.senderAddress || message.senderName) : (message.senderAddress || '').replace(/^human:/, '');
-              if (email && (message.senderType === 'agent' || email.includes('@')) && !currentDraft.includes(`@${email}`)) appendMention(email);
-              focusComposer();
-            } : undefined}
+            onReply={canCompose ? listActions.onReply : undefined}
             onSaveKnowledge={canCompose ? setKnowledgeSource : undefined}
-            onMentionPerson={canCompose ? (email) => {
-              appendMention(email);
-              focusComposer();
-            } : undefined}
-            onSuggestion={canCompose ? (text, metadata) => {
-              void handleSend(text, [], [], [], metadata ? { metadata } : {});
-            } : undefined}
+            onMentionPerson={canCompose ? listActions.onMentionPerson : undefined}
+            onSuggestion={canCompose ? listActions.onSuggestion : undefined}
             className="flex-1 overflow-y-auto px-4 py-3 lg:px-8"
           />
         )}
@@ -262,6 +250,7 @@ export function ChatView() {
               focusKey={focusKey}
               onCreateRoutine={() => { handleDraftChange(`${currentDraft}${currentDraft ? '\n\n' : ''}${t('routineHub.newPrompt')}`); focusComposer(); }}
               hint={composerHint}
+              threadMessages={sessionMessages}
               disabled={!currentUser.name.trim()}
             />
           </div>

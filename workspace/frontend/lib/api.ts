@@ -6,6 +6,7 @@ import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
 import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
+import type { VoiceResult, VoiceScreen } from './voice/types';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -912,6 +913,28 @@ class WorkspaceApi {
       target: `channel/${channelName}`,
       payload: { channel: channelName, agent_name: agentName },
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dictation — optional; off unless the server has a speech server set up
+  // ---------------------------------------------------------------------------
+
+  async getVoiceConfig(): Promise<{ enabled: boolean }> {
+    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
+  async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
+    const form = new FormData();
+    form.append('file', audio, 'command.wav');
+    form.append('context', JSON.stringify(context));
+    form.append('network', this.requireWorkspace());
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const res = await fetch(`${API_URL}/v1/voice/command`, { method: 'POST', body: form, headers, cache: 'no-store', signal });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (await res.json()).data as VoiceResult;
   }
 
   // ---------------------------------------------------------------------------
@@ -2955,9 +2978,10 @@ class WorkspaceApi {
   }
 
   /** Tokens agents reported for their replies, summed for the usage page. */
-  async getTokenUsage(days: UsageRange, scope?: UsageScope): Promise<UsageSummary> {
+  async getTokenUsage(days: UsageRange, scope?: UsageScope, agent?: string | null): Promise<UsageSummary> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), days: String(days) });
     if (scope) params.set('scope', scope);
+    if (agent) params.set('agent', agent);
     return parseUsageSummary(await this.request<Record<string, unknown>>(`/v1/usage?${params}`));
   }
 

@@ -270,6 +270,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
     [sessionId, currentUser.id, currentUser.name, forceRefresh, agents, session.participants, session.master, session.responseMode, displayMessages, setPendingQueue]
   );
 
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent variant="fullscreen" className="flex flex-col p-0 gap-0" showCloseButton>
@@ -356,7 +357,7 @@ export function MonitorOverlay({ sessionId, session, initialMessages, open, onOp
                   </ul>
                 </section>
               )}
-              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} />
+              <ChatInput conversationId={sessionId} onSend={handleSend} agents={agents} disabled={!currentUser.name.trim()} focusKey={focusKey} onCreateRoutine={() => setShowCreateRoutine(true)} threadMessages={messages} />
             </div>
           </div>
         </div>

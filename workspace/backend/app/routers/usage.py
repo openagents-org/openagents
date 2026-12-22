@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Token usage page.
 
-GET /v1/usage?network=&days=7|30|90&scope=workspace|mine
+GET /v1/usage?network=&days=7|30|90&scope=workspace|mine&agent=<name>
 
 What agents reported spending on their replies (services/token_usage), summed
 by day, agent, model, thread and person.
@@ -40,6 +40,7 @@ def token_usage(
     network: str = Query(..., description="Workspace ID or slug"),
     days: int = Query(30),
     scope: Optional[str] = Query(None),
+    agent: Optional[str] = Query(None, description="Only this agent's replies"),
     db: Session = Depends(get_db),
     x_workspace_token: Optional[str] = Header(None),
     authorization: Optional[str] = Header(None),
@@ -66,6 +67,10 @@ def token_usage(
         own_agents = [m.agent_name for m in members if (m.owner_email or "").strip().lower() == email]
         mine = TokenUsage.requester_email == email
         conditions.append(or_(mine, TokenUsage.agent_name.in_(own_agents)) if own_agents else mine)
+
+    agent = (agent or "").strip() or None
+    if agent:
+        conditions.append(TokenUsage.agent_name == agent)
 
     data = summarize(db, workspace_id, days=days, conditions=conditions)
 
@@ -105,7 +110,7 @@ def token_usage(
     counted = {row["agent"] for row in data["agents"]}
     since = datetime.now(timezone.utc) - timedelta(days=days)
     missing = []
-    for member in members:
+    for member in ([] if agent else members):
         if member.agent_name in counted:
             continue
         if not whole and (member.owner_email or "").strip().lower() != email:
@@ -125,6 +130,7 @@ def token_usage(
     missing.sort(key=lambda row: (row["reason"], row["agent"]))
     data["not_reporting"] = missing[:MAX_ROWS]
 
+    data["agent"] = agent
     data["scope"] = "workspace" if whole else "mine"
     data["can_see_workspace"] = bool(principal.is_admin)
     data["reporting_agent_types"] = sorted(REPORTING_AGENT_TYPES)

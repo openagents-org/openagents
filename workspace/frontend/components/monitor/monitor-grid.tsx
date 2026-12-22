@@ -8,7 +8,7 @@ import { useLayout } from '@/components/layout/layout-context';
 import { AppHeaderActions, AppHeaderTitle } from '@/components/layout/app-header';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { cn } from '@/lib/utils';
-import { isIssueWorkSession, isRoutineSession, sessionActivityTime } from '@/lib/conversation-list';
+import { isIssueWorkSession, isRoutineSession, monitorOrder } from '@/lib/conversation-list';
 import { useT } from '@/lib/i18n';
 import { MonitorTile } from './monitor-tile';
 import { MonitorOverlay } from './monitor-overlay';
@@ -31,10 +31,12 @@ export function MonitorGrid() {
   // conversations to watch: they have their own views. The check here used
   // to match only `routine:`, so the queues took tiles on the grid.
   const activeSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s))
-      .sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [sessions]);
+    // Threads waiting for the person come first, then the ones being worked on, then the rest.
+    return monitorOrder(
+      sessions.filter((s) => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s)),
+      completedSessionIds, activeSessionIds,
+    );
+  }, [sessions, completedSessionIds, activeSessionIds]);
 
   const tileCount = activeSessions.length >= 9 ? 9 : 6;
   const topSessions = useMemo(() => activeSessions.slice(0, tileCount), [activeSessions, tileCount]);
@@ -59,6 +61,8 @@ export function MonitorGrid() {
     }
     seenSessionRef.current = currentSessionId;
   }, [currentSessionId]);
+
+  const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
 
   // Keyboard shortcuts: 1-9 opens corresponding tile overlay, / opens search, n starts a new thread
   useEffect(() => {
@@ -98,6 +102,7 @@ export function MonitorGrid() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [topSessions, overlaySessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+
   // Focus search input when opened
   useEffect(() => {
     if (searchOpen) {
@@ -124,7 +129,6 @@ export function MonitorGrid() {
     handleTileClick(sessionId);
   };
 
-  const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
   const gridIds = useMemo(() => new Set(topSessions.map((s) => s.sessionId)), [topSessions]);
   // What the wall is showing, in the header: how many of the threads are on
   // it, and how many of all threads are working or finished and unopened —
@@ -132,6 +136,7 @@ export function MonitorGrid() {
   const workingCount = activeSessions.filter((s) => activeSessionIds.has(s.sessionId)).length;
   const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
   const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
+
 
   return (
     <>
