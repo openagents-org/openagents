@@ -59,7 +59,12 @@ def summarize(pg, rows, markers=None, viewer=ME, visible=('a',)):
         def get_bind(self):
             return pg
 
-        def execute(self, query, bindings):
+        def begin_nested(self):
+            return pg.begin_nested()
+
+        def execute(self, query, bindings=None):
+            if str(query).startswith('SET LOCAL'):
+                return pg.execute(query)
             return pg.execute(text(prefix + str(query)), {**params, **bindings})
 
     return thread_activity(SyntheticSession(), WID,
@@ -154,3 +159,14 @@ def test_no_visible_markers_does_not_query_database():
         def get_bind(self):
             raise AssertionError('No query needed')
     assert thread_activity(NoQueries(), WID, [], {'hidden': 0}, ME) == {}
+
+
+def test_a_first_count_that_runs_out_of_time_leaves_the_transaction_usable(pg):
+    from app.services.thread_activity import _within
+    assert _within(pg, 200, text('SELECT pg_sleep(5)'), {}) is None
+    assert pg.execute(text('SELECT 1')).scalar() == 1
+    assert pg.execute(text('SHOW statement_timeout')).scalar() == '5s', 'the shorter limit went with the savepoint'
+    assert _within(pg, 200, text('SELECT 2'), {}) == [(2,)]
+    assert pg.execute(text('SHOW statement_timeout')).scalar() != '200ms'
+    with pytest.raises(Exception, match='division by zero'):
+        _within(pg, 200, text('SELECT 1/0'), {})

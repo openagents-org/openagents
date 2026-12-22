@@ -11,30 +11,122 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { createHash, randomUUID } = require('crypto');
 const { rememberWorkspaceSessions } = require('./session-origins');
 
-// Checked in order; the first match wins. `session` is the env var holding
-// the host's own session id, when the host exports one.
+// `match` reads the variables a host sets for the commands it runs; `session`
+// is the one holding its own session id, when it exports one. `exe` is the
+// host's program name, as its process shows it.
 const HOSTS = [
-  { type: 'claude', label: 'Claude Code', match: (e) => has(e.CLAUDE_CODE_SESSION_ID) || has(e.CLAUDECODE), session: 'CLAUDE_CODE_SESSION_ID' },
-  { type: 'codex', label: 'Codex', match: (e) => has(e.CODEX_SESSION_ID) || has(e.CODEX_THREAD_ID), session: 'CODEX_SESSION_ID' },
-  { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID' },
-  { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID' },
-  { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID' },
-  { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null },
+  { type: 'claude', label: 'Claude Code', match: (e) => has(e.CLAUDE_CODE_SESSION_ID) || has(e.CLAUDECODE), session: 'CLAUDE_CODE_SESSION_ID', exe: /^claude$/i },
+  { type: 'codex', label: 'Codex', match: (e) => has(e.CODEX_SESSION_ID) || has(e.CODEX_THREAD_ID), session: 'CODEX_SESSION_ID', exe: /^codex$/i },
+  { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID', exe: /^codebuddy$/i },
+  { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID', exe: /^gemini$/i },
+  { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID', exe: /^opencode(?:-cli)?$/i },
+  // Grok Build (formerly Cursor): grok sets both CURSOR_AGENT and GROK_AGENT
+  // for its commands; its process is grok (agent-host underneath), or the
+  // legacy cursor-agent.
+  { type: 'cursor', label: 'Grok Build', match: (e) => has(e.GROK_AGENT) || has(e.CURSOR_AGENT), session: null, exe: /^(?:grok|agent-host|cursor-agent)$/i },
+  // Hermes sets nothing its commands could be told apart by in every mode,
+  // so it is only ever recognised by its process (`processOnly`).
+  { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes(?:_cli)?$/i, processOnly: true },
 ];
 
 function has(v) { return typeof v === 'string' && v.trim() !== ''; }
 
-/** `{ type, label, sessionId }` for the agent running this process, or null. */
-function detectHostAgent(env = process.env) {
-  for (const host of HOSTS) {
-    if (!host.match(env)) continue;
-    const sessionId = host.session && has(env[host.session]) ? env[host.session].trim() : null;
-    return { type: host.type, label: host.label, sessionId };
+// Interpreters a host CLI may run under ("node …/bin/opencode", "python …/hermes").
+const INTERPRETER_RE = /^(?:node|nodejs|bun|deno|python[\d.]*)$/i;
+const isAbsolute = (p) => path.posix.isAbsolute(p) || path.win32.isAbsolute(p);
+const programBase = (p) => path.win32.basename(String(p || '')).replace(/\.(?:exe|cmd)$/i, '');
+
+/**
+ * The program names a process command line runs: its executable, and the
+ * script (or `-m` module) an interpreter runs, past the interpreter's flags.
+ * A path may hold spaces ("/Users/John Smith/.local/bin/hermes"): the longest
+ * run of words that names a file on disk is taken as one. Words in the
+ * arguments are never read ("zsh -c cd ~/opencode" runs zsh).
+ */
+function programNames(command, { exists = fs.existsSync } = {}) {
+  const words = String(command || '').trim().split(/\s+/);
+  const pathAt = (i) => {
+    for (let k = Math.min(words.length, i + 8); k > i + 1; k--) {
+      const candidate = words.slice(i, k).join(' ');
+      try { if (isAbsolute(candidate) && exists(candidate)) return [programBase(candidate), k]; } catch {}
+    }
+    return [programBase(words[i]), i + 1];
+  };
+  const [exe, next] = pathAt(0);
+  const names = [exe];
+  if (!INTERPRETER_RE.test(exe)) return names;
+  for (let i = next; i < words.length; i++) {
+    if (words[i] === '-m' && words[i + 1]) return [...names, words[i + 1].split('.')[0]];
+    if (words[i].startsWith('-')) continue;
+    return [...names, pathAt(i)[0]];
   }
-  return null;
+  return names;
+}
+
+/**
+ * The command lines of this process's ancestors, nearest first; [] where they
+ * cannot be read (Windows, or no `ps`). One `ps` call for the whole table;
+ * `-ww` so a COLUMNS in the environment does not cut the lines short.
+ */
+function ancestorCommands({ pid = process.pid, exec = execFileSync, platform = process.platform } = {}) {
+  if (platform === 'win32') return [];
+  let table;
+  try {
+    table = exec('ps', ['-ww', '-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return [];
+  }
+  const procs = new Map();
+  for (const line of String(table).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+  }
+  const chain = [];
+  let current = procs.get(pid);
+  for (let depth = 0; current && depth < 32; depth++) {
+    const parent = procs.get(current.ppid);
+    if (!parent || current.ppid === pid) break;
+    chain.push(parent.command);
+    if (current.ppid <= 1) break;
+    current = parent;
+  }
+  return chain;
+}
+
+/**
+ * `{ type, label, sessionId }` for the agent running this process, or null.
+ *
+ * The candidates are the hosts whose variables are set, plus those that set
+ * none (Hermes). The nearest of them among this process's ancestors is the
+ * one running the command: OpenCode opened from a Codex session carries
+ * Codex's thread id as well, and Hermes opened from one carries Codex's only.
+ * Without a process table (Windows), or when no ancestor is a candidate, the
+ * first host whose variables are set — the order before the tree was read.
+ * A program that sets variables (a desktop app's Codex) is never taken for a
+ * host on its process alone.
+ *
+ * `opts.ancestors` (nearest first) stands in for the process table in tests;
+ * it is read only for the process's own environment.
+ */
+function detectHostAgent(env = process.env, opts = {}) {
+  const matched = HOSTS.filter((host) => host.match(env));
+  const candidates = [...matched, ...HOSTS.filter((host) => host.processOnly)];
+  const chain = opts.ancestors !== undefined ? opts.ancestors
+    : env === process.env ? ancestorCommands() : [];
+  let host = null;
+  for (const command of chain) {
+    const names = programNames(command, opts);
+    host = candidates.find((h) => names.some((n) => h.exe.test(n))) || null;
+    if (host) break;
+  }
+  if (!host) host = matched[0] || null;
+  if (!host) return null;
+  const sessionId = host.session && has(env[host.session]) ? env[host.session].trim() : null;
+  return { type: host.type, label: host.label, sessionId };
 }
 
 /** Whether this process runs inside a sandbox that a background daemon would inherit. */
@@ -50,7 +142,7 @@ const HOST_SESSION_KEYS = new Set([
   'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_VERSION',
   'CODEBUDDY_SESSION_ID', 'CODEBUDDY_TOOL_CALL_ID', 'CODEBUDDY_CONVERSATION_REQUEST_ID',
   'CODEBUDDY_SESSION_KIND', 'CODEBUDDY_SESSION_NAME', 'CODEBUDDY_SESSION_LOG',
-  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID',
+  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'GROK_AGENT',
 ]);
 // CLAUDE_CODE_* is mostly the host session's own wiring; these say how it signs in.
 const KEPT_CLAUDE_CODE_KEYS = new Set(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']);
@@ -85,7 +177,8 @@ const AUTH_SETTINGS = {
     'GOOGLE_CLOUD_PROJECT', 'VERTEX_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS',
     'AWS_REGION', 'AWS_PROFILE',
   ],
-  cursor: ['CURSOR_API_KEY'],
+  // CURSOR_API_KEY is what grok reads; saved, it becomes GROK_BUILD_API_KEY (env-renames.js).
+  cursor: ['GROK_BUILD_API_KEY', 'CURSOR_API_KEY', 'XAI_API_KEY'],
 };
 const SECRET_RE = /(KEY|TOKEN|SECRET)$/;
 
@@ -400,6 +493,46 @@ function opencodeSessionModel(exported) {
   return null;
 }
 
+/**
+ * The model OpenCode itself would use here, as `provider/model`, or null: the
+ * `model` in the person's OpenCode config (the project's files from `cwd` up,
+ * then the global ones), else the model they picked last in OpenCode. For an
+ * agent whose chat could not be found when it joined, so no model came with it.
+ */
+function opencodeOwnModel(env = process.env, cwd = null) {
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const read = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; } };
+  const qualified = (m) => (typeof m === 'string' && /^[^\s/]+\/\S+$/.test(m.trim()) ? m.trim() : null);
+  const fromConfig = (text) => {
+    if (!text) return null;
+    try { return qualified(JSON.parse(text).model); } catch {}
+    // .jsonc, or a file with a trailing comma: the first "model" line is the top-level one.
+    const m = /^\s*"model"\s*:\s*"([^"]+)"/m.exec(text);
+    return m ? qualified(m[1]) : null;
+  };
+  const names = ['opencode.json', 'opencode.jsonc'];
+  const files = [];
+  for (let dir = cwd ? path.resolve(cwd) : ''; dir; ) {
+    files.push(...names.map((f) => path.join(dir, f)), ...names.map((f) => path.join(dir, '.opencode', f)));
+    const up = path.dirname(dir);
+    dir = up === dir ? '' : up;
+  }
+  if (env.OPENCODE_CONFIG) files.push(env.OPENCODE_CONFIG);
+  if (env.OPENCODE_CONFIG_DIR) files.push(...names.map((f) => path.join(env.OPENCODE_CONFIG_DIR, f)));
+  const globalDir = path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+  files.push(...[...names, 'config.json'].map((f) => path.join(globalDir, f)));
+  for (const file of files) {
+    const model = fromConfig(read(file));
+    if (model) return model;
+  }
+  try {
+    const state = JSON.parse(read(path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'opencode', 'model.json')));
+    const last = Array.isArray(state.recent) ? state.recent[0] : null;
+    if (last && last.providerID && last.modelID) return `${last.providerID}/${last.modelID}`;
+  } catch {}
+  return null;
+}
+
 /** The text of a 2.x tool result: a list of content parts, or a plain string. */
 function opencodeToolOutput(state) {
   if (typeof state.output === 'string') return state.output.trim();
@@ -488,9 +621,9 @@ function opencodeProviderReachable(model, env = process.env) {
 }
 
 module.exports = {
-  detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
+  detectHostAgent, ancestorCommands, programNames, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeConfigDir, claudeProjectDir, claudeTranscripts, findClaudeTranscript, snapshotTranscript, stageTranscript,
-  pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
+  pickOpencodeSession, opencodeSessionModel, opencodeOwnModel, opencodeTranscript,
   opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
   HOST_SESSION_KEYS,
 };

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import type { Agent } from '../types'
+import type { Agent, CoreUpdateResult } from '../types'
 
 export type AgentsSummaryState = 'running' | 'starting' | 'error' | 'stopped' | 'none'
 
@@ -28,7 +28,7 @@ interface AgentsState {
    * Update the core and restart the agents on it (main's `core:update`).
    * Resolves with what main said; the offer is cleared once it succeeds.
    */
-  runCoreUpdate: () => Promise<{ success: boolean; version?: string | null; error?: string }>
+  runCoreUpdate: () => Promise<CoreUpdateResult>
 }
 
 export const useAgentsStore = create<AgentsState>((set, get) => ({

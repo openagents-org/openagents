@@ -10,7 +10,7 @@ vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ws }));
 import { useThreadActivity } from './use-thread-activity';
 
 const msg = (over: Partial<WorkspaceMessage> = {}) =>
-  ({ id: 'm', senderName: 'bot', senderType: 'agent', content: 'Bash › ls', messageType: 'status', ...over }) as WorkspaceMessage;
+  ({ messageId: 'm', senderName: 'bot', senderType: 'agent', content: 'Bash › ls', messageType: 'status', ...over }) as WorkspaceMessage;
 
 let root: Root, host: HTMLDivElement;
 function Probe({ sid, msgs }: { sid: string | null; msgs: WorkspaceMessage[] }) {
@@ -42,6 +42,6 @@ it('keeps a working thread active after the user leaves it', async () => {
 
 it('marks the open thread idle once the agent replies', async () => {
   await render('A', [msg()]);
-  await render('A', [msg(), msg({ id: 'r', messageType: 'chat', content: 'done' })]);
+  await render('A', [msg(), msg({ messageId: 'r', messageType: 'chat', content: 'done' })]);
   expect(ws.setSessionActive).toHaveBeenLastCalledWith('A', false);
 });

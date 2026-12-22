@@ -11,7 +11,8 @@ export const API_KEY_PAGES: Record<string, { url: string; provider: string }> = 
   deepseek: { url: 'https://platform.deepseek.com/api_keys', provider: 'DeepSeek' },
   claude: { url: 'https://console.anthropic.com/settings/keys', provider: 'Anthropic' },
   codex: { url: 'https://platform.openai.com/api-keys', provider: 'OpenAI' },
-  cursor: { url: 'https://cursor.com/dashboard?tab=integrations', provider: 'Cursor' },
+  // Grok Build (formerly Cursor): the account key still comes from the cursor.com dashboard.
+  cursor: { url: 'https://cursor.com/dashboard?tab=integrations', provider: 'Grok Build' },
   gemini: { url: 'https://aistudio.google.com/apikey', provider: 'Google AI Studio' },
 };
 

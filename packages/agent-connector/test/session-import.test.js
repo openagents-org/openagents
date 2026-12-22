@@ -429,7 +429,7 @@ describe('adapters continue an imported session', () => {
     const a = new OpenCodeAdapter({ workspaceId: 'w1', channelName: 'general', token: 'tok', agentName: 'oc', agentEnv: { PATH: process.env.PATH } });
     a._opencodeBinary = bin;
     a._ensureWorkspaceSkill = () => {};
-    a._buildSystemContext = () => 'CONTEXT';
+    a._buildSystemContext = () => 'CONTEXT'; a._buildWorkspaceReference = () => 'CONTEXT';
     a._saveSessions = () => {};
     a._channelSessions = {};
     assert.match(a._composePrompt('hello', 'ch-imp', undefined), /<previous_conversation>[\s\S]*PELICAN-42/);

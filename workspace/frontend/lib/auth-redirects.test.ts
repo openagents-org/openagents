@@ -19,6 +19,19 @@ describe('desktop account boundaries', () => {
     expect(signOut).toHaveBeenCalledOnce();
     expect(location.href).toBe('openagents://workspace/index.html#/team');
   });
+  it('does not send a page inside the mobile app to central logout, and still does on the web', async () => {
+    const signOut = vi.fn().mockResolvedValue(undefined);
+    const href = 'https://workspace.openagents.org/team';
+    const inApp = { hostname:'workspace.openagents.org', href };
+    vi.stubGlobal('window', { location: inApp, OpenAgentsApp:{ postMessage: vi.fn() } });
+    await goToCentralLogout(signOut);
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(inApp.href).toBe(href);
+    const onWeb = { hostname:'workspace.openagents.org', href };
+    vi.stubGlobal('window', { location: onWeb });
+    await goToCentralLogout(signOut);
+    expect(onWeb.href).toBe('https://openagents.org/logout');
+  });
   it('preserves the central login flow in the web app', () => {
     const location = { hostname:'workspace.openagents.org', href:'https://workspace.openagents.org/team' };
     vi.stubGlobal('window', { location });

@@ -1,7 +1,7 @@
 'use client';
-import { isRoutineSession } from '@/lib/conversation-list';
+import { searchMenuThreads } from '@/lib/conversation-list';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   BookOpen, Bot, CalendarClock, CircleDot, FileText, Globe, Inbox, MessageSquare, Search, Sparkles, Users, Waypoints,
@@ -65,7 +65,7 @@ export function SearchMenu({ iconOnly = false }: { iconOnly?: boolean } = {}) {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const threads = sessions.filter((s) => !isRoutineSession(s));
+  const threads = useMemo(() => searchMenuThreads(sessions), [sessions]);
   const recentAgents = agents.filter(isRecentAgent);
 
   // The rail's views, in its order, plus Manage Agents.

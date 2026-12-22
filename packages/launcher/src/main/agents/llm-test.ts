@@ -273,7 +273,7 @@ const HOSTED_PLATFORMS: Array<{ vars: string[]; reason: string }> = [
   { vars: ["COMMAND_CODE_API_KEY"], reason: "commandcode" },
   { vars: ["COPILOT_GITHUB_TOKEN"], reason: "copilot" },
   { vars: ["AMP_API_KEY"], reason: "amp" },
-  { vars: ["CURSOR_API_KEY"], reason: "cursor" },
+  { vars: ["GROK_BUILD_API_KEY", "CURSOR_API_KEY"], reason: "cursor" },
   { vars: ["CODEARTS_CLI_AK", "CODEARTS_CLI_SK"], reason: "codearts" },
   { vars: ["QODER_PERSONAL_ACCESS_TOKEN", "QODERCN_PERSONAL_ACCESS_TOKEN"], reason: "qoder" },
   { vars: ["KIRO_API_KEY"], reason: "kiro" },

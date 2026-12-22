@@ -16,7 +16,7 @@ import { useFormatters, useT } from '@/lib/i18n';
 import type { WorkspaceAgent, WorkspaceSession } from '@/lib/types';
 
 /** Find any active thread by title or last message, and open it. The popover
- *  is anchored to the grid's bottom-right corner, where the search FAB sits. */
+ *  is anchored to the grid's top-right corner, under the header's search button. */
 export function MonitorSearchPanel({ open, inputRef, query, onQuery, sessions, gridIds, lastMessageBySession, agents, onSelect, onClose }: {
   open: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -34,12 +34,12 @@ export function MonitorSearchPanel({ open, inputRef, query, onQuery, sessions, g
   return (
     <Popover open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <PopoverAnchor asChild>
-        <div aria-hidden className="pointer-events-none absolute right-3 bottom-3" />
+        <div aria-hidden className="pointer-events-none absolute top-3 right-3" />
       </PopoverAnchor>
       {/* Stays open while the user works the grid behind it (clicking or
           scrolling tiles to compare), as the old panel did; Escape closes it. */}
       <PopoverContent
-        side="top"
+        side="bottom"
         align="end"
         sideOffset={0}
         className="w-80 gap-0 p-0"

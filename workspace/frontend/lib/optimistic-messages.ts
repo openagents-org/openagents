@@ -69,8 +69,10 @@ export function pendingOptimisticMessages(
       const realAt = timeMs(real.createdAt);
       return sentAt === null || realAt === null || realAt >= sentAt - OPTIMISTIC_MATCH_SKEW_MS;
     };
+    // A send that failed waits for the user's Retry or Edit, however long.
+    const held = !!m.metadata?.send_status;
     // The reply never came (or never will): let the bubble go.
-    if (sentAt !== null && now - sentAt > OPTIMISTIC_EXPIRY_MS) return false;
+    if (!held && sentAt !== null && now - sentAt > OPTIMISTIC_EXPIRY_MS) return false;
     if (!m.messageId.startsWith('optimistic-') || m.metadata?._requestId) {
       return pendingMessagesForDisplay(sessionMessages, [m]).length > 0;
     }
@@ -92,6 +94,7 @@ export function pendingOptimisticMessages(
 export function nextOptimisticExpiry(optimistic: WorkspaceMessage[]): number | null {
   let next: number | null = null;
   for (const m of optimistic) {
+    if (m.metadata?.send_status) continue;
     const sentAt = timeMs(m.createdAt);
     if (sentAt === null) continue;
     const at = sentAt + OPTIMISTIC_EXPIRY_MS;

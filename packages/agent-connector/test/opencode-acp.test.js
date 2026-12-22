@@ -134,7 +134,10 @@ let workDir;
 const agentHome = () => path.join(os.homedir(), '.openagents', 'agents', AGENT);
 
 before(() => {
-  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-opencode-acp-'));
+  // The real path: on macOS the temp dir lives under /var, a link to
+  // /private/var, and the mock CLI reports its cwd resolved, so the run's
+  // working directory compared unequal to the one it was given.
+  tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oa-opencode-acp-')));
   fakeBin = path.join(tmpRoot, 'fake-opencode-cli.js');
   fs.writeFileSync(fakeBin, FAKE_SCRIPT);
   capturePath = path.join(tmpRoot, 'capture.jsonl');
@@ -356,6 +359,18 @@ describe('OpenCodeAdapter on OpenCode 2.x', () => {
     const second = requests('session/prompt')[1];
     assert.equal(promptText(second), 'and now?');
     assert.ok(fs.existsSync(path.join(agentHome(), fs.readdirSync(agentHome()).find((f) => f.startsWith('sessions-v2')))));
+  });
+
+  it('writes the workspace skill again on a resumed session, after a guest turn took it away', async () => {
+    const a = makeAdapter({ agentEnv: { OPENCODE_MODEL: 'openai/gpt-6.1-terra' } });
+    await send(a);
+    const skillDir = a._workspaceSkillDir();
+    assert.ok(fs.existsSync(path.join(skillDir, 'SKILL.md')));
+    a._removeWorkspaceSkill();
+    assert.ok(!fs.existsSync(skillDir));
+    await send(a, 'and now?');
+    assert.equal(requests('session/resume').length, 1);
+    assert.ok(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf-8').includes('ws-token-abcdef123456'));
   });
 
   it('falls back to session/load without passing the replayed history on', async () => {

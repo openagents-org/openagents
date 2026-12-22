@@ -48,7 +48,15 @@
     "creds_json_has_entries": true,
     "keyless_model_prefixes": [
       "opencode/"
-    ]
+    ],
+    "status_args": [
+      "auth",
+      "list",
+      "--format",
+      "json",
+      "--standalone"
+    ],
+    "logged_in_pattern": "\"connections\"\\s*:\\s*\\[\\s*\\{"
   },
   "env_config": [
     {

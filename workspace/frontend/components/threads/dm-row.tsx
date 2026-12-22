@@ -1,5 +1,7 @@
 'use client';
 
+import type { ReactNode } from 'react';
+
 import { MessageCircle, MoreVertical, Pin, Star } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { agentLabel } from '@/lib/helpers';
@@ -28,9 +30,16 @@ interface DmRowProps {
   pendingDm: string | null;
   onSelect: (dmId: string) => void;
   onPreference: (dmId: string, update: { pinned?: boolean; starred?: boolean }) => void;
+  /** "Move to project" entries for the row menu, as on thread rows. */
+  projectActions?: ReactNode;
 }
 
-export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference }: DmRowProps) {
+/** The first 200 characters, cut between characters (never inside an emoji). */
+function previewLine(text: string) {
+  return Array.from(text).slice(0, 200).join('');
+}
+
+export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, onPreference, projectActions }: DmRowProps) {
   const { agents, currentSessionId, unreadDmSessionIds, unreadDmCounts, unreadSignals, currentUser } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -101,8 +110,10 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
             {shortcutKey && <Kbd>{shortcutKey}</Kbd>}
           </div>
         </div>
+        {/* Cut before it renders: a whole long message in a line that ends in an
+            ellipsis is still laid out in full, on every resize of the window. */}
         <p className={cn('truncate text-xs leading-snug', isUnread ? 'text-foreground/80' : 'text-muted-foreground')}>
-          {sender}: {displayHumanMentions(convo.lastMessage.content, humanNames)}
+          {sender}: {previewLine(displayHumanMentions(convo.lastMessage.content.slice(0, 400), humanNames))}
         </p>
       </div>
       {/* Same slot and button as the thread rows' menu. */}
@@ -127,6 +138,7 @@ export function DmRow({ convo, shortcutKey, onlinePeople, pendingDm, onSelect, o
               <DropdownMenuItem disabled={!!pendingDm} onSelect={() => onPreference(dmId, { starred: !convo.starred })}>
                 <Star />{t(convo.starred ? 'threads.unstar' : 'threads.star')}
               </DropdownMenuItem>
+              {projectActions}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, Mic, Square } from 'lucide-react';
+import { toast } from 'sonner';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/lib/utils';
@@ -12,13 +13,20 @@ import { humanMentionDisplay, editHumanMentionDraft, updateHumanMentionDraft } f
 import { ComposerAddMenu } from './composer-add-menu';
 import { ComposerAttachments } from './composer-attachments';
 import { ComposerMentionMenu } from './composer-mention-menu';
+import { pasteLongTextAsFile } from './composer-long-text';
 import { subscribeComposerAttach } from './composer-prefill';
 import { FILE_ACCEPT, useComposerFiles, type PendingFile } from './use-composer-files';
 import { useComposerMentions, type MentionItem } from './use-composer-mentions';
+import { useComposerTextarea } from './use-composer-textarea';
+import { DictationStatus } from './dictation-status';
+import { DictationMeter } from './dictation-meter';
+import { useDictation } from '@/lib/voice/use-dictation';
+import { recentForDictation } from '@/lib/voice/types';
+import { useWorkspace } from '@/lib/workspace-context';
+import { getActiveLocale } from '@/lib/i18n/active-locale';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 export type { PendingFile } from './use-composer-files';
-
-const MAX_TEXTAREA_HEIGHT = 200;
 
 interface ChatInputProps {
   conversationId: string | null;
@@ -36,14 +44,17 @@ interface ChatInputProps {
   onCreateRoutine?: () => void;
   /** v1.1 M5 — one-line note above the input (e.g. "you're adding information"). */
   hint?: string | null;
+  /** The thread's messages, for dictation: the last few go to the recogniser as hints for names and terms. */
+  threadMessages?: { messageType?: string; senderName: string; content: string }[];
 }
 
-export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint }: ChatInputProps) {
+export function ChatInput({ conversationId, onSend, disabled, className, agents = [], knowledge = [], draft, onDraftChange, onFocusChange, focusKey, onCreateRoutine, hint, threadMessages }: ChatInputProps) {
   const t = useT();
   const [message, setMessage] = React.useState(draft ?? '');
   const [showMentions, setShowMentions] = React.useState(false);
   const [mentionFilter, setMentionFilter] = React.useState('');
-  const [mentionIndex, setMentionIndex] = React.useState(0);
+  // -1 until an arrow key picks a row: the highlight then follows what was typed.
+  const [mentionIndex, setMentionIndex] = React.useState(-1);
   const [isFocused, setIsFocused] = React.useState(false);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const files = useComposerFiles(conversationId);
@@ -54,20 +65,14 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   }), [conversationId, addFiles]);
   const mentions = useComposerMentions({ conversationId, agents, knowledge, mentionFilter, showMentions });
   const { mentionPeople, mentionItems } = mentions;
+  // A whole agent name typed after @ already says who: Enter sends rather
+  // than asking for a pick, wherever in the sentence the @ is.
+  const typedAgent = agents.some((a) => a.agentName === mentionFilter);
+  const exactIndex = mentionItems.findIndex((item) => item.type === 'agent' && item.agent.agentName === mentionFilter);
+  // The list can shrink under the highlight (agents refreshed, filter typed).
+  const activeMention = mentionIndex < 0 ? Math.max(0, exactIndex)
+    : Math.max(0, Math.min(mentionIndex, mentionItems.length - 1));
   const displayMessage = humanMentionDisplay(message, mentionPeople).text;
-
-  // Auto-size the textarea to its content (capped), toggling a scrollbar past
-  // the cap. Centralized here so every path that changes `message` — typing,
-  // mention insert, draft restore on thread switch, send-clear — resizes
-  // consistently.
-  const resizeTextarea = React.useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    const capped = Math.min(ta.scrollHeight, MAX_TEXTAREA_HEIGHT);
-    ta.style.height = `${capped}px`;
-    ta.style.overflowY = ta.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
-  }, []);
 
   // Sync message state when draft prop changes (thread switch). Note: the draft
   // is controlled and round-trips on every keystroke, so this must NOT reset the
@@ -77,23 +82,83 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     setMessage(draft ?? '');
   }, [draft]);
 
-  // Keep the textarea sized to its content whenever the message changes.
-  // useLayoutEffect runs synchronously before paint, so there's no flicker.
-  React.useLayoutEffect(() => {
-    resizeTextarea();
-  }, [displayMessage, resizeTextarea]);
+  useComposerTextarea(textareaRef, displayMessage, focusKey);
 
-  // Auto-focus textarea when focusKey changes (thread opened/switched)
+  // Dictation: the microphone beside Send is a switch. What is said is added to the message as text;
+  // nothing is sent. The thread's last messages and the thread and agent names go along so the recogniser spells names
+  // and terms right.
+  const { sessions } = useWorkspace();
+  const messageRef = React.useRef(message); messageRef.current = message;
+  const threadMessagesRef = React.useRef(threadMessages); threadMessagesRef.current = threadMessages;
+  const dictation = useDictation({
+    context: () => ({
+      tiles: [],
+      other_threads: sessions.slice(0, 40).map((s) => ({ id: s.sessionId, title: s.title || '' })).filter((s) => s.title),
+      agents: agents.map((a) => a.agentName),
+      open_thread: conversationId,
+      draft: null,
+      ui_language: getActiveLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
+      dictation: true,
+      recent_messages: recentForDictation(threadMessagesRef.current || []),
+    }),
+    onText: (said) => {
+      // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
+      const before = messageRef.current;
+      const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
+      const next = !before.trim() ? said : before.replace(/\s+$/, '') + (cjk.test(before.slice(-1)) || cjk.test(said[0]) ? '' : ' ') + said;
+      messageRef.current = next;
+      setMessage(next);
+      onDraftChange?.(next);
+    },
+    onProblem: (problem) => {
+      if (problem === 'short') toast(t('dictation.tooShort'));
+      else if (problem === 'long') toast(t('dictation.tooLong'));
+      else toast.error(t(problem === 'microphone' ? 'dictation.noMicrophone' : 'dictation.noAnswer'));
+    },
+  });
+  const listening = dictation.phase === 'hearing' || dictation.phase === 'starting';
+  // The ring around the box follows the voice; the text lands with one sweep, keyed by the result so each plays once.
+  const ringRef = React.useRef<HTMLDivElement>(null);
+  const dictationPhase = dictation.phase === 'idle' ? undefined : dictation.phase;
+  const [arrived, setArrived] = React.useState<number | null>(null);
+  const heardAt = dictation.heard?.transcript ? dictation.heard.at : null;
   React.useEffect(() => {
-    if (focusKey != null && textareaRef.current) {
-      requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-      });
-    }
-  }, [focusKey]);
+    if (!heardAt) return;
+    setArrived(heardAt);
+    const timer = setTimeout(() => setArrived(null), 800);
+    return () => clearTimeout(timer);
+  }, [heardAt]);
+  // ⌘D on a Mac, Ctrl+D elsewhere, switches dictation from anywhere on the page: two keys for one hand, and
+  // with ⌘/Ctrl held the letter never types into the message box. It takes the browser's "bookmark this
+  // page" while the workspace is open. On a Mac, Ctrl+D stays the text field's delete-forward. With several
+  // message boxes on the page, one answers: the one with the cursor, else the one in the open dialog, else
+  // the first.
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+  const dictationKeys = isMac ? '⌘D' : 'Ctrl+D';
+  const dictationOn = dictation.available && !disabled;
+  const toggleDictation = dictation.toggle;
+  React.useEffect(() => {
+    if (!dictationOn) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      // The letter by what it types; by its position only when the layout types no Latin letter there.
+      const isD = e.key.toLowerCase() === 'd' || (e.code === 'KeyD' && !/^[a-z]$/i.test(e.key));
+      const held = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!isD || !held || e.shiftKey || e.altKey) return;
+      const mine = textareaRef.current;
+      if (!mine) return;
+      const boxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-dictation-box]')).filter((b) => b.offsetParent !== null);
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const chosen = boxes.find((b) => b === document.activeElement) || (dialog && boxes.find((b) => dialog.contains(b))) || boxes[0];
+      if (chosen !== mine) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      mine.focus();                              // the text lands here, and Enter sends it
+      toggleDictation();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [dictationOn, toggleDictation]);
 
   const agentNames = agents.map((a) => a.agentName);
   const hasContent = !!message.trim() || files.pendingFiles.length > 0;
@@ -156,17 +221,24 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     if (showMentions && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIndex((prev) => (prev + 1) % mentionItems.length);
+        setMentionIndex((activeMention + 1) % mentionItems.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionIndex((prev) => (prev - 1 + mentionItems.length) % mentionItems.length);
+        setMentionIndex((activeMention - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      const active = mentionItems[activeMention];
+      if (e.key === 'Enter' && !e.shiftKey && typedAgent && (mentionIndex < 0 || (active.type === 'agent' && active.agent.agentName === mentionFilter))) {
+        e.preventDefault();
+        setShowMentions(false);
+        handleSend();
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
-        insertMentionItem(mentionItems[mentionIndex]);
+        insertMentionItem(active);
         return;
       }
       if (e.key === 'Escape') {
@@ -201,7 +273,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     const atMatch = textBefore.match(/@([^\s@]*)$/);
     if (atMatch && (agents.length > 1 || knowledge.length > 0 || mentions.team.length > 0)) {
       setMentionFilter(atMatch[1]);
-      setMentionIndex(0);
+      setMentionIndex(-1);
       setShowMentions(true);
     } else {
       setShowMentions(false);
@@ -219,7 +291,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           agents={mentions.filteredAgents}
           knowledge={mentions.filteredKnowledge}
           sessions={mentions.sessions}
-          activeIndex={mentionIndex}
+          activeIndex={activeMention}
           availabilityOf={mentions.availabilityOf}
           onPick={insertMentionItem}
         />
@@ -237,10 +309,13 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
       {/* shadcn AI Elements Prompt Input: the hint and queued files on top,
           the growing textarea, then a toolbar row with the `+` menu on the
           left and the round send button on the right. */}
+      <div ref={ringRef} className="dictation-ring" data-dictation-phase={dictationPhase}>
       <InputGroup
         data-dragging={files.isDragging || undefined}
         className="bg-background data-dragging:border-dashed data-dragging:border-primary data-dragging:bg-primary/5"
       >
+        {dictation.phase === 'working' && !message && <div className="dictation-skeleton" aria-hidden><span /><span /></div>}
+        {arrived !== null && <div key={arrived} className="dictation-arrive" aria-hidden />}
         {files.isDragging && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg">
             <span className="text-sm font-medium text-primary">{t('chatInput.dropFilesHere')}</span>
@@ -258,18 +333,26 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
         )}
 
         <InputGroupTextarea
+          data-dictation-box
           ref={textareaRef}
           value={displayMessage}
           onChange={handleInput}
           onKeyDown={handleKeyDown}
-          onPaste={files.handlePaste}
+          onPaste={(e) => {
+            // Images first, as before; then a long text paste becomes a file.
+            files.handlePaste(e);
+            if (!e.defaultPrevented) pasteLongTextAsFile(e, addFiles);
+          }}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true); }}
           onBlur={() => { setIsFocused(false); onFocusChange?.(false); }}
-          placeholder={canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
+          placeholder={listening ? t('dictation.listening') : dictation.phase === 'working' ? '' : canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
           rows={1}
           disabled={disabled}
           data-chat-input
-          className="min-h-0 p-3"
+          // Height is set from the content in useComposerTextarea; sizing the
+          // field to its content as well made every layout of the page
+          // re-measure a pasted document, which froze the window.
+          className="field-sizing-fixed min-h-0 p-3"
         />
 
         <InputGroupAddon align="block-end">
@@ -277,11 +360,31 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
 
           <div className="ml-auto flex items-center gap-2">
             {/* Keyboard affordance for the global 'type anywhere' shortcut */}
-            {isFocused ? (
+            {dictationPhase ? (
+              <DictationMeter phase={dictation.phase} level={dictation.level} ring={ringRef} />
+            ) : isFocused ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.escHint')}>esc</Kbd>
             ) : !message ? (
               <Kbd className="hidden sm:inline-flex" title={t('chatInput.typeHint')}>i</Kbd>
             ) : null}
+
+            {/* The press is swallowed so the message box keeps the cursor: the dictated text lands there and Enter sends it. */}
+            {dictationOn && (
+              <WithTooltip label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}>
+                <InputGroupButton
+                  variant={listening ? 'default' : 'ghost'}
+                  size="icon-sm"
+                  className="rounded-full"
+                  data-dictate
+                  aria-label={t(listening ? 'dictation.stop' : 'dictation.start', { keys: dictationKeys })}
+                  aria-pressed={listening}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={dictation.toggle}
+                >
+                  {listening ? <Square className="fill-current" /> : <Mic />}
+                </InputGroupButton>
+              </WithTooltip>
+            )}
 
             {/* aria-disabled rather than disabled: a disabled control inside the
                 InputGroup dims the whole composer (has-disabled). */}
@@ -298,6 +401,8 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           </div>
         </InputGroupAddon>
       </InputGroup>
+      </div>
+      {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} />}
     </div>
   );
 }

@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils';
 import { destructiveIconClass } from '@/lib/destructive-icon';
 import { ExpandableError } from './expandable-error';
 import type { AgentToggle } from './use-agent-toggles';
+import { useAgentHealth } from '@/lib/agent-health-store';
+import { probeFailed } from '@/lib/collab';
 
 /**
  * One agent on a device: who it is and its state, the model it runs, a failing
@@ -43,7 +45,20 @@ export function NodeAgentItem({
 }) {
   const t = useT();
   const running = a.status === 'running';
-  const tone = online && running ? 'success' : online && a.status === 'error' ? 'destructive' : 'secondary';
+  const checking = !!useAgentHealth().get(a.name)?.checking;
+  // Running is not yet usable: the step after "starting" is the health check,
+  // so a running agent reads checking, available, needs attention or (no check
+  // has passed yet) not verified.
+  const health = online && running
+    ? checking ? 'checking' : probeFailed(a.probe) ? 'failed' : a.probe?.ok === true ? 'passed' : 'unverified'
+    : null;
+  const tone = health === 'passed' ? 'success'
+    : health === 'failed' || (online && a.status === 'error') ? 'destructive'
+    : health === 'checking' ? 'info' : 'secondary';
+  const label = health === 'checking' ? t('collab.checking')
+    : health === 'failed' ? t('connect.nodeAgentNeedsAttention')
+    : health === 'passed' ? t('collab.online')
+    : health === 'unverified' ? t('collab.unverified') : statusLabel;
 
   return (
     <Item variant="outline" size="sm" role="listitem" className="bg-background">
@@ -61,9 +76,11 @@ export function NodeAgentItem({
         </ItemDescription>
       </ItemContent>
       <ItemActions>
-        <Badge variant={tone}>
-          <span className={cn('size-1.5 rounded-full', tone === 'success' ? 'bg-success' : tone === 'destructive' ? 'bg-destructive' : 'bg-muted-foreground/60')} />
-          {statusLabel}
+        <Badge variant={tone} title={health ? statusLabel : undefined}>
+          {health === 'checking' ? <Spinner data-icon="inline-start" /> : (
+            <span className={cn('size-1.5 rounded-full', tone === 'success' ? 'bg-success' : tone === 'destructive' ? 'bg-destructive' : 'bg-muted-foreground/60')} />
+          )}
+          {label}
         </Badge>
       </ItemActions>
 
