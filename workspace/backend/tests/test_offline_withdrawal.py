@@ -93,6 +93,15 @@ def agent_post(client, workspace, channel, agent, content, message_type="status"
     assert r.status_code == 200, r.text
 
 
+def skip_notice(client, workspace, channel):
+    """agent-alpha's connector is back for one page of old messages, says it
+    skipped them (BaseAdapter._postNotice), and is gone before the next page."""
+    set_online(workspace, "agent-alpha", True)
+    agent_post(client, workspace, channel, "agent-alpha", "Skipped 500 message(s) sent more than 60 minutes ago "
+               "while this agent was offline — resend if still needed.", "chat", {"notice": True})
+    set_online(workspace, "agent-alpha", False)
+
+
 def stop(client, workspace, channel, agent, by="mia"):
     r = client.post("/v1/events", json={
         "type": "workspace.agent.control", "source": f"human:{by}",
@@ -198,6 +207,25 @@ class TestHandOver:
         set_online(workspace, "agent-alpha", False)  # then the lid closed
         post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
+
+    # WeJot Windows retest (12-22): the connector's own "Skipped 500 messages"
+    # counted as the agent at work, so a newer request it had not even read
+    # was taken for started: B got the job and A still ran it when it was back.
+    def test_a_skip_notice_does_not_mean_the_request_was_started(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        skip_notice(client, workspace, ch)
+        post(client, workspace, ch, "mia", "@agent-beta take over", reply_to=first)
+        assert first not in agent_poll(client, workspace, "agent-alpha")
+        assert [w["reason"] for w in record(first)[0]["withdrawn_from"]] == ["handed_over"]
+
+    def test_a_request_behind_a_skip_notice_is_still_pointed_out(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        skip_notice(client, workspace, ch)
+        post(client, workspace, ch, "mia", "@agent-beta update the docs")
+        [notice] = notices(workspace, ch, "offline_agent_pending")
+        assert notice.metadata_["pending_message_ids"] == [first]
 
     def test_a_thread_the_agent_reported_busy_is_left_alone(self, client, workspace, team):
         ch = thread(client, workspace)
@@ -422,6 +450,33 @@ class TestHandOverWaitsForApproval:
         assert len(agent_poll(client, workspace, "agent-beta")) == 1
         assert first not in agent_poll(client, workspace, "agent-alpha")
 
+    @pytest.mark.parametrize("skipped", ["before the reply", "while the approval waited"])
+    def test_approved_after_the_offline_agent_only_said_it_skipped_others(self, client, workspace, team, gated, skipped):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        if skipped == "before the reply":
+            skip_notice(client, workspace, ch)
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        if skipped == "while the approval waited":
+            skip_notice(client, workspace, ch)
+        self.approve(client, workspace)
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+        assert first not in agent_poll(client, workspace, "agent-alpha")
+        assert [w["reason"] for w in record(first)[0]["withdrawn_from"]] == ["handed_over"]
+        assert notices(workspace, ch, "offline_agent_handover_taken") == []
+
+    def test_a_skip_notice_before_the_reply_does_not_hide_the_hand_over(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        skip_notice(client, workspace, ch)
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        assert len(notices(workspace, ch, "offline_agent_handover_pending")) == 1
+        set_online(workspace, "agent-alpha", True)
+        agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat", {"in_reply_to": first})
+        self.approve(client, workspace)
+        assert agent_poll(client, workspace, "agent-beta") == []
+        assert len(notices(workspace, ch, "offline_agent_handover_taken")) == 1
+
     def test_started_as_asked_if_the_request_was_stopped_meanwhile(self, client, workspace, team, gated):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
@@ -577,6 +632,14 @@ class TestStopOnOfflineAgent:
         # Pressing it again finds nothing left and says nothing more.
         stop(client, workspace, ch, "agent-alpha")
         assert len(notices(workspace, ch, "offline_agent_stopped")) == 1
+
+    def test_stop_withdraws_a_request_behind_a_skip_notice(self, client, workspace, team):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        skip_notice(client, workspace, ch)
+        stop(client, workspace, ch, "agent-alpha")
+        assert first not in agent_poll(client, workspace, "agent-alpha")
+        assert record(first)[0]["withdrawn_from"][0]["reason"] == "stopped"
 
     def test_stop_on_an_online_agent_is_its_own_business(self, client, workspace, team):
         set_online(workspace, "agent-alpha", True)

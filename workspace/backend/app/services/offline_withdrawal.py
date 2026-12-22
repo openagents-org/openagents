@@ -31,7 +31,8 @@ when and why. A system notice in the thread says what was withdrawn.
 
 A request is withdrawn only while it is provably not started: the agent is
 offline, has posted nothing in the thread since the request, and its last
-heartbeat did not report the thread busy.
+heartbeat did not report the thread busy. The notices its connector posts by
+itself ("Skipped 3 message(s)...") are not the agent at work and do not count.
 """
 from __future__ import annotations
 
@@ -69,12 +70,21 @@ def _offline(member: Optional[WorkspaceMember]) -> bool:
     return member is not None and (member.status or "") != "removed" and not _member_is_online(member)
 
 
+def _is_notice():
+    """SQL: the connector posted this by itself (BaseAdapter._postNotice), not the agent at work.
+
+    Compared as text: agents write this metadata themselves, and casting an
+    odd value to a boolean is an error on Postgres. SQLite reads true as 1."""
+    return func.coalesce(cast(EventRecord.metadata_["notice"].as_string(), Text), "").in_(("true", "1"))
+
+
 def _last_post_at(db, workspace_id, channel_name: str, agent_name: str) -> int:
-    """When the agent last posted anything (a step, a status, a reply) in the thread."""
+    """When the agent last posted anything of its own (a step, a status, a reply) in the thread."""
     return db.execute(select(func.max(EventRecord.timestamp)).where(
         EventRecord.network_id == workspace_id,
         EventRecord.target == f"channel/{channel_name}",
         EventRecord.source == f"openagents:{agent_name}",
+        ~_is_notice(),
     )).scalar() or 0
 
 
@@ -216,9 +226,6 @@ def _acted_on(db, workspace, channel, agent_name: str, row) -> bool:
 
     Later posts say nothing about it: past the replay limit the connector skips
     the request, and what follows is that skip's own notice or other work."""
-    # Compared as text: agents write this metadata themselves, and casting an
-    # odd value to a boolean is an error on Postgres. SQLite reads true as 1.
-    is_notice = func.coalesce(cast(EventRecord.metadata_["notice"].as_string(), Text), "").in_(("true", "1"))
     return db.execute(select(EventRecord.id).where(
         EventRecord.network_id == workspace.id,
         EventRecord.type == MESSAGE_POSTED,
@@ -227,7 +234,7 @@ def _acted_on(db, workspace, channel, agent_name: str, row) -> bool:
         EventRecord.timestamp > row.timestamp,
         or_(
             EventRecord.metadata_["in_reply_to"].as_string() == row.id,
-            and_(EventRecord.timestamp <= row.timestamp + PENDING_WINDOW_MS, ~is_notice),
+            and_(EventRecord.timestamp <= row.timestamp + PENDING_WINDOW_MS, ~_is_notice()),
         ),
     ).limit(1)).first() is not None
 
