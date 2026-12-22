@@ -18,7 +18,7 @@ import re
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from openagents.core.onm_events import Event, WorkspaceEventTypes
 from openagents.core.onm_mods import EventRejected, PipelineContext, TransformMod
@@ -1171,6 +1171,10 @@ def _explicit_agent_targets(
     return None
 
 
+# Agent messages read per query while counting hops back to the last person.
+_HOP_PAGE = 200
+
+
 def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
     """True when agents already handed this thread to one another
     COMPLETION_ROUTING_MAX_HANDOFFS times since a person last wrote in it.
@@ -1200,12 +1204,25 @@ def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
         EventRecord.id != event.id,
         chat,
     ]
-    # Bounded: well past any limit (at most 20), counting only the routed ones.
-    replies = db.execute(select(EventRecord.metadata_).where(
-        *since_person, EventRecord.source.like("openagents:%"),
-    ).order_by(EventRecord.timestamp.desc()).limit(500)).scalars().all()
-    hops = sum(1 for meta in replies
-               if [t for t in ((meta or {}).get("target_agents") or []) if t != "__no_response__"])
+    # Walk back page by page until the limit is reached or the person's
+    # message is: any number of agent messages that woke nobody may sit
+    # between the hops, and they must not push earlier hops out of the count.
+    hops, last = 0, None
+    while hops < limit:
+        query = select(EventRecord.id, EventRecord.timestamp, EventRecord.metadata_).where(
+            *since_person, EventRecord.source.like("openagents:%"))
+        if last is not None:
+            query = query.where(or_(
+                EventRecord.timestamp < last.timestamp,
+                and_(EventRecord.timestamp == last.timestamp, EventRecord.id < last.id),
+            ))
+        rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc())
+                          .limit(_HOP_PAGE)).all()
+        hops += sum(1 for row in rows
+                    if [t for t in ((row.metadata_ or {}).get("target_agents") or []) if t != "__no_response__"])
+        if len(rows) < _HOP_PAGE:
+            break
+        last = rows[-1]
     if hops < limit:
         return False
     told = db.execute(select(EventRecord.id).where(
@@ -2651,6 +2668,9 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         event.metadata["from_non_director"] = True
         event.metadata["director_email"] = channel.director_email
 
+    # Routes whose agent-to-agent hops nothing else limits (see the hop cap below).
+    uncapped_route = False
+
     # ── Multi-agent channel: route per the thread's orchestration mode ──
     real_participants = [
         p for p in (channel.participants or [])
@@ -2698,6 +2718,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     elif len(real_participants) >= 2:
         from app.config import config
         mode = (getattr(channel, "orchestration_mode", None) or "dynamic").lower()
+        uncapped_route = True
 
         # An explicit @mention from a human is a direct addressing decision,
         # not a routing question — honor it deterministically instead of
@@ -2734,6 +2755,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
                 targets = _fallback_targets(event, channel, mentions, online_names, active_agents)
     # ── Single-agent channel ────────────────────────────────────────
     else:
+        uncapped_route = True
         if explicit is not None:
             targets = explicit
         else:
@@ -2741,11 +2763,12 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
 
     targets = [name for name in targets if name not in protected]
 
-    # Two agents opening each reply with "@the-other …" hand the turn back and
-    # forth for as long as they keep answering. Explicit hand-offs skip the
-    # router, so nothing else ends that: cap the run of agent-to-agent hops
-    # since a person last spoke in the thread.
-    if targets and explicit and event.source.startswith("openagents:") \
+    # Two agents handing the turn to each other ("@the-other …", or the router
+    # or the fallback picking the other one each time) go back and forth for
+    # as long as they keep answering. Cap the run of agent-to-agent hops since
+    # a person last spoke in the thread, whichever way each hop was chosen.
+    # Completion routing and reviewer hand-offs keep their own limits.
+    if targets and (explicit or uncapped_route) and event.source.startswith("openagents:") \
             and _agent_handoff_limit_reached(db, workspace, channel, event):
         targets = []
         event.metadata["loop_guard"] = "agent_handoff"

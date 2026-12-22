@@ -92,3 +92,78 @@ def test_replies_that_hand_off_to_nobody_do_not_count(client, workspace, team, m
     s = TestingSessionLocal()
     assert not [r for r in s.execute(select(EventRecord)).scalars() if (r.metadata_ or {}).get("loop_guard")]
     s.close()
+
+
+# WeJot Windows retest (12-22): only the newest 500 agent messages were read,
+# so enough messages that woke nobody pushed earlier hops out of the count.
+@pytest.mark.parametrize("plain", [5, 6, 7])
+def test_messages_that_wake_nobody_never_reset_the_count(client, workspace, team, monkeypatch, plain):
+    import app.mods.workspace_mod as workspace_mod
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    monkeypatch.setattr(workspace_mod, "_HOP_PAGE", 3)  # the 500 rows, scaled down
+    ch = thread(client, workspace)
+    set_mode(workspace, ch, "passive")
+    post(client, workspace, ch, "mia", "@agent-alpha draft the release plan")
+    assert ping_pong(client, workspace, ch, LIMIT + 1)[-1]["target_agents"] == ["__no_response__"]
+
+    for i in range(plain):
+        assert agent_says(client, workspace, ch, "agent-alpha", f"plain {i}")["target_agents"] == ["__no_response__"]
+    again = agent_says(client, workspace, ch, "agent-alpha", "@agent-beta review once more")
+
+    assert again["target_agents"] == ["__no_response__"]
+    assert len(notices(workspace, ch, "agent_handoff_limit")) == 1
+    post(client, workspace, ch, "mia", "@agent-alpha go on")
+    assert agent_says(client, workspace, ch, "agent-alpha", "@agent-beta over to you")["target_agents"] == ["agent-beta"]
+
+
+@pytest.fixture
+def router(monkeypatch):
+    """A routing model that always picks the agent that did not just speak."""
+    import app.mods.workspace_mod as workspace_mod
+    calls = []
+
+    async def route(channel, event, db, workspace, **kwargs):
+        calls.append(event.source)
+        return ["agent-beta" if event.source == "openagents:agent-alpha" else "agent-alpha"]
+    monkeypatch.setattr(config, "ROUTER_LLM_ENABLED", True)
+    monkeypatch.setattr(workspace_mod, "_routing_model_configured", lambda: True)
+    monkeypatch.setattr(workspace_mod, "_route_with_llm", route)
+    return calls
+
+
+# WeJot Windows retest (12-22): hops the router chose were never counted
+# against the limit, so a workflow thread went on past it.
+@pytest.mark.parametrize("explicit_hops", [LIMIT, 0])
+def test_hops_the_router_chose_count_too(client, workspace, team, monkeypatch, router, explicit_hops):
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    ch = thread(client, workspace)
+    set_mode(workspace, ch, "workflow")
+    post(client, workspace, ch, "mia", "@agent-alpha draft the release plan")
+
+    turns = ping_pong(client, workspace, ch, explicit_hops)
+    for i in range(explicit_hops, LIMIT + 2):
+        sender = "agent-alpha" if i % 2 == 0 else "agent-beta"
+        turns.append(agent_says(client, workspace, ch, sender, f"done with step {i}, carrying on"))
+
+    assert [t["target_agents"] for t in turns[:LIMIT]] == [["agent-beta"], ["agent-alpha"]] * (LIMIT // 2)
+    assert [t["target_agents"] for t in turns[LIMIT:]] == [["__no_response__"]] * 2
+    assert len(notices(workspace, ch, "agent_handoff_limit")) == 1
+    post(client, workspace, ch, "mia", "@agent-alpha keep going")
+    assert agent_says(client, workspace, ch, "agent-alpha", "next step")["target_agents"] == ["agent-beta"]
+
+
+def test_hops_the_fallback_chose_count_too(client, workspace, team, monkeypatch):
+    """No routing model: the fallback hands an agent's message to the thread's master."""
+    import app.mods.workspace_mod as workspace_mod
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", 2)
+    monkeypatch.setattr(workspace_mod, "_routing_model_configured", lambda: False)
+    ch = thread(client, workspace)
+    set_mode(workspace, ch, "workflow")
+    s = TestingSessionLocal()
+    row = s.execute(select(Channel).where(Channel.workspace_id == workspace["id"], Channel.name == ch)).scalar_one()
+    row.master_agent = "agent-alpha"
+    s.commit(); s.close()
+    post(client, workspace, ch, "mia", "@agent-beta start")
+    hops = [agent_says(client, workspace, ch, "agent-beta", f"step {i} done")["target_agents"] for i in range(3)]
+    assert hops == [["agent-alpha"], ["agent-alpha"], ["__no_response__"]]
+
