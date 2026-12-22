@@ -48,9 +48,13 @@ class WorkspaceMod(TransformMod):
             approved = context.extra["approved_service_agent"]
             event.metadata["target_agents"] = [approved]
             # A reply that handed an offline agent's request to this agent
-            # takes it back from the offline one now that this one starts.
+            # takes it back from the offline one now that this one starts, or
+            # keeps this one from starting if that one picked it up meanwhile.
+            # Every agent the message names counts: one it asked to carry on
+            # is not handing anything over.
             content = str((event.payload or {}).get("content") or "")
-            _review_offline_handover(event, context, _extract_mentions(content, [approved]), remind=False)
+            names = sorted(_active_agent_names(context.extra["db"], context.extra["workspace"]))
+            _review_offline_handover(event, context, _extract_mentions(content, names), on_approval=True)
             apply_instructions(event, context)
             return event
         # An authenticated routing-choice endpoint supplies this in server
@@ -79,7 +83,7 @@ class WorkspaceMod(TransformMod):
         return event
 
 
-def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, remind: bool = True) -> None:
+def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, on_approval: bool = False) -> None:
     """A person @mentioned agents in a thread: settle what offline agents still
     hold from them (services/offline_withdrawal). Never fails the message."""
     if not (event.source or "").startswith("human:") or not (event.target or "").startswith("channel/"):
@@ -96,7 +100,7 @@ def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, remi
         from app.services.offline_withdrawal import review_handover
         # A savepoint: a failure here must not abort the message's own write.
         with db.begin_nested():
-            review_handover(db, workspace, channel, event, mentioned=mentioned, remind=remind)
+            review_handover(db, workspace, channel, event, mentioned=mentioned, on_approval=on_approval)
     except Exception:
         logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
 

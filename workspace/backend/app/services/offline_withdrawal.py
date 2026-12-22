@@ -14,7 +14,9 @@ Two explicit moves take such a request back from the offline agent:
 * **Handing one request over.** A person replies to their earlier request and
   @mentions another agent. That one request is withdrawn from the offline
   agent once the new agent really gets it: straight away, or when an approval
-  lets the new agent start.
+  lets the new agent start. If the offline agent comes back and picks the
+  request up while the approval waits, the approved agent does not start on
+  it, so the two never do the same job; a notice says so.
 
 A plain @mention of another agent withdraws nothing. Asking two agents for two
 things is ordinary parallel work, and the server cannot tell "B instead of A"
@@ -208,6 +210,38 @@ def _already_told(db, workspace, channel, agent_name: str, ids: Iterable[str], s
     return ids <= told
 
 
+def _held_for_approval(db, workspace, channel, agent_name: str, row) -> bool:
+    """A hand-over of this request away from the agent waited for an approval
+    (an ``offline_agent_handover_pending`` notice named it)."""
+    for meta in db.execute(select(EventRecord.metadata_).where(
+        EventRecord.network_id == workspace.id,
+        EventRecord.type == MESSAGE_POSTED,
+        EventRecord.target == f"channel/{channel.name}",
+        EventRecord.source == NOTICE_SOURCE,
+        EventRecord.timestamp >= row.timestamp,
+        EventRecord.metadata_["system_notice"].as_string() == "offline_agent_handover_pending",
+        EventRecord.metadata_["agent"].as_string() == agent_name,
+    )).scalars():
+        if row.id in ((meta or {}).get("pending_message_ids") or []):
+            return True
+    return False
+
+
+def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> bool:
+    """The agent has run, or is about to run, this request it still holds."""
+    if agent_name not in _targets(row):
+        return False  # withdrawn meanwhile (Stop)
+    member = _member(db, workspace.id, agent_name)
+    if member is None or (member.status or "") == "removed":
+        return False
+    if _last_post_at(db, workspace.id, channel.name, agent_name) > row.timestamp:
+        return True
+    if row.timestamp <= now_ts - PENDING_WINDOW_MS:
+        return False  # its connector skips requests this old
+    # Online, its next poll returns it; a thread reported busy is running.
+    return not _offline(member) or channel.name in (member.busy_channels or [])
+
+
 def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> List[str]:
     """Agents whose start on this very message waits for someone's approval."""
     names = [n for n in names if n]
@@ -225,7 +259,7 @@ def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> L
 
 
 def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
-                    remind: bool = True) -> int:
+                    on_approval: bool = False) -> int:
     """A person @mentioned agents in the thread. Settle what offline agents
     still hold from them; returns how many requests were withdrawn.
 
@@ -233,9 +267,11 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
     approval gate): it lists who starts on this message now. A reply to one of
     the person's earlier requests hands that request over and withdraws it
     from the offline agent, if someone starts on the reply now. When the start
-    waits for an approval, the request stays until then; the approved message
-    comes back here with ``remind=False``. Other waiting requests are only
-    pointed out, never withdrawn.
+    waits for an approval, the request stays until then, and the approved
+    message comes back here with ``on_approval``. If the offline agent picked
+    the request up in between, the approved agent is not started on it after
+    all (``target_agents`` becomes no-response). Other waiting requests are
+    only pointed out, never withdrawn.
     """
     sender = event.source or ""
     mentioned = {n for n in mentioned if n and n != NO_RESPONSE}
@@ -247,6 +283,30 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
     since = event.timestamp - PENDING_WINDOW_MS
     original = _replied_request(db, workspace, channel, event)
     awaiting = _awaiting_approval(db, workspace, channel, event, mentioned - set(routed)) if original else []
+
+    if on_approval and original is not None and routed:
+        # While the approval waited, the agent the request was handed away
+        # from took it after all: starting the approved one now would have
+        # both do the same job.
+        taken = [name for name in _targets(original) if name not in addressed
+                 and _held_for_approval(db, workspace, channel, name, original)
+                 and _picked_up(db, workspace, channel, name, original, event.timestamp)]
+        if taken:
+            event.metadata["target_agents"] = [NO_RESPONSE]
+            event.metadata["handover_taken_by"] = taken
+            to = _names(routed)
+            logger.info("offline_withdrawal: %s picked up the request handed to %s in %s before approval",
+                        _names(taken), to, channel.name)
+            _post_system_notice(
+                db, workspace, channel.name,
+                f"ℹ️ {_names(taken)} picked up the request you replied to before {to} "
+                f"was approved, so {to} was not started on it, to keep both from doing the same work. "
+                f"Mention {to} again if you still want {to} on it.",
+                notice="offline_agent_handover_taken",
+                extra={"agent": taken[0], "handed_to": sorted(routed),
+                       "withdrawn_message_ids": [], "pending_message_ids": []},
+            )
+            return 0
 
     candidates = []
     for name in [*(_targets(original) if original else []),
@@ -280,7 +340,7 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
                 f"until {_names(awaiting)} is approved to start it, and is withdrawn from {agent_name} then.")
         else:
             rest = waiting
-        if remind and rest and not _already_told(db, workspace, channel, agent_name, [r.id for r in rest], since):
+        if not on_approval and rest and not _already_told(db, workspace, channel, agent_name, [r.id for r in rest], since):
             # The reply is the move to point at: an agent that never started
             # has no Stop in the thread's run strip to press.
             n = len(rest)

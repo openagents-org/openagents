@@ -290,6 +290,120 @@ class TestHandOverWaitsForApproval:
         assert record(first)[0]["target_agents"] == ["agent-alpha"]
         assert first in agent_poll(client, workspace, "agent-alpha")
 
+    def approve(self, client, workspace, expect=200):
+        approval = self.pending_approval(workspace)
+        r = client.post(f"/v1/approvals/{approval}/approve", headers={"Authorization": "Bearer ned"},
+                        json={"network": workspace["id"]})
+        assert r.status_code == expect, r.text
+        return r
+
+    # WeJot Windows retest (12-22): the offline agent came back and did the job
+    # while the approval waited; approving then started the new agent on it too.
+    @pytest.mark.parametrize("came_back", ["replied", "online"])
+    def test_not_started_if_the_offline_agent_took_it_meanwhile(self, client, workspace, team, gated, came_back):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        set_online(workspace, "agent-alpha", True)
+        assert first in agent_poll(client, workspace, "agent-alpha")
+        if came_back == "replied":
+            agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat")
+
+        self.approve(client, workspace)
+
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert agent_poll(client, workspace, "agent-beta") == []
+        assert notices(workspace, ch, "offline_agent_handed_over") == []
+        [notice] = notices(workspace, ch, "offline_agent_handover_taken")
+        assert notice.metadata_["agent"] == "agent-alpha"
+        assert "agent-beta was not started" in notice.payload["content"]
+
+    def test_started_as_asked_if_nobody_took_it(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        self.approve(client, workspace)
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+        assert first not in agent_poll(client, workspace, "agent-alpha")
+
+    def test_started_as_asked_if_the_request_was_stopped_meanwhile(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        stop(client, workspace, ch, "agent-alpha")
+        self.approve(client, workspace)
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+        assert notices(workspace, ch, "offline_agent_handover_taken") == []
+
+    # WeJot Windows retest (12-22): a reply asking A to carry on and B to help
+    # lost A's request once B was approved: the approved copy only knew B.
+    @pytest.mark.parametrize("content", [
+        "@agent-alpha @agent-beta alpha carries on, beta writes the tests",
+        "@agent-beta @agent-alpha beta writes the tests, alpha carries on",
+    ])
+    def test_an_agent_the_reply_asked_to_carry_on_keeps_its_request(self, client, workspace, team, gated, content):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        reply, meta = post(client, workspace, ch, "mia", content, reply_to=first)
+        assert meta["target_agents"] == ["agent-alpha"]
+
+        self.approve(client, workspace)
+
+        meta, _ = record(first)
+        assert meta["target_agents"] == ["agent-alpha"] and "withdrawn_from" not in meta
+        assert notices(workspace, ch, "offline_agent_handed_over") == []
+        assert {first, reply} <= set(agent_poll(client, workspace, "agent-alpha"))
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+
+    # WeJot Windows retest (12-22): approving a request for an agent removed in
+    # the meantime started it anyway and took the work from the offline agent.
+    @pytest.mark.parametrize("how", ["removed", "deleted"])
+    def test_an_agent_removed_while_waiting_cannot_be_started(self, client, workspace, team, gated, how):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        s = TestingSessionLocal()
+        beta = s.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace["id"],
+                                                       WorkspaceMember.agent_name == "agent-beta")).scalar_one()
+        if how == "removed":
+            beta.status = "removed"
+        else:
+            s.delete(beta)
+        s.commit(); s.close()
+
+        r = self.approve(client, workspace, expect=409)
+
+        assert "agent-beta was removed" in r.text
+        assert self.pending_approval(workspace)  # still there to reject
+        assert record(first)[0]["target_agents"] == ["agent-alpha"]
+        assert notices(workspace, ch, "offline_agent_handed_over") == []
+        assert first in agent_poll(client, workspace, "agent-alpha")
+
+    def test_an_agent_that_is_only_offline_can_be_started(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        set_online(workspace, "agent-beta", False)
+        self.approve(client, workspace)
+        assert record(first)[0]["target_agents"] == ["__no_response__"]
+
+    # WeJot Windows retest (12-22): the hand-over check's savepoint released
+    # the approval push before the message committed.
+    def test_the_reviewer_is_pushed_once_the_message_is_committed(self, client, workspace, team, gated, monkeypatch):
+        import app.services.notify as notify_mod
+        import app.services.push as push_mod
+        sent = []
+        monkeypatch.setattr(notify_mod, "SessionLocal", TestingSessionLocal)
+        monkeypatch.setattr(notify_mod, "_dispatch", notify_mod._send)  # in-line, so the order is fixed
+        monkeypatch.setattr(push_mod, "fanout_for_notification", lambda snapshot: sent.append(snapshot))
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+
+        assert self.pending_approval(workspace)
+        assert [p["recipient_email"] for p in sent] == ["ned@acme.test"]
+
 
 def backdate(message_id, minutes):
     s = TestingSessionLocal()
