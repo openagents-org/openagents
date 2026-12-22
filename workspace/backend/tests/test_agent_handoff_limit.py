@@ -167,3 +167,94 @@ def test_hops_the_fallback_chose_count_too(client, workspace, team, monkeypatch)
     hops = [agent_says(client, workspace, ch, "agent-beta", f"step {i} done")["target_agents"] for i in range(3)]
     assert hops == [["agent-alpha"], ["agent-alpha"], ["__no_response__"]]
 
+
+
+def system_says(db, workspace, channel, source, content, targets, metadata=None):
+    """A message the backend posts itself (a routine firing, a watch waking its
+    agent, a workflow step), through the pipeline as those do."""
+    import asyncio
+    from openagents.core.onm_events import Event
+    from openagents.core.onm_mods import PipelineContext
+    from app.models import Workspace
+    from app.pipeline_factory import pipeline
+
+    row = db.execute(select(Workspace).where(Workspace.id == workspace["id"])).scalar_one()
+    event = Event(
+        type="workspace.message.posted", source=source, target=f"channel/{channel}",
+        payload={"content": content, "message_type": "chat"},
+        metadata={"target_agents": list(targets), **(metadata or {})},
+        visibility="channel", network=str(row.id),
+    )
+    ctx = PipelineContext(network_id=str(row.id), agent_address=source, db=db,
+                          workspace=row, token=row.password_hash)
+    asyncio.run(pipeline.process(event, ctx))
+    db.commit()
+    return event.metadata or {}
+
+
+# Review of #1601: only a person's message reset the count, so a thread that
+# routines, watches or a workflow keep going stopped handing off after the
+# limit in all and stayed stopped until somebody wrote.
+@pytest.mark.parametrize("source", ["system:routine", "system:watch", "system:workflow"])
+def test_a_system_triggered_message_starts_a_new_run(client, db, workspace, team, monkeypatch, source):
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    ch = thread(client, workspace)
+    post(client, workspace, ch, "mia", "@agent-alpha set this up")
+
+    for run in range(3):
+        woke = system_says(db, workspace, ch, source, f"Run {run}: check the build", ["agent-alpha"])
+        assert woke["target_agents"] == ["agent-alpha"]
+        turns = ping_pong(client, workspace, ch, LIMIT)
+        assert [t["target_agents"] for t in turns] == [["agent-beta"], ["agent-alpha"]] * (LIMIT // 2), f"run {run}"
+    assert notices(workspace, ch, "agent_handoff_limit") == []
+
+    # Within one run the limit holds as before.
+    assert ping_pong(client, workspace, ch, 1)[0]["target_agents"] == ["__no_response__"]
+    assert len(notices(workspace, ch, "agent_handoff_limit")) == 1
+    # ... and the next run is delivered again.
+    system_says(db, workspace, ch, source, "Next run", ["agent-alpha"])
+    assert ping_pong(client, workspace, ch, 1)[0]["target_agents"] == ["agent-beta"]
+
+
+def test_agents_alone_still_stop_at_the_limit(client, workspace, team, monkeypatch):
+    """No person and no system message in between: nothing resets the count."""
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    ch = thread(client, workspace)
+    post(client, workspace, ch, "mia", "@agent-alpha draft the release plan")
+    turns = ping_pong(client, workspace, ch, LIMIT * 3)
+    assert [t["target_agents"] for t in turns[LIMIT:]] == [["__no_response__"]] * (LIMIT * 2)
+    assert len(notices(workspace, ch, "agent_handoff_limit")) == 1
+
+
+def test_the_limit_notice_does_not_reset_the_count(client, workspace, team, monkeypatch):
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    ch = thread(client, workspace)
+    post(client, workspace, ch, "mia", "@agent-alpha draft the release plan")
+    ping_pong(client, workspace, ch, LIMIT)
+    assert agent_says(client, workspace, ch, "agent-alpha", "@agent-beta again")["target_agents"] == ["__no_response__"]
+    [notice] = notices(workspace, ch, "agent_handoff_limit")
+    assert notice.source == "system:workspace"
+    # The notice is the newest non-agent message in the thread by now.
+    for i in range(3):
+        held = agent_says(client, workspace, ch, "agent-beta", f"@agent-alpha and again ({i})")
+        assert held["target_agents"] == ["__no_response__"]
+    assert len(notices(workspace, ch, "agent_handoff_limit")) == 1
+
+
+@pytest.mark.parametrize("source,targets,metadata", [
+    # A system message that woke nobody (a workflow's "run finished" line).
+    ("system:workflow", ["__no_response__"], None),
+    # Any other notice, whatever it is posted as and whoever it names.
+    ("system:workspace", ["agent-alpha"], None),
+    ("system:workflow", ["agent-alpha"], {"system_notice": "offline_withdrawn"}),
+    # A timer is set by an agent for itself: not new work from outside.
+    ("system:timer", ["agent-alpha"], None),
+])
+def test_system_messages_that_start_no_work_do_not_reset_the_count(client, db, workspace, team, monkeypatch,
+                                                                    source, targets, metadata):
+    monkeypatch.setattr(config, "COMPLETION_ROUTING_MAX_HANDOFFS", LIMIT)
+    ch = thread(client, workspace)
+    post(client, workspace, ch, "mia", "@agent-alpha draft the release plan")
+    ping_pong(client, workspace, ch, LIMIT)
+    system_says(db, workspace, ch, source, "FYI", targets, metadata)
+    assert agent_says(client, workspace, ch, "agent-alpha", "@agent-beta again")["target_agents"] == ["__no_response__"]

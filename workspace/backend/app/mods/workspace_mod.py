@@ -1177,10 +1177,21 @@ def _explicit_agent_targets(
 # Agent messages read per query while counting hops back to the last person.
 _HOP_PAGE = 200
 
+# Non-agent sources whose messages never start a new run of hand-offs, even
+# when they address an agent: this module's own notices (the limit notice
+# among them, which would otherwise lift the limit it reports), and a timer,
+# which an agent sets for itself, so two agents could get past the limit by
+# setting one each turn.
+_NO_NEW_RUN_SOURCES = ("system:workspace", "system:timer")
+
 
 def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
     """True when agents already handed this thread to one another
-    COMPLETION_ROUTING_MAX_HANDOFFS times since a person last wrote in it.
+    COMPLETION_ROUTING_MAX_HANDOFFS times since new work last started in it:
+    since a person last wrote, or since a message from outside the agents
+    (a routine firing, a watch waking its agent, a workflow step) last
+    addressed one of them. A thread run by automation would otherwise stop
+    handing off after that many hops in all, until a person posted.
 
     The message is still stored and shown; it just wakes nobody. The first
     time in a run, a notice tells the people in the thread how to go on.
@@ -1190,11 +1201,20 @@ def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
     limit = config.COMPLETION_ROUTING_MAX_HANDOFFS
     thread = f"channel/{channel.name}"
     chat = func.coalesce(EventRecord.payload["message_type"].as_string(), "chat") == "chat"
+    # A system message starts a run only when it woke an agent: target_agents
+    # is either real names or the one "nobody" marker, so the first entry
+    # tells. Notices carry the marker and `system_notice`; neither counts.
+    woke_an_agent = and_(
+        EventRecord.source.notlike("openagents:%"),
+        EventRecord.source.notin_(_NO_NEW_RUN_SOURCES),
+        EventRecord.metadata_["system_notice"].as_string().is_(None),
+        func.coalesce(EventRecord.metadata_[("target_agents", 0)].as_string(), "__no_response__") != "__no_response__",
+    )
     person_at = db.execute(select(func.max(EventRecord.timestamp)).where(
         EventRecord.network_id == workspace.id,
         EventRecord.target == thread,
         EventRecord.type == "workspace.message.posted",
-        EventRecord.source.like("human:%"),
+        or_(EventRecord.source.like("human:%"), woke_an_agent),
         EventRecord.timestamp <= event.timestamp,
         chat,
     )).scalar() or 0
