@@ -135,6 +135,25 @@ function authFlavor(entry, agentEnv) {
   return hasKeyField ? 'api_key' : 'cli_login';
 }
 
+// A value no HTTP header can carry. Often the key, such as Chinese text pasted
+// into the key field. fetch says "Cannot convert argument to a ByteString
+// because the character at index 7 has a value of 23567…" (daily errors
+// dashboard, 2026-12-22; index 7 is right after "Bearer "), Node's http
+// "Invalid character in header content ["authorization"]".
+const KEY_CHARACTER = /cannot convert argument to a bytestring|invalid character in header content \["?(?:authorization|x-api-key)/i;
+const KEY_CHARACTER_MESSAGE = 'The API key contains a character that cannot be part of a key (Chinese text or a '
+  + 'full-width symbol, for example), so the request was never sent. Paste the key again, on its own.';
+
+/**
+ * Whether one of the agent's own keys holds such a character. The error does
+ * not name the header, and a custom one with a Chinese name in it fails the
+ * same way, so the key is blamed only when it is the key.
+ */
+function keyHasBadCharacter(env) {
+  return Object.entries(env || {}).some(([name, value]) => /(?:KEY|TOKEN)$/i.test(name)
+    && typeof value === 'string' && /[^\t\x20-\x7e\x80-\xff]/.test(value.trim()));
+}
+
 /**
  * Classify a failed live check into a code. Pattern-matches the combined
  * output; callers turn the code into guidance via buildGuidance().
@@ -733,9 +752,34 @@ const PROBE_NOISE = new RegExp([
  */
 const CODEX_WS_FALLBACK = /^\s*warning: Falling back from WebSockets to HTTPS transport\.\s*/i;
 
+// The window titles a CLI sets, `ESC ]0;claude · not logged in BEL`: quoted as
+// the reason with the escape codes in it (2026-12-22). A line that is only a
+// title is read as its text, which may be all the CLI said.
+const TERMINAL_TITLE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g;
+
+function withoutTitles(line) {
+  const titles = line.match(TERMINAL_TITLE);
+  if (!titles) return line;
+  const rest = line.replace(TERMINAL_TITLE, '');
+  if (rest.trim()) return rest;
+  return titles[titles.length - 1].replace(/^\x1b\]\d*;?/, '').replace(/(?:\x07|\x1b\\)$/, '');
+}
+
+/**
+ * Output without its long bullet lists. CodeBuddy refuses a model with a
+ * sentence and then every model the account has; the tail of that was a list
+ * with the sentence cut off (2026-12-21).
+ */
+function withoutLists(text) {
+  const lines = String(text).split('\n');
+  const isItem = (l) => /^[-*•] \S+$/.test(l);
+  const kept = lines.filter((l) => !isItem(l));
+  return kept.length && lines.length - kept.length > 3 ? kept.join('\n') : text;
+}
+
 /** One line of CLI output with the notices above taken off; '' when it was only notice. */
 function probeLine(line) {
-  const l = String(line).replace(CODEX_WS_FALLBACK, '').trim();
+  const l = withoutTitles(String(line)).replace(CODEX_WS_FALLBACK, '').trim();
   return l && !PROBE_NOISE.test(l) ? l : '';
 }
 
@@ -802,7 +846,7 @@ function failureMessage(res, code, timeoutMs) {
   const lastErrorish = (ls) => [...ls].reverse().find((l) => ERRORISH.test(l));
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
-    || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
+    || withoutLists(lines(res.stderr).join('\n')) || withoutLists(lines(res.stdout).join('\n'));
   const picked = telling || fallback;
   const page = htmlPageSummary(picked) || pageAfter(res, picked);
   const detail = page || tail(picked, OUTPUT_CAP);
@@ -942,6 +986,9 @@ async function probeAgentType(connector, type, opts = {}) {
     durationMs: Date.now() - startedAt,
     guidance: [],
     ...fields,
+    ...(!fields.ok && KEY_CHARACTER.test(fields.message || '') && keyHasBadCharacter(agentEnv)
+      ? { code: CODE.INVALID_API_KEY, message: KEY_CHARACTER_MESSAGE, guidance: buildGuidance(CODE.INVALID_API_KEY, entry, agentEnv) }
+      : {}),
   });
 
   const entry = connector.registry.getEntry(type);

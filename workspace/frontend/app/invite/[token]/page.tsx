@@ -20,7 +20,7 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
   const { token } = use(params);
   const router = useRouter();
   const t = useT();
-  const { user, idToken, loading: authLoading, signOut } = useOpenAgentsAuth();
+  const { user, idToken, loading: authLoading, signOut, insideApp } = useOpenAgentsAuth();
 
   const [peek, setPeek] = useState<InvitePeek | null>(null);
   const [peekError, setPeekError] = useState(false);
@@ -140,14 +140,17 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
           </Button>
           <p className="text-xs text-muted-foreground">
             {t('invitePage.signedInAs', { email: user.email })}{' '}
-            <Button
-              type="button"
-              mode="link"
-              className="text-xs whitespace-normal text-inherit underline hover:text-foreground"
-              onClick={() => goToCentralLogout(signOut)}
-            >
-              {t('invitePage.switchAccount')}
-            </Button>
+            {/* Inside the mobile app the account is the app's; it can't be switched from here. */}
+            {!insideApp && (
+              <Button
+                type="button"
+                mode="link"
+                className="text-xs whitespace-normal text-inherit underline hover:text-foreground"
+                onClick={() => goToCentralLogout(signOut)}
+              >
+                {t('invitePage.switchAccount')}
+              </Button>
+            )}
           </p>
           {acceptError && <p className="text-xs text-destructive">{acceptError}</p>}
         </div>

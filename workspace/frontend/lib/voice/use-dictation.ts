@@ -17,6 +17,8 @@ export type DictationProblem = 'microphone' | 'server' | 'short' | 'long';
 
 /** The microphone is let go after this long without use; the next start opens it again. */
 const KEEP_OPEN_MS = 120_000;
+/** How long to wait for the text of one recording: five minutes of speech is a 10 MB upload plus about ten seconds of work. */
+const DICTATION_ANSWER_MS = 120_000;
 
 /** Whether the server has a speech server set up. Asked once per page, not once per message box. */
 let configured: Promise<boolean> | null = null;
@@ -81,7 +83,7 @@ export function useDictation({ context, onText, onProblem }: {
     setPending((n) => n + 1);
     chainRef.current = chainRef.current.then(async () => {
       try {
-        const result = await workspaceApi.voiceCommand(wav, contextRef.current(), AbortSignal.timeout(30_000));
+        const result = await workspaceApi.voiceCommand(wav, contextRef.current(), AbortSignal.timeout(DICTATION_ANSWER_MS));
         const said = (result.transcript || '').trim();
         if (said) textRef.current(said);
         setHeard({ transcript: said, at: Date.now() });

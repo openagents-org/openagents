@@ -309,6 +309,58 @@ describe('Codex: the reference once per thread', () => {
   });
 });
 
+describe('Codex: a lead-in line is not posted as the answer', { skip: IS_WINDOWS }, () => {
+  let root;
+  const script = (name, lines) => {
+    const entry = path.join(root, `${name}.js`);
+    fs.writeFileSync(entry, [
+      "process.stdin.resume();",
+      "process.stdin.on('end', () => {",
+      "  const out = (e) => process.stdout.write(JSON.stringify(e) + '\\n');",
+      "  out({ type: 'thread.started', thread_id: 't-1' });",
+      "  out({ type: 'turn.started' });",
+      ...lines,
+      "  out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });",
+      "  process.exit(0);",
+      "});",
+    ].join('\n'));
+    const bin = path.join(root, name);
+    fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${entry}" "$@"\n`);
+    fs.chmodSync(bin, 0o755);
+    return bin;
+  };
+  const LEAD = "  out({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: 'I will check the agent list.' } });";
+  const CMD = "  out({ type: 'item.completed', item: { id: 'i2', type: 'command_execution', command: 'curl x', exit_code: 0, output: '' } });";
+  before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-codex-leadin-')); });
+  after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  const make = () => Object.assign(Object.create(CodexAdapter.prototype), {
+    agentEnv: { ...process.env }, _channelThreads: {}, _channelProcesses: {}, workingDir: root,
+    _log() {}, _saveSessions() {}, _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
+    _effectiveMode: () => 'execute',
+    sendThinking: async () => {}, sendStatus: async () => {},
+  });
+
+  it('says so when Codex ends after its commands with no final answer', async () => {
+    const bin = script('codex-empty', [LEAD, CMD]);
+    const r = await make()._spawnCodex([bin, 'exec', '--json'], process.env, 'c1', 'hi');
+    assert.ok(r.responseText.startsWith('I will check the agent list.'));
+    assert.ok(r.responseText.includes(CodexAdapter.NO_FINAL_ANSWER_NOTE));
+  });
+
+  it('leaves a real final answer alone', async () => {
+    const bin = script('codex-final', [LEAD, CMD,
+      "  out({ type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: 'yumi' } });"]);
+    const r = await make()._spawnCodex([bin, 'exec', '--json'], process.env, 'c1', 'hi');
+    assert.strictEqual(r.responseText, 'yumi');
+  });
+
+  it('leaves an answer with no commands alone', async () => {
+    const bin = script('codex-plain', [LEAD]);
+    const r = await make()._spawnCodex([bin, 'exec', '--json'], process.env, 'c1', 'hi');
+    assert.strictEqual(r.responseText, 'I will check the agent list.');
+  });
+});
+
 describe('Codex: the reply does not wait for the process to exit', { skip: IS_WINDOWS }, () => {
   let root;
   let bin;

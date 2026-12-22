@@ -3,8 +3,7 @@ name: Release sync check
 # `release` is the self-hosted release track: every self-hosted release is a
 # fast-forward of develop (see selfhost-release.yml). This fails whenever
 # `release` carries commits that never landed on develop, which would block the
-# next self-hosted release. (Hosted production, openagents-release, carries its
-# own hosted-layer commits on purpose and is not checked here.)
+# next self-hosted release.
 
 on:
   push:

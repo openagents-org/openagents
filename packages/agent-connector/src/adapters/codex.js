@@ -33,6 +33,7 @@ const { pendingImport } = require('../session-imports');
 const { codexTotals, usageFromCodexTotals } = require('../usage');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
 const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext, buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 
 const IS_WINDOWS = process.platform === 'win32';
 const MAX_HISTORY_ENTRIES = 50;
@@ -627,6 +628,7 @@ class CodexAdapter extends BaseAdapter {
         try { fs.chmodSync(skillFile, 0o600); } catch {}
         this._log(`Wrote workspace skill to ${skillFile}`);
       }
+      excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
       return skillName;
     } catch (e) {
       this._log(`Could not write the workspace skill (${e.message}); sending the commands in the request`);
@@ -1149,7 +1151,7 @@ class CodexAdapter extends BaseAdapter {
           // seconds to shut down (measured 2.1-2.5 s, codex-cli 0.175.0); the
           // reply must not wait for that. A turn with no text, or one that
           // failed, still waits for the exit, which carries the reason.
-          const text = responseTexts.join('\n').trim();
+          const text = CodexAdapter._replyOrLeadIn(responseTexts.join('\n').trim(), hasToolUseSinceLastText);
           if (text && !turnFailed) {
             // The turn is over: a stop pressed from here on has nothing to
             // stop, and must not report that it stopped a run.
@@ -1234,7 +1236,7 @@ class CodexAdapter extends BaseAdapter {
         if (this._channelProcesses[msgChannel] === proc) delete this._channelProcesses[msgChannel];
 
         const stderrBuf = CodexAdapter._decodeOutput(Buffer.concat(stderrChunks));
-        const responseText = responseTexts.join('\n').trim();
+        const responseText = CodexAdapter._replyOrLeadIn(responseTexts.join('\n').trim(), hasToolUseSinceLastText);
         if (code !== 0) {
           this._log(`Codex CLI exited with code ${code}${signal ? ` (${signal})` : ''}`);
           if (stderrBuf.trim()) {
@@ -1339,6 +1341,19 @@ class CodexAdapter extends BaseAdapter {
     if (type.startsWith('text/')) return true;
     if (/^application\/(json|xml|yaml|x-yaml|toml|javascript|x-sh|sql)$/.test(type)) return true;
     return TEXT_FILE_RE.test(String(filename || ''));
+  }
+
+  /**
+   * The text to post for a finished turn. Text that Codex wrote before its
+   * last commands is a lead-in ("I'll check the agent list"), not an answer:
+   * a later message normally replaces it. When Codex ends the turn with an
+   * empty final answer instead, the lead-in used to be posted alone, as if
+   * it were the answer (8 of 20 threads in the 2026-12-21 benchmark, where a
+   * command returned nothing). Say so, so the reader knows to ask again.
+   */
+  static _replyOrLeadIn(text, ranCommandsAfter) {
+    if (!text || !ranCommandsAfter) return text;
+    return `${text}\n\n${CodexAdapter.NO_FINAL_ANSWER_NOTE}`;
   }
 
   // ------------------------------------------------------------------
@@ -1505,6 +1520,18 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /**
+   * True when the installed codex cannot reopen the thread at all:
+   * `thread/resume failed: list_turns is not supported yet (code -32601)`
+   * (daily errors dashboard, 2026-12-21). Nothing reached the model, but a
+   * usage-limit line near the end of the same stderr read as the service
+   * refusing the run, so the stale-thread retry was skipped.
+   */
+  static _threadUnsupported({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /thread\/resume failed:[^\n]*\bis not supported yet\b/i.test(reason);
+  }
+
+  /**
    * Why the channel's thread can no longer be resumed, as `{ log, status }`
    * (what the daemon log and the channel are told), or null when it can.
    */
@@ -1529,6 +1556,13 @@ class CodexAdapter extends BaseAdapter {
         log: 'is held by another Codex process',
         status: 'Another Codex process is still using this conversation (the Codex app may have it open), so it '
           + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
+    if (CodexAdapter._threadUnsupported(result)) {
+      return {
+        log: 'cannot be reopened by this version of Codex',
+        status: 'The Codex installed on this device could not reopen this conversation, so it continues in a new one. '
+          + 'Earlier context in this thread is not carried over.',
       };
     }
     if (CodexAdapter._threadUnverifiable(result)) {
@@ -2040,4 +2074,6 @@ class CodexAdapter extends BaseAdapter {
 }
 
 CodexAdapter.guestModelArgs = guestModelArgs;
+CodexAdapter.NO_FINAL_ANSWER_NOTE = '_Codex ran its commands after writing this and ended the turn without a final answer. Ask again if the result is missing._';
+
 module.exports = CodexAdapter;

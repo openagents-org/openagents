@@ -24,12 +24,14 @@ const { spawn } = require('../wsl');
 const BaseAdapter = require('./base');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle, stripCliNoise, CREDIT_EXHAUSTED, REGION_BLOCKED } = require('./utils');
 const { buildClaudeSystemPrompt, buildClaudeSkillMd, buildPinnedSections, workspaceSkillName, buildChannelHeader } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 const { pinnedFingerprint, sampleRecap } = require('./decision-log');
 const { defaultAgentWorkdir, whichBinary, whereBinary } = require('../paths');
 const { isPostinstallStub } = require('../postinstall-stub');
 const { claudeConfigDir, claudeProjectDir, findClaudeTranscript, stageTranscript } = require('../host-agent');
 const { pendingImport } = require('../session-imports');
 const { usageFromClaudeResult } = require('../usage');
+const { windowsCrash } = require('../windows-crash');
 
 const IS_WINDOWS = process.platform === 'win32';
 const DAEMON_STOP_NOTICE = 'Task interrupted — daemon restarting. Send another message to continue.';
@@ -732,6 +734,8 @@ class ClaudeAdapter extends BaseAdapter {
     fs.writeFileSync(skillFile, skillContent, { encoding: 'utf-8', mode: 0o600 });
     fs.chmodSync(skillFile, 0o600);
     this._log(`Wrote workspace skill to ${skillFile}`);
+    // The token must not be staged by a `git add -A` in the user's project.
+    excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
 
     return { cmd, skillFile };
   }
@@ -1938,7 +1942,14 @@ class ClaudeAdapter extends BaseAdapter {
             if (detail) {
               try { await this.sendError(msgChannel, this._formatClaudeError(detail)); } catch {}
             } else {
-              try { await this.sendError(msgChannel, `No response generated (exit code ${result.code === undefined ? 'unknown' : result.code}). Please try again.`); } catch {}
+              // "exit code 3221226505" on five messages in a row told the user
+              // nothing (daily errors dashboard, 2026-12-21): Windows stopped it.
+              const crash = windowsCrash(result.code);
+              const text = crash
+                ? `Claude Code stopped before replying (${crash.hex}: ${crash.what}). Send the message again; if it keeps `
+                  + 'happening, restart the computer, then update or reinstall Claude Code.'
+                : `No response generated (exit code ${result.code === undefined ? 'unknown' : result.code}). Please try again.`;
+              try { await this.sendError(msgChannel, text); } catch {}
             }
           }
           break;

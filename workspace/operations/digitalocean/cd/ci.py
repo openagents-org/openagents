@@ -18,7 +18,7 @@ def main():
     if any(not re.fullmatch('[0-9.]+', host) for host in hosts):
         raise ValueError('Invalid deployment host')
     current = subprocess.check_output(['gh', 'api',
-        'repos/' + os.environ['GITHUB_REPOSITORY'] + '/git/ref/heads/openagents-release',
+        'repos/' + os.environ['GITHUB_REPOSITORY'] + '/git/ref/heads/' + os.environ.get('RELEASE_BRANCH', 'main'),
         '--jq', '.object.sha'], text=True).strip()
     if current != sha:
         print('Skipping superseded release'); return

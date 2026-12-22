@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HoldRecorder, encodeWav } from './voice-capture';
+import { HoldRecorder, MAX_HOLD_MS, encodeWav } from './voice-capture';
 
 const RATE = 48_000;
 const FRAME = 1024;
@@ -50,9 +50,9 @@ describe('HoldRecorder', () => {
 
   it('cuts a press that is held too long, and says so', () => {
     const { clips, notes, recorder, feed } = setup();
-    recorder.begin(); feed(56_000); recorder.end();
+    recorder.begin(); feed(MAX_HOLD_MS + 1000); recorder.end();
     expect(clips).toHaveLength(1);
-    expect(clips[0].length / RATE).toBeLessThan(55.5);
+    expect(clips[0].length / RATE).toBeLessThan(MAX_HOLD_MS / 1000 + 0.5);
     expect(notes).toEqual(['cut']);
   });
 
