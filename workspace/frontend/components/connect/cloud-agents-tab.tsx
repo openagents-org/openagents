@@ -6,6 +6,7 @@ import { useTokenPayModels } from '@/hooks/use-tokenpay-models';
 import { useT } from '@/lib/i18n';
 import { workspaceApi } from '@/lib/api';
 import { HostedAgentsSection } from './hosted-agents-section';
+import { ExternalAgentsSection } from './external-agents-section';
 import { CategoryIcon, ConnectedCloudAgents } from './cloud-connected-agents';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -290,6 +291,7 @@ export function CloudAgentsTab({
         <p className="mt-1 text-sm text-muted-foreground">{t('connect.cloudMarketplaceHint')}</p>
       </div>
       <HostedAgentsSection onChanged={onHostedChanged} />
+      <ExternalAgentsSection onChanged={onHostedChanged} />
 
       <ConnectedCloudAgents agents={connectedAgents} onRemove={onRemove} />
     </div>

@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { renamedEnv, legacyEnvNames } = require('./env-renames');
 
 /**
  * Manages ~/.openagents/env/<type>.env files and resolve_env rules.
@@ -33,7 +34,8 @@ class EnvManager {
         if (key) env[key] = val;
       }
     } catch {}
-    return env;
+    // A setting saved under a name the type has since renamed reads as the new one.
+    return renamedEnv(agentType, env);
   }
 
   /**
@@ -44,7 +46,8 @@ class EnvManager {
     fs.mkdirSync(this.envDir, { recursive: true });
     const envFile = path.join(this.envDir, `${agentType}.env`);
     const existing = this.load(agentType);
-    const merged = { ...existing, ...env };
+    // Written under the current names only, so the old ones leave the file.
+    const merged = { ...existing, ...renamedEnv(agentType, env || {}) };
     const lines = Object.entries(merged)
       .filter(([, v]) => v !== null && v !== undefined && v !== '')
       .map(([k, v]) => `${k}=${v}`);
@@ -119,7 +122,8 @@ class EnvManager {
    * this over its own environment, and readiness judges the agent on it too.
    */
   getForAgent(agentType, registry, agentEnv) {
-    const saved = { ...typeEnvFor(agentType, this.load(agentType), registry, agentEnv), ...(agentEnv || {}) };
+    agentEnv = renamedEnv(agentType, agentEnv);
+    const saved ={ ...typeEnvFor(agentType, this.load(agentType), registry, agentEnv), ...(agentEnv || {}) };
     const resolved = this.resolve(agentType, saved, registry);
     return { ...saved, ...resolved };
   }
@@ -189,6 +193,11 @@ const NATIVE_CREDENTIALS = {
  */
 function credentialKeys(agentType, registry) {
   const keys = new Set(['LLM_API_KEY', 'LLM_BASE_URL', ...(NATIVE_CREDENTIALS[agentType] || [])]);
+  // A renamed key is still a key under its old name (the daemon's own
+  // environment may carry it: CURSOR_API_KEY is what grok itself reads).
+  for (const name of legacyEnvNames(agentType)) {
+    if (/_API_KEY$/.test(name)) keys.add(name);
+  }
   if (!registry) return keys;
   for (const field of registry.getEnvFields?.(agentType) || []) {
     if (field.password || /BASE_URL$/.test(field.name || '')) keys.add(field.name);
@@ -209,6 +218,9 @@ function credentialKeys(agentType, registry) {
  */
 function modelKeys(agentType, registry) {
   const keys = new Set(['LLM_MODEL']);
+  for (const name of legacyEnvNames(agentType)) {
+    if (/_MODEL(_NAME)?$/.test(name)) keys.add(name);
+  }
   if (!registry) return keys;
   for (const field of registry.getEnvFields?.(agentType) || []) {
     if (/_MODEL(_NAME)?$/.test(field.name || '')) keys.add(field.name);

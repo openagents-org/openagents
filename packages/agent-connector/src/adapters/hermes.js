@@ -31,7 +31,7 @@ const { execSync, execFile } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, bridgeSpawn, isWslBinary } = require('../wsl');
+const { spawn, bridgeSpawn, isWslBinary, toWslPath, toWindowsPath, windowsBinaryKind } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
@@ -58,6 +58,14 @@ const SESSION_LINE_RE = /^session_id:\s*\S+$/;
 // and prints this to stdout, ahead of the reply, when one is unknown to the
 // installed version (e.g. `messaging` left over in `platform_toolsets.cli`).
 const TOOLSET_WARNING_RE = /^Warning: Unknown toolsets:/;
+// Status lines Hermes prints to stdout ahead of the reply: a model name it
+// rewrote ("⚠️  Normalized model 'deepseek-flash' to 'deepseek-v4-flash' for
+// deepseek.") and context compaction ("⟳ compacting context…"). Posted as the
+// reply's first line, the warning sign made a good answer read as an error
+// (daily errors dashboard, 2026-12-09).
+// Whole lines only (a token count after the compaction line is allowed), so
+// a reply that starts on the same line is never cut.
+const STATUS_LINE_RE = /^(?:\u26a0\ufe0f?\s*Normalized model '[^'\n]*' to '[^'\n]*'(?: for [^\n]+?)?\.?|\u27f3\s*compacting context(?:\u2026|\.{3})?(?:\s*(?:\([^)\n]*\)|[\d.,]+k?(?:\s*tokens)?(?:\s*(?:\u2192|->)\s*[\d.,]+k?(?:\s*tokens)?)?))?)$/i;
 // What Hermes prints, in place of a session_id, when `--resume` names a
 // session it no longer has. Upstream localises that line
 // (t("cli.resume.session_not_found")), so this only matches the English text;
@@ -92,7 +100,21 @@ const RELEASE_DATE_RE = /\((\d{4})\.(\d{1,2})\.(\d{1,2})\)/;
 const SEMVER_RE = /\bv(\d+)\.(\d+)\.(\d+)\b/;
 // Our prefill files, in os.tmpdir(); they carry the workspace token. One left
 // behind by a killed daemon is removed at the next start once this old.
-const PREFILL_FILE_RE = /^openagents-hermes-[0-9a-f]+\.json$/;
+const PREFILL_FILE_RE = /^openagents-hermes-[0-9a-f]+\.(?:json|txt)$/;
+// The longest message that goes to Hermes as the value of `-q`. Windows caps
+// a whole command line at 32,767 characters and refuses a longer one with
+// "spawn ENAMETOOLONG"; the message is measured as Node (libuv) quotes it, and
+// the rest of the command line (binary, flags, ids) stays well under the
+// remaining ~1,700. The workspace instructions alone are ~23,000 characters
+// for a Hermes that takes them in the message. Linux caps one argument at
+// 128 KiB. A longer message is written to a
+// file (PREFILL_FILE_RE, swept the same way) that Hermes reads as the message
+// itself with `--query-file` (Hermes 2026.8.18 and later).
+const MAX_QUERY_CHARS_WINDOWS = 31000;
+const MAX_QUERY_BYTES = 100 * 1024;
+const TOO_LONG_FOR_OLD_HERMES = 'This message is too long to pass to Hermes on the command line, and this Hermes '
+  + 'is too old to read it from a file (`--query-file`). Update Hermes (run `hermes update` on the device), '
+  + 'then send the message again.';
 const STALE_PREFILL_MS = 60 * 60 * 1000;
 // `prefill_messages_file:` in config.yaml, at top level or under `agent:`.
 const CONFIG_PREFILL_RE = /^[ \t]*prefill_messages_file[ \t]*:(.*)$/gm;
@@ -538,6 +560,67 @@ class HermesAdapter extends BaseAdapter {
     }
   }
 
+  /**
+   * Whether `prompt` is too long to pass as the value of `-q` on a command
+   * line of `platform`'s kind. On Windows it is measured quoted the way libuv
+   * quotes an argument: wrapped in quotes, each `"` escaped, and a run of
+   * backslashes doubled where it ends at a `"` or at the end.
+   */
+  static queryTooLong(prompt, platform = process.platform) {
+    const text = String(prompt || '');
+    if (platform !== 'win32') return Buffer.byteLength(text, 'utf-8') > MAX_QUERY_BYTES;
+    let extra = 2;
+    for (const m of text.matchAll(/(\\*)("|$)/g)) {
+      if (!m[1] && !m[2]) continue;
+      extra += m[1].length + (m[2] ? 1 : 0);
+    }
+    return text.length + extra > MAX_QUERY_CHARS_WINDOWS;
+  }
+
+  /**
+   * Whose command-line limit the spawn meets: Windows' for a daemon on
+   * Windows and for a hermes.exe started from inside WSL.
+   */
+  _argvPlatform() {
+    return IS_WINDOWS || windowsBinaryKind(this._hermesBin) === 'exe' ? 'win32' : process.platform;
+  }
+
+  /** A file of this daemon's, as the path the hermes on the other side of a WSL boundary opens. */
+  _pathForHermes(file) {
+    if (isWslBinary(this._hermesBin)) return toWslPath(file);
+    if (windowsBinaryKind(this._hermesBin) === 'exe') return toWindowsPath(file);
+    return file;
+  }
+
+  /** Whether this hermes has `chat --query-file`, from its own help; once per binary. */
+  async _supportsQueryFile() {
+    const known = this._queryFileSupport;
+    if (known && known.bin === this._hermesBin) return known.ok;
+    let ok = false;
+    try {
+      const { file, args } = bridgeSpawn(this._hermesBin, ['chat', '--help']);
+      const help = await new Promise((resolve, reject) => {
+        execFile(file, args, { env: { ...(this.agentEnv || process.env) }, timeout: 20000, windowsHide: true },
+          (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+      });
+      ok = /--query-file\b/.test(help);
+    } catch {}
+    this._queryFileSupport = { bin: this._hermesBin, ok };
+    return ok;
+  }
+
+  /**
+   * Write a message too long for the command line to an owner-only file (it
+   * can carry the workspace instructions and their token). Hermes reads it
+   * once, at startup.
+   */
+  _writePromptFile(prompt) {
+    const file = path.join(os.tmpdir(), `openagents-hermes-${crypto.randomBytes(8).toString('hex')}.txt`);
+    fs.writeFileSync(file, prompt, { encoding: 'utf-8', mode: 0o600 });
+    this._log(`Message is ${prompt.length} characters, too long for the command line; Hermes reads it from a file`);
+    return file;
+  }
+
   // ------------------------------------------------------------------
   // Output parsing
   // ------------------------------------------------------------------
@@ -571,6 +654,10 @@ class HermesAdapter extends BaseAdapter {
         this._log?.(`Hermes config: ${stripped} (check toolsets in ~/.hermes/config.yaml)`, 'warn');
         continue;
       }
+      if (!lines.length && STATUS_LINE_RE.test(stripped)) {
+        this._log?.(`Hermes: ${stripped}`);
+        continue;
+      }
       lines.push(line);
     }
     return { text: lines.join('\n').trim(), sessionId };
@@ -592,7 +679,7 @@ class HermesAdapter extends BaseAdapter {
   // Subprocess lifecycle
   // ------------------------------------------------------------------
 
-  _buildHermesCmd(prompt, resumeSessionId) {
+  _buildHermesCmd(prompt, resumeSessionId, queryFile = null) {
     if (!this._hermesBin) {
       throw new Error(`hermes CLI not found. Install with: ${HERMES_INSTALL_HINT}`);
     }
@@ -602,7 +689,7 @@ class HermesAdapter extends BaseAdapter {
     }
     args.push(
       'chat',
-      '-q', prompt,
+      ...(queryFile ? ['--query-file', queryFile] : ['-q', prompt]),
       '-Q',
       '--source', this.hermesSource,
       '--max-turns', String(this.maxTurns),
@@ -719,7 +806,7 @@ class HermesAdapter extends BaseAdapter {
    * @returns {Promise<{stopped: boolean, exitCode: number|null, text: string,
    *   sessionId: string|null, detail: string}>}
    */
-  async _runHermes(prompt, channelName, resumeId = null, prefillFile = null) {
+  async _runHermes(prompt, channelName, resumeId = null, prefillFile = null, queryFile = null) {
     // Stopped while this turn was being prepared: start nothing (no tokens).
     if (this._stoppedBeforeStart(channelName)) {
       return { stopped: true, exitCode: null, text: '', sessionId: null, detail: '' };
@@ -736,7 +823,7 @@ class HermesAdapter extends BaseAdapter {
 
     const endpoint = this._endpoint();
     if (endpoint) await this._ensureProvider(endpoint);
-    const args = this._buildHermesCmd(prompt, resumeId);
+    const args = this._buildHermesCmd(prompt, resumeId, queryFile);
     this._log(`Running hermes (profile=${this.hermesProfile}, channel=${channelName}, resume=${!!resumeId}${endpoint ? `, provider=${endpoint.provider}` : ''})`);
 
     const env = { ...(this.agentEnv || process.env) };
@@ -788,7 +875,50 @@ class HermesAdapter extends BaseAdapter {
       text,
       sessionId,
       detail: spawnError ? spawnError.message : this._stderrDetail(stderr),
+      ...(spawnError && spawnError.code === 'ENOENT' ? { missing: true } : {}),
     };
+  }
+
+  /**
+   * Look the CLI up again when the one found earlier is gone.
+   *
+   * The path is resolved once and kept. A Hermes that updated or was
+   * reinstalled elsewhere since then failed every message with "spawn
+   * …\hermes.exe ENOENT" until the daemon restarted (daily errors dashboard,
+   * 2026-12-20). Done before a turn, since saving the endpoint and reading
+   * `--query-file` support start the CLI too. The old path stays when nothing
+   * is found, so the turn names what is missing.
+   */
+  _refreshHermesBin() {
+    const bin = this._hermesBin;
+    if (!bin || isWslBinary(bin) || !path.isAbsolute(bin) || fs.existsSync(bin)) return;
+    const found = this._findHermesBinary();
+    if (!found || found === bin) return;
+    this._log(`Hermes is no longer at ${bin}; running ${found}`);
+    this._hermesBin = found;
+  }
+
+  /** Run Hermes; when its CLI went away since the lookup, once more from where it is now. */
+  async _runHermesFound(prompt, channelName, resumeId, prefillFile, queryFile) {
+    // This run's own path: another channel may replace the shared one meanwhile.
+    const tried = this._hermesBin;
+    const run = await this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
+    if (!run.missing || run.stopped) return run;
+    // A missing cwd is reported as the binary's ENOENT too.
+    const dir = this.workingDir;
+    if (dir && !fs.existsSync(dir)) {
+      throw classifiedError(`Hermes could not start: this agent's working directory does not exist (${dir}). `
+        + "Create it, or pick another folder in the agent's settings, then try again.");
+    }
+    // Nothing ran, so running it again repeats no work.
+    const found = this._findHermesBinary();
+    if (found && found !== tried) {
+      this._log(`Hermes is no longer at ${tried}; running ${found}`);
+      this._hermesBin = found;
+      return this._runHermes(prompt, channelName, resumeId, prefillFile, queryFile);
+    }
+    throw classifiedError(`Hermes could not start: ${tried} is missing or cannot be run. If Hermes is updating, wait for `
+      + `it to finish and send the message again; otherwise reinstall it: ${HERMES_INSTALL_HINT}`);
   }
 
   /**
@@ -796,15 +926,24 @@ class HermesAdapter extends BaseAdapter {
    * the bookkeeping that follows from it.
    */
   async _attemptTurn(channelName, content, resumeId) {
+    this._refreshHermesBin();
     const instructions = this._buildWorkspaceInstructions(channelName);
     const prefillFile = await this._writePrefill(instructions);
     let run;
+    let promptFile = null;
     try {
       const prompt = await this._buildPrompt(channelName, content, resumeId, prefillFile ? '' : instructions);
-      run = await this._runHermes(prompt, channelName, resumeId, prefillFile);
+      let queryFile = null;
+      if (HermesAdapter.queryTooLong(prompt, this._argvPlatform())) {
+        if (!(await this._supportsQueryFile())) throw classifiedError(TOO_LONG_FOR_OLD_HERMES);
+        promptFile = this._writePromptFile(prompt);
+        queryFile = this._pathForHermes(promptFile);
+      }
+      run = await this._runHermesFound(prompt, channelName, resumeId, prefillFile, queryFile);
     } finally {
       // Hermes reads it once, at startup.
       if (prefillFile) try { fs.unlinkSync(prefillFile); } catch {}
+      if (promptFile) try { fs.unlinkSync(promptFile); } catch {}
     }
 
     // Whatever the exit code, a reported session exists and holds this turn.

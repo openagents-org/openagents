@@ -13,7 +13,7 @@ import { workspaceApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { shareOrigin } from '@/lib/share-origin';
 
-type Part = 'name' | 'experimental' | 'services';
+type Part = 'name' | 'services';
 
 export default function GeneralSettingsPage() {
   const { workspace, me, refreshWorkspace } = useAdminSettings();
@@ -21,7 +21,6 @@ export default function GeneralSettingsPage() {
   const editable = canAdminister(me);
 
   const [name, setName] = useState(workspace.name);
-  const [monitorMode, setMonitorMode] = useState(!!workspace.settings?.monitorMode);
   const [servicesEnabled, setServicesEnabled] = useState(workspace.settings?.services_enabled === true);
   const [saving, setSaving] = useState<Part | null>(null);
 
@@ -33,7 +32,6 @@ export default function GeneralSettingsPage() {
 
   const nameDirty = name.trim() !== workspace.name;
   const servicesDirty = servicesEnabled !== (workspace.settings?.services_enabled === true);
-  const monitorDirty = monitorMode !== !!workspace.settings?.monitorMode;
 
   // Each card saves only its own part, so an unsaved edit in another card is
   // never sent along with it.
@@ -44,7 +42,7 @@ export default function GeneralSettingsPage() {
       await workspaceApi.updateWorkspace(
         part === 'name'
           ? { name: name.trim() }
-          : { settings: part === 'services' ? { services_enabled: servicesEnabled } : { monitorMode } },
+          : { settings: { services_enabled: servicesEnabled } },
       );
       await refreshWorkspace();
       toast.success(t('settings.saved'));
@@ -96,17 +94,6 @@ export default function GeneralSettingsPage() {
       >
         <SettingsRow label={t('settings.enableServices')} htmlFor="general-services-enabled">
           <Switch id="general-services-enabled" checked={servicesEnabled} onCheckedChange={setServicesEnabled} disabled={!editable} />
-        </SettingsRow>
-      </SettingsCard>
-
-      <SettingsCard
-        title={t('settings.experimental')}
-        footer={editable && (
-          <SaveButton dirty={monitorDirty} saving={saving === 'experimental'} onClick={() => save('experimental')} />
-        )}
-      >
-        <SettingsRow label={t('settings.monitorMode')} description={t('settings.monitorModeHint')} htmlFor="general-monitor-mode">
-          <Switch id="general-monitor-mode" checked={monitorMode} onCheckedChange={setMonitorMode} disabled={!editable} />
         </SettingsRow>
       </SettingsCard>
     </div>

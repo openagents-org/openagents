@@ -48,18 +48,18 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const tick = async (ms = 1600) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
-function DevicePage({ onClose }: { onClose: (open: boolean) => void }) {
+function DevicePage({ onClose, type = 'codex' }: { onClose: (open: boolean) => void; type?: 'codex' | 'opencode' }) {
   const { openView, setThreadFilter, viewMode, mobilePane, threadFilter } = useLayout();
   const [open, setOpen] = React.useState(false);
   return React.createElement(React.Fragment, null,
     React.createElement('button', { id: 'devices', onClick: () => { openView('connect'); setThreadFilter('dms'); setOpen(true); } }, 'Devices'),
     React.createElement('output', { id: 'route' }, [viewMode, mobilePane, threadFilter].join('/')),
-    React.createElement(ImportSessionsDialog, { open, onOpenChange: (v) => { setOpen(v); onClose(v); }, node, type: 'codex', agentName: 'coder' }));
+    React.createElement(ImportSessionsDialog, { open, onOpenChange: (v) => { setOpen(v); onClose(v); }, node, type, agentName: 'coder' }));
 }
-const renderPage = async (onClose: (open: boolean) => void) =>
-  act(async () => root.render(React.createElement(LayoutProvider, { children: React.createElement(DevicePage, { onClose }) })));
-const render = async (onClose = vi.fn()) => {
-  await renderPage(onClose);
+const renderPage = async (onClose: (open: boolean) => void, type?: 'codex' | 'opencode') =>
+  act(async () => root.render(React.createElement(LayoutProvider, { children: React.createElement(DevicePage, { onClose, type }) })));
+const render = async (onClose = vi.fn(), type?: 'codex' | 'opencode') => {
+  await renderPage(onClose, type);
   await act(async () => document.querySelector<HTMLButtonElement>('#devices')!.click());
   await tick();
 };
@@ -284,4 +284,28 @@ it('offers only the person\'s own agents, never someone else\'s', async () => {
   const options = [...document.body.querySelectorAll('[role="option"]')].map((o) => o.textContent);
   expect(options.some((o) => o?.includes('coder'))).toBe(true);
   expect(options.some((o) => o?.includes('Someone else'))).toBe(false);
+});
+
+it('says how many OpenCode 2.x sessions it cannot import yet, instead of only "no sessions"', async () => {
+  api.get.mockResolvedValueOnce({ status: 'done', result: { ok: true, data: { sessions: [], notices: { opencodeV2Sessions: 4 } } } });
+  await render(vi.fn(), 'opencode');
+  expect(q('[data-testid="import-sessions-notice"]')!.textContent).toBe('importSessions.opencodeV2Unsupported {"count":4}');
+  const list = q('[data-testid="import-sessions-list"]')!.textContent;
+  expect(list).toContain('importSessions.emptyOpencodeV1');
+  expect(list).not.toContain('importSessions.empty ');
+});
+
+it('lists the importable OpenCode sessions under the note', async () => {
+  const oc = [{ ...SESSIONS[0], type: 'opencode' }];
+  api.get.mockResolvedValueOnce({ status: 'done', result: { ok: true, data: { sessions: oc, notices: { opencodeV2Sessions: 1 } } } });
+  await render(vi.fn(), 'opencode');
+  expect(q('[data-testid="import-sessions-notice"]')).not.toBeNull();
+  expect(document.querySelectorAll('[data-testid="import-sessions-list"] [role="checkbox"]')).toHaveLength(1);
+});
+
+it('shows no note for a device that sends none', async () => {
+  api.get.mockResolvedValueOnce({ status: 'done', result: { ok: true, data: { sessions: [] } } });
+  await render(vi.fn(), 'opencode');
+  expect(q('[data-testid="import-sessions-notice"]')).toBeNull();
+  expect(q('[data-testid="import-sessions-list"]')!.textContent).toContain('importSessions.empty ');
 });

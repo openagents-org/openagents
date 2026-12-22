@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
 logger = logging.getLogger(__name__)
 
@@ -497,6 +497,10 @@ async def chat_completion(
         await client.close()
 
 
+# Providers (base URL, or provider name) that refused ``enable_thinking``.
+_NO_THINKING_UNSUPPORTED: set[str] = set()
+
+
 async def chat_completion_tools(
     api_key: str,
     provider: str,
@@ -506,6 +510,7 @@ async def chat_completion_tools(
     system_prompt: Optional[str] = None,
     max_tokens: Optional[int] = None,
     base_url: Optional[str] = None,
+    disable_thinking: bool = False,
 ) -> dict:
     """OpenAI-compatible chat completion WITH function/tool calling.
 
@@ -529,8 +534,22 @@ async def chat_completion_tools(
     if max_tokens:
         kwargs["max_tokens"] = max_tokens
 
+    # Ask reasoning models to answer without hidden thinking, which otherwise
+    # eats max_tokens. Not every provider knows the parameter: one that
+    # rejects it is remembered and asked again without it.
+    no_thinking = disable_thinking and (base_url or provider) not in _NO_THINKING_UNSUPPORTED
+
     try:
-        response = await client.chat.completions.create(**kwargs)
+        try:
+            response = await client.chat.completions.create(
+                **kwargs, **({"extra_body": {"enable_thinking": False}} if no_thinking else {}),
+            )
+        except BadRequestError:
+            if not no_thinking:
+                raise
+            _NO_THINKING_UNSUPPORTED.add(base_url or provider)
+            logger.warning("chat_completion_tools: %s rejected enable_thinking; retrying without it", base_url or provider)
+            response = await client.chat.completions.create(**kwargs)
         msg = response.choices[0].message
         result: dict = {"role": "assistant", "content": msg.content or ""}
         tool_calls = getattr(msg, "tool_calls", None)

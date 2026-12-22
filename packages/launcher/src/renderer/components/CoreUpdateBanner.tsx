@@ -6,6 +6,8 @@ import { useLauncherUpdate } from "../hooks/useLauncherUpdate"
 import { useToasts } from "../hooks/useToast"
 import { useAgentsStore } from "../store/agents"
 import { useUiStore } from "../store/ui"
+import { coreUpdateError } from "@renderer/lib/core-update"
+import { UpdatePill } from "./update-pill"
 
 /**
  * Offers a newer OpenAgents Core (the agent connector) while the app runs.
@@ -18,16 +20,14 @@ import { useUiStore } from "../store/ui"
  * Updating restarts the agents, which stops anything they are doing, so it
  * waits for the user's click. It gives way to an app update on its automatic
  * path: restarting into a new app version updates the core as well, and two
- * banners in one place would cover each other.
+ * offers side by side would ask the same thing twice.
+ *
+ * A pill in the title bar, the offer itself in a dialog (see UpdatePill).
  */
-export function CoreUpdateBanner({
-  inline = false,
-}: {
-  /** Drawn inside the Workspace header; see LauncherUpdateBanner. */
-  inline?: boolean
-} = {}): React.JSX.Element | null {
+export function CoreUpdateBanner(): React.JSX.Element | null {
   const { t } = useTranslation()
   const { showToast } = useToasts()
+  const [open, setOpen] = React.useState(false)
   const info = useAgentsStore((s) => s.coreUpdateInfo)
   const updating = useAgentsStore((s) => s.coreUpdating)
   const dismissed = useAgentsStore((s) => s.coreUpdateDismissed)
@@ -37,8 +37,8 @@ export function CoreUpdateBanner({
   const { state: appUpdate } = useLauncherUpdate()
 
   // Only while the app update is on its automatic path, which is when its own
-  // banner is up (LauncherUpdateBanner). With automatic updates off, that
-  // banner never shows and the app may not be updated for a long time: the
+  // offer is up (LauncherUpdateBanner). With automatic updates off, that
+  // offer never shows and the app may not be updated for a long time: the
   // people this offer is most for.
   const appUpdatePending =
     !!appUpdate?.autoDownload &&
@@ -49,6 +49,7 @@ export function CoreUpdateBanner({
   if (!updating && dismissed === info.latest) return null
 
   const update = async (): Promise<void> => {
+    setOpen(false)
     const result = await runCoreUpdate()
     if (result.success) {
       showToast(
@@ -57,47 +58,32 @@ export function CoreUpdateBanner({
       )
     } else if (result.error !== "already updating") {
       showToast(
-        t("settings.updates.coreUpdateFailed", { error: result.error || "" }),
+        t("settings.updates.coreUpdateFailed", { error: coreUpdateError(t, result) }),
         "error",
       )
     }
   }
 
   return (
-    <div
-      className={
-        inline
-          ? "flex h-7 min-w-0 items-center gap-2 rounded-md border border-border bg-card px-2 [&_button]:py-0.5"
-          : "absolute top-(--mode-bar-h) left-1/2 z-50 mt-3 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 shadow-lg"
-      }
-    >
-      <span className="shrink-0">
-        {updating ? (
-          <Loader2 className="h-4 w-4 animate-spin text-primary" />
-        ) : (
-          <RefreshCw className="h-4 w-4 text-primary" />
-        )}
-      </span>
-      <span className="min-w-0 truncate text-sm text-foreground">
-        {updating
-          ? t("settings.updates.coreBannerUpdating", { version: info.latest })
-          : t("settings.updates.coreBannerAvailable", { version: info.latest })}
-      </span>
-      {!updating && (
-        <div className="flex shrink-0 items-center gap-2">
-          <Button size="xs" onClick={() => void update()}>
-            {t("settings.updates.bannerUpdateNow")}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            className="text-muted-foreground"
-            onClick={() => dismiss(info.latest)}
-          >
+    <UpdatePill
+      testId="core-update-pill"
+      icon={updating ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <RefreshCw data-icon="inline-start" />}
+      label={updating
+        ? t("settings.updates.corePillUpdating")
+        : t("settings.updates.corePill", { version: info.latest })}
+      disabled={updating}
+      open={open && !updating}
+      onOpenChange={setOpen}
+      title={t("settings.updates.coreDialogTitle", { version: info.latest })}
+      description={t("settings.updates.coreDialogDescription", { current: info.current })}
+      footer={
+        <>
+          <Button variant="outline" onClick={() => { dismiss(info.latest); setOpen(false) }}>
             {t("settings.updates.bannerDismiss")}
           </Button>
-        </div>
-      )}
-    </div>
+          <Button onClick={() => void update()}>{t("settings.updates.bannerUpdateNow")}</Button>
+        </>
+      }
+    />
   )
 }

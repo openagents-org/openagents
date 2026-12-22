@@ -15,6 +15,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { AgentOwnershipBadge, AgentSharingAction, useThreadCollaboration } from './agent-message-access';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
+import { availabilityLabel } from '@/lib/collab';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
 import { useT } from '@/lib/i18n';
@@ -22,6 +24,7 @@ import { agentLabel } from '@/lib/helpers';
 import { resolveThreadBrowserLink, threadBrowserLinks, threadBrowserArtifacts } from '@/lib/thread-browser';
 import type { WorkspaceMessage } from '@/lib/types';
 import { useQueuedMessages, type PendingQueueEntry } from './use-queued-messages';
+import { QueuedMessageCards } from './queued-message-cards';
 import { BrowserResourceTile, FileResourceTile, LinkedBrowserResourceTile, RoutineResourceTile } from './thread-resource-tiles';
 import { routineNeedsAttention } from '@/components/routines/routine-status';
 import { useRoutineFormat } from '@/components/routines/use-routine-format';
@@ -34,6 +37,7 @@ const ROW = RESOURCE_ROW;
 /** A small, bounded shelf: conversation resources without taking over the chat. */
 export function ThreadResources({ messages = [], queueMessages = [], pendingQueue = [] }: { messages?: WorkspaceMessage[]; queueMessages?: WorkspaceMessage[]; pendingQueue?: PendingQueueEntry[] }) {
   const t = useT();
+  const availabilityOf = useAgentAvailability();
   const collaboration = useThreadCollaboration();
   const [saving, setSaving] = useState(false);
   const [reviewAfter, setReviewAfter] = useState<string | null>(null);
@@ -63,7 +67,7 @@ export function ThreadResources({ messages = [], queueMessages = [], pendingQueu
   }, [selectedRoutineId, selectedInThread]);
   const [editing, setEditing] = useState<string | null>(null);
   const [instruction, setInstruction] = useState('');
-  const { queued, cancel: cancelQueued } = useQueuedMessages(currentSessionId, queueMessages, pendingQueue);
+  const { queued, cancel: cancelQueued } = useQueuedMessages(currentSessionId, queueMessages, pendingQueue, agents);
   // A newly queued message opens the Queue tab; it disappears once the queue drains.
   const queuedCount = useRef(queued.length);
   useEffect(() => {
@@ -88,20 +92,14 @@ export function ThreadResources({ messages = [], queueMessages = [], pendingQueu
         <TabsContent value="routines" className="mt-0 min-w-0"><ul ref={routineRow} className={ROW} aria-label={t('routines.title')}>{threadRoutines.map(r => <RoutineResourceTile key={r.id} name={r.name} pressed={selectedRoutineId === r.id} onOpen={() => setSelectedRoutineId(r.id)} attention={routineNeedsAttention(r)} detail={routineNeedsAttention(r) ? t('routineHub.attention') : r.status === 'paused' ? t('routines.paused') : formatSchedule(r)} />)}</ul></TabsContent>
         <TabsContent value="queue" className="mt-0 min-w-0">
           <ul {...queueDrag} ref={queueRow} aria-label={t('threadResources.queue')} className={ROW}>
-            {queued.map((q, i) => <li key={q.queueId} className="flex w-64 shrink-0 snap-start flex-col gap-1 rounded-lg border bg-background p-2">
-              <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">{q.pending ? t('threadResources.queuing') : t('threadResources.queuedPosition', { position: i + 1 })}</span>
-                {!q.pending && <WithTooltip label={t('threadStatus.cancelQueuedMessage')}><Button variant="outline" size="xs" onClick={() => void cancelQueued(q.queueId)} aria-label={t('threadStatus.cancelQueuedMessage')}><X data-icon="inline-start" />{t('common.cancel')}</Button></WithTooltip>}
-              </div>
-              <p className="line-clamp-3 whitespace-pre-wrap break-words text-xs leading-4">{q.content}</p>
-            </li>)}
+            <QueuedMessageCards queued={queued} onCancel={(queueId) => void cancelQueued(queueId)} />
           </ul>
         </TabsContent>
         <TabsContent value="agents" className="mt-0 min-w-0">
           <ul {...agentDrag} ref={agentRow} aria-label={t('threadResources.agents')} className={ROW}>
             {members.map(agent => <li key={agent.agentName} className="flex w-64 shrink-0 snap-start flex-col items-start gap-1 rounded-lg border bg-background p-2"><div className="flex w-full items-center gap-2">
               <button type="button" onClick={() => setSelectedAgentName(agent.agentName)} className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50">
-                <span className="shrink-0"><AgentAvatar name={agent.agentName} size={28} status={agent.status} showStatus /></span>
+                <span className="shrink-0" title={availabilityLabel(t, availabilityOf(agent), agent.queueDepth ?? 0)}><AgentAvatar name={agent.agentName} size={28} availability={availabilityOf(agent)} showStatus /></span>
                 <span className="min-w-0 flex-1 py-0.5">
                   <span className="block truncate text-xs font-medium leading-4">{agentLabel(agent)}</span><AgentOwnershipBadge agent={agent} compact />
                   <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">{collaboration.roles[agent.agentName]?.instructions ? <><span className="font-medium text-foreground/70">{t('threadResources.roleThisThread')}</span> {collaboration.roles[agent.agentName].instructions}</> : agent.description?.trim() ? <><span className="font-medium text-foreground/70">{t('threadResources.roleWorkspace')}</span> {agent.description.trim()}</> : t('threadResources.noRole')}</span>

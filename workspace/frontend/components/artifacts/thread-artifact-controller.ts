@@ -3,10 +3,11 @@ import { useEffect, useRef } from 'react';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
 import { workspaceApi } from '@/lib/api';
-import { ARTIFACT_OPEN_EVENT, artifactFromLink, type ArtifactReference } from '@/lib/thread-artifacts';
+import { ARTIFACT_OPEN_EVENT, artifactFromLink, currentArtifactOpenTaker, type ArtifactReference } from '@/lib/thread-artifacts';
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
 import type { WorkspaceFile } from '@/lib/types';
+import { hasUnsavedDraft } from '@/lib/unsaved-draft';
 
 /** How recent an agent's preview must be to open by itself (clock skew, slow list refresh). */
 const AUTO_OPEN_WINDOW_MS = 5 * 60 * 1000;
@@ -60,7 +61,8 @@ export function useThreadArtifactPreview() {
     }
     const pick = freshAgentPreview(here, currentSessionId, seenPreviews.current.ids);
     here.forEach(f => seenPreviews.current!.ids.add(f.id));
-    if (pick) { ++manual.current; openArtifact({ kind: 'file', id: pick.id }); }
+    // Not over unsaved edits: nobody asked for this one, and its card is still a click away.
+    if (pick && !hasUnsavedDraft()) { ++manual.current; openArtifact({ kind: 'file', id: pick.id }); }
   }, [files, currentSessionId, loading, viewMode, openArtifact]);
 
   // Agent browser activity is shown by the thread's compact live preview.
@@ -69,6 +71,9 @@ export function useThreadArtifactPreview() {
     const show = (event: Event) => {
       const artifact = (event as CustomEvent<ArtifactReference>).detail;
       if (!artifact || !['file','knowledge','browser'].includes(artifact.kind) || !artifact.id) return;
+      // A thread open over this view (monitor) shows the artifact itself.
+      const taker = currentArtifactOpenTaker();
+      if (taker) { taker(artifact); return; }
       ++manual.current; openArtifact(artifact);
     };
     const click = (event: MouseEvent) => {
@@ -77,7 +82,10 @@ export function useThreadArtifactPreview() {
       if (!(anchor instanceof HTMLAnchorElement) || !anchor.closest('[data-thread-conversation], [data-artifact-preview]')) return;
       const artifact = artifactFromLink(anchor.getAttribute('href') || '', files, browserTabs, workspace?.slug || workspace?.workspaceId || '');
       if (!artifact) return;
-      event.preventDefault(); event.stopPropagation(); ++manual.current; openArtifact(artifact);
+      event.preventDefault(); event.stopPropagation();
+      const taker = currentArtifactOpenTaker();
+      if (taker) { taker(artifact); return; }
+      ++manual.current; openArtifact(artifact);
     };
     window.addEventListener(ARTIFACT_OPEN_EVENT, show);
     document.addEventListener('click', click, true);

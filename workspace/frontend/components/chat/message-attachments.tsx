@@ -11,6 +11,7 @@ import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, Attach
 import { workspaceApi } from '@/lib/api';
 import { isHtmlAttachment } from '@/lib/brief';
 import { HtmlArtifactPreview } from './html-artifact-preview';
+import { getFileKind } from '@/components/files/file-types';
 
 export interface MessageAttachment {
   fileId: string;
@@ -25,7 +26,10 @@ function isPreviewable(contentType: string, filename: string): boolean {
   if (contentType === 'text/html' || /\.html?$/i.test(filename)) return true;
   if (contentType === 'text/markdown' || /\.mdx?$/i.test(filename)) return true;
   if (contentType?.startsWith('text/') || /\.(json|js|ts|tsx|jsx|py|rs|go|java|rb|sh|yaml|yml)$/i.test(filename)) return true;
-  return false;
+  // The preview panel plays media and shows PDFs and spreadsheets; without
+  // this every collaborator had to download a generated video or MP3 to see it.
+  const kind = getFileKind(contentType, filename);
+  return kind === 'video' || kind === 'audio' || kind === 'pdf' || (kind === 'sheet' && /\.(xlsx|csv|tsv)$/i.test(filename));
 }
 
 /**

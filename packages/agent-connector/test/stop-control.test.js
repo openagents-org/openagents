@@ -393,6 +393,8 @@ describe('agent stop control', () => {
       token: 'token',
       agentName: 'opencode',
     });
+    // The 1.x path under test, even on a machine with OpenCode 2.x installed.
+    adapter._findOpencodeV2Cli = () => null;
     const responses = [];
     const errors = [];
 
@@ -1193,7 +1195,7 @@ const START_RUN = {
       a._ensureCustomProviderConfig = () => {};
       a._resolveModel = () => 'openai/gpt-4o';
       a._ensureWorkspaceSkill = () => {};
-      a._buildSystemContext = () => '';
+      a._buildSystemContext = () => ''; a._buildWorkspaceReference = () => '';
       return a._runOpencode('p', ch);
     },
     stopped: '',

@@ -14,7 +14,11 @@
  *                 "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?…"
  *                 "Paste code here if prompted > "        ← blocks on stdin
  *                 "Login successful." / "Login failed: …" / "Invalid code. …"
- *   cursor-agent  "Waiting for browser authentication..."
+ *   grok          "Open this URL in a browser to sign in:\n\n  https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl…"
+ *                 "Waiting for the sign-in to finish..." … "✓ Signed in"
+ *                 (Grok Build, formerly Cursor; opens no browser under a pipe,
+ *                 so the launcher opens the link; no code — it polls)
+ *   cursor-agent  "Waiting for browser authentication..."   (legacy Cursor CLI)
  *                 "If your browser didn't open, use this link:\nhttps://cursor.com/loginDeepControl?…"
  *                 (no code to paste — it polls its own callback)
  *   amp           "Do you want to log in again? [(y)es, (n)o]: "  ← blocks on stdin
@@ -63,14 +67,14 @@ export const CODE_PROMPT =
   /paste (the )?code|code here|enter (the )?(auth|authorization|verification|login) code|authorization code:/i
 
 export const LOGIN_SUCCESS =
-  /login success|logged in as|successfully (logged|signed) in|authentication successful|you are now (logged|signed) in/i
+  /login success|logged in as|successfully (logged|signed) in|authentication successful|you are now (logged|signed) in|✓\s*signed in\b/i
 
 export const LOGIN_FAILURE =
   /login failed|authentication failed|invalid code|invalid or expired|authorization (failed|denied)|max retries reached/i
 
 /**
  * True when the CLI says it already tried to open a browser itself. Both claude
- * and cursor-agent do, so the launcher must NOT also open the URL — the user
+ * and the legacy cursor-agent do (grok does not), so the launcher must NOT also open the URL — the user
  * would get two tabs of the same PKCE flow. When nothing in the output claims a
  * browser (an unknown CLI that only prints a link), the launcher opens it.
  */
