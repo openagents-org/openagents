@@ -127,7 +127,7 @@ describe('Codex chat on a ChatGPT plan', { skip: !POSIX && 'uses a POSIX stand-i
       _codexBin: bin,
       _channelThreads: {},
       workingDir: '',
-      _buildSystemContext: () => 'system context',
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context',
       _log: () => {},
       _saveSessions: () => {},
       _spawnCodex: async (cmd) => {

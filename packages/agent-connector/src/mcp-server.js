@@ -671,6 +671,20 @@ function isTextMime(mime) {
 
 // ── MCP Server ──────────────────────────────────────────────────────────────
 
+/**
+ * One line of workspace_get_agents. getAgents() names the fields agentName /
+ * agentType; this tool read `name` / `type`, so every agent was listed as
+ * "undefined (unknown)" and agents answered with that (benchmark, 2026-12-20).
+ */
+function formatAgentLine(a) {
+  const name = a.agentName || a.name || '(unnamed)';
+  const label = a.displayName && a.displayName !== name ? ` "${a.displayName}"` : '';
+  const type = a.agentType || a.type || 'unknown';
+  const role = a.role ? ` [${a.role}]` : '';
+  const about = a.description ? `: ${String(a.description).replace(/\s+/g, ' ').slice(0, 200)}` : '';
+  return `- ${name}${label} (${type}) — ${a.status || 'unknown'}${role}${about}`;
+}
+
 class McpServer {
   constructor({ wsClient, workspaceId, channelName, agentName, token, disabledModules, requesterEmail = process.env.OPENAGENTS_REQUESTER_EMAIL || null, contextFile = null }) {
     this.ws = wsClient;
@@ -790,10 +804,7 @@ class McpServer {
         const data = await this.ws.getAgents(this.workspaceId, this.token);
         const agents = data.agents || data || [];
         if (!agents.length) return text('No agents connected.');
-        const lines = agents.map((a) =>
-          `- ${a.name} (${a.type || 'unknown'}) — ${a.status || 'unknown'}${a.role ? ` [${a.role}]` : ''}`
-        );
-        return text(lines.join('\n'));
+        return text(agents.map(formatAgentLine).join('\n'));
       }
 
       case 'workspace_status': {

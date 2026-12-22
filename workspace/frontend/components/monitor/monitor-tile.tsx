@@ -141,12 +141,16 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
       type="button"
       onClick={onClick}
       className={cn(
-        'flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card p-3 text-left text-card-foreground ring-1 ring-foreground/10 transition-colors outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50',
+        'group/tile flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card p-3.5 text-left text-card-foreground ring-1 ring-foreground/10 transition-[background-color,box-shadow] outline-none hover:bg-muted/50 hover:ring-foreground/25 focus-visible:ring-3 focus-visible:ring-ring/50',
         isActive && 'thread-wip',
+        // Finished and not yet opened: glow green, as the thread list does, so
+        // a wall of tiles shows at a glance which ones are done. Opening the
+        // tile acknowledges it and the glow stops.
+        isCompleted && !isActive && 'monitor-tile-done',
       )}
     >
       {/* Header: avatars + title + time */}
-      <div className="flex items-center gap-2 mb-2 shrink-0">
+      <div className="mb-2.5 flex shrink-0 items-center gap-2 border-b border-border/60 pb-2.5">
         <div className="flex *:not-first:-ml-1.5 shrink-0">
           {sessionAgents.slice(0, 3).map((agent) => (
             <div key={agent.agentName} className="border-2 border-background rounded-full">
@@ -155,16 +159,16 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
           ))}
         </div>
         {session.starred && <Star className="size-3 text-warning fill-warning shrink-0" />}
-        <span className="text-xs font-medium text-foreground truncate flex-1 min-w-0">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
           {session.title || t('monitor.untitled')}
         </span>
         {isCompleted ? (
           <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-label={t('threads.finished')} />
         ) : (
-          <span className="text-xs text-muted-foreground shrink-0">{displayTime}</span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{displayTime}</span>
         )}
         {shortcutKey && (
-          <Kbd className="shrink-0">{shortcutKey}</Kbd>
+          <Kbd className="shrink-0 opacity-60 transition-opacity group-hover/tile:opacity-100">{shortcutKey}</Kbd>
         )}
       </div>
 
@@ -174,7 +178,7 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
         {lastUser || session.title ? (
           <div className="flex gap-1.5 items-start shrink-0 mb-1.5">
             <User className="size-3 shrink-0 text-muted-foreground mt-0.5" />
-            <p className="text-xs text-foreground line-clamp-2">
+            <p className="text-xs text-muted-foreground line-clamp-2">
               {lastUser
                 ? truncate(stripMarkdown(lastUser.content), 150)
                 : truncate(session.title!, 150)}
@@ -222,8 +226,8 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
         ) : lastAgent ? (
           <div className="flex gap-1.5 items-start flex-1 min-h-0">
             <AgentAvatar name={lastAgent.senderName} size={14} className="mt-0.5" />
-            <p className="text-xs text-foreground line-clamp-3 min-w-0">
-              {truncate(stripMarkdown(lastAgent.content), 200)}
+            <p className="min-w-0 text-xs leading-relaxed text-foreground line-clamp-4">
+              {truncate(stripMarkdown(lastAgent.content), 320)}
             </p>
           </div>
         ) : null}

@@ -55,13 +55,15 @@ describe("buildBinaryTypeMap", () => {
 
   it("maps each agent's own binary, including renamed ones", () => {
     expect(map.get("codex")).toBe("codex")
+    // Grok Build (formerly Cursor): grok is the binary, cursor-agent an alias.
+    expect(map.get("grok")).toBe("cursor")
     expect(map.get("cursor-agent")).toBe("cursor")
     expect(map.get("ncl")).toBe("nanoclaw")
     expect(map.get("mini")).toBe("mini-swe-agent")
   })
 
   it("maps binary aliases", () => {
-    // Cursor installs both `cursor-agent` and a bare `agent`.
+    // Both the Grok Build installer and the legacy Cursor one add a bare `agent`.
     expect(map.get("agent")).toBe("cursor")
   })
 

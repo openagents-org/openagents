@@ -976,6 +976,18 @@ describe('a relay that only serves the coding CLIs it recognises', () => {
     assert.equal(r.code, CODE.TIMEOUT);
   });
 
+  it('also knows a relay that limits each key group to the clients it names', async () => {
+    // Daily errors dashboard, 2026-12-16: a Claude agent's test said "bad key".
+    const GROUP = 'HTTP 403: {"error":{"type":"gateway_client_policy_denied","message":"当前分组限制了可用的客户端，'
+      + '你使用的客户端不在允许范围内。请改用分组允许的官方客户端（Claude Code 终端、Claude 桌面版或 VS Code 插件）"}}';
+    const connector = fakeConnector({ entry: OPENCODE, health: { installed: true, ready: true } });
+    const r = await withLLM({ success: false, error: GROUP }, () => probeAgentType(connector, 'opencode', {
+      agentEnv: { LLM_API_KEY: 'sk-oc-123456', LLM_BASE_URL: 'https://relay.example/v1', LLM_MODEL: 'glm-5' },
+    }));
+    assert.equal(r.ok, null);
+    assert.equal(r.code, CODE.CLIENT_ONLY);
+  });
+
   it('still reads any other 403 as a refused key', () => {
     assert.equal(classifyFailure('HTTP 403: {"error":{"message":"invalid token"}}'), CODE.INVALID_API_KEY);
   });
@@ -1191,6 +1203,11 @@ describe('a spent relay account is out of credit, not a rejected key', () => {
       classifyFailure('data:{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'),
       CODE.OUT_OF_CREDIT,
     );
+    // The same without the code: only the message reached the test (2026-12-16).
+    assert.equal(
+      classifyFailure('HTTP 400: {"error":{"message":"Access denied, please make sure your account is in good standing. For details, see: https://help.aliyun.com/zh/model-studio/error-code"}}'),
+      CODE.OUT_OF_CREDIT,
+    );
   });
 
   it('still reads a bare 403 as a rejected key', () => {
@@ -1323,6 +1340,13 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
       CODE.OUT_OF_CREDIT,
     );
     assert.equal(classifyFailure("You've hit your limit · resets 5pm"), CODE.OUT_OF_CREDIT);
+    // Daily errors dashboard, 2026-12-08: OpenCode's free tier used up, sent
+    // with a 429 — a cap, not a rate limit to wait out.
+    assert.equal(
+      classifyFailure('HTTP 429: Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Zen.'),
+      CODE.OUT_OF_CREDIT,
+    );
+    assert.equal(classifyFailure('HTTP 429: Too many requests'), CODE.RATE_LIMITED);
     assert.equal(classifyFailure("You've hit your usage limits for this period"), CODE.OUT_OF_CREDIT);
     assert.equal(classifyFailure("You've hit your rate limit, try again shortly"), CODE.RATE_LIMITED);
     assert.notEqual(classifyFailure("You've hit your concurrency limit"), CODE.OUT_OF_CREDIT);
@@ -1408,5 +1432,51 @@ describe('failures that used to read as an unknown CLI error or a bad key', () =
       classifyFailure('warning: model_reasoning_summary is deprecated and will be removed', { timedOut: true }),
       CODE.TIMEOUT,
     );
+  });
+});
+
+// Daily errors dashboard, 2026-12-15: each was reported under the wrong reason.
+describe('connection-test failures read the right way (2026-12-15)', () => {
+  it('reads a plan cap behind a 429 or 500 as out of credit, not a rate limit', () => {
+    for (const out of [
+      'API Error: Request rejected (429) · Your token-plan 1-month quota has been exhausted. The quota will reset at 12-22 16:00:00 UTC.',
+      'API Error: Request rejected (429) · Kiro: Kiro credits used up in us-east-1; eu-central-1 not enabled',
+      "API Error: Request rejected (429) · You've hit your Fable limit · resets Dec 16 at 9am (Australia/Melbourne) (429: you can retry your request)",
+      'ERROR: stream disconnected before completion: Add usage credits or subscribe and save up to 66%: https://ollama.com/plans',
+      'HTTP 500: {"error":{"message":"已达到 Token 用量上限：请升级 Token 套餐或购买积分补充用量。 (2056)","code":"server_error"}}',
+    ]) assert.equal(classifyFailure(out), CODE.OUT_OF_CREDIT, out);
+    assert.equal(classifyFailure('ERROR: exceeded retry limit, last status: 429 Too Many Requests'), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure("You've hit your rate limit, slow down"), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure('429: requests-per-minute quota has been exhausted, retry shortly'), CODE.RATE_LIMITED);
+    assert.equal(classifyFailure("You've hit your Opus rate limit, slow down"), CODE.RATE_LIMITED);
+    assert.notEqual(classifyFailure('请求过于频繁，已达到每分钟用量上限'), CODE.OUT_OF_CREDIT);
+  });
+
+  it('reads a deprecated or gone model as a bad model', () => {
+    assert.equal(classifyFailure('HTTP 404: {"error":{"message":"The model `gpt-5-nano` has been deprecated, learn more here"}}'), CODE.BAD_MODEL);
+    assert.equal(
+      classifyFailure("HTTP 410: {\"error\":{\"message\":\"litellm.APIError: Nvidia_nimException - Error code: 410 - {'type': 'about:blank', 'title': 'Gone', 'status': 410"),
+      CODE.BAD_MODEL,
+    );
+    // A retired route, not a model.
+    assert.notEqual(classifyFailure('HTTP 410: Gone — /v1/chat/completions was retired'), CODE.BAD_MODEL);
+  });
+
+  it('reads Codex missing its provider key as a missing key', () => {
+    assert.equal(classifyFailure('ERROR: Missing environment variable: `OPENAI_API_KEY`.'), CODE.MISSING_API_KEY);
+    assert.equal(classifyFailure('Missing environment variable: `OPENROUTER_KEY`.'), CODE.MISSING_API_KEY);
+    assert.notEqual(classifyFailure('Missing environment variable: HOME'), CODE.MISSING_API_KEY);
+  });
+
+  it('never quotes CodeBuddy\'s key notice as the reason', () => {
+    const res = {
+      code: 1,
+      stdout: '',
+      stderr: 'Note: Environment variable CODEBUDDY_API_KEY (sk-…) set. If the key is invalid, unset it or set CODEBUDDY_API_KEY_DISABLED=1 to use /login instead. (proxy: http://127.0.0.1:7890)\nHTTP 403: {"error":{"message":"Insufficient quota","type":"gateway_error"}}',
+    };
+    const code = classifyFailure(res.stderr);
+    assert.equal(code, CODE.OUT_OF_CREDIT);
+    assert.match(failureMessage(res, code, 120000), /Insufficient quota/);
+    assert.doesNotMatch(failureMessage(res, code, 120000), /CODEBUDDY_API_KEY/);
   });
 });

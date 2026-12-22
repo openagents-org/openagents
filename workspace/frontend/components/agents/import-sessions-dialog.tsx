@@ -23,6 +23,7 @@ import { useFormatters, useT } from '@/lib/i18n';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
 import { threadFilterFor } from '@/lib/inbox';
+import { useHiddenThreads } from '@/lib/hidden-threads';
 import { isOwnedAgent } from '@/lib/sidebar-agents';
 import type { NodeCommand, WorkspaceNode } from '@/lib/types';
 import { Spinner } from '@/components/ui/spinner';
@@ -67,7 +68,8 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
 }) {
   const t = useT();
   const { timeAgo } = useFormatters();
-  const { agents, sessions: threads, refreshAgents, setCurrentSessionId, currentUser } = useWorkspace();
+  const { workspace, agents, sessions: threads, refreshAgents, setCurrentSessionId, currentUser } = useWorkspace();
+  const { hidden } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
   const { openView, openMobileDetail, threadFilter, setThreadFilter } = useLayout();
   const [type, setType] = useState<ImportableType>(initialType || 'claude');
   const [sessions, setSessions] = useState<LocalSession[] | null>(null);
@@ -185,7 +187,7 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
       status: channelStatus ?? thread?.status ?? 'active',
       starred: thread?.starred ?? false,
       isChannel: thread?.isChannel,
-    }, threadFilter));
+    }, threadFilter, hidden.has(channel)));
     onOpenChange(false);
     setCurrentSessionId(channel);
     openView('threads');

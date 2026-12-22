@@ -52,7 +52,7 @@ describe('Codex — live workspace model selection', () => {
       _directApiKey: 'test-secret', _directBaseUrl: 'https://relay.example/v1',
       _customProvider: { baseUrl: 'https://relay.example/v1', reasoningEffort: 'low' },
       _codexBin: 'codex', _channelThreads: {}, workingDir: '',
-      _buildSystemContext: () => 'system context', _log: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {},
       _spawnCodex: async (cmd, env) => { invocation = { cmd, env }; return { responseText: 'ok', exitCode: 0 }; },
       sendResponse: async () => {},
     });
@@ -74,7 +74,7 @@ describe('Codex — live workspace model selection', () => {
       _codexBin: 'codex',
       _channelThreads: {},
       workingDir: '',
-      _buildSystemContext: () => 'system context',
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context',
       _log: () => {},
       _spawnCodex: async (cmd, env) => {
         invocation = { cmd, env };
@@ -396,6 +396,27 @@ describe('Codex — what of stderr is quoted', () => {
     assert.doesNotMatch(quota, /lost its connection/);
   });
 
+  // Daily errors dashboard, 2026-12-10: every message failed this way and
+  // said only "Codex failed to complete this run".
+  it('a run that sent no credential says to sign Codex in', () => {
+    const errorMessage = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';
+    const detail = CodexAdapter._failureDetail({ errorMessage });
+    assert.match(detail, /Codex is not signed in on this device/);
+    assert.match(detail, /codex login/);
+    assert.doesNotMatch(detail, /lost its connection/);
+    // A key is set: it did not arrive, and asking for one again would not help.
+    const custom = CodexAdapter._failureDetail({ errorMessage }, { customProvider: { baseUrl: 'https://relay.example/v1' } });
+    assert.match(custom, /has an API key set, but it did not reach relay\.example/);
+    assert.match(custom, /Authorization header/);
+    const keyed = CodexAdapter._failureDetail({ errorMessage }, { hasKey: true });
+    assert.match(keyed, /has an OpenAI API key set, but Codex sent no credential/);
+    assert.doesNotMatch(keyed, /give this agent an OpenAI API key/);
+    // The ChatGPT sign-in's own step: a sign-in, whatever key is set.
+    const routing = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery unauthorized (401)' }, { hasKey: true });
+    assert.match(routing, /Codex is not signed in on this device/);
+    assert.doesNotMatch(routing, /give this agent an OpenAI API key/);
+  });
+
   it('a stream that dropped mid-run gets the same advice', () => {
     const detail = CodexAdapter._failureDetail({
       errorMessage: 'stream disconnected before completion: stream closed before response.completed',
@@ -609,7 +630,7 @@ describe('Codex — partial run that then failed', () => {
       _codexBin: 'codex',
       _channelThreads: {},
       workingDir: '',
-      _buildSystemContext: () => 'system context',
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context',
       _log: () => {},
       _spawnCodex: async () => result,
       sendResponse: async (channel, content, options) => { sent.push({ kind: 'response', content, options }); },
@@ -660,6 +681,17 @@ describe('Codex — partial run that then failed', () => {
     await fake._handleViaSubprocess('fix it', 'general');
     assert.equal(sent.length, 1);
     assert.ok(sent[0].content.includes('no longer installed'));
+  });
+
+  // Daily errors dashboard, 2026-12-14: "Codex couldn't run — ENOSPC: no
+  // space left on device, write" and nothing about what to do.
+  it('says the disk is full when a write of its own hit a full disk', async () => {
+    const { fake, sent } = fakeAdapter({});
+    fake._spawnCodex = async () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+    await fake._handleViaSubprocess('fix it', 'general');
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].content, /^⚠️ \*\*Codex couldn't run\*\* — The device this agent runs on is out of disk space/);
+    assert.match(sent[0].content, /Details: ENOSPC: no space left on device, write$/);
   });
 
   it('stays quiet when the run reconnected and completed', async () => {
@@ -849,7 +881,7 @@ describe('Codex — a device that cannot reach the model service', () => {
       const adapter = Object.assign(Object.create(CodexAdapter.prototype), {
         agentEnv: { ...process.env }, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
         _codexBin: bin, _channelThreads: {}, _channelProcesses: {}, workingDir: root,
-        _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
+        _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => {},
         _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
         sendThinking: async () => {},
         sendStatus: async (ch, m) => { posted.push({ kind: 'status', m }); },
@@ -874,7 +906,7 @@ describe('Codex — a device that cannot reach the model service', () => {
       const adapter = Object.assign(Object.create(CodexAdapter.prototype), {
         agentEnv: { ...process.env }, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
         _codexBin: bin, _channelThreads: { general: 't-1' }, _channelProcesses: {}, workingDir: root,
-        _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => { saved++; },
+        _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => { saved++; },
         _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
         sendThinking: async () => {},
         sendStatus: async (ch, m) => { posted.push({ kind: 'status', m }); },
@@ -897,7 +929,7 @@ describe('Codex — what counts as a stale thread', () => {
     const fake = Object.assign(Object.create(CodexAdapter.prototype), {
       agentEnv: {}, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
       _codexBin: 'codex', _channelThreads: { general: 'old-thread' }, workingDir: '', _busyRetryMs: 0,
-      _buildSystemContext: () => 'system context', _log: () => {}, _saveSessions: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => {},
       _spawnCodex: async (cmd) => { calls.push(cmd); return results[calls.length - 1]; },
       sendStatus: async (ch, m) => { sent.push({ kind: 'status', m }); },
       sendResponse: async (ch, m) => { sent.push({ kind: 'response', m }); },
@@ -1081,6 +1113,42 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadBusy({ errorMessage: 'stream disconnected before completion' }), false);
   });
 
+  it("codex's own context-window error counts as a too-large thread, and the turn runs in a new one", async () => {
+    // Daily errors dashboard, 2026-12-16: nineteen messages in a row resumed
+    // the same thread and failed the same way.
+    const FULL = 'Error running remote compact task: Codex ran out of room in the model\'s context window. '
+      + 'Start a new thread or clear earlier history before retrying.';
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: FULL }), true);
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: FULL },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /continues in a new one/);
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Payload Too Large: minimax-shim: '
+      + 'request body too large (12009137 bytes > 12000000), url: http://127.0.0.1:8080/v1/responses' }), true);
+    assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Request Entity Too Large: <html>' }), true);
+  });
+
+  it('a thread this codex cannot reopen is replaced, even with a usage limit in the same stderr', async () => {
+    // Daily errors dashboard, 2026-12-21.
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: false, turnFailed: false, errorMessage: '',
+        stderr: "ERROR: You've hit your usage limit.\n"
+          + 'Error: thread/resume: thread/resume failed: list_turns is not supported yet (code -32601)' },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /could not reopen this conversation/);
+  });
+
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {
     const { fake, calls, sent } = fakeAdapter([
       { exitCode: 1, responseText: '', turnStarted: false,
@@ -1123,7 +1191,7 @@ describe('Codex — a turn another agent started may end without a reply', () =>
       agentEnv: {}, workspaceModel: null, _directModel: 'gpt-test',
       _directApiKey: '', _directBaseUrl: '', _codexBin: 'codex',
       _channelThreads: {}, workingDir: '',
-      _buildSystemContext: () => 'system context', _log: () => {},
+      _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {},
       _spawnCodex: async () => result,
       sendError: async (c, content) => { errors.push(content); },
       sendStatus: async (c, content) => { statuses.push(content); },

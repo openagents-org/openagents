@@ -107,6 +107,29 @@ describe('OpenCode — free models on an old OpenCode', () => {
   });
 });
 
+describe('OpenCode — free tier used up', () => {
+  // Daily errors dashboard, 2026-12-08: "Free usage limit reached. Connect a
+  // provider or subscribe to OpenCode" was told "the provider is
+  // rate-limiting requests, wait a moment and retry".
+  const stdout = JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Zen.', statusCode: 429 } } });
+
+  it('reads it as the free tier used up, not a rate limit', () => {
+    assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout, stderr: '' }).category, 'free_usage_exhausted');
+  });
+
+  it('still reads a plain 429 as a rate limit', () => {
+    const busy = JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'Too many requests', statusCode: 429 } } });
+    assert.equal(OpenCodeAdapter._classifyFailure({ code: 1, stdout: busy, stderr: '' }).category, 'rate_limited');
+  });
+
+  it('tells the user to use their own provider or wait, not to retry in a moment', () => {
+    const text = makeAdapter()._failureMessages().free_usage_exhausted;
+    assert.match(text, /free models have reached their usage limit/);
+    assert.match(text, /your own provider key/);
+    assert.doesNotMatch(text, /wait a moment/i);
+  });
+});
+
 describe('OpenCode — updating the launcher\'s install', () => {
   it('asks for the pinned version when the launcher\'s OpenCode is older, without running it', () => {
     const adapter = withCli(makeAdapter(), MANAGED, '1.17.11');

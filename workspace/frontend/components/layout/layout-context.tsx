@@ -176,8 +176,8 @@ interface LayoutState {
   editAgentPending: EditAgentRequest | null;
   /** The devices tab calls this once it has acted on the request. */
   consumeEditAgent: () => void;
-  threadFilter: 'all' | 'channels' | 'starred' | 'archived' | 'dms';
-  setThreadFilter: (filter: 'all' | 'channels' | 'starred' | 'archived' | 'dms') => void;
+  threadFilter: 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden';
+  setThreadFilter: (filter: 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden') => void;
   selectedAgentName: string | null;
   setSelectedAgentName: (name: string | null) => void;
   isAgentPanelOpen: boolean;
@@ -242,7 +242,7 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
   const setShowBrowserPreview = useCallback((open: boolean) => threadView.update({ previewOpen: open }), [threadView.update]);
   const setBrowserView = useCallback((view: BrowserView, browser?: ArtifactReference | null, watchOnly = false) => threadView.update({ browserView: view, browserWatchOnly: watchOnly, ...(view === 'closed' || browser === null ? { selectedBrowser: null } : browser ? { selectedBrowser: browser } : {}) }), [threadView.update]);
   const setConversationWidth = useCallback((width: number) => threadView.update({ conversationWidth: width }), [threadView.update]);
-  const [threadFilter, setThreadFilter] = useState<'all' | 'channels' | 'starred' | 'archived' | 'dms'>('all');
+  const [threadFilter, setThreadFilter] = useState<'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden'>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('threads');
   useEffect(() => {
     const resource = requestedResource(window.location.href);

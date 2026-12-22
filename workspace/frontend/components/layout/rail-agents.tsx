@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { ChevronDown, Plus, Settings } from 'lucide-react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
+import { useAgentAvailability } from '@/hooks/use-agent-availability';
 import { AgentRosterHints, isDeviceOffline } from '@/components/agents/agent-roster-hints';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -16,7 +17,6 @@ import {
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
 import { useHumanNames } from '@/hooks/use-team-roster';
-import { agentPresence } from '@/lib/approvals';
 import { displayNameFromEmail } from '@/lib/collab';
 import { dmSessionId, myAddress } from '@/lib/dm';
 import { agentLabel } from '@/lib/helpers';
@@ -39,9 +39,10 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 export function RailAgents({ showLabels }: { showLabels: boolean }) {
   const { openView, openAddAgent, setSelectedAgentName, setThreadFilter, openMobileDetail } = useLayout();
   const {
-    agents, pendingApprovalsByAgent, currentUser, setCurrentSessionId, unreadDmCounts, dmConversations,
+    agents, currentUser, setCurrentSessionId, unreadDmCounts, dmConversations,
   } = useWorkspace();
   const t = useT();
+  const availabilityOf = useAgentAvailability();
   const [agentsOpen, setAgentsOpen] = React.useState(true);
   // The agent row under the pointer whose name is cut off, if any: with
   // labels showing, only such a row repeats its name in a tooltip.
@@ -127,7 +128,7 @@ export function RailAgents({ showLabels }: { showLabels: boolean }) {
                   <AgentAvatar
                     name={agent.agentName}
                     size={20}
-                    status={agentPresence(agent.status, pendingApprovalsByAgent, agent.agentName)}
+                    availability={availabilityOf(agent)}
                     showStatus
                     className="[&_svg]:size-full!"
                   />

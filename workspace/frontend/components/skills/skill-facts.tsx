@@ -16,8 +16,8 @@ import { useT } from '@/lib/i18n';
 import type { Skill } from './skill-types';
 import { categoryLabel, skillGitHubUrl } from './skill-utils';
 
-const ALL_AGENTS = ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI', 'OpenCode', 'VS Code', 'Roo Code'];
-const MIRRORED_AGENTS = ['Claude Code', 'Codex', 'Cursor'];
+const ALL_AGENTS = ['Claude Code', 'Codex', 'Grok Build', 'Gemini CLI', 'OpenCode', 'VS Code', 'Roo Code'];
+const MIRRORED_AGENTS = ['Claude Code', 'Codex', 'Grok Build'];
 
 /**
  * Everything known about a skill as one labelled list: what it is, who made

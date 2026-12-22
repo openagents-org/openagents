@@ -44,7 +44,8 @@ export function resetOptimisticStoreForTests() {
   optimisticStore.clear();
 }
 
-function parseDMSession(sessionId: string | null): [string, string] | null {
+/** Parse a DM session ID like "dm:agentA,agentB" into its two addresses. */
+export function parseDMSession(sessionId: string | null): [string, string] | null {
   if (!sessionId?.startsWith('dm:')) return null;
   const parts = sessionId.slice(3).split(',', 2);
   if (parts.length === 2) return [parts[0], parts[1]];
@@ -55,14 +56,42 @@ export function normalizeAgentAddress(address: string): string {
   return address.replace(/^openagents:/, '');
 }
 
+const dmAddress = (address: string) => normalizeAgentAddress(address).toLowerCase();
+
+/**
+ * Whether a message belongs to the DM between `dmPair`: already scoped to it,
+ * or sent by one of the two to the other.
+ *
+ * A DM message arrives addressed to its recipient alone, so every reply to
+ * you — from any agent, in any DM — has you as its target. Matching on the
+ * target alone put OpenCode's DM replies into an open Hermes DM (agent test,
+ * 2026-12-09), and the message cache kept them there until a reload. The
+ * sender tells the DMs apart: it has to be the pair's other member. One
+ * exception: older DMs name their person `human:user` or `human:<uuid>`,
+ * while the backend sends a signed-in person's messages as `human:<email>`,
+ * so where the other member is such a legacy address (no "@"), any person's
+ * address stands for it. An email address has to match: between two people,
+ * a third person's DM to you is not part of this one. A message with no
+ * sender address (none come from the live stream or the history) keeps the
+ * target-only rule.
+ */
+export function belongsToDM(msg: WorkspaceMessage, sessionId: string, dmPair: [string, string]): boolean {
+  if (msg.sessionId === sessionId) return true;
+  const pair = dmPair.map(dmAddress);
+  const target = dmAddress(msg.sessionId);
+  const at = pair.indexOf(target);
+  if (at < 0) return false;
+  if (!msg.senderAddress) return true;
+  const source = dmAddress(msg.senderAddress);
+  const other = pair[1 - at];
+  const legacyPerson = other.startsWith('human:') && !other.includes('@');
+  return source === other || (legacyPerson && source.startsWith('human:'));
+}
+
 export function messagesForSession(sessionId: string, msgs: WorkspaceMessage[]): WorkspaceMessage[] {
   const dmPair = parseDMSession(sessionId);
   return msgs.flatMap((msg) => {
-    const belongsToSession = dmPair
-      ? msg.sessionId === sessionId ||
-        dmPair.includes(msg.sessionId) ||
-        dmPair.map(normalizeAgentAddress).includes(normalizeAgentAddress(msg.sessionId))
-      : msg.sessionId === sessionId;
+    const belongsToSession = dmPair ? belongsToDM(msg, sessionId, dmPair) : msg.sessionId === sessionId;
     if (!belongsToSession) return [];
     return dmPair ? [{ ...msg, sessionId }] : [msg];
   });
