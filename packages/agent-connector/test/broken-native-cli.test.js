@@ -218,6 +218,23 @@ describe('Installer.repairStreaming — a fresh managed copy', () => {
     assert.match(r.out, /Codex 0\.173\.0 starts/);
   });
 
+  it('installs the version the registry pins, not latest, for an agent held at one', () => {
+    const r = inChild(`
+      const PINNED = 'npm install -g opencode-ai@1.19.6';
+      registry.getEntry = (n) => (n === 'opencode'
+        ? { name: 'opencode', label: 'OpenCode', install: { binary: 'opencode', macos: PINNED, linux: PINNED, windows: PINNED } }
+        : null);
+      let opts = null;
+      inst.installStreaming = async (type, onData, o) => { opts = o; return { success: true }; };
+      inst.verifyCli = async () => (opts
+        ? { ok: true, checked: true, binary: 'x', version: '1.19.6', code: null, detail: '' }
+        : BROKEN);
+      await inst.repairStreaming('opencode');
+      return { opts };
+    `);
+    assert.deepEqual(r.opts, { spec: '1.19.6' });
+  });
+
   it('fails with the reason when the new copy does not start either', () => {
     const r = inChild(`
       inst.installStreaming = async () => ({ success: true });

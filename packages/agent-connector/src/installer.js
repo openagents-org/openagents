@@ -1848,7 +1848,7 @@ class Installer {
         .trim()
         .split(/\s+/)
         .filter(Boolean);
-      // A version asked for (repairStreaming asks for latest) replaces whatever
+      // A version asked for (repairStreaming's, see _repairSpec) replaces whatever
       // the registry command gives the package; held back below like any other.
       if (spec) {
         const pkgName = this._npmPackageFor(entry.install);
@@ -2118,6 +2118,22 @@ class Installer {
     if (!cmd || !cmd.includes('npm install')) return null;
     const m = cmd.match(/npm install\s+(?:-g\s+)?(@?[\w-]+(?:\/[\w-]+)?)(?:@\S*)?$/);
     return m ? m[1] : null;
+  }
+
+  /**
+   * The version a repair installs: the one the registry's install command
+   * names (`opencode-ai@1.19.6` → `1.19.6`), which is the release this core
+   * is known to drive, else `latest`. A repair names a version either way —
+   * the prefix's package.json still lists the broken copy's range, and a bare
+   * package name would be installed inside it — but always naming latest put
+   * a release the registry holds back (OpenCode 2.x) in place of the pin.
+   */
+  _repairSpec(install, pkgName) {
+    const cmd = this._getInstallCommand(install) || '';
+    for (const word of cmd.split(/\s+/)) {
+      if (word.startsWith(`${pkgName}@`) && word.length > pkgName.length + 1) return word.slice(pkgName.length + 1);
+    }
+    return 'latest';
   }
 
   /**
@@ -2458,7 +2474,7 @@ class Installer {
       }
       try { clearBinaryLookupCache(); } catch {}
       try { clearVersionCache(); } catch {}
-      await this.installStreaming(agentType, onData, { spec: 'latest' });
+      await this.installStreaming(agentType, onData, { spec: this._repairSpec(entry.install, pkgName) });
       stillOurs();
       const check = await this.verifyCli(agentType, { timeoutMs: REPAIR_CHECK_TIMEOUT_MS });
       if (check.ok !== true) {
