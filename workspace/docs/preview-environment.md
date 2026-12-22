@@ -18,6 +18,8 @@ The systemd timer `openagents-preview-tracker.timer` checks the public `develop`
 
 Manual run: `ssh root@164.92.127.159 systemctl start openagents-preview-tracker.service`.
 
+The tracker follows `PREVIEW_BRANCH` (default `develop`) of `PREVIEW_REPO_URL` (default: the public repository). Both are set in a systemd drop-in for `openagents-preview-tracker.service`. For a private repository use the SSH address and a read-only deploy key named in `GIT_SSH_COMMAND`.
+
 Logs: `journalctl -u openagents-preview-tracker.service`. Status: `systemctl list-timers openagents-preview-tracker.timer`. Use `/usr/local/sbin/openagents-preview-track-branch --retry` to retry a failed build immediately.
 
 The deployer validates the full SHA, image revision labels and local DB URL, takes a PostgreSQL dump, stops application writers, runs Alembic, starts both images, reloads nginx and checks API readiness and frontend routing. Failure restores only the isolated database and previous images. Large incoming archives retain the latest two builds; Docker images and DB backups require periodic disk-space review. Production uses its existing separate release process.

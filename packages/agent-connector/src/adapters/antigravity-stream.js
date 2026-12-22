@@ -441,6 +441,34 @@ function agyShouldRetryStaleConversation({
   return classifyAgyFailure({ code, stderr, error }).kind === 'unknown';
 }
 
+// Failures that are the account's or the setup's, whatever conversation is
+// resumed: a fresh one fails the same way, so they say nothing about this one.
+const NOT_THE_CONVERSATION = new Set(['auth', 'config', 'quota', 'eligibility', 'model']);
+/** This many such failures in a row and the stored conversation is dropped. */
+const AGY_DEAD_RESUME_LIMIT = 2;
+
+/**
+ * Whether a failed run counts towards giving up on the stored conversation.
+ * The retry above is the only other place that drops one, and it leaves alone
+ * every failure it can name: a dead conversation whose error reads as a
+ * timeout ("conversation … not found: request timed out") or a dropped
+ * connection ("failed to load conversation: unexpected EOF"), or whose resume
+ * just hangs until the idle watchdog, was resumed again on every later
+ * message. Counted: a resumed run that failed before any tool step or text.
+ * Not counted: a run the user stopped, the exit-3 wait on background tasks, a
+ * failure after output began, and failures of the account or the setup.
+ */
+function agyCountsAsDeadResume({
+  failed, resumed, producedOutput, stopped, idleKilled, code, stderr, error,
+} = {}) {
+  if (!failed || !resumed || producedOutput || stopped) return false;
+  if (idleKilled) return true;
+  const err = error && typeof error === 'object' ? error : {};
+  const errText = typeof error === 'string' ? error : [err.type, err.message].filter(Boolean).join(' ');
+  if (BACKGROUND_WAIT_RE.test([errText, stderr].filter(Boolean).join('\n'))) return false;
+  return !NOT_THE_CONVERSATION.has(classifyAgyFailure({ code, stderr, error }).kind);
+}
+
 /**
  * The tail of a CLI's stderr, as a short quotable block.
  *
@@ -498,5 +526,7 @@ module.exports = {
   classifyAgyFailure,
   quietAgyMessage,
   agyShouldRetryStaleConversation,
+  agyCountsAsDeadResume,
+  AGY_DEAD_RESUME_LIMIT,
   agyBinaryCandidates,
 };
