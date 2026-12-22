@@ -67,10 +67,14 @@ interface ThreadSearchProps {
   value: string;
   inline?: boolean;
   searching: boolean;
-  onChange: (value: string) => void;
+  /** `composing`: an input method is still composing the text. */
+  onChange: (value: string, composing?: boolean) => void;
+  onCompositionStart?: () => void;
+  onCompositionEnd?: (value: string) => void;
+  onClear?: () => void;
 }
 
-export function ThreadSearch({ value, searching, onChange, inline = false }: ThreadSearchProps) {
+export function ThreadSearch({ value, searching, onChange, onCompositionStart, onCompositionEnd, onClear, inline = false }: ThreadSearchProps) {
   const t = useT();
   return (
     <div className={inline ? 'min-w-0 flex-1' : 'shrink-0 px-3 pt-2 pb-1'}>
@@ -81,7 +85,9 @@ export function ThreadSearch({ value, searching, onChange, inline = false }: Thr
         <InputGroupInput
           placeholder={t('threads.searchPlaceholder')}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => onChange(e.target.value, (e.nativeEvent as InputEvent).isComposing)}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={(e) => onCompositionEnd?.(e.currentTarget.value)}
           aria-label={t('threads.searchLabel')}
           className="text-xs"
         />
@@ -90,7 +96,7 @@ export function ThreadSearch({ value, searching, onChange, inline = false }: Thr
             {searching ? (
               <Spinner className="size-3" />
             ) : (
-              <InputGroupButton size="icon-xs" onClick={() => onChange('')} aria-label={t('threads.clearSearch')}>
+              <InputGroupButton size="icon-xs" onClick={() => (onClear ? onClear() : onChange(''))} aria-label={t('threads.clearSearch')}>
                 <X />
               </InputGroupButton>
             )}
