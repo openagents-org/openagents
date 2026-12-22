@@ -262,6 +262,9 @@ describe('Codex — a CLI whose program is missing', () => {
       _channelThreads: { ...threads },
       workingDir: '',
       _buildSystemContext: () => 'system context',
+      // The owner's prompt starts with the workspace reference; its text does
+      // not matter to which Codex the turn runs on.
+      _buildWorkspaceReference: () => '',
       _log: () => {},
       _saveSessions: () => {},
       _spawnCodex: async (cmd) => { spawned.push(cmd.slice()); return results(cmd[0]); },
