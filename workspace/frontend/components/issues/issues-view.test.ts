@@ -761,6 +761,24 @@ it('searches the assignee picker and saves a selected person', async () => {
 });
 
 
+it('reassigns from the edit dialog an issue someone else opened and holds', async () => {
+  const held = { ...issue, created_by: 'openagents:research-agent', assignee: 'human:carol@example.com', assignee_name: 'Carol' };
+  mocks.api.getTeam.mockResolvedValue([{ email: 'Bob@example.com', displayName: 'Bob', role: 'member' }]);
+  mocks.api.getIssue.mockResolvedValue(held);
+  await openIssue();
+  expect(host.querySelector('button[aria-labelledby="issue-assignee-issue-1"]')).not.toBeNull();
+  await click(button('Edit'));
+  const picker = () => host.querySelector<HTMLButtonElement>('form button[aria-label="Assignee"]')!;
+  expect(picker().textContent).toContain('Carol');
+  await click(button('Save'));
+  expect(mocks.api.updateIssue.mock.calls.at(-1)![1]).not.toHaveProperty('assignee');
+  await click(button('Edit'));
+  await click(picker());
+  await click(document.querySelector('[cmdk-item][data-value="human:bob@example.com"]')!);
+  await click(button('Save'));
+  expect(mocks.api.updateIssue).toHaveBeenLastCalledWith('issue-1', expect.objectContaining({ assignee: 'human:bob@example.com' }));
+});
+
 it('creates a human-assigned issue and waits for attachments to upload', async () => {
   mocks.ws.agents = [{ agentName: 'research-agent', displayName: 'Research agent', ownerEmail: 'alice-id', status: 'offline' },
     { agentName: 'other-agent', displayName: 'Other agent', ownerEmail: 'someone-else', status: 'online' }];

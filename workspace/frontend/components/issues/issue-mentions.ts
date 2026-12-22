@@ -71,6 +71,28 @@ export function issueMentionOptions({
   );
 }
 
+/** People an issue can be assigned to, plus whoever holds it now. */
+export function issueAssigneeChoices(
+  mentions: IssueMention[],
+  currentUserId: string,
+  issue?: Pick<WorkspaceIssue, 'assignee' | 'assignee_name'> | null,
+): { id: string; name: string }[] {
+  const self = `human:${currentUserId}`.toLowerCase();
+  const choices = new Map<string, string>();
+  for (const { kind, source, name } of mentions) {
+    // Saved assignees are lowercase. Guests without an email took part in the
+    // discussion but are not members, so the server would refuse them.
+    const id = source.toLowerCase();
+    if (kind === 'human' && (id.includes('@') || id === self)) choices.set(id, name);
+  }
+  const held = issue?.assignee;
+  if (held && !choices.has(held)) {
+    choices.set(held, mentions.find((m) => m.source === held)?.name
+      || issue.assignee_name || held.replace(/^(human:|openagents:)/, ''));
+  }
+  return Array.from(choices, ([id, name]) => ({ id, name }));
+}
+
 /** Same exact-handle rule the server uses to route agent work; code and quotes are passive. */
 export function mentionsAgent(content: string, name: string): boolean {
   const prose = content.replace(/```[\s\S]*?```|`[^`\n]*`|^>.*$/gm, '');
