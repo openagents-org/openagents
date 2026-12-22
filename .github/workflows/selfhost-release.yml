@@ -6,8 +6,8 @@ name: Self-hosted release
 #   3. publishes the backend image to GHCR:
 #        ghcr.io/<owner>/openagents-workspace-backend:<version> and :latest
 #
-# `release` never deploys anything; hosted production lives on
-# openagents-release (promote-release.yml). The frontend bakes its API URL in
+# `release` never deploys anything; hosted production is built in a separate
+# repository. The frontend bakes its API URL in
 # at build time, so self-hosters build it from source with docker compose
 # (see workspace/README.md).
 #

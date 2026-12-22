@@ -98,8 +98,7 @@ the display name when it is limited).
 
 The desktop launcher ships the Workspace front end inside its installer, and on
 the hosted endpoint it also downloads newer signed builds of it between
-launcher releases (`.github/workflows/workspace-bundle-publish.yml` publishes
-them). Pointed at a self-hosted endpoint, it keeps the build it shipped with
+launcher releases (the hosted product's release pipeline publishes them). Pointed at a self-hosted endpoint, it keeps the build it shipped with
 unless you give it a feed of your own. Set these in the launcher's environment:
 
 - `OPENAGENTS_WORKSPACE_BUNDLE_FEED` — URL of your `latest.json`, or `off` to
