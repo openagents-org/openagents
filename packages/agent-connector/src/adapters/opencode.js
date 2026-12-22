@@ -30,6 +30,7 @@ const BaseAdapter = require('./base');
 const { pendingImport } = require('../session-imports');
 const { formatAttachmentsForPrompt, redactSecrets, stripAnsi, CREDIT_EXHAUSTED } = require('./utils');
 const { buildOpenCodeSkillMd, buildOpenCodeSystemPrompt, workspaceSkillName } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 const { whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
 const { isPostinstallStub, isPostinstallStubOutput } = require('../postinstall-stub');
 const EventEmitter = require('events');
@@ -624,6 +625,19 @@ class OpenCodeAdapter extends BaseAdapter {
     const binary = this._guestCli();
     if (!binary) throw new Error('no OpenCode CLI on this device can run a guest turn read-only');
     const cwd = this._resolveCwd();
+    // The guest's tools read this folder, and the workspace skill in it holds
+    // the owner's workspace token: it is taken away for as long as a guest's
+    // turn runs, and the owner's next turn writes it again.
+    this._guestTurnsActive = (this._guestTurnsActive || 0) + 1;
+    try {
+      this._removeWorkspaceSkill();
+      return await this._runGuestCli(binary, cwd, content, channel);
+    } finally {
+      this._guestTurnsActive -= 1;
+    }
+  }
+
+  async _runGuestCli(binary, cwd, content, channel) {
     try { this._ensureCustomProviderConfig(cwd); } catch (e) { this._log(`Gateway provider config failed (continuing): ${e.message}`); }
     const model = this._resolveModel();
     if (!model) throw new Error('no model is configured');
@@ -678,8 +692,9 @@ class OpenCodeAdapter extends BaseAdapter {
    * context ahead of the message; a resumed one already holds it.
    */
   _composePrompt(content, msgChannel, sessionId) {
-    if (sessionId) return content;
+    // Every turn, not only a new session's: a guest's turn takes the file away.
     this._ensureWorkspaceSkill(msgChannel);
+    if (sessionId) return content;
     const context = this._buildSystemContext(msgChannel);
     const seed = this._seedTranscript(msgChannel);
     return seed
@@ -988,14 +1003,15 @@ class OpenCodeAdapter extends BaseAdapter {
    * `<agent home>/.opencode/skills/<name>.md`, a folder OpenCode never runs in
    * and a layout it does not read, so `skill <name>` answered "not found" and
    * the fallback the prompt names did not exist (benchmark, 2026-12-20).
+   *
+   * Not while a guest's turn runs: its tools can read the run folder, and the
+   * file holds the workspace token (see _runGuestTurn).
    */
   _ensureWorkspaceSkill(channelName) {
     const name = workspaceSkillName(this.agentName);
-    const legacyDir = path.join(this.agentHome, '.opencode', 'skills');
-    for (const stale of ['openagents-workspace.md', `${name}.md`]) {
-      try { fs.unlinkSync(path.join(legacyDir, stale)); } catch {}
-    }
-    const skillDir = path.join(this._resolveCwd(), '.opencode', 'skills', name);
+    this._removeLegacyWorkspaceSkill(name);
+    if (this._guestTurnsActive > 0) return;
+    const skillDir = this._workspaceSkillDir(name);
     const skillFile = path.join(skillDir, 'SKILL.md');
     try {
       const content = buildOpenCodeSkillMd({
@@ -1008,12 +1024,34 @@ class OpenCodeAdapter extends BaseAdapter {
       });
       let current = null;
       try { current = fs.readFileSync(skillFile, 'utf-8'); } catch {}
-      if (current === content) return;
-      fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
-      // The file holds the workspace token: owner-only.
-      fs.writeFileSync(skillFile, content, { encoding: 'utf-8', mode: 0o600 });
-      try { fs.chmodSync(skillFile, 0o600); } catch {}
+      if (current !== content) {
+        fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+        // The file holds the workspace token: owner-only.
+        fs.writeFileSync(skillFile, content, { encoding: 'utf-8', mode: 0o600 });
+        try { fs.chmodSync(skillFile, 0o600); } catch {}
+      }
+      // ...and not staged by a `git add -A` in the user's project.
+      excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
     } catch {}
+  }
+
+  _workspaceSkillDir(name = workspaceSkillName(this.agentName)) {
+    return path.join(this._resolveCwd(), '.opencode', 'skills', name);
+  }
+
+  _removeLegacyWorkspaceSkill(name = workspaceSkillName(this.agentName)) {
+    const legacyDir = path.join(this.agentHome, '.opencode', 'skills');
+    for (const stale of ['openagents-workspace.md', `${name}.md`]) {
+      try { fs.unlinkSync(path.join(legacyDir, stale)); } catch {}
+    }
+  }
+
+  /** Take the workspace skill (and the token in it) out of the run folder. */
+  _removeWorkspaceSkill() {
+    this._removeLegacyWorkspaceSkill();
+    const skillDir = this._workspaceSkillDir();
+    fs.rmSync(skillDir, { recursive: true, force: true });
+    if (fs.existsSync(skillDir)) throw new Error('the workspace skill file could not be removed before a guest turn');
   }
 
   _buildSystemContext(channelName) {

@@ -33,6 +33,7 @@ const { pendingImport } = require('../session-imports');
 const { codexTotals, usageFromCodexTotals } = require('../usage');
 const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
 const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext, buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 
 const IS_WINDOWS = process.platform === 'win32';
 const MAX_HISTORY_ENTRIES = 50;
@@ -627,6 +628,7 @@ class CodexAdapter extends BaseAdapter {
         try { fs.chmodSync(skillFile, 0o600); } catch {}
         this._log(`Wrote workspace skill to ${skillFile}`);
       }
+      excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
       return skillName;
     } catch (e) {
       this._log(`Could not write the workspace skill (${e.message}); sending the commands in the request`);

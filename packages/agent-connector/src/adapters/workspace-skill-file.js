@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 
 /** Where the file lives, relative to the working folder (forward slashes: this is shown to the agent). */
 function workspaceSkillRelPath(agentName) {
@@ -47,6 +48,8 @@ function syncWorkspaceSkillFile(adapter, { powershell = process.platform === 'wi
       try { fs.chmodSync(file, 0o600); } catch {}
       adapter._log(`Wrote workspace skill to ${file}`);
     }
+    // The token must not be staged by a `git add -A` in the user's project.
+    excludeDirFromGit(path.dirname(file), { log: (m) => adapter._log(m) });
     return rel;
   } catch (e) {
     adapter._log(`Could not write the workspace skill (${e.message}); sending the commands in the prompt`);
