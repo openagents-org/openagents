@@ -1083,30 +1083,51 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
         pass
 
 
-def _fallback_targets(event, channel, mentions: List[str], online_names: set = None) -> List[str]:
+def _fallback_targets(event, channel, mentions: List[str], online_names: set = None,
+                      active: Optional[set] = None) -> List[str]:
     """Determine target agents when LLM router is unavailable.
 
     Priority: explicit @mentions → master (for human/member msgs) → online
     participant → any participant. When ``online_names`` is provided, an online
     participant is chosen over an offline one so messages aren't stranded on a
     dead agent. An explicit @mention is always honored as-is (the user chose it).
+
+    ``active`` names the workspace's agents that are not removed. A removed
+    master or participant (its row kept as "removed", or deleted while its
+    thread memberships stay) is skipped. An agent's message is never routed
+    back to the agent that sent it (its connector skips its own messages, so
+    that woke nobody anyway): the target is then nobody.
     """
+    sender = event.source[len("openagents:"):] if (event.source or "").startswith("openagents:") else None
+
+    def pick(name):
+        return [] if name == sender else [name]
+
     if mentions:
-        return [mentions[0]]
-    if channel.master_agent:
-        if event.source.startswith("openagents:"):
-            sender = event.source[len("openagents:"):]
-            # Master's own messages: no self-trigger
-            if sender == channel.master_agent:
-                return []
-        return [channel.master_agent]
+        return pick(mentions[0])
+
+    def usable(name):
+        return bool(name) and name != "__no_response__" and (active is None or name in active)
+
+    if usable(channel.master_agent):
+        # Master's own messages: no self-trigger
+        return pick(channel.master_agent)
     # No master — prefer an online participant, else the first participant.
-    participants = [p.agent_name for p in (channel.participants or [])]
+    participants = [p.agent_name for p in (channel.participants or []) if usable(p.agent_name)]
     if online_names:
         online_first = [p for p in participants if p in online_names]
         if online_first:
-            return [online_first[0]]
-    return [participants[0]] if participants else []
+            return pick(online_first[0])
+    return pick(participants[0]) if participants else []
+
+
+def _active_agent_names(db, workspace) -> set:
+    """The workspace's agents that are not removed."""
+    from app.models import WorkspaceMember
+    return {name for name, status in db.execute(
+        select(WorkspaceMember.agent_name, WorkspaceMember.status).where(
+            WorkspaceMember.workspace_id == workspace.id))
+        if (status or "") != "removed"}
 
 
 def _explicit_agent_targets(
@@ -1881,7 +1902,7 @@ async def _route_with_llm(
         # router can silently drop a legitimate follow-up question like
         # "how about Julia?" after a previous "final answer" message.
         if not allow_human_stop and (new_event.source or "").startswith("human:"):
-            fallback = _fallback_targets(new_event, channel, [], online_set)
+            fallback = _fallback_targets(new_event, channel, [], online_set, _active_agent_names(db, workspace))
             if fallback:
                 logger.info(
                     "LLM router returned stop/invalid for human message — "
@@ -1897,7 +1918,7 @@ async def _route_with_llm(
         # Same safety net on exception: humans still get a reply.
         if not allow_human_stop and (new_event.source or "").startswith("human:"):
             try:
-                fallback = _fallback_targets(new_event, channel, [], online_set)
+                fallback = _fallback_targets(new_event, channel, [], online_set, _active_agent_names(db, workspace))
                 if fallback:
                     return fallback
             except Exception:
@@ -2418,6 +2439,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # A removed agent keeps its member row (status "removed") and its thread
     # memberships; it is no longer anyone's to address or hand work to.
     known_agents = [m.agent_name for m in all_members if (m.status or "") != "removed"]
+    active_agents = set(known_agents)
     builtin_names = {
         m.agent_name for m in all_members if (m.agent_type or "") == "cloud:openagents"
     }
@@ -2705,13 +2727,13 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             if explicit is not None:
                 targets = explicit
             else:
-                targets = _fallback_targets(event, channel, mentions, online_names)
+                targets = _fallback_targets(event, channel, mentions, online_names, active_agents)
     # ── Single-agent channel ────────────────────────────────────────
     else:
         if explicit is not None:
             targets = explicit
         else:
-            targets = _fallback_targets(event, channel, mentions, online_names)
+            targets = _fallback_targets(event, channel, mentions, online_names, active_agents)
 
     targets = [name for name in targets if name not in protected]
 

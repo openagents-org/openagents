@@ -479,6 +479,59 @@ class TestWorkflowMode:
         assert "agent-worker (role:" not in mock_client.messages.create.call_args.kwargs["messages"][0]["content"]
 
 
+class TestFallbackWithoutRouter:
+    """WeJot Windows retest (12-22): with no routing model configured, the
+    fallback still handed work to a removed master, or sent an agent's message
+    back to the agent itself."""
+
+    @pytest.fixture(autouse=True)
+    def no_router(self):
+        with patch("app.mods.workspace_mod._routing_model_configured", return_value=False):
+            yield
+
+    @pytest.fixture
+    def master_removed(self, request, db, multi_agent_workspace):
+        from app.models import WorkspaceMember
+        ws, ch = multi_agent_workspace["workspace"], multi_agent_workspace["channel"]
+        ch.master_agent = "agent-worker"
+        worker = db.query(WorkspaceMember).filter_by(workspace_id=ws.id, agent_name="agent-worker").one()
+        if request.param == "removed":
+            worker.status = "removed"
+        else:
+            db.delete(worker)  # the thread membership and the master field stay
+        db.flush()
+        return ws
+
+    @pytest.mark.parametrize("master_removed", ["removed", "deleted"], indirect=True)
+    @pytest.mark.parametrize("content", ["Draft written, please review.", "@agent-worker please review"])
+    def test_an_agent_message_is_not_handed_to_a_removed_master(self, db, master_removed, content):
+        event = _make_event("openagents:agent-master", "channel/session-test", content)
+        ctx = PipelineContext(network_id=str(master_removed.id), agent_address=event.source, db=db, workspace=master_removed)
+        # agent-master is all that is left, and it sent the message.
+        assert _run(_handle_message_posted(event, ctx)).metadata["target_agents"] == ["__no_response__"]
+
+    @pytest.mark.parametrize("master_removed", ["removed", "deleted"], indirect=True)
+    def test_a_person_still_reaches_an_agent_that_is_left(self, db, master_removed):
+        event = _make_event("human:user", "channel/session-test", "where are we on this?")
+        ctx = PipelineContext(network_id=str(master_removed.id), agent_address=event.source, db=db, workspace=master_removed)
+        assert _run(_handle_message_posted(event, ctx)).metadata["target_agents"] == ["agent-master"]
+
+    def test_an_offline_master_is_still_chosen(self, db, multi_agent_workspace):
+        ws = multi_agent_workspace["workspace"]  # no heartbeats: both offline
+        event = _make_event("openagents:agent-worker", "channel/session-test", "Done, over to you.")
+        ctx = PipelineContext(network_id=str(ws.id), agent_address=event.source, db=db, workspace=ws)
+        assert _run(_handle_message_posted(event, ctx)).metadata["target_agents"] == ["agent-master"]
+
+    def test_never_back_to_the_sender(self):
+        from types import SimpleNamespace as NS
+        from app.mods.workspace_mod import _fallback_targets
+        channel = NS(master_agent=None, participants=[NS(agent_name="agent-a"), NS(agent_name="agent-b")])
+        event = _make_event("openagents:agent-a", "channel/x", "done")
+        assert _fallback_targets(event, channel, [], {"agent-a"}, {"agent-a", "agent-b"}) == []
+        assert _fallback_targets(event, channel, ["agent-a"], None, None) == []
+        assert _fallback_targets(event, channel, [], {"agent-b"}, {"agent-a", "agent-b"}) == ["agent-b"]
+
+
 class TestRouteWithOpenAI:
     """Tests for _route_with_llm with OpenAI provider."""
 
