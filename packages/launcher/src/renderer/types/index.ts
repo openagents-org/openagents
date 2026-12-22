@@ -265,7 +265,8 @@ export interface AgentUpdateInfo {
 
 /**
  * Whether the CLI an agent would run starts (the core's verifyCli). `ok` null:
- * it did not answer in time, which says nothing about the install. `checked`
+ * it could not be told (no answer in time, or a non-zero exit of its own),
+ * which says nothing about the install. `checked`
  * false: nothing was run, the agent has no native build to go missing.
  */
 export interface AgentCliCheck {

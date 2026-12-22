@@ -95,12 +95,37 @@ describe('Installer.verifyCli — does the CLI start', () => {
     assert.match(r.detail, /^Error: spawn \/Users\/someone\/.*\/codex\/codex ENOENT$/);
   });
 
-  it('reports any other failure as a CLI error', async () => {
-    const { inst } = installer((cb) => cb(Object.assign(new Error('Command failed'), { code: 1 }), '', 'Segmentation fault'));
+  it('says it does not start when the CLI, or the program it starts, cannot be spawned', async () => {
+    for (const code of ['ENOENT', 'EACCES']) {
+      const { inst } = installer((cb) => cb(Object.assign(new Error(`spawn /u/.nvm/bin/codex ${code}`), { code }), '', ''));
+      const r = await inst.verifyCli('codex');
+      assert.equal(r.ok, false, code);
+      assert.equal(r.code, 'cli_error');
+      assert.equal(r.detail, `spawn /u/.nvm/bin/codex ${code}`);
+    }
+    const { inst } = installer((cb) => cb(Object.assign(new Error('Command failed'), { code: 1 }), '',
+      'Error: spawn /u/.local/share/claude/versions/2.1.319/claude EACCES\n    at ChildProcess._handle.onexit (node:internal/child_process:285:19)'));
     const r = await inst.verifyCli('codex');
     assert.equal(r.ok, false);
     assert.equal(r.code, 'cli_error');
-    assert.equal(r.detail, 'Segmentation fault');
+    assert.match(r.detail, /^Error: spawn .*claude EACCES$/);
+  });
+
+  it('does not decide anything when the version command ran and exited non-zero for another reason', async () => {
+    const said = [
+      'Segmentation fault',
+      'Error: failed to parse /u/.codex/config.toml: invalid type at line 3',
+      'Error: spawn git ENOENT',
+    ];
+    for (const text of said) {
+      const { inst } = installer((cb) => cb(Object.assign(new Error('Command failed'), { code: 1 }), '', text));
+      const r = await inst.verifyCli('codex');
+      assert.equal(r.ok, null, text);
+      assert.equal(r.code, null);
+      assert.equal(r.detail, `exited with code 1: ${text}`);
+    }
+    const { inst } = installer((cb) => cb(Object.assign(new Error('Command failed'), { code: null, signal: 'SIGKILL' }), '', ''));
+    assert.equal((await inst.verifyCli('codex')).detail, 'stopped by SIGKILL');
   });
 
   it('does not decide anything when the CLI did not answer in time', async () => {
@@ -593,7 +618,7 @@ describe('Installer.repairStreaming — only reported fixed when it starts, one 
       };
       try { await inst.repairStreaming('codex'); return { thrown: null, timeouts }; } catch (e) { return { thrown: e.message, timeouts }; }
     `);
-    assert.match(r.thrown, /did not answer within 60s, so it is not known to start\. Try again\./);
+    assert.match(r.thrown, /whether it starts could not be told \(no answer within 60s\), so it is not reported as fixed\. Try again\./);
     assert.deepEqual(r.timeouts, [null, 60000], 'the default wait first, the longer one after the reinstall');
   });
 
@@ -687,7 +712,7 @@ describe('Installer.repairStreaming — only reported fixed when it starts, one 
         return { thrown: e.message, installs, kept: fs.existsSync(nodeModules) };
       }
     `);
-    assert.match(r.thrown, /did not answer when checked again \(no answer within 30s\), so it was left as it is\. Try again\./);
+    assert.match(r.thrown, /could not be checked again \(no answer within 30s\), so it was left as it is\. Try again\./);
     assert.equal(r.installs, 0);
     assert.equal(r.kept, true);
   });

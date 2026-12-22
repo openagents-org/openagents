@@ -276,6 +276,19 @@ function adapterStart(agentType, binary, args, opts) {
   try { return Adapter.startCommand(binary, args, opts); } catch { return undefined; }
 }
 
+/**
+ * Whether a failed version command means a program could not be started at
+ * all, as opposed to one that ran and exited non-zero: the CLI's own file
+ * could not be spawned (ENOENT / EACCES from this process), or the wrapper
+ * says the same of the program it starts ("Error: spawn /…/claude EACCES").
+ * A bare command name there ("spawn git ENOENT") is a helper missing from
+ * PATH, not this install.
+ */
+function cliCouldNotStart(error, said) {
+  if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) return true;
+  return /\bspawn(?:Sync)? [^\n]*[\\/][^\n]* (?:ENOENT|EACCES)\b/.test(said || '');
+}
+
 /** A repair lock's holder: "<pid> <token>", and when it last said it was alive. */
 function readRepairLock(lock) {
   try {
@@ -2248,9 +2261,14 @@ class Installer {
    *
    * @returns {Promise<{ ok: boolean|null, checked: boolean, binary: string|null,
    *   version: string|null, code: string|null, detail: string }>}
-   *   ok is null when the CLI did not answer in time, which says nothing about
-   *   the install, so callers go ahead. code: 'not_installed',
-   *   'install_incomplete' (its native build is missing) or 'cli_error'.
+   *   ok is false only for what this check is for: the CLI is not there, it
+   *   says its native build is missing, or a program could not be started at
+   *   all (see cliCouldNotStart). ok is null when that could not be told — no
+   *   answer in time, or the version command ran and exited non-zero for some
+   *   other reason (a config file it rejects, a proxy, a locale) — which says
+   *   nothing about the install: callers go ahead, and nothing is taken back
+   *   out or reinstalled on it. code: 'not_installed', 'install_incomplete'
+   *   (its native build is missing) or 'cli_error' (it could not be started).
    */
   async verifyCli(agentType, { timeoutMs = CLI_CHECK_TIMEOUT_MS, binary: only = null } = {}) {
     const entry = this.registry.getEntry(agentType);
@@ -2280,7 +2298,13 @@ class Installer {
       return { ...result, ok: false, checked: true, binary, code: 'install_incomplete', detail };
     }
     if (out.error.killed) return { ...result, ok: null, checked: true, binary, detail: `no answer within ${Math.round(timeoutMs / 1000)}s` };
-    return { ...result, ok: false, checked: true, binary, code: 'cli_error', detail };
+    if (cliCouldNotStart(out.error, said)) {
+      return { ...result, ok: false, checked: true, binary, code: 'cli_error', detail };
+    }
+    // It ran and exited non-zero for a reason of its own. A fresh install was
+    // taken back out, and a working copy reinstalled, on any such exit.
+    const how = out.error.signal ? `stopped by ${out.error.signal}` : `exited with code ${out.error.code}`;
+    return { ...result, ok: null, checked: true, binary, detail: detail && detail !== out.error.message ? `${how}: ${detail}` : how };
   }
 
   /**
@@ -2454,7 +2478,7 @@ class Installer {
       // it on that left nothing when the new download failed (reproduced in
       // review).
       if (now.ok === null) {
-        const message = `${label} did not answer when checked again (${now.detail}), so it was left as it is. Try again.`;
+        const message = `${label} could not be checked again (${now.detail}), so it was left as it is. Try again.`;
         if (onData) onData(`${message}\n`);
         throw new Error(message);
       }
@@ -2479,8 +2503,8 @@ class Installer {
       const check = await this.verifyCli(agentType, { timeoutMs: REPAIR_CHECK_TIMEOUT_MS });
       if (check.ok !== true) {
         const message = check.ok === null
-          ? `${label} was installed again, but it did not answer within ${Math.round(REPAIR_CHECK_TIMEOUT_MS / 1000)}s, `
-            + 'so it is not known to start. Try again.'
+          ? `${label} was installed again, but whether it starts could not be told `
+            + `(${check.detail || 'no answer'}), so it is not reported as fixed. Try again.`
           : `${label} was installed again, but it still does not start: ${check.detail || check.code}`;
         if (onData) onData(`\n${message}\n`);
         throw new Error(message);

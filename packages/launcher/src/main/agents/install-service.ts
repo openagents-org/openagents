@@ -75,7 +75,10 @@ export type UpdateTarget =
 
 /** The core's verifyCli(): whether the CLI an agent would run starts. */
 export interface CliCheck {
-  /** null: it did not answer in time, which says nothing about the install. */
+  /**
+   * null: it could not be told (no answer in time, or a non-zero exit of its
+   * own), which says nothing about the install.
+   */
   ok: boolean | null
   /** false: the core does not check this agent (it has no native build). */
   checked: boolean
