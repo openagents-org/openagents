@@ -54,7 +54,8 @@ class WorkspaceMod(TransformMod):
             # is not handing anything over.
             content = str((event.payload or {}).get("content") or "")
             names = sorted(_active_agent_names(context.extra["db"], context.extra["workspace"]))
-            _review_offline_handover(event, context, _extract_mentions(content, names), on_approval=True)
+            _review_offline_handover(event, context, _extract_mentions(content, names), on_approval=True,
+                                     handover=context.extra.get("approved_handover"))
             apply_instructions(event, context)
             return event
         # An authenticated routing-choice endpoint supplies this in server
@@ -83,7 +84,8 @@ class WorkspaceMod(TransformMod):
         return event
 
 
-def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, on_approval: bool = False) -> None:
+def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, on_approval: bool = False,
+                             handover: Optional[dict] = None) -> None:
     """A person @mentioned agents in a thread: settle what offline agents still
     hold from them (services/offline_withdrawal). Never fails the message."""
     if not (event.source or "").startswith("human:") or not (event.target or "").startswith("channel/"):
@@ -100,7 +102,8 @@ def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, on_a
         from app.services.offline_withdrawal import review_handover
         # A savepoint: a failure here must not abort the message's own write.
         with db.begin_nested():
-            review_handover(db, workspace, channel, event, mentioned=mentioned, on_approval=on_approval)
+            review_handover(db, workspace, channel, event, mentioned=mentioned,
+                            on_approval=on_approval, handover=handover)
     except Exception:
         logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
 

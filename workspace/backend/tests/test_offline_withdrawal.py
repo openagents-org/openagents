@@ -318,6 +318,46 @@ class TestHandOverWaitsForApproval:
         assert notice.metadata_["agent"] == "agent-alpha"
         assert "agent-beta was not started" in notice.payload["content"]
 
+    # WeJot Windows retest (12-22): once a hand-over of a request had waited for
+    # an approval, every later approval of a reply to it was taken for the same
+    # hand-over, and the agent got nothing.
+    @pytest.mark.parametrize("before", ["rejected", "taken", "only_pointed_out"])
+    def test_a_later_approval_is_not_the_earlier_hand_over(self, client, workspace, team, gated, before):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        replied_to = first
+        if before == "only_pointed_out":  # waiting too, never handed over
+            replied_to, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the sign-up page")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        if before != "taken":
+            r = client.post(f"/v1/approvals/{self.pending_approval(workspace)}/reject",
+                            headers={"Authorization": "Bearer ned"}, json={"network": workspace["id"]})
+            assert r.status_code == 200, r.text
+        set_online(workspace, "agent-alpha", True)
+        assert first in agent_poll(client, workspace, "agent-alpha")
+        agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat")
+        if before == "taken":
+            self.approve(client, workspace)
+        told = len(notices(workspace, ch, "offline_agent_handover_taken"))
+        assert told == (1 if before == "taken" else 0)
+        assert agent_poll(client, workspace, "agent-beta") == []
+
+        post(client, workspace, ch, "mia", "@agent-beta please write the tests", reply_to=replied_to)
+        self.approve(client, workspace)
+
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+        assert len(notices(workspace, ch, "offline_agent_handover_taken")) == told
+
+    def test_a_request_never_handed_over_does_not_hold_up_an_approval(self, client, workspace, team, gated):
+        ch = thread(client, workspace)
+        set_online(workspace, "agent-alpha", True)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat")
+        post(client, workspace, ch, "mia", "@agent-beta please write the tests", reply_to=first)
+        self.approve(client, workspace)
+        assert len(agent_poll(client, workspace, "agent-beta")) == 1
+        assert notices(workspace, ch, "offline_agent_handover_taken") == []
+
     def test_started_as_asked_if_nobody_took_it(self, client, workspace, team, gated):
         ch = thread(client, workspace)
         first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")

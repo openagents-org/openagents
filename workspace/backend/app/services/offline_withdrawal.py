@@ -41,7 +41,7 @@ from typing import Iterable, Iterator, List, Optional
 
 from sqlalchemy import and_, func, or_, select
 
-from app.models import EventRecord, WorkspaceMember
+from app.models import ApprovalRequest, EventRecord, WorkspaceMember
 
 logger = logging.getLogger(__name__)
 
@@ -210,23 +210,6 @@ def _already_told(db, workspace, channel, agent_name: str, ids: Iterable[str], s
     return ids <= told
 
 
-def _held_for_approval(db, workspace, channel, agent_name: str, row) -> bool:
-    """A hand-over of this request away from the agent waited for an approval
-    (an ``offline_agent_handover_pending`` notice named it)."""
-    for meta in db.execute(select(EventRecord.metadata_).where(
-        EventRecord.network_id == workspace.id,
-        EventRecord.type == MESSAGE_POSTED,
-        EventRecord.target == f"channel/{channel.name}",
-        EventRecord.source == NOTICE_SOURCE,
-        EventRecord.timestamp >= row.timestamp,
-        EventRecord.metadata_["system_notice"].as_string() == "offline_agent_handover_pending",
-        EventRecord.metadata_["agent"].as_string() == agent_name,
-    )).scalars():
-        if row.id in ((meta or {}).get("pending_message_ids") or []):
-            return True
-    return False
-
-
 def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> bool:
     """The agent has run, or is about to run, this request it still holds."""
     if agent_name not in _targets(row):
@@ -242,24 +225,35 @@ def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> boo
     return not _offline(member) or channel.name in (member.busy_channels or [])
 
 
-def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> List[str]:
-    """Agents whose start on this very message waits for someone's approval."""
+def _awaiting_approval(db, workspace, channel, event, names: Iterable[str]) -> List[ApprovalRequest]:
+    """The approvals that agents wait for before they start on this very message."""
     names = [n for n in names if n]
     if not names:
         return []
-    from app.models import ApprovalRequest
     rows = db.execute(select(ApprovalRequest).where(
         ApprovalRequest.workspace_id == str(workspace.id),
         ApprovalRequest.channel_name == channel.name,
         ApprovalRequest.requested_by.in_(names),
         ApprovalRequest.status == "pending",
     )).scalars().all()
-    return sorted({r.requested_by for r in rows
-                   if (r.policy_requirements or {}).get("trigger_event_id") == event.id})
+    return [r for r in rows if (r.policy_requirements or {}).get("trigger_event_id") == event.id]
+
+
+def _record_handover(approvals: Iterable[ApprovalRequest], request_id: str, agent_name: str) -> None:
+    """Note on each approval that it hands this request over from the agent.
+
+    Kept on the approval, not read back from the thread's notices: a later
+    approval for a reply to the same request may ask for something else, and
+    must not inherit this one's hand-over."""
+    for approval in approvals:
+        policy = dict(approval.policy_requirements or {})
+        holders = (policy.get("handover") or {}).get("from") or []
+        policy["handover"] = {"request_id": request_id, "from": [*holders, agent_name]}
+        approval.policy_requirements = policy  # reassigned so the JSON column is written back
 
 
 def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
-                    on_approval: bool = False) -> int:
+                    on_approval: bool = False, handover: Optional[dict] = None) -> int:
     """A person @mentioned agents in the thread. Settle what offline agents
     still hold from them; returns how many requests were withdrawn.
 
@@ -268,10 +262,11 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
     the person's earlier requests hands that request over and withdraws it
     from the offline agent, if someone starts on the reply now. When the start
     waits for an approval, the request stays until then, and the approved
-    message comes back here with ``on_approval``. If the offline agent picked
-    the request up in between, the approved agent is not started on it after
-    all (``target_agents`` becomes no-response). Other waiting requests are
-    only pointed out, never withdrawn.
+    message comes back here with ``on_approval`` and the ``handover`` recorded
+    on that approval. If the offline agent picked the request up in between,
+    the approved agent is not started on it after all (``target_agents``
+    becomes no-response). An approval without a hand-over always starts its
+    agent. Other waiting requests are only pointed out, never withdrawn.
     """
     sender = event.source or ""
     mentioned = {n for n in mentioned if n and n != NO_RESPONSE}
@@ -284,12 +279,13 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
     original = _replied_request(db, workspace, channel, event)
     awaiting = _awaiting_approval(db, workspace, channel, event, mentioned - set(routed)) if original else []
 
-    if on_approval and original is not None and routed:
+    if (on_approval and original is not None and routed
+            and (handover or {}).get("request_id") == original.id):
         # While the approval waited, the agent the request was handed away
         # from took it after all: starting the approved one now would have
         # both do the same job.
         taken = [name for name in _targets(original) if name not in addressed
-                 and _held_for_approval(db, workspace, channel, name, original)
+                 and name in (handover.get("from") or [])
                  and _picked_up(db, workspace, channel, name, original, event.timestamp)]
         if taken:
             event.metadata["target_agents"] = [NO_RESPONSE]
@@ -334,10 +330,12 @@ def review_handover(db, workspace, channel, event, *, mentioned: Iterable[str],
                         agent_name, to, channel.name)
         elif handed and awaiting:
             deferred = handed
+            _record_handover(awaiting, original.id, agent_name)
+            waits_for = _names({a.requested_by for a in awaiting})
             kind = "offline_agent_handover_pending"
             parts.append(
                 f"ℹ️ {agent_name} is offline. The request you replied to stays with {agent_name} "
-                f"until {_names(awaiting)} is approved to start it, and is withdrawn from {agent_name} then.")
+                f"until {waits_for} is approved to start it, and is withdrawn from {agent_name} then.")
         else:
             rest = waiting
         if not on_approval and rest and not _already_told(db, workspace, channel, agent_name, [r.id for r in rest], since):

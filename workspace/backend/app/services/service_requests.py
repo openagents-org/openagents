@@ -148,7 +148,9 @@ def release_request(db, workspace, approval, actor_label):
     approval.resolution_event_id = event.id
     context = PipelineContext(network_id=str(workspace.id), agent_address=event.source, db=db,
         workspace=workspace, token=workspace.password_hash,
-        approved_service_agent=approval.requested_by if accepted else None)
+        approved_service_agent=approval.requested_by if accepted else None,
+        # Set by offline_withdrawal when this approval holds up a hand-over.
+        approved_handover=approval.policy_requirements.get("handover") if accepted else None)
     asyncio.run(pipeline.process(event, context))
     task = approvals._linked_task(db, str(workspace.id), approval.channel_name)
     if accepted and task is not None and task.status == "need_input":
