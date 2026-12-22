@@ -17,7 +17,7 @@ from typing import Optional
 
 from sqlalchemy import func, select
 
-from app.models import Channel, ProfileHandleHold, ProfileLink, PublicProfile, User, Workspace
+from app.models import Channel, EventRecord, ProfileHandleHold, ProfileLink, PublicProfile, User, Workspace
 from app.services import guest_links as svc
 from app.services.jam_cloud.models import JamPublished, ensure_tables
 
@@ -275,6 +275,19 @@ def resolve(db, key: str, name: str) -> dict:
             "appUrl": f"{svc.frontend_base()}/jam/{row.token}", **_card(db, [row])[0]}
 
 
+def last_changes(db, rows: list) -> dict:
+    """{workspace id: when the jam's own side last posted in it}: the newest message from the
+    owner or an agent in the published thread. A guest's question is not a change to the jam."""
+    from sqlalchemy import tuple_
+    pairs = [(str(r.workspace_id), f"channel/{r.channel_name}") for r in rows if r.channel_name]
+    if not pairs:
+        return {}
+    found = db.execute(select(EventRecord.network_id, func.max(EventRecord.timestamp)).where(
+        tuple_(EventRecord.network_id, EventRecord.target).in_(pairs), EventRecord.type == "workspace.message.posted",
+        ~EventRecord.source.ilike(f"human:%@{svc.GUEST_DOMAIN}")).group_by(EventRecord.network_id)).all()
+    return {str(network): datetime.fromtimestamp(ms / 1000, tz=timezone.utc) for network, ms in found if ms}
+
+
 def _card(db, rows: list) -> list:
     """Rows as cards: title, agent, summary, forks, address, and who published each."""
     ids = {r.owner_user_id for r in rows}
@@ -294,8 +307,17 @@ def _card(db, rows: list) -> list:
         live, posted = set(), {}
     from app.services import jam_cover, jam_social
     social = jam_social.counts(db, jam_ids)
+    try:
+        with db.begin_nested():
+            changed = last_changes(db, rows)
+    except Exception:   # a card dated by its publishing is better than no card
+        logger.exception("jam public: could not read when jams last changed")
+        changed = {}
     out = []
     for r in rows:
+        # Last updated: the newest of its publishing, its own side's last message and its last
+        # scheduled post. Never before it was published.
+        dates = [svc._aware(d) for d in (r.published_at, changed.get(str(r.workspace_id)), posted.get(r.workspace_id)) if d]
         user, link = users.get(r.owner_user_id), links.get(r.owner_user_id)
         key = handles.get(r.owner_user_id) or (f"~{link.public_id}" if link is not None else owner_key(db, r.owner_user_id))
         shown = link is None or not link.hidden
@@ -309,6 +331,7 @@ def _card(db, rows: list) -> list:
             "cover": jam_cover.url(db.get(Workspace, r.workspace_id), r.token),
             "live": str(r.workspace_id) in live,
             "updatedAt": svc._aware(posted[r.workspace_id]).isoformat() if posted.get(r.workspace_id) else None,
+            "lastUpdatedAt": max(dates).isoformat() if dates else None,
             "by": {"name": (user.display_name if user is not None else None) or handles.get(r.owner_user_id) or "OpenAgents member",
                    "key": key, "handle": handles.get(r.owner_user_id),
                    # A hidden profile has no page to link to; its jams are still public.

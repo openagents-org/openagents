@@ -1991,6 +1991,23 @@ def test_a_published_jam_has_a_public_address_and_is_listed_on_the_profile_and_i
     assert client.post(f"/v1/guest-links/public/{token}/fork-jam", headers=late).json()["code"] == 0
     feed = client.get("/v1/jam/public/explore").json()["data"]["jams"]
     assert len(feed) == 1 and feed[0]["forks"] == 1 and feed[0]["featured"] is False
+    # Each card says when the jam was last updated: never before it was published, moved on by
+    # a message from the jam's own side, and not by a guest's.
+    from datetime import datetime as _dt, timedelta as _td
+    from app.models import EventRecord
+    published, updated = _dt.fromisoformat(feed[0]["publishedAt"]), _dt.fromisoformat(feed[0]["lastUpdatedAt"])
+    assert updated >= published
+    thread = db.get(JamPublished, network).channel_name
+    later = lambda days: int((updated + _td(days=days)).timestamp() * 1000)
+    db.add(EventRecord(id="upd-agent", network_id=network, type="workspace.message.posted", source="openagents:pub-helper",
+                       target=f"channel/{thread}", payload={"content": "A new section."}, timestamp=later(1)))
+    db.add(EventRecord(id="upd-guest", network_id=network, type="workspace.message.posted", source="human:guest-abc@guest.invalid",
+                       target=f"channel/{thread}", payload={"content": "A question."}, timestamp=later(2)))
+    db.add(EventRecord(id="upd-elsewhere", network_id=network, type="workspace.message.posted", source="openagents:pub-helper",
+                       target="channel/another-thread", payload={"content": "Elsewhere."}, timestamp=later(3)))
+    db.commit()
+    again = client.get("/v1/jam/public/explore").json()["data"]["jams"][0]
+    assert abs(_dt.fromisoformat(again["lastUpdatedAt"]).timestamp() * 1000 - later(1)) < 2
     reviewer = {"Authorization": f"Bearer {_account('Team Reviewer')}"}
     assert client.post("/v1/jam/public/feature", json={"workspace_id": network, "on": True}, headers=reviewer).status_code == 404
     monkeypatch.setattr(app_config.config, "JAM_TEAM_EMAILS", "team.reviewer@guest-acct.test")
