@@ -139,6 +139,144 @@ describe('Hermes per-agent model selection', () => {
   });
 });
 
+/**
+ * Until picks were passed to Hermes, one saved for an agent on Hermes's own
+ * sign-in did nothing. Passed as `--model` it fails every turn when the
+ * provider behind that sign-in does not serve it (the retired built-in list
+ * named Nous Portal ids). Such a turn runs once more on the provider's default.
+ */
+describe('Hermes: a saved model pick the provider does not serve', () => {
+  const NOT_SERVED = "Error: Error code: 404 - {'error': {'message': 'The model `anthropic/claude-sonnet-4.6` does not exist "
+    + "or you do not have access to it.', 'type': 'invalid_request_error', 'code': 'model_not_found'}}";
+  let stub;
+  before(() => {
+    // Stands in for `hermes chat`: refuses any --model, answers without one.
+    stub = path.join(tmp, 'hermes-model-stub.js');
+    fs.writeFileSync(stub, `
+      const fs = require('fs');
+      const args = process.argv.slice(2);
+      const at = args.indexOf('--model');
+      fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(at < 0 ? null : args[at + 1]) + '\\n');
+      if (at < 0) {
+        process.stdout.write('answer on the default model\\n');
+        process.stderr.write('\\nsession_id: S-default\\n');
+      } else {
+        if (process.env.STUB_MODE === 'after-output') process.stdout.write('partial answer\\n');
+        process.stderr.write(process.env.STUB_REFUSAL + '\\n\\nsession_id: S-refused\\n');
+        process.exit(1);
+      }
+    `);
+  });
+
+  /** An adapter whose `hermes` is the stub; `models()` lists the --model of each run so far. */
+  function withStub({ env = {}, pick = null, refusal = NOT_SERVED } = {}) {
+    const log = path.join(tmp, `model-runs-${Math.random().toString(36).slice(2)}.log`);
+    fs.writeFileSync(log, '');
+    const made = makeHermes({ script: null, env: { HERMES_MODEL: '', LLM_MODEL: '', STUB_LOG: log, STUB_REFUSAL: refusal, ...env } });
+    const { a, seen } = made;
+    a._hermesBin = process.execPath;
+    const build = a._buildHermesCmd.bind(a);
+    a._buildHermesCmd = (...args) => [stub, ...build(...args)];
+    a.workspaceModel = pick;
+    seen.notices = [];
+    a._postNotice = async (_ch, text) => { seen.notices.push(text); };
+    const models = () => fs.readFileSync(log, 'utf-8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return { a, seen, models };
+  }
+
+  it('runs the turn once more without --model, says so once, and leaves the pick out afterwards', async () => {
+    const { a, seen, models } = withStub({ pick: 'anthropic/claude-sonnet-4.6' });
+
+    await say(a, 'hello');
+
+    assert.deepEqual(models(), ['anthropic/claude-sonnet-4.6', null]);
+    assert.deepEqual(seen.responses, ['answer on the default model']);
+    assert.deepEqual(seen.errors, []);
+    assert.equal(seen.notices.length, 1);
+    assert.match(seen.notices[0], /anthropic\/claude-sonnet-4\.6.*not available on this Hermes provider.*default model was used/);
+    // The agent is no longer told it runs on a model it does not.
+    assert.equal(a.modelLabel(), null);
+
+    await say(a, 'and again');
+
+    assert.deepEqual(models(), ['anthropic/claude-sonnet-4.6', null, null]);
+    assert.deepEqual(seen.responses, ['answer on the default model', 'answer on the default model']);
+    assert.equal(seen.notices.length, 1);
+
+    // Another pick is a new question to the provider.
+    a.workspaceModel = 'another-model';
+    assert.equal(a._buildHermesCmd('x').includes('another-model'), true);
+  });
+
+  it('also when the shared classifier names the refusal itself', async () => {
+    const { a, seen, models } = withStub({
+      pick: 'openai/gpt-5.5-pro',
+      refusal: "Error: The 'openai/gpt-5.5-pro' model is not supported when using Codex with a ChatGPT account.",
+    });
+
+    await say(a, 'hello');
+
+    assert.deepEqual(models(), ['openai/gpt-5.5-pro', null]);
+    assert.deepEqual(seen.responses, ['answer on the default model']);
+    assert.equal(seen.notices.length, 1);
+  });
+
+  it("does not run again for a model set in the agent's own environment", async () => {
+    for (const env of [{ LLM_MODEL: 'openai/gpt-5.5-pro' }, { HERMES_MODEL: 'openai/gpt-5.5-pro' }]) {
+      const { a, seen, models } = withStub({ env });
+
+      await say(a, 'hello');
+
+      assert.deepEqual(models(), ['openai/gpt-5.5-pro']);
+      assert.deepEqual(seen.responses, []);
+      assert.equal(seen.errors.length, 1);
+      assert.match(seen.errors[0], /does not exist or you do not have access/);
+      assert.deepEqual(seen.notices, []);
+      assert.equal(a.modelLabel(), 'openai/gpt-5.5-pro');
+    }
+  });
+
+  it('does not run again once the turn has printed anything', async () => {
+    const { a, seen, models } = withStub({ pick: 'anthropic/claude-sonnet-4.6', env: { STUB_MODE: 'after-output' } });
+
+    await say(a, 'hello');
+
+    assert.deepEqual(models(), ['anthropic/claude-sonnet-4.6']);
+    assert.deepEqual(seen.errors, ['partial answer']);
+    assert.deepEqual(seen.notices, []);
+    assert.equal(a.modelLabel(), 'anthropic/claude-sonnet-4.6');
+  });
+
+  it('does not run again for another kind of failure, or for an agent on its own endpoint', async () => {
+    const refused = () => ran({ exitCode: 1, detail: NOT_SERVED });
+    const quota = makeHermes({ script: [ran({ exitCode: 1, detail: 'Error: HTTP 429: rate limit exceeded for model x' })] });
+    quota.a.workspaceModel = 'anthropic/claude-sonnet-4.6';
+    await say(quota.a, 'hello');
+    assert.equal(quota.seen.runs.length, 1);
+
+    const keyed = makeHermes({ script: [refused()], env: { LLM_BASE_URL: 'https://relay.example/v1', LLM_API_KEY: 'sk-test-1' } });
+    keyed.a.workspaceModel = 'anthropic/claude-sonnet-4.6';
+    await say(keyed.a, 'hello');
+    assert.equal(keyed.seen.runs.length, 1);
+    assert.equal(keyed.seen.errors.length, 1);
+  });
+
+  it('keeps the pick when the default is refused as well: one more run, never a loop', async () => {
+    const refused = () => ran({ exitCode: 1, detail: NOT_SERVED });
+    const { a, seen } = makeHermes({ script: [refused(), refused(), refused(), refused()] });
+    const notices = [];
+    a._postNotice = async (_ch, text) => { notices.push(text); };
+    a.workspaceModel = 'anthropic/claude-sonnet-4.6';
+
+    await say(a, 'hello');
+
+    assert.equal(seen.runs.length, 2);
+    assert.equal(seen.errors.length, 1);
+    assert.deepEqual(notices, []);
+    assert.equal(a.modelLabel(), 'anthropic/claude-sonnet-4.6');
+  });
+});
+
 describe('Hermes: a thread keeps its session', () => {
   it('resumes the stored session and sends the user message alone', async () => {
     const { a, seen } = makeHermes({
