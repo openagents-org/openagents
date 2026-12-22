@@ -245,7 +245,7 @@ class AgentConnector {
 
   removeAgent(name) {
     const agent = this.config.getAgent(name);
-    this.config.removeAgent(name);
+    const removed = this.config.removeAgent(name);
     // Its private OpenClaw store keeps the key in openclaw.json, and would
     // hand old sessions to a new agent added later under the same name.
     if (agent && agent.type === 'openclaw') {
@@ -260,7 +260,9 @@ class AgentConnector {
     // daemon clears them again once it has stopped the agent (daemon.js).
     // What could not be cleared is returned, so the caller can say so.
     const result = { success: true };
-    if (!agent) return result;
+    // Not taken out of the config (a read in between came back without it):
+    // it is still an agent here, and its files stay.
+    if (!agent || !removed) return result;
     const { failed, unreadable, leftAlone } = this.forgetAgentLocalState(name);
     if (failed.length) result.leftBehind = failed;
     if (unreadable.length) result.unreadable = unreadable;
@@ -275,7 +277,15 @@ class AgentConnector {
    */
   forgetAgentLocalState(name) {
     try {
-      const keep = (this.config.load().agents || []).map((a) => ({ name: a.name, type: a.type }));
+      // The agents to keep must come from a config that was really read: a
+      // file missing, empty or unreadable at this moment lists none, and the
+      // files of an agent still configured (`foo_bar` next to a removed
+      // `foo`) would go too. Delete nothing then, and say so.
+      const read = this.config.read();
+      if (!read.ok || !read.complete) {
+        return { removed: [], failed: [], leftAlone: [], unreadable: [{ path: this.config.configFile, code: 'CONFIG_UNREADABLE' }] };
+      }
+      const keep = (read.config.agents || []).map((a) => ({ name: a.name, type: a.type }));
       return require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir });
     } catch (e) {
       // Without the list of agents to keep, delete nothing and say so.

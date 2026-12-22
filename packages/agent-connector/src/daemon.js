@@ -3006,9 +3006,18 @@ async _runNodeCommand(n, cmd) {
     this._log('Reloading config...');
     const oldNames = this._cachedAgentNames || new Set();
     const oldConfigs = this._cachedAgentConfigs || {};
-    // Re-read config from disk
-    this.config.load();
-    const newAgents = this.config.getAgents();
+    // Re-read config from disk. A file that is missing, empty, cut short or
+    // unreadable at this moment (a writer rewriting it in place, ESTALE on a
+    // network home while another host replaces it) reads as "no agents":
+    // taken at its word, every running agent would be stopped as removed and
+    // its session maps and cursor deleted. Nothing is known about the config
+    // then, so nothing changes; the next change or reload reads it again.
+    const read = this.config.read();
+    if (!read.ok) {
+      this._log(`Reload skipped: ${read.error}. Running agents are kept; the next config change or reload tries again`, 'warn');
+      return;
+    }
+    const newAgents = read.config.agents || [];
     const newNames = new Set(newAgents.map(a => a.name));
     const newConfigs = {};
     for (const a of newAgents) newConfigs[a.name] = this._agentConfigFingerprint(a);
@@ -3018,7 +3027,11 @@ async _runNodeCommand(n, cmd) {
       if (!newNames.has(name)) {
         await this.stopAgent(name);
         this._log(`Reload: stopped removed agent '${name}'`);
-        this._forgetRemovedAgent(name, newAgents);
+        // Without the networks section the file may end early, and the
+        // agents listed after the cut would look removed: stop them as
+        // before, but delete nothing on that reading.
+        if (read.complete) this._forgetRemovedAgent(name, newAgents);
+        else this._log(`Reload: config has no networks section (cut short?); session/cursor files of '${name}' are left alone`, 'warn');
       }
     }
 

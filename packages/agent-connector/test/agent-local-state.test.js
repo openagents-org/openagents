@@ -333,3 +333,204 @@ describe('Daemon reload after a removal', () => {
     assert.equal(fs.readFileSync(path.join(root, 'sessions', `${WS}_writer_codex.json`), 'utf8'), '{"thread":"new-instance"}');
   });
 });
+
+// A config read that fails says "no agents". Taken as "every agent was
+// removed", a reload deleted the session maps and cursors of all of them.
+describe('Daemon reload when the config cannot be read', () => {
+  const NAMES = ['writer', 'reviewer'];
+  const FILES = [
+    `sessions/${WS}_writer_codex.json`,
+    `cursors/${WS}__writer.json`,
+    `sessions/${WS}_reviewer.json`,
+    `cursors/${WS}__reviewer.json`,
+  ];
+
+  function running() {
+    const { Daemon } = require('../src/daemon');
+    const { Config } = require('../src/config');
+    const { EnvManager } = require('../src/env');
+    const { Registry } = require('../src/registry');
+    const config = new Config(root);
+    const daemon = new Daemon(config, new EnvManager(root), new Registry(root));
+    config.addAgent({ name: 'writer', type: 'codex' });
+    config.addAgent({ name: 'reviewer', type: 'claude' });
+    daemon._cachedAgentNames = new Set(NAMES);
+    daemon._cachedAgentConfigs = Object.fromEntries(config.getAgents().map((a) => [a.name, daemon._agentConfigFingerprint(a)]));
+    const seen = { stopped: [], launched: [], log: [] };
+    daemon._launchAgent = (agent) => { seen.launched.push(agent.name); };
+    daemon._ensureAdapterCleared = async () => {};
+    daemon.stopAgent = async (name) => { seen.stopped.push(name); };
+    daemon._log = (line) => { seen.log.push(line); };
+    daemon._writeStatus = () => {};
+    for (const file of FILES) touch(file);
+    return { daemon, config, seen };
+  }
+
+  function assertUntouched({ daemon, seen }) {
+    assert.deepEqual(FILES.filter((f) => !exists(f)), [], 'no session or cursor file is deleted');
+    assert.deepEqual(seen.stopped, [], 'no agent is stopped as removed');
+    assert.deepEqual([...daemon._cachedAgentNames].sort(), [...NAMES].sort(), 'the daemon still knows its agents');
+    assert.equal(seen.log.filter((l) => /^Reload skipped: /.test(l)).length, 1, 'one line says the reload was skipped');
+  }
+
+  // Console noise from Config.read on a read error.
+  let consoleError;
+  beforeEach(() => { consoleError = console.error; console.error = () => {}; });
+  afterEach(() => { console.error = consoleError; });
+
+  it('an empty config file', async () => {
+    const t = running();
+    fs.writeFileSync(t.config.configFile, '');
+    await t.daemon._reload();
+    assertUntouched(t);
+  });
+
+  it('a config file of blank lines only', async () => {
+    const t = running();
+    fs.writeFileSync(t.config.configFile, '\n  \n');
+    await t.daemon._reload();
+    assertUntouched(t);
+  });
+
+  it('a missing config file', async () => {
+    const t = running();
+    fs.unlinkSync(t.config.configFile);
+    await t.daemon._reload();
+    assertUntouched(t);
+  });
+
+  it('a config cut short before the agents section', async () => {
+    const t = running();
+    fs.writeFileSync(t.config.configFile, 'version: 2\nage');
+    await t.daemon._reload();
+    assertUntouched(t);
+  });
+
+  it('half-written JSON in place of the config', async () => {
+    const t = running();
+    fs.writeFileSync(t.config.configFile, '{"version": 2, "agents": [{"name": "wri');
+    await t.daemon._reload();
+    assertUntouched(t);
+  });
+
+  for (const code of ['ESTALE', 'EIO', 'EACCES']) {
+    it(`a read that fails with ${code}`, async () => {
+      const t = running();
+      const realRead = fs.readFileSync;
+      fs.readFileSync = (file, ...rest) => {
+        if (file === t.config.configFile) throw Object.assign(new Error(`${code}: read failed`), { code });
+        return realRead(file, ...rest);
+      };
+      try {
+        await t.daemon._reload();
+      } finally {
+        fs.readFileSync = realRead;
+      }
+      assertUntouched(t);
+      assert.ok(t.seen.log.some((l) => l.includes(code)), 'the line says why');
+    });
+  }
+
+  it('a later good read is applied: the reload after a bad one removes what was removed', async () => {
+    const t = running();
+    const good = fs.readFileSync(t.config.configFile, 'utf8');
+    fs.writeFileSync(t.config.configFile, '');
+    await t.daemon._reload();
+    assertUntouched(t);
+
+    fs.writeFileSync(t.config.configFile, good);
+    t.config.removeAgent('reviewer');
+    await t.daemon._reload();
+    assert.deepEqual(t.seen.stopped, ['reviewer']);
+    assert.equal(exists(`sessions/${WS}_reviewer.json`), false);
+    assert.ok(exists(`sessions/${WS}_writer_codex.json`));
+  });
+
+  it('a config cut short inside the agents list stops the agents past the cut but deletes nothing', async () => {
+    const t = running();
+    // What a writer leaves when it stops mid-file: no networks section.
+    fs.writeFileSync(t.config.configFile, 'version: 2\nagents:\n- name: writer\n  type: codex\n  role: worker\n');
+    await t.daemon._reload();
+    assert.deepEqual(t.seen.stopped, ['reviewer']);
+    assert.deepEqual(FILES.filter((f) => !exists(f)), []);
+  });
+
+  it('a valid config with one agent removed: only that agent goes', async () => {
+    const t = running();
+    t.config.removeAgent('reviewer');
+    await t.daemon._reload();
+    assert.deepEqual(t.seen.stopped, ['reviewer']);
+    assert.equal(exists(`sessions/${WS}_reviewer.json`), false);
+    assert.equal(exists(`cursors/${WS}__reviewer.json`), false);
+    assert.ok(exists(`sessions/${WS}_writer_codex.json`));
+    assert.ok(exists(`cursors/${WS}__writer.json`));
+    assert.deepEqual([...t.daemon._cachedAgentNames], ['writer']);
+  });
+
+  it('a valid config listing no agents: the last agents were removed', async () => {
+    const t = running();
+    t.config.removeAgent('reviewer');
+    t.config.removeAgent('writer');
+    assert.match(fs.readFileSync(t.config.configFile, 'utf8'), /^agents: \[\]$/m);
+    await t.daemon._reload();
+    assert.deepEqual(t.seen.stopped.sort(), ['reviewer', 'writer']);
+    assert.deepEqual(FILES.filter((f) => exists(f)), []);
+    assert.equal(t.daemon._cachedAgentNames.size, 0);
+  });
+});
+
+describe('Config.read', () => {
+  const { Config } = require('../src/config');
+
+  it('tells a config with no agents from a file that is not one', () => {
+    const config = new Config(root);
+    assert.equal(config.read().ok, false); // missing
+    assert.deepEqual(config.load(), { version: 2, agents: [], networks: [] });
+
+    config.save({ version: 2, agents: [], networks: [] });
+    assert.deepEqual(config.read(), { ok: true, complete: true, config: { version: 2, agents: [], networks: [] }, error: null });
+
+    fs.writeFileSync(config.configFile, '');
+    const empty = config.read();
+    assert.equal(empty.ok, false);
+    assert.match(empty.error, /empty/);
+    assert.deepEqual(config.load(), { version: 2, agents: [], networks: [] });
+
+    fs.writeFileSync(config.configFile, 'agents:\n- name: a\n  type: claude\n');
+    const cut = config.read();
+    assert.equal(cut.ok, true);
+    assert.equal(cut.complete, false);
+    assert.deepEqual(cut.config.agents, [{ name: 'a', type: 'claude' }]);
+  });
+});
+
+describe('AgentConnector.removeAgent when the config read fails', () => {
+  it('deletes nothing when the agents to keep cannot be read', () => {
+    const connector = new AgentConnector({ configDir: root });
+    connector.addAgent({ name: 'foo', type: 'codex' });
+    connector.addAgent({ name: 'foo_bar', type: 'claude' });
+    const mine = touch(`sessions/${WS}_foo_codex.json`);
+    const theirs = touch(`sessions/${WS}_foo_bar.json`); // foo_bar's map, named like foo's "bar" one
+    const realRead = connector.config.read.bind(connector.config);
+    let reads = 0;
+    // The read for the keep list (after the removal was saved) fails.
+    connector.config.read = () => (++reads > 2
+      ? { ok: false, complete: false, config: { version: 2, agents: [], networks: [] }, error: 'config file could not be read (ESTALE)' }
+      : realRead());
+
+    const result = connector.removeAgent('foo');
+
+    assert.ok(fs.existsSync(mine));
+    assert.ok(fs.existsSync(theirs));
+    assert.deepEqual(result.unreadable, [{ path: connector.config.configFile, code: 'CONFIG_UNREADABLE' }]);
+  });
+
+  it('keeps the files of an agent a failed read did not show', () => {
+    const connector = new AgentConnector({ configDir: root });
+    connector.addAgent({ name: 'foo', type: 'codex' });
+    const mine = touch(`sessions/${WS}_foo_codex.json`);
+    fs.writeFileSync(connector.config.configFile, '');
+    assert.deepEqual(connector.removeAgent('foo'), { success: true });
+    assert.ok(fs.existsSync(mine));
+  });
+});
