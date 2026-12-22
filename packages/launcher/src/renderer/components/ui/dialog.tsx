@@ -92,7 +92,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-header"
       className={cn(
-        "flex shrink-0 flex-col gap-2 p-6 pr-14 text-left",
+        "flex shrink-0 flex-col gap-2 p-6 pr-14 pb-5 text-left",
         className
       )}
       {...props}
@@ -110,7 +110,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-body"
       className={cn(
-        "no-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6",
+        "no-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-1 pb-6",
         className
       )}
       {...props}

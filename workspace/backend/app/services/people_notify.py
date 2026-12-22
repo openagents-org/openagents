@@ -263,7 +263,7 @@ def mentioned_people(db: Session, workspace_id: str, payload: dict) -> Set[str]:
             out.add(m.group(1).lower())
         if "@" in content:
             keys = _workspace_human_keys(db, workspace_id)
-            for key in _extract_mentions(content):
+            for key in _extract_mentions(content, keys):
                 if key != "all" and key in keys:
                     out.add(keys[key])
     return out

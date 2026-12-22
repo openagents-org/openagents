@@ -10,11 +10,14 @@ import { isMyAddress, myAddress } from '@/lib/dm';
 import { humanMessageContent } from '@/lib/message-content';
 import { ApprovalCard } from './approval-card';
 import { HumanAvatar } from './human-avatar';
-import { MarkdownContent } from './markdown-content';
+import { LongMessageContent } from './long-message-content';
 import { MessageAttachments, type MessageAttachment } from './message-attachments';
 import { MessageAudience } from './message-audience';
+import { SendStatus } from './send-status';
 import { MessageReactions } from './message-reactions';
 import { ReplyCitation, type ReplyCitationData } from './reply-citation';
+import { Button } from '@/components/ui/button';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -45,8 +48,9 @@ export function HumanMessageRow({ message, agents, agentNames, agentLabels, huma
   const isCurrentUser = (!!message.senderId && message.senderId === currentUser.id)
     || (!!message.senderAddress && (message.sessionId || '').startsWith('dm:')
       && isMyAddress(message.senderAddress, myAddress(currentUser)));
-  const mentionEmail = [message.senderAddress?.replace(/^human:/, ''), message.senderId, message.metadata?.sender_email]
+  const senderEmail = [message.senderAddress?.replace(/^human:/, ''), message.senderId, message.metadata?.sender_email]
     .find((value): value is string => typeof value === 'string' && EMAIL.test(value));
+  const mentionEmail = senderEmail;
   const seed = message.senderId || message.senderName || 'human';
   const displayName = isCurrentUser
     ? 'You'
@@ -61,36 +65,38 @@ export function HumanMessageRow({ message, agents, agentNames, agentLabels, huma
   return (
     <Message className="gap-3 py-1.5">
       <MessageAvatar className="self-start">
-        <HumanAvatar email={mentionEmail || (isCurrentUser ? currentUser.id : seed)} className="size-8" />
+        <HumanAvatar email={senderEmail || (isCurrentUser ? currentUser.id : seed)} className="size-8" />
       </MessageAvatar>
       <MessageContent className="gap-0.5">
         <MessageHeader className="flex-wrap items-baseline gap-x-2 gap-y-1">
           {onMentionPerson && mentionEmail ? (
-            <button type="button" onClick={() => onMentionPerson(mentionEmail.toLowerCase())}
-              className="cursor-pointer text-sm font-semibold text-foreground hover:underline focus-visible:underline"
-              title={t('peopleMessaging.mentionName', { name: displayName })}>
-              {displayName}
-            </button>
+            <WithTooltip label={t('peopleMessaging.mentionName', { name: displayName })}>
+              <Button variant="link" onClick={() => onMentionPerson(mentionEmail.toLowerCase())}
+                className="h-auto p-0 text-sm font-semibold text-foreground">
+                {displayName}
+              </Button>
+            </WithTooltip>
           ) : <span className="text-sm font-semibold text-foreground">{displayName}</span>}
           {timestamp && <span className="font-normal">{timestamp}</span>}
           {/* v1.1 M5 — information vs execution in directed threads */}
           {message.metadata?.informational === true && (
-            <Badge variant="outline" title={t('brief.infoTagHint')}>{t('brief.infoTag')}</Badge>
+            <WithTooltip label={t('brief.infoTagHint')}><Badge variant="outline">{t('brief.infoTag')}</Badge></WithTooltip>
           )}
           {message.metadata?.from_non_director === true && (
-            <Badge variant="secondary" title={t('brief.nonDirectorHint')}>{t('brief.nonDirectorTag')}</Badge>
+            <WithTooltip label={t('brief.nonDirectorHint')}><Badge variant="secondary">{t('brief.nonDirectorTag')}</Badge></WithTooltip>
           )}
         </MessageHeader>
         <Bubble variant="ghost" className="w-full">
           <BubbleContent className="w-full overflow-visible [&_.markdown-content>*:last-child]:mb-0">
             {recalled ? <p className="text-xs text-muted-foreground italic">{t('messageReply.recalled')}</p> : approval ? <ApprovalCard approval={approval} /> : <>
               <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-              {humanContent && <MarkdownContent content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
+              {humanContent && <LongMessageContent messageId={message.messageId} content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
               <MessageAttachments items={attachments} />
             </>}
           </BubbleContent>
         </Bubble>
         {!approval && !recalled && <MessageAudience message={message} isSender={isCurrentUser} agents={agents} />}
+        {isCurrentUser && <SendStatus message={message} />}
         {!approval && !recalled && <MessageReactions messageId={message.messageId}
           onReply={onReply ? () => onReply(message) : undefined}
           onRecall={canRecall ? () => onRecall(message) : undefined} />}

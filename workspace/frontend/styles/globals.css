@@ -211,6 +211,38 @@
   50% { box-shadow: 0 0 8px 2px color-mix(in oklab, var(--success) 40%, transparent); }
 }
 
+/** Monitor tile whose thread finished: the same green as a finished row in
+    the thread list, sized for a tile. A tile is far larger than a row, so it
+    carries its own outline (the row's glow replaces the ring, which is fine at
+    row height but leaves a tile with no edge) and a wider halo. **/
+@keyframes tile-done-glow {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 45%, transparent),
+      0 0 6px 0 color-mix(in oklab, var(--success) 25%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 70%, transparent),
+      0 0 16px 2px color-mix(in oklab, var(--success) 45%, transparent);
+  }
+}
+.monitor-tile-done {
+  background-color: color-mix(in oklab, var(--success) 10%, var(--card));
+  animation: tile-done-glow 2s ease-in-out infinite;
+}
+.monitor-tile-done:hover {
+  background-color: color-mix(in oklab, var(--success) 15%, var(--card));
+}
+@media (prefers-reduced-motion: reduce) {
+  .monitor-tile-done {
+    animation: none;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--success) 60%, transparent),
+      0 0 10px 1px color-mix(in oklab, var(--success) 35%, transparent);
+  }
+}
+
 /** Shared thread/issue activity: a visible band sweeps across the row. **/
 @keyframes work-sweep {
   from { background-position: 100% 0; }
@@ -232,9 +264,11 @@
   animation: work-sweep 2.4s linear infinite;
 }
 .dark .thread-wip {
-  --work-rest: rgba(244, 244, 245, 0.025);
-  --work-highlight: rgba(244, 244, 245, 0.09);
-  --work-band: rgba(244, 244, 245, 0.14);
+  /* Near-black surfaces swallow low alphas; these need to be roughly double
+     the light theme's to read as clearly. */
+  --work-rest: rgba(244, 244, 245, 0.06);
+  --work-highlight: rgba(244, 244, 245, 0.16);
+  --work-band: rgba(244, 244, 245, 0.26);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -285,6 +319,18 @@
   @media (prefers-reduced-motion: reduce) {
     .typing-dot { animation: typing-dot-fade 1.4s ease-in-out infinite; }
     .working-bubble { animation: none; }
+  }
+}
+
+/** Dialog and drawer bodies scroll; their contents never get squashed **/
+@layer base {
+  /* Callers often make the body a flex column. A child that clips its own
+     overflow (Card, CodeBlock) then has a min-height of 0 and would shrink
+     and get cut off instead of the body scrolling. Kept in the base layer so
+     a child's own utility (flex-1, shrink) still overrides it. */
+  [data-slot=dialog-body] > *,
+  [data-slot=drawer-body] > * {
+    flex-shrink: 0;
   }
 }
 
@@ -355,3 +401,64 @@ html {
 @keyframes routing-source { 0%,100% { opacity: .35; transform: scale(1); } 15%,28% { opacity: .8; transform: scale(1.13); } 45% { opacity: .35; transform: scale(1); } }
 @keyframes routing-destination { 0%,48%,100% { opacity: .35; transform: scale(1); } 65%,75% { opacity: .8; transform: scale(1.15); } 90% { opacity: .35; transform: scale(1); } }
 @keyframes routing-arrival { 0%,58% { opacity: 0; transform: scale(.5); } 66% { opacity: .35; transform: scale(.7); } 92%,100% { opacity: 0; transform: scale(1.4); } }
+
+/* Usage page: one hue per agent in the daily chart. Light and dark steps of
+   the same hues, in an order whose neighbours stay apart for colour-blind
+   readers; agents past the fifth fold into the neutral "Other". */
+.usage-viz {
+  --usage-series-1: #257de0;
+  --usage-series-2: #f47230;
+  --usage-series-3: #00b894;
+  --usage-series-4: #f2a600;
+  --usage-series-5: #ee7fac;
+  --usage-series-other: #a3a3a3;
+}
+.dark .usage-viz {
+  --usage-series-1: #338ced;
+  --usage-series-2: #e76624;
+  --usage-series-3: #00a888;
+  --usage-series-4: #d28e05;
+  --usage-series-5: #e24d8b;
+  --usage-series-other: #737373;
+}
+
+/* Dictation: while the message box listens, a thin ring of colour turns
+   around it and a soft glow behind it follows the voice (--lvl, 0 to 1, set
+   by the level meter). While the recording is written out the ring turns
+   faster and dimmer, and the text lands with one soft sweep. */
+@property --dictation-angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+.dictation-ring { position: relative; border-radius: var(--radius-lg, 0.625rem); --dictation-a1: #7c5cff; --dictation-a2: #3b9eff; --dictation-a3: #22c7a9; }
+.dictation-ring > [data-slot="input-group"] { position: relative; z-index: 1; }
+.dictation-ring::before, .dictation-ring::after {
+  content: ''; position: absolute; inset: -1.5px; border-radius: calc(var(--radius-lg, 0.625rem) + 1.5px); pointer-events: none; opacity: 0;
+  background: conic-gradient(from var(--dictation-angle), var(--dictation-a1), var(--dictation-a2), var(--dictation-a3), var(--dictation-a2), var(--dictation-a1));
+  transition: opacity .45s;
+  /* Only the edge is painted: the middle is cut out, so a see-through box (dark mode) does not show the colours behind it. */
+  padding: 1.5px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.dictation-ring::after { inset: -22px; padding: 22px; border-radius: calc(var(--radius-lg, 0.625rem) + 22px); background-origin: content-box; background-clip: content-box; background-repeat: no-repeat; filter: blur(12px); }
+.dictation-ring[data-dictation-phase]::before, .dictation-ring[data-dictation-phase]::after { animation: dictation-spin 5s linear infinite; }
+.dictation-ring[data-dictation-phase="hearing"]::before, .dictation-ring[data-dictation-phase="starting"]::before { opacity: 1; }
+.dictation-ring[data-dictation-phase="hearing"]::after { opacity: calc(.18 + var(--lvl, 0) * .5); }
+.dictation-ring[data-dictation-phase="starting"]::after { opacity: .12; }
+.dictation-ring[data-dictation-phase="working"]::before { opacity: .55; animation-duration: 1.6s; }
+.dictation-ring[data-dictation-phase="working"]::after { opacity: .12; animation-duration: 1.6s; }
+.dictation-ring[data-dictation-phase] > [data-slot="input-group"] { border-color: transparent; box-shadow: none; }
+@keyframes dictation-spin { to { --dictation-angle: 360deg; } }
+
+.dictation-skeleton { position: absolute; left: 0.75rem; right: 0.75rem; top: 0.95rem; z-index: 2; display: flex; flex-direction: column; gap: 7px; pointer-events: none; }
+.dictation-skeleton span { height: 9px; border-radius: 5px; background: linear-gradient(90deg, var(--border) 0, color-mix(in srgb, var(--muted-foreground) 35%, var(--border)) 45%, var(--border) 90%); background-size: 220% 100%; animation: dictation-shimmer 1.1s linear infinite; }
+.dictation-skeleton span:nth-child(1) { width: 62%; }
+.dictation-skeleton span:nth-child(2) { width: 38%; }
+@keyframes dictation-shimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+
+.dictation-arrive { position: absolute; inset: 0; z-index: 2; border-radius: inherit; pointer-events: none; overflow: hidden; }
+.dictation-arrive::before { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0, color-mix(in srgb, #7c5cff 22%, transparent) 50%, transparent 100%) no-repeat; background-size: 60% 100%; animation: dictation-arrive .7s ease-out both; }
+@keyframes dictation-arrive { 0% { background-position: -60% 0; opacity: 0; } 30% { opacity: 1; } 100% { background-position: 170% 0; opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dictation-ring[data-dictation-phase]::before, .dictation-ring[data-dictation-phase]::after, .dictation-skeleton span { animation: none; }
+  .dictation-arrive::before { animation: none; opacity: 0; }
+}

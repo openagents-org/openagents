@@ -24,6 +24,7 @@
     "configure": "Configure",
     "disconnect": "Leave workspace",
     "openWorkspace": "Open Workspace",
+    "openInBrowser": "Open in browser",
     "enterWorkspace": "Enter workspace",
     "connect": "Join workspace",
     "remove": "Remove",
@@ -205,7 +206,10 @@
     "pairToggle": "Join with a pairing code",
     "pairToggleHint": "Have a pairing code for a workspace? Join it here.",
     "agentCount_one": "{{count}} agent from this computer",
-    "agentCount_other": "{{count}} agents from this computer"
+    "agentCount_other": "{{count}} agents from this computer",
+    "importOffer": "It's in. Bring in your past {{tool}} sessions from this computer, to read and continue them in the workspace?",
+    "importNow": "Import past sessions",
+    "importLater": "Not now"
   },
   "detail": {
     "back": "Back to Agent Marketplace",
@@ -423,7 +427,7 @@
   "credentials": {
     "unprobeable": {
       "codebuddy": "CodeBuddy signs in against Tencent’s own service, so its key can’t be checked from here — save it and launch the agent to verify. Note that CODEBUDDY_BASE_URL selects another CodeBuddy deployment (enterprise or self-hosted), not an OpenAI-compatible endpoint: a model-gateway or relay key won’t work with this agent.",
-      "cursor": "Cursor signs in through its own service — there’s no key endpoint to test here. Save the key and launch the agent to verify.",
+      "cursor": "Grok Build signs in through its own service — there’s no key endpoint to test here. Save the key and launch the agent to verify.",
       "amp": "Amp authenticates against Sourcegraph’s own service — its key is verified by running the CLI. Save it and launch the agent, or run `amp login`.",
       "commandcode": "Command Code verifies its key against its own account service — there’s no endpoint to test here. Save it and launch the agent, or run `command-code login`.",
       "copilot": "Copilot authenticates with your GitHub account, and its token is checked by GitHub on first use — there’s no model endpoint to probe here. Save it and launch the agent to verify.",
@@ -432,7 +436,8 @@
       "cline": "Cline targets your selected provider — this provider can’t be tested directly here. Save the settings and launch the agent to verify (or run `cline auth`).",
       "codearts": "CodeArts Agent authenticates with a Huawei Cloud access key pair, which Huawei Cloud checks when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify.",
       "qoder": "Qoder checks a personal access token against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `qodercli login` (`qoderclicn login` for the China edition) instead.",
-      "kiro": "Kiro checks its API key against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `kiro-cli login` instead."
+      "kiro": "Kiro checks its API key against its own service when the agent runs — there’s no endpoint to test it against here. Save it and launch the agent to verify, or sign in with `kiro-cli login` instead.",
+      "clientOnly": "This endpoint only takes requests from the coding tools it recognises, so it turned away this test, which calls it directly — that says nothing about the key. Save the settings and send the agent a message: a normal reply confirms it works."
     },
     "unprobeableTitle": "This agent isn’t tested here",
     "endpointMismatch": {
@@ -441,7 +446,7 @@
     "noEndpoint": {
       "commandcode": "Command Code configures its own BYOK providers in ~/.commandcode/providers.json and calls them straight from this machine, so there is no endpoint field here. Once one is set up, name the model as provider/model above — for example openrouter/deepseek-v4-flash.",
       "cline": "Cline’s providers and their endpoints are set up by `cline auth`, so there is no endpoint field here. The provider above only picks among the ones already configured.",
-      "cursor": "Cursor authenticates against its own service and takes no custom endpoint, so there is no such field here.",
+      "cursor": "Grok Build authenticates against its own service and takes no custom endpoint, so there is no such field here.",
       "copilot": "Copilot uses your GitHub account and GitHub decides the endpoint, so there is no endpoint field here.",
       "codearts": "CodeArts Agent runs on Huawei Cloud’s own model service, so there is no endpoint field here. Name the model as provider/model above — `codearts models` lists the ones your account can use.",
       "qoder": "Qoder runs on the models of your Qoder account and takes no custom endpoint, so there is no such field here. Other providers’ API keys don’t work with it; `qodercli --list-models` lists the models your account can use.",

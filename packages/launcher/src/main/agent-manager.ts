@@ -818,7 +818,7 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
-   * Clear a hosted-login agent's stale env (e.g. CURSOR_API_KEY, CURSOR_MODEL)
+   * Clear a hosted-login agent's stale env (e.g. GROK_BUILD_API_KEY, GROK_BUILD_MODEL)
    * from both the type-level and instance env. Cursor's CLI prefers an explicit
    * key/model over its own browser-login session and account defaults, so values
    * left over from the old setup wizard (an invalid key, a bogus model like
@@ -1229,7 +1229,7 @@ export class AgentManager extends EventEmitter {
    *
    * These agents (Cursor) sign in through their own service, and the registry
    * declares their key as an OPTIONAL alternative — Cursor's own env_config
-   * marks CURSOR_API_KEY `required: false`. The launcher used to return [] here
+   * marks GROK_BUILD_API_KEY `required: false`. The launcher used to return [] here
    * instead, on the reasoning that there was nothing to collect and nothing to
    * test. But the key path is real and the launcher already honors it
    * everywhere else: HOSTED_LOGIN_AGENTS.apiKeyEnv names it, readiness treats a
@@ -1481,7 +1481,7 @@ export class AgentManager extends EventEmitter {
    * signed-in OpenCode whose list didn't arrive in time was told to sign in,
    * and nothing on disk said why.
    *
-   * `extra` carries the credentials being configured (e.g. the CURSOR_API_KEY
+   * `extra` carries the credentials being configured (e.g. the GROK_BUILD_API_KEY
    * typed into the key form) so the CLI answers for THEM rather than for the
    * sign-in this machine happens to hold. It goes in the child's env, never on
    * the command line, where it would show up in the process list.
@@ -1718,6 +1718,13 @@ export class AgentManager extends EventEmitter {
         `WORKSPACE_NOT_REGISTERED: '${ref}' is paired but has no local entry — re-pair this device`,
       )
 
+    const config = this._connector!.config as {
+      getAgent?: (name: string) => { network?: string; node_id?: string } | undefined
+      updateAgent: (name: string, updates: Record<string, unknown>) => void
+    }
+    const binding = config.getAgent?.(agentName)
+    const slug = (known.slug || known.id) as string
+    if (binding?.network === slug && (!chosenConnection || binding.node_id === chosenConnection.node_id)) return { success: true }
     const connectWorkspace = this._connector!.connectWorkspace as (
       name: string,
       slug: string,
@@ -1725,10 +1732,10 @@ export class AgentManager extends EventEmitter {
     connectWorkspace.call(
       this._connector,
       agentName,
-      (known.slug || known.id) as string,
+      slug,
     )
-    const config = this._connector!.config as { updateAgent: (name: string, updates: Record<string, unknown>) => void }
     if (chosenConnection) config.updateAgent(agentName, { node_id: chosenConnection.node_id })
+    this._agentsCache = { value: [], at: 0 }
     this.signalReload()
     return { success: true }
   }

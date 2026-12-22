@@ -139,6 +139,10 @@ process.stdin.on('data', (c) => {
         fail(msg.id, -32603, 'Internal error', 'Failed to start session: Session not found: ' + msg.params.sessionId);
         continue;
       }
+      if (scenario === 'busy' && msg.params.sessionId !== SID) {
+        fail(msg.id, -32603, 'Internal error', 'Failed to start session: Session is active in another process (PID 46900)');
+        continue;
+      }
       const meta = { kiro: { replay: true } };
       upd(msg.params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' }, _meta: meta });
       upd(msg.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD ANSWER' }, _meta: meta });
@@ -377,6 +381,24 @@ describe('KiroAdapter — session continuity', () => {
     assert.equal(requests('session/new').length, 1);
     assert.ok(a._captured.status.some((s) => /starting a new one/.test(s)));
     assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, 'b07c91e7-ebd7-4551-8651-7159b0a70331');
+  });
+
+  // Daily errors dashboard, 2026-12-01: the turn failed with "Session is
+  // active in another process" instead of running.
+  it('starts a new session when another Kiro process holds the old one', async () => {
+    fs.mkdirSync(path.dirname(sessionsFile()), { recursive: true });
+    fs.writeFileSync(sessionsFile(), JSON.stringify({
+      thread: { sessionId: 'held-session', workingDir: workDir, agent: null, briefing: 'x' },
+    }));
+    const a = makeAdapter({ scenario: 'busy' });
+    await send(a);
+    assert.equal(requests('session/load').length, 1);
+    assert.equal(requests('session/new').length, 1);
+    assert.ok(a._captured.status.some((s) => /open in another Kiro process/.test(s)));
+    assert.deepEqual(a._captured.error, []);
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    // The new session is the channel's thread from now on.
     assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, 'b07c91e7-ebd7-4551-8651-7159b0a70331');
   });
 });

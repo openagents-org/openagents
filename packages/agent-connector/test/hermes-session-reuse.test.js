@@ -27,6 +27,7 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -539,5 +540,132 @@ describe('Hermes: what a run reports', () => {
 
     assert.equal(a._channelSessions[CHANNEL], 'S1');
     assert.deepEqual([seen.responses, seen.errors], [[], []]);
+  });
+});
+
+// Daily errors dashboard, 2026-12-14: "Error processing message: spawn
+// ENAMETOOLONG" on Windows, where a whole command line stops at 32,767
+// characters and the message is the value of `-q`.
+describe('Hermes: a message too long for the command line', () => {
+  const HermesAdapter = require('../src/adapters/hermes');
+
+  it('knows the limit of each platform, quoting included on Windows', () => {
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(30998), 'win32'), false);
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(30999), 'win32'), true, 'the quotes around it count');
+    assert.equal(HermesAdapter.queryTooLong('"'.repeat(15500), 'win32'), true, 'each quote is escaped');
+    assert.equal(HermesAdapter.queryTooLong('\\'.repeat(30000), 'win32'), true, 'trailing backslashes are doubled');
+    assert.equal(HermesAdapter.queryTooLong('C:\\a\\b '.repeat(3000), 'win32'), false, 'other backslashes are not');
+    assert.equal(HermesAdapter.queryTooLong('x'.repeat(31001), 'linux'), false);
+    assert.equal(HermesAdapter.queryTooLong('字'.repeat(40000), 'darwin'), true, 'counted in bytes');
+  });
+
+  it('is read by Hermes from an owner-only file with --query-file, removed after the run', async () => {
+    const long = 'please summarise: ' + 'x'.repeat(200 * 1024);
+    const { a, seen } = makeHermes({ script: [ran({ text: 'summary', sessionId: 's1' })] });
+    a._supportsQueryFile = async () => true;
+    let saved = null;
+    const run = a._runHermes;
+    a._runHermes = async (prompt, channel, resumeId, prefillFile, queryFile) => {
+      saved = { queryFile, text: fs.readFileSync(queryFile, 'utf-8'), mode: fs.statSync(queryFile).mode & 0o777 };
+      return run(prompt, channel, resumeId, prefillFile, queryFile);
+    };
+    await say(a, long);
+    assert.ok(saved.text.includes(long));
+    if (process.platform !== 'win32') assert.equal(saved.mode, 0o600);
+    assert.equal(fs.existsSync(saved.queryFile), false);
+    assert.deepEqual(seen.responses, ['summary']);
+    const args = a._buildHermesCmd('ignored', null, saved.queryFile);
+    assert.deepEqual(args.slice(0, 3), ['chat', '--query-file', saved.queryFile]);
+    assert.ok(!args.includes('-q'));
+  });
+
+  it('a Hermes without --query-file is told to update, and nothing runs', async () => {
+    const { a, seen } = makeHermes({ script: [] });
+    a._supportsQueryFile = async () => false;
+    await say(a, 'x'.repeat(200 * 1024));
+    assert.equal(seen.runs.length, 0);
+    assert.match(seen.errors.join('\n'), /too old to read it from a file \(`--query-file`\)\. Update Hermes/);
+  });
+
+  it('a message that fits still goes with -q', async () => {
+    const { a, seen } = makeHermes({ script: [ran({ text: 'ok', sessionId: 's1' })] });
+    let queryFile = 'unset';
+    const run = a._runHermes;
+    a._runHermes = async (prompt, channel, resumeId, prefillFile, qf) => { queryFile = qf; return run(prompt, channel, resumeId, prefillFile, qf); };
+    await say(a, 'hello there');
+    assert.equal(queryFile, null);
+    assert.match(seen.runs[0].prompt, /hello there/);
+    assert.deepEqual(a._buildHermesCmd('hello', null).slice(0, 3), ['chat', '-q', 'hello']);
+  });
+
+  it('reads --query-file support from the help of the hermes it runs', async () => {
+    const { a } = makeHermes();
+    const dir = fs.mkdtempSync(path.join(tmp, 'hermes-bin-'));
+    const bin = path.join(dir, 'hermes');
+    fs.writeFileSync(bin, '#!/bin/sh\necho "usage: hermes chat [-h] [-q QUERY | --query-file PATH]"\n', { mode: 0o755 });
+    if (process.platform === 'win32') return;
+    a._hermesBin = bin;
+    assert.equal(await a._supportsQueryFile(), true);
+    fs.writeFileSync(bin, '#!/bin/sh\necho "usage: hermes chat [-h] [-q QUERY]"\n', { mode: 0o755 });
+    assert.equal(await a._supportsQueryFile(), true, 'cached for the same binary');
+    a._hermesBin = bin + '2';
+    fs.copyFileSync(bin, a._hermesBin);
+    fs.chmodSync(a._hermesBin, 0o755);
+    assert.equal(await a._supportsQueryFile(), false);
+  });
+});
+
+describe('Hermes: a CLI that moved after the agent started', () => {
+  const HermesAdapter = require('../src/adapters/hermes');
+  const missing = { stopped: false, exitCode: -1, text: '', sessionId: null, detail: 'spawn hermes.exe ENOENT', missing: true };
+
+  function moved(found, workingDir = tmp) {
+    const a = Object.create(HermesAdapter.prototype);
+    const ran = [];
+    Object.assign(a, {
+      workingDir, _hermesBin: '/old/hermes', _log() {}, _findHermesBinary: () => found,
+      _runHermes: async () => { ran.push(a._hermesBin); return a._hermesBin === '/new/hermes' ? { exitCode: 0, text: 'hi' } : missing; },
+    });
+    return { a, ran };
+  }
+
+  it('is looked up again and the message runs there', async () => {
+    const { a, ran } = moved('/new/hermes');
+    assert.equal((await a._runHermesFound('p', CHANNEL)).text, 'hi');
+    assert.deepEqual(ran, ['/old/hermes', '/new/hermes']);
+  });
+
+  it('works for two channels at once, whichever looks first', async () => {
+    const { a } = moved('/new/hermes');
+    a._runHermes = async () => {
+      const bin = a._hermesBin;
+      await new Promise((r) => setImmediate(r));
+      return bin === '/new/hermes' ? { exitCode: 0, text: 'hi' } : missing;
+    };
+    const runs = await Promise.all([a._runHermesFound('p', 'c1'), a._runHermesFound('p', 'c2')]);
+    assert.deepEqual(runs.map((r) => r.text), ['hi', 'hi']);
+  });
+
+  it('is looked up before the turn, for the steps ahead of the run', () => {
+    const { a } = moved('/new/hermes');
+    a._hermesBin = path.join(tmp, 'gone', 'hermes');
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, '/new/hermes');
+    a._hermesBin = process.execPath;
+    a._refreshHermesBin();
+    assert.equal(a._hermesBin, process.execPath);
+  });
+
+  it('says so when it is nowhere, and keeps the path to look again', async () => {
+    const { a, ran } = moved(null);
+    await assert.rejects(a._runHermesFound('p', CHANNEL), /is missing or cannot be run.*updating/s);
+    assert.equal(ran.length, 1);
+    assert.equal(a._hermesBin, '/old/hermes');
+  });
+
+  it('names a missing working directory instead of the CLI', async () => {
+    const { a } = moved('/new/hermes', path.join(tmp, 'no-such-folder'));
+    await assert.rejects(a._runHermesFound('p', CHANNEL), /working directory does not exist/);
+    assert.equal(a._hermesBin, '/old/hermes');
   });
 });

@@ -13,11 +13,14 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    String,
+    CheckConstraint,
     BigInteger,
     Boolean,
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -66,6 +69,9 @@ class EventRecord(Base):
 
     __table_args__ = (
         Index("idx_events_network_type", "network_id", "type"),
+        # JSON ->> expression is PostgreSQL-only; SQLite (tests) skips this index.
+        Index("idx_events_routine_history", "network_id", payload["routine_id"].astext, timestamp.desc(),
+              postgresql_where=text("source = 'system:routine'")).ddl_if(dialect="postgresql"),
         Index("idx_events_network_target", "network_id", "target"),
         Index("idx_events_network_timestamp", "network_id", "timestamp"),
         Index("idx_events_network_type_target_ts", "network_id", "type", "target", "timestamp"),
@@ -159,6 +165,9 @@ class WorkspaceMember(Base):
     status = Column(Text, default="offline")         # online | offline
     last_heartbeat = Column(DateTime(timezone=True), nullable=True)
     joined_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+    # What the connected client says it can do, refreshed on every join. Only
+    # capabilities this server knows are stored.
+    capabilities = Column(JSONB, nullable=True)
     # Opaque token assigned on each /v1/join. Subsequent heartbeats and
     # message posts must carry this id; a newer join rotates it so any
     # stale client (e.g. ghost adapter, second daemon on same config)
@@ -415,6 +424,61 @@ class User(Base):
     )
 
 
+class PublicProfile(Base):
+    __tablename__ = "public_profiles"
+
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    handle = Column(String(28), nullable=False)
+    bio = Column(String(160), nullable=False, default="", server_default="")
+    is_public = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    claimed_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+    # Set when the one allowed handle change is used; the change window closes then.
+    handle_changed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("handle", name="uq_public_profiles_handle"),
+        CheckConstraint("handle = lower(handle)", name="ck_public_profiles_handle_lowercase"),
+    )
+
+
+class ProfileLink(Base):
+    """An account's profile page at a random address (/u/~<public_id>), shown unless hidden.
+
+    Created the first time the page is needed. Once a handle is claimed the
+    random address redirects to /u/<handle>; hidden applies to both.
+    """
+    __tablename__ = "profile_links"
+
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    public_id = Column(String(16), nullable=False)
+    hidden = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+    # A longer description than the bio, and addresses of the person's other
+    # accounts ({"github": "https://github.com/…"}; see services/profile_links.py).
+    # Here, not on public_profiles, so a page without a handle can carry them.
+    about = Column(Text, nullable=True)
+    links = Column(JSONB, nullable=True)
+
+    __table_args__ = (UniqueConstraint("public_id", name="uq_profile_links_public_id"),)
+
+
+class ProfileHandlePrompt(Base):
+    """An account that answered "Not now" to the choose-a-handle prompt."""
+    __tablename__ = "profile_handle_prompts"
+
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dismissed_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("NOW()"))
+
+
+class ProfileHandleHold(Base):
+    """A handle given up by a change, kept from other accounts until held_until."""
+    __tablename__ = "profile_handle_holds"
+
+    handle = Column(String(28), primary_key=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    held_until = Column(DateTime(timezone=True), nullable=False)
+
+
 class WorkspaceMembership(Base):
     """A human user's membership of a workspace, with role.
 
@@ -509,6 +573,11 @@ class Node(Base):
     # revocation. Stored raw for parity with workspaces.password_hash; hashing
     # both is a later hardening pass.
     token = Column(Text, nullable=True, unique=True, index=True)
+    # A limited connection: it may only run scope_agent and only in the thread
+    # scope_channel. This server never creates one; a row that has these set
+    # is refused everywhere. NULL = the usual full device connection.
+    scope_channel = Column(Text, nullable=True)
+    scope_agent = Column(Text, nullable=True)
     name = Column(Text, nullable=True)                  # display name (defaults to hostname)
     hostname = Column(Text, nullable=True)
     device_type = Column(Text, default="unknown")       # server | laptop | desktop | unknown
@@ -1134,6 +1203,8 @@ class RoutineRecord(Base):
     id = Column(Text, primary_key=True, default=_uuid)
     workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
     channel_name = Column(Text, nullable=False)
+    # The conversation that owns the routine; execution stays in channel_name.
+    source_channel_name = Column(Text, nullable=True)
     thread_id = Column(Text, nullable=True)
     created_by = Column(Text, nullable=False)              # "openagents:agent-name"
     name = Column(Text, nullable=False)                     # human-readable label
@@ -1153,6 +1224,7 @@ class RoutineRecord(Base):
     created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
 
     __table_args__ = (
+        Index("idx_routines_source_channel", "workspace_id", "source_channel_name"),
         Index("idx_routines_workspace_channel", "workspace_id", "channel_name"),
         Index("idx_routines_next_fires_status", "next_fires_at", "status"),
     )
@@ -1248,6 +1320,80 @@ class HostedAgent(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "agent_name", name="uq_hosted_agent_workspace_name"),
         Index("idx_hosted_agent_workspace", "workspace_id"),
+    )
+
+
+class ExternalAgent(Base):
+    """An agent that lives in another app (ChatGPT, Grok, Claude, Meta AI, …).
+
+    The app's assistant signs in to the MCP endpoint with its owner's account
+    and claims this identity with a one-time link code. From then on it reads
+    the messages addressed to it and replies through MCP tools, as the
+    workspace agent ``agent_name``. The server never runs a model for it.
+
+    A mention reaches it in one of three ways (services/external_agents):
+    a webhook the owner pasted (``webhook_url``), an MCP Events subscription
+    the app created (``HubEventSubscription``), or not at all, in which case
+    it answers when it next checks its inbox.
+    """
+    __tablename__ = "external_agents"
+
+    id = Column(Text, primary_key=True, default=_uuid)
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    app = Column(Text, nullable=False, default="other")     # chatgpt | grok | claude | meta | other
+    owner_email = Column(Text, nullable=False)
+    # SHA-256 of the pending link code; cleared once claimed.
+    link_code_hash = Column(Text, nullable=True)
+    link_code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # Who claimed it: the person, and the OAuth client (or API key) they used.
+    linked_user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    linked_client_id = Column(Text, nullable=True)
+    linked_client_name = Column(Text, nullable=True)
+    linked_at = Column(DateTime(timezone=True), nullable=True)
+    webhook_url = Column(Text, nullable=True)
+    webhook_key = Column(Text, nullable=True)
+    # {event target: {"seen": ms, "acked": ms}} — what the agent has been shown
+    # and what it has dealt with, per thread or direct conversation.
+    cursors = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "agent_name", name="uq_external_agent_workspace_name"),
+        Index("idx_external_agent_linked_user", "linked_user_id"),
+    )
+
+
+class HubEventSubscription(Base):
+    """An MCP Events subscription: where to post an external agent's mentions.
+
+    Created by the client app through ``events/subscribe`` on the MCP endpoint.
+    The id is derived from the subscriber, callback URL, event name and
+    arguments, so a repeated request refreshes the same row.
+    """
+    __tablename__ = "hub_event_subscriptions"
+
+    id = Column(Text, primary_key=True)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    event_name = Column(Text, nullable=False)
+    arguments = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'"))
+    url = Column(Text, nullable=False)
+    secret = Column(Text, nullable=False)
+    # The secret a refresh replaced, still signed with until this time.
+    previous_secret = Column(Text, nullable=True)
+    previous_secret_until = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    last_delivery_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("idx_hub_event_subscriptions_agent", "workspace_id", "agent_name"),
     )
 
 
@@ -1551,6 +1697,35 @@ class ModelAccess(Base):
     created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
 
 
+class TokenUsage(Base):
+    """Tokens one agent reply cost, as the agent's own CLI reported them.
+
+    One row per final reply that carried ``metadata.usage`` (see
+    services/token_usage). Kept apart from ``events`` so the usage page sums a
+    small table by day instead of reading message metadata.
+    """
+    __tablename__ = "token_usage"
+
+    id = Column(Text, primary_key=True)                  # the reply's event id
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    agent_name = Column(Text, nullable=False)
+    channel = Column(Text, nullable=False)               # channel name the reply was posted in
+    requester_email = Column(Text, nullable=True)        # who asked; NULL when unknown (routines, agent hand-offs)
+    model = Column(Text, nullable=True)
+    day = Column(Text, nullable=False)                   # UTC date "YYYY-MM-DD", what the page groups by
+    input_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))        # not cached
+    output_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cache_read_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cache_write_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    total_tokens = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cost_usd = Column(Float, nullable=True)              # the CLI's own estimate; NULL when it gives none
+    created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("idx_token_usage_workspace_day", "workspace_id", "day"),
+    )
+
+
 class Feedback(Base):
     """In-app user feedback — bug reports and feature requests.
 
@@ -1805,6 +1980,39 @@ class DirectThreadPreference(Base):
     user_email = Column(Text, primary_key=True)
     pinned = Column(Boolean, nullable=False, default=False, server_default=text('FALSE'))
     starred = Column(Boolean, nullable=False, default=False, server_default=text('FALSE'))
+
+
+class DmPairSummary(Base):
+    """Per-pair DM totals for GET /v1/events/conversations, maintained by the
+    PostgreSQL trigger ``events_dm_pair_summary`` (migration 101). Rows of a
+    workspace are only complete once ``DmSummaryBackfill`` has a row for it;
+    ``msg_count`` <= 0 means no messages remain."""
+    __tablename__ = 'dm_pair_summaries'
+    workspace_id = Column(UUID(as_uuid=False), primary_key=True)
+    agent_a = Column(Text, primary_key=True)
+    agent_b = Column(Text, primary_key=True)
+    msg_count = Column(BigInteger, nullable=False, default=0, server_default=text('0'))
+    last_ts = Column(BigInteger, nullable=False, default=0, server_default=text('0'))
+
+
+class DmSummaryBackfill(Base):
+    """A workspace whose dm_pair_summaries include its full history."""
+    __tablename__ = 'dm_summary_backfills'
+    workspace_id = Column(UUID(as_uuid=False), primary_key=True)
+    completed_at = Column(DateTime(timezone=True), nullable=False, default=_now, server_default=text('NOW()'))
+
+
+class PersonalSetting(Base):
+    """One person's own settings in a workspace, shared by all their devices
+    (web, desktop app, phone). ``key`` names the setting — "thread_projects"
+    is their projects and which threads are in each — and ``value`` is its
+    JSON. Nobody else reads or writes it."""
+    __tablename__ = 'personal_settings'
+    workspace_id = Column(UUID(as_uuid=False), ForeignKey('workspaces.id', ondelete='CASCADE'), primary_key=True)
+    user_email = Column(Text, primary_key=True)
+    key = Column(Text, primary_key=True)
+    value = Column(JSONB, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now, server_default=text("NOW()"))
 
 
 class ReadMarker(Base):

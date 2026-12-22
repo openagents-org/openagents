@@ -127,6 +127,9 @@ type ModelSource = {
     args: string[]
     parse: (out: string) => ModelChoice[]
     credVars?: string[]
+    /** The name the CLI reads a `credVars` value under, where it differs from
+        the form field's (Grok Build: GROK_BUILD_API_KEY → CURSOR_API_KEY). */
+    credVarsAs?: Record<string, string>
     /** Plainer arguments to retry with when `args` exits with an error — a
         flag an older CLI doesn't know yet shouldn't cost the whole list. */
     fallbackArgs?: string[]
@@ -226,22 +229,37 @@ function codexCliModels(env: Record<string, string>): ModelListResult | null {
 }
 
 /**
- * `cursor-agent --list-models`, which prints one `slug - Display Name` per line
- * under an "Available models" header and marks the CLI's current pick with a
- * trailing "(current)". Cursor authenticates entirely through its own service,
- * so there is no endpoint the launcher may ask — but the CLI will answer for
- * the signed-in account, which is the same deal codex's cache gives us.
+ * Grok Build's (formerly Cursor) model list. Grok Build authenticates entirely
+ * through its own service, so there is no endpoint the launcher may ask — but
+ * the CLI will answer for the signed-in account, which is the same deal
+ * codex's cache gives us. Two shapes, both under an "Available models" header:
+ *
+ *   grok --list-models (grok 2.0.21)    cursor-agent --list-models (legacy)
+ *     - default                           auto - Auto
+ *     * grok-4.7 (default)                composer-2.5 - Composer 2.5  (current)
+ *
+ * A signed-out grok — or one handed a key it refused — still exits 0, says
+ * "You are not authenticated." and lists a lone placeholder `default`: that is
+ * no list at all, so the picker keeps the catalog's.
  */
-function parseCursorModels(out: string): ModelChoice[] {
+export function parseCursorModels(out: string): ModelChoice[] {
+  if (/\bnot authenticated\b|not (?:logged|signed) in/i.test(out)) return []
   const models: ModelChoice[] = []
   const seen = new Set<string>()
+  const add = (id: string, label?: string): void => {
+    if (seen.has(id)) return
+    seen.add(id)
+    models.push(label ? { id, label } : { id })
+  }
   for (const line of out.split(/\r?\n/)) {
+    const bullet = /^\s*[-*]\s+([A-Za-z0-9][\w.:/[\]-]*)(?:\s+\([^)]*\))*\s*$/.exec(line)
+    if (bullet) {
+      add(bullet[1])
+      continue
+    }
     const m = /^\s*(\S+)\s+-\s+(.+?)\s*$/.exec(line)
     if (!m) continue
-    const id = m[1]
-    if (seen.has(id)) continue
-    seen.add(id)
-    models.push({ id, label: m[2].replace(/\s*\(current\)\s*$/i, "") })
+    add(m[1], m[2].replace(/\s*\(current\)\s*$/i, ""))
   }
   return models
 }
@@ -401,27 +419,31 @@ const MODEL_SOURCES: Record<string, ModelSource> = {
     cliCache: codexCliModels,
   },
   cursor: {
-    envVar: "CURSOR_MODEL",
-    // Cursor's key is for Cursor's own service, not an OpenAI-compatible
-    // endpoint — there is nothing to GET /models from, so the CLI is the source
-    // on both paths. The key is still declared: it is what tells the key path
-    // apart from the sign-in path, and what the CLI is handed below.
+    envVar: "GROK_BUILD_MODEL",
+    // Grok Build's (formerly Cursor) key is for its own service, not an
+    // OpenAI-compatible endpoint — there is nothing to GET /models from, so the
+    // CLI is the source on both paths. The key is still declared: it is what
+    // tells the key path apart from the sign-in path, and what the CLI is
+    // handed below.
     provider: "none",
-    keyVars: ["CURSOR_API_KEY"],
+    keyVars: ["GROK_BUILD_API_KEY"],
     baseVars: ["CURSOR_API_ENDPOINT"],
     cliCommand: {
+      // grok and the legacy cursor-agent both take --list-models.
       args: ["--list-models"],
       parse: parseCursorModels,
-      // `cursor-agent` reads CURSOR_API_KEY / CURSOR_API_ENDPOINT from the env
-      // (its --api-key flag would put the secret in the process list). Passing
-      // the form's values makes the key tab list that key's models instead of
-      // the local login's.
-      credVars: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"],
+      // Both CLIs read CURSOR_API_KEY / CURSOR_API_ENDPOINT from the env (a
+      // key flag would put the secret in the process list). Passing the form's
+      // values makes the key tab list that key's models instead of the local
+      // login's. The form's key is GROK_BUILD_API_KEY; the CLI gets it as
+      // CURSOR_API_KEY.
+      credVars: ["GROK_BUILD_API_KEY", "CURSOR_API_ENDPOINT"],
+      credVarsAs: { GROK_BUILD_API_KEY: "CURSOR_API_KEY" },
     },
   },
   commandcode: {
     envVar: "COMMANDCODE_MODEL",
-    // Like Cursor, there is no endpoint to ask: the list spans Command Code's
+    // Like Grok Build, there is no endpoint to ask: the list spans Command Code's
     // own plan models AND the user's BYOK providers (declared in
     // ~/.commandcode/providers.json and routed straight from their machine),
     // so only the CLI can enumerate what this account may actually run.
@@ -1007,9 +1029,10 @@ function credEnv(
   env: Record<string, string>,
 ): Record<string, string> {
   const out: Record<string, string> = {}
+  const as = source.cliCommand?.credVarsAs || {}
   for (const name of source.cliCommand?.credVars || []) {
     const v = (env[name] || "").trim()
-    if (v) out[name] = v
+    if (v) out[as[name] || name] = v
   }
   return out
 }

@@ -82,9 +82,9 @@ function injectionEnv(): Record<string, string> {
     return e
   }
   if (SLUG === "cursor") {
-    if (cred.key) e.CURSOR_API_KEY = cred.key
+    if (cred.key) e.GROK_BUILD_API_KEY = cred.key
     if (cred.base) e.CURSOR_BASE_URL = cred.base
-    if (cred.model) e.CURSOR_MODEL = cred.model
+    if (cred.model) e.GROK_BUILD_MODEL = cred.model
     return e
   }
   if (SLUG === "gemini") {
@@ -114,10 +114,10 @@ test.describe("launcher full flow", () => {
 
   test(`${SLUG} installs, connects, and replies`, async ({ page, homeDir, launcher }) => {
     test.skip(!haveWorkspaceCreds(), "E2E_WS_TOKEN / E2E_WS_SLUG not set")
-    // cursor-agent has no custom base-URL support and authenticates only against
-    // Cursor's own cloud (browser login or a real cursor.com key) — the gateway
+    // Grok Build (grok, formerly cursor-agent) has no custom base-URL support and
+    // authenticates only against its own service (browser login or a real key) — the gateway
     // keys can't drive it, so its keyed flow stays install-smoke-only for now.
-    test.skip(SLUG === "cursor", "cursor: needs a real cursor.com API key (no gateway support)")
+    test.skip(SLUG === "cursor", "cursor (Grok Build): needs a real Grok Build API key (no gateway support)")
     test.skip(!haveAgentKey(), `no provider API key for ${SLUG}`)
     expect(
       haveMemberCreds(),

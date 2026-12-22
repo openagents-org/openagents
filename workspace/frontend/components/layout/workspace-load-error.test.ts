@@ -7,8 +7,9 @@ import { translate } from '@/lib/i18n/translate';
 import en from '@/lib/i18n/messages/en-US';
 
 const signIn = vi.hoisted(() => vi.fn());
+const host = vi.hoisted(() => ({ isOpenAgentsDomain: true }));
 vi.mock('@/lib/openagents-auth-context', () => ({
-  useOpenAgentsAuth: () => ({ user: { email: 'viewer@example.com' }, signIn }),
+  useOpenAgentsAuth: () => ({ user: { email: 'viewer@example.com' }, signIn, isOpenAgentsDomain: host.isOpenAgentsDomain }),
 }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string, params?: Record<string, string>) =>
   translate(en, en, 'en-US', key as never, params) }));
@@ -18,7 +19,7 @@ let container: HTMLDivElement;
 const retry = vi.fn();
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  signIn.mockReset(); retry.mockReset();
+  signIn.mockReset(); retry.mockReset(); host.isOpenAgentsDomain = true;
   container = document.createElement('div'); document.body.append(container);
   root = createRoot(container);
 });
@@ -57,3 +58,10 @@ it.each([[null, 'network error'], [503, 'service could not complete'], [404, 'No
     }
   },
 );
+it('offers a different token only on self-hosted instances', async () => {
+  await render(404);
+  expect(container.querySelector('a[href="/?switch=1"]')).toBeNull();
+  host.isOpenAgentsDomain = false;
+  await render(404);
+  expect(container.querySelector('a[href="/?switch=1"]')?.textContent).toBe('Use a different token');
+});

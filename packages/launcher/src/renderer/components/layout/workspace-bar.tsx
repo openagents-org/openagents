@@ -1,6 +1,7 @@
 import React from "react"
 import { cn } from "@renderer/lib/utils"
 import { LauncherUpdateBanner } from "@renderer/components/LauncherUpdateBanner"
+import { CoreUpdateBanner } from "@renderer/components/CoreUpdateBanner"
 import { useAccountStore } from "@renderer/store/account"
 import { useWorkspaceTabsStore } from "@renderer/store/workspace-tabs"
 import { WORKSPACE_HOME_TAB } from "../../../shared/workspace-view"
@@ -68,8 +69,9 @@ export function WorkspaceBar(): React.JSX.Element {
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-3 pr-3">
-        <div className="titlebar-no-drag flex shrink-0 justify-center">
-          <LauncherUpdateBanner inline />
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2">
+          <LauncherUpdateBanner />
+          <CoreUpdateBanner />
         </div>
         {onHome && <AccountChip />}
       </div>

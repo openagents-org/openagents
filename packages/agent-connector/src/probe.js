@@ -36,7 +36,7 @@ const path = require('path');
 const { spawn } = require('./wsl');
 const { getEnhancedEnv } = require('./paths');
 const { shouldUseShellForBinary, REASON } = require('./adapters/health-status');
-const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, stripCliNoise, redactSecrets } = require('./adapters/utils');
+const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, CREDIT_EXHAUSTED, REGION_BLOCKED, stripCliNoise, redactSecrets } = require('./adapters/utils');
 const { formatAuthGuidance } = require('./auth-guidance');
 const { isCliLogin, stripForCliLogin, typeEnvFor } = require('./env');
 const { configuredModel } = require('./agent-model');
@@ -69,6 +69,9 @@ const CODE = {
   CLI_ERROR: 'cli_error',
   INSTALL_INCOMPLETE: 'install_incomplete',
   ENDPOINT_INCOMPATIBLE: 'endpoint_incompatible',
+  CLIENT_ONLY: 'client_only',
+  ACCOUNT_INELIGIBLE: 'account_ineligible',
+  REGION_BLOCKED: 'region_blocked',
 };
 
 const BENIGN_OUTPUT = BENIGN_CLI_OUTPUT;
@@ -132,6 +135,25 @@ function authFlavor(entry, agentEnv) {
   return hasKeyField ? 'api_key' : 'cli_login';
 }
 
+// A value no HTTP header can carry. Often the key, such as Chinese text pasted
+// into the key field. fetch says "Cannot convert argument to a ByteString
+// because the character at index 7 has a value of 23567…" (daily errors
+// dashboard, 2026-12-22; index 7 is right after "Bearer "), Node's http
+// "Invalid character in header content ["authorization"]".
+const KEY_CHARACTER = /cannot convert argument to a bytestring|invalid character in header content \["?(?:authorization|x-api-key)/i;
+const KEY_CHARACTER_MESSAGE = 'The API key contains a character that cannot be part of a key (Chinese text or a '
+  + 'full-width symbol, for example), so the request was never sent. Paste the key again, on its own.';
+
+/**
+ * Whether one of the agent's own keys holds such a character. The error does
+ * not name the header, and a custom one with a Chinese name in it fails the
+ * same way, so the key is blamed only when it is the key.
+ */
+function keyHasBadCharacter(env) {
+  return Object.entries(env || {}).some(([name, value]) => /(?:KEY|TOKEN)$/i.test(name)
+    && typeof value === 'string' && /[^\t\x20-\x7e\x80-\xff]/.test(value.trim()));
+}
+
 /**
  * Classify a failed live check into a code. Pattern-matches the combined
  * output; callers turn the code into guidance via buildGuidance().
@@ -143,11 +165,44 @@ function classifyOutputText(text) {
   // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
   // was a stack trace with no next step.
   if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // The same on Windows, seen through npm's .cmd shim: it runs the native
+  // program it expects next to the package ("…\node_modules\.bin\..\
+  // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
+  // that program was never put there (2026-12-14, Claude).
+  if (/node_modules[\\/]+\.bin[\\/]+[^\n]*\.exe"?'? ?(?:is not recognized as an internal or external command|不是内部或外部命令)/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // Gemini CLI signed in with a personal Google account: Google ended that
+  // free Code Assist tier, and the CLI says "IneligibleTierError: This client
+  // is no longer supported for Gemini Code Assist for individuals". Read as a
+  // CLI error it told people to debug it in a terminal; signing in again does
+  // not help either. Ahead of the credit rule: the account record Gemini
+  // dumps before it can mention billing.
+  if (/ineligibletier|no longer supported for gemini code assist/.test(text)) return CODE.ACCOUNT_INELIGIBLE;
   // Relays word this their own way and answer 403 rather than 402, so the
   // English-and-402 pattern alone read "out of credit" as "bad credentials"
   // — the one misreading that sends a user to re-authenticate a working key.
-  if (/credit balance|insufficient[_ ]?(quota|credits|funds)|payment required|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|额度|余额|欠费|余额不足/.test(text)) return CODE.OUT_OF_CREDIT;
+  // new-api relays say "Insufficient user quota" (see CREDIT_EXHAUSTED).
+  // A plan's own cap reads the same way to the user: Claude Code's "You've
+  // hit your monthly spend limit", Codex's "You've hit your usage limit.
+  // Upgrade to Plus…", or a coding plan that lapsed ("does not have a valid
+  // AgentPlan subscription, or your subscription has expired"). Each was
+  // reported as an unknown CLI error. Claude Code also says "You've hit your
+  // weekly limit · resets Nov 27, 2am" (twelve tests from one user, daily
+  // errors dashboard 2026-11-26) and "You've hit your limit". The plan-cap
+  // words are listed: "hit your rate/concurrency limit" means wait, not pay.
+  // OpenCode's used-up free tier, "Free usage limit reached. Connect a
+  // provider or subscribe to OpenCode", comes with a 429 but is the same kind
+  // of cap (daily errors dashboard, 2026-12-08).
+  // Also caps that come behind a 429 or 500 (daily errors dashboard,
+  // 2026-12-15): a token plan's "1-month quota has been exhausted", Kiro's
+  // "credits used up", Claude Code's per-model "You've hit your Fable limit",
+  // Ollama Cloud's "Add usage credits or subscribe" and a relay's "已达到 Token
+  // 用量上限：请升级套餐或购买积分". Waiting a minute fixes none of them.
+  if (CREDIT_EXHAUSTED.test(text) || /credit balance|\b402\b|billing|quota[_ ]?exceeded|exceeded your current quota|free usage limit reached|额度|余额|用量上限.{0,20}(?:套餐|积分)|购买积分/.test(text)
+    || /\badd usage credits\b|hit your (?:opus|sonnet|haiku|fable)(?: [\d.]+)? limit\b/.test(text)
+    || /\bspend(?:ing)? limit\b|hit your (?:(?:weekly|daily|monthly|session|5-hour|plan) )?(?:usage |spend(?:ing)? )?limits?\b|subscription (?:has )?expired|(?:does not|doesn't) have an? (?:valid|active) [\w -]{0,24}subscription/.test(text)) return CODE.OUT_OF_CREDIT;
   if (/rate[- ]?limit|too many requests|\b429\b|overloaded|\b529\b/.test(text)) return CODE.RATE_LIMITED;
+  // Ahead of the 403 rule below (see REGION_BLOCKED).
+  if (REGION_BLOCKED.test(text)) return CODE.REGION_BLOCKED;
   // "error sending request for url (…)" is how Codex (Rust) says the host
   // was unreachable; a Codex that could not reach chatgpt.com ran out the
   // probe clock and was reported as waiting for interactive input. "Request
@@ -159,20 +214,39 @@ function classifyOutputText(text) {
   // as a CLI waiting for a login prompt. With no route at all it prints
   // "Reconnecting... waiting for network" until the clock runs out.
   if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
-  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)/.test(text)) return CODE.MISSING_API_KEY;
+  // Codex with a custom provider whose env_key is unset says "Missing
+  // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
+  // 2026-12-15).
+  if (/api key.{0,24}(not set|not found|missing)|no api key|missing api key|environment variable.{0,40}(is )?(not set|required)|missing environment variable:? \W?\w*(?:_key|apikey|token|_secret)\b/.test(text)) return CODE.MISSING_API_KEY;
   // Codex with no sign-in at all sends no credential: "401 Unauthorized:
   // Missing bearer … authentication", or for a ChatGPT workspace "workspace
   // routing discovery unauthorized (401)". Nothing to re-enter, a sign-in.
   if (/missing bearer|workspace routing discovery unauthorized/.test(text)) return CODE.NOT_LOGGED_IN;
-  if (/invalid.{0,12}(api.?key|x-api-key|token)|incorrect api key|authentication[_ ]?error|invalid credentials|\b401\b|unauthorized|forbidden|\b403\b/.test(text)) return CODE.INVALID_API_KEY;
+  // Codex with a ChatGPT sign-in that can no longer be renewed: "ERROR
+  // codex_login::auth::manager: Failed to refresh token: … Unauthorized".
+  // Ahead of the 401 rule below, which read it as a rejected API key; the
+  // fix is signing in again.
+  // Only with an auth cause: "Failed to refresh token: 503" is an outage.
+  if (/failed to refresh token.{0,80}(?:\b401\b|unauthori[sz]ed|invalid_grant|expired|revoked|reused)/.test(text)) return CODE.SESSION_EXPIRED;
+  // "Invalid credential" (singular) and "This API key has expired" (or
+  // api_key_expired) are how OpenCode's providers say it; both read as
+  // "undetermined".
+  if (/invalid.{0,12}(api.?key|x-api-key|token)|incorrect api key|authentication[_ ]?error|invalid credentials?\b|api[ _-]?key.{0,20}expired|\b401\b|unauthorized|forbidden|\b403\b/.test(text)) return CODE.INVALID_API_KEY;
   // A sign-in that exists but has run out — Claude Code: "Failed to
-  // authenticate: OAuth session expired and could not be refreshed".
-  if (/session expired|could not be refreshed|(token|sign-?in|login) (has )?expired|run \/logout and \/login/.test(text)) return CODE.SESSION_EXPIRED;
+  // authenticate: OAuth session expired and could not be refreshed", or "this
+  // login reached its time limit and cannot be renewed".
+  if (/session expired|could not be refreshed|login reached its time limit|login .{0,30}cannot be renewed|(token|sign-?in|login) (has )?expired|run \/logout and \/login/.test(text)) return CODE.SESSION_EXPIRED;
   if (/not logged in|not authenticated|login required|authentication required|please (log ?in|sign ?in|authenticate)|(run|use) .{0,40}login|no credentials/.test(text)) return CODE.NOT_LOGGED_IN;
   // "Model 'x' is not available. This gateway only allows: …" is how the
   // OpenAgents gateway refuses a model; read as a CLI error it sent people to
   // a terminal to debug a model name.
-  if (/unrecognized_model|model_not_found|invalid model|no such model|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
+  // Relays also retire a model: "模型 gpt-5.6-sol 已下线，请改用 …", "该模型已下线",
+  // "The model gpt-5.6-sol has been retired", behind a 404. The English form
+  // wants an id with a digit in it, so "the model provider has been removed"
+  // stays a provider error. OpenAI says "The model `gpt-5-nano` has been
+  // deprecated", in backticks; NVIDIA NIM answers a retired model with "410
+  // … 'title': 'Gone'" (daily errors dashboard, 2026-12-15).
+  if (/模型.{0,40}已下线|the model [`'"]?[\w.:/-]*\d[\w.:/-]*[`'"]? has been (?:retired|discontinued|removed|deprecated)|(?:_nim|\bmodel\b)[^\n]{0,120}\b410\b[^\n]{0,80}\bgone\b|unrecognized_model|model_not_found|invalid model|no such model|model must be a (?:valid )?model id|issue with the selected model|unknown model|model.{0,40}(does not exist|not found|not exist|is not supported|is not available)/.test(text)) return CODE.BAD_MODEL;
   if (/\b50[234]\b|service (is )?(temporarily )?unavailable|temporarily unavailable|bad gateway|gateway time-?out/.test(text)) return CODE.SERVICE_UNAVAILABLE;
   return null;
 }
@@ -183,15 +257,142 @@ function classifyFailure(output, { timedOut = false, spawnError = null } = {}) {
   // sign-in ends between …, run claude auth login before then" read as
   // "not logged in" on a sign-in that still worked.
   const text = withoutProbeNotices(output).toLowerCase();
+  // Codex retrying its model stream says only "ERROR: Reconnecting... 5/5":
+  // the connection to the model kept dropping, not a prompt waiting for input
+  // or an unknown CLI error. Only when nothing else is named, so a reason it
+  // gives wins.
+  const reconnecting = /reconnecting\.{3} \d+\/\d+/.test(text);
   if (timedOut) {
     // A CLI that retries a hard API error (bad key, unknown model, quota)
     // until the probe clock runs out is NOT "waiting for interactive input" —
     // the collected output already names the real problem. Only an output
     // with no recognizable error is a genuine timeout.
-    return (text && classifyOutputText(text)) || CODE.TIMEOUT;
+    return (text && classifyOutputText(text)) || (reconnecting ? CODE.NETWORK : CODE.TIMEOUT);
   }
   if (!text && spawnError) return CODE.CLI_ERROR;
-  return classifyOutputText(text) || CODE.CLI_ERROR;
+  return classifyOutputText(text) || (reconnecting ? CODE.NETWORK : CODE.CLI_ERROR);
+}
+
+const ENDPOINT_SETTING = /^(?:\w*_)?(?:BASE_URL|API_BASE|API_BASE_URL|ENDPOINT|HOST)$|^(?:HTTPS?|ALL)_PROXY$/i;
+const LOOPBACK = /^(?:127(?:\.\d{1,3}){3}|\[?::1\]?|localhost|0\.0\.0\.0)$/i;
+
+/**
+ * The setting that sent this test to a local service that is not running:
+ * `{ where: '127.0.0.1:8400', key: 'LLM_BASE_URL', proxy: false }`, or null.
+ *
+ * "connect ECONNREFUSED 127.0.0.1:8400" read as "check your network and
+ * firewall", which sent people the wrong way: the agent's base URL (or its
+ * proxy) points at a relay, proxy or Ollama on this device that is not up
+ * (daily errors dashboard, 2026-12-10: ports 8400, 11434, 3000, 3425, 20128).
+ * Only a refusal at the very host and port one of the agent's own settings
+ * names counts: a local MCP server that is down says nothing about the
+ * model's endpoint, and a relay quoting its own upstream ("proxy: upstream
+ * unavailable: connect ECONNREFUSED …") is about that machine's localhost.
+ */
+function localRefusal(text, envs = []) {
+  const settings = [];
+  // One value per name, the agent's own over the daemon's: a stale
+  // OPENAI_BASE_URL in the daemon's environment is not where an agent that
+  // sets its own points.
+  const merged = {};
+  for (const env of [...envs].reverse()) Object.assign(merged, env || {});
+  for (const [key, value] of Object.entries(merged)) {
+    // Endpoints and proxies only; NO_PROXY lists hosts to bypass.
+    if (!ENDPOINT_SETTING.test(key) || typeof value !== 'string') continue;
+    let url;
+    try { url = new URL(/^[a-z][\w+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`); } catch { continue; }
+    if (!LOOPBACK.test(url.hostname)) continue;
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    settings.push({ port, key, proxy: /PROXY$/i.test(key) });
+  }
+  if (!settings.length) return null;
+  const refused = /\bECONNREFUSED\s+(127(?:\.\d{1,3}){3}|::1|localhost|0\.0\.0\.0):(\d{1,5})\b/gi;
+  const str = String(text || '');
+  let m;
+  while ((m = refused.exec(str))) {
+    if (/upstream[^\n]{0,40}$/i.test(str.slice(0, m.index))) continue;
+    const hit = settings.find((x) => x.port === m[2]);
+    if (hit) return { where: m[1] === '::1' ? `[::1]:${m[2]}` : `${m[1]}:${m[2]}`, key: hit.key, proxy: hit.proxy };
+  }
+  // The direct test's own timeout ("Request to 127.0.0.1:4000 timed out
+  // after 30s", utils.request): something there took the connection and never
+  // answered — a relay stuck on its upstream, Ollama loading a model — which
+  // "check the network and firewall" did not describe either (2026-12-14:
+  // ports 4000, 8787, 11434, 20128). Only at the start: that is where the
+  // test writes it, and a relay's quoted error is not.
+  const slow = /^Request to (127(?:\.\d{1,3}){3}|\[::1\]|localhost|0\.0\.0\.0)(?::(\d{1,5}))? timed out after (\d+)s\b/i.exec(str.trim());
+  if (slow) {
+    // The test calls the base URL itself, never through a proxy setting.
+    const hit = settings.find((x) => !x.proxy && (slow[2] ? x.port === slow[2] : x.port === '80' || x.port === '443'));
+    if (hit) return { where: slow[2] ? `${slow[1]}:${slow[2]}` : slow[1], key: hit.key, proxy: hit.proxy, timedOutAfter: Number(slow[3]) };
+  }
+  return null;
+}
+
+/** How a summarised page reads; the guidance keys off it. */
+const PAGE_SENTENCE = 'The endpoint answered with a web page';
+
+/** Where markup starts: an HTML page, not an API's answer. */
+const HTML_MARKER = /<(?:!doctype\s+html|html|head|body|title)\b/i;
+
+/**
+ * A web page where an API answer was expected (an HTML error page, a
+ * Cloudflare check, a captive portal), in one sentence; '' for anything else.
+ * The raw markup was quoted as the reason — "…3h_ctkfaeun7f.js" async="">
+ * </script><meta name="robots" …><title>OpenAI</title>…" — which a person
+ * cannot read.
+ */
+function htmlPageSummary(text) {
+  const s = String(text || '');
+  const at = s.search(HTML_MARKER);
+  if (at < 0) return '';
+  const before = s.slice(0, at);
+  const status = /\b(?:status|HTTP)\s+([1-5]\d{2})\b/i.exec(before);
+  const title = /<title[^>]*>\s*([^<]{1,80}?)\s*<\/title>/i.exec(s);
+  // What the CLI said ahead of the page ("ERROR: unexpected status 502 Bad
+  // Gateway", or a JSON reason), unless that too is markup cut off mid-page.
+  const lead = scrub(before.replace(/[:\s]+$/, '').trim());
+  const said = lead && !/[<>]/.test(lead) && !lead.startsWith('…')
+    ? `${lead.length > 240 ? `${lead.slice(0, 239)}…` : lead}: ` : '';
+  const what = [status ? `HTTP ${status[1]}` : '', title ? `"${scrub(title[1])}"` : ''].filter(Boolean).join(', ');
+  return `${said}${PAGE_SENTENCE}${what ? ` (${what})` : ''} instead of an API response. `
+    + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.';
+}
+
+/**
+ * A page split over lines, the status on one ("ERROR: unexpected status 403
+ * Forbidden:") and the markup on the lines right below it, summarised with
+ * that line ahead of it; '' when the picked line is not followed by a page.
+ * Only there: markup elsewhere in the output (an MCP side service's login
+ * page) says nothing about the reason that was picked.
+ */
+function pageAfter(res, picked) {
+  if (!picked || picked.includes('\n')) return '';
+  for (const stream of [res.stderr, res.stdout]) {
+    const raw = String(stream || '').split(/\r?\n/);
+    const at = raw.findIndex((l) => { const t = scrub(probeLine(l)); return t && (t === picked || t.endsWith(picked)); });
+    if (at < 0) continue;
+    const rest = raw.slice(at + 1);
+    const next = rest.findIndex((l) => l.trim());
+    // The very next line opens with markup, and the page starts within it
+    // or the two lines after.
+    if (next < 0 || !rest[next].trim().startsWith('<')) continue;
+    if (!HTML_MARKER.test(rest.slice(next, next + 3).join('\n'))) continue;
+    return htmlPageSummary(`${picked} ${rest.slice(next).join('\n')}`);
+  }
+  return '';
+}
+
+/**
+ * What to do about a web page in place of an API answer. The status code
+ * alone read a Cloudflare 403 as a rejected key, sending people to replace
+ * a key that was fine.
+ */
+function pageGuidance(label) {
+  return [
+    `${label}'s endpoint answered with a web page, so the request did not get as far as the API: your key or sign-in may well be fine.`,
+    'Check the base URL (it should be the API address, usually ending in /v1), and whether a proxy, firewall or VPN on this network is intercepting the request, then test again.',
+  ];
 }
 
 /** Human next-steps for a code. Plain strings, no markup, no secrets. */
@@ -200,6 +401,10 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
   const type = (entry && entry.name) || 'agent';
   const login = entry && entry.check_ready && entry.check_ready.login_command;
   const flavor = authFlavor(entry, agentEnv);
+  // A page in place of the answer: what its status would mean (a rejected
+  // key for a 403) is not what happened, except where the status is the
+  // provider's own (busy, rate-limited, out of credit).
+  if (extra.page && ![CODE.SERVICE_UNAVAILABLE, CODE.RATE_LIMITED, CODE.OUT_OF_CREDIT].includes(code)) return pageGuidance(label);
   const lines = [];
   switch (code) {
     case CODE.NOT_INSTALLED:
@@ -231,14 +436,21 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
         : `${label}'s sign-in on this device has expired. Sign in again with its CLI, then re-run the test.`);
       break;
     case CODE.OUT_OF_CREDIT:
-      lines.push(`The provider account for ${label} is out of credit or quota. Add credit, or switch the agent to a different API key or model.`);
+      lines.push(`The provider account for ${label} is out of credit, or has reached its plan's usage limit. Add credit or wait for the limit to reset (the provider's message says when), or switch the agent to a different API key or model.`);
       break;
     case CODE.RATE_LIMITED:
       lines.push(`The provider is rate-limiting ${label}. Wait a few minutes and test again.`);
       break;
-    case CODE.NETWORK:
-      lines.push(`The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`);
+    case CODE.NETWORK: {
+      const local = localRefusal(extra.detail, [agentEnv, process.env]);
+      const setting = local && (local.proxy ? `proxy setting (${local.key})` : `base URL (${local.key})`);
+      lines.push(!local
+        ? `The device could not reach the model provider. Check the device's network, proxy, and firewall, then test again.`
+        : local.timedOutAfter
+          ? `The local service at ${local.where} on this device, where the agent's ${setting} points, took the connection but did not answer within ${local.timedOutAfter}s. It may be stuck waiting on its own upstream provider, or still loading a model (Ollama loads one on first use). Check that service (a relay or proxy such as CC Switch, LiteLLM, Ollama, or similar) and its logs, then test again.`
+          : `Nothing is answering at ${local.where} on this device, where the agent's ${setting} points. The local service there (a relay or proxy such as CC Switch, Ollama, or similar) is not running. Start it, or change that setting, then test again.`);
       break;
+    }
     case CODE.TIMEOUT:
       lines.push(`${label} did not answer within ${Math.round((extra.timeoutMs || DEFAULT_TIMEOUT_MS) / 1000)}s. It may be waiting for interactive input (a first-run consent or login prompt).`);
       lines.push(`On the device, run the agent's CLI once in a terminal to clear any prompt, then test again.`);
@@ -251,6 +463,14 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
       break;
     case CODE.SERVICE_UNAVAILABLE:
       lines.push(`The model provider for ${label} is temporarily unavailable. Wait a few minutes and test again.`);
+      break;
+    case CODE.ACCOUNT_INELIGIBLE:
+      lines.push(`Google no longer serves ${label} to personal Google accounts (the free Gemini Code Assist for individuals tier), so signing in again will not help.`);
+      lines.push(`Set GEMINI_API_KEY for this agent (a key from Google AI Studio) in the launcher (Agents → ${label} → Configure), or switch to the Antigravity agent. With a Gemini Code Assist license, sign in with that account instead.`);
+      break;
+    case CODE.REGION_BLOCKED:
+      lines.push(`The model provider refused requests from this device's network, usually because it does not serve this region. Your key or sign-in was not the problem.`);
+      lines.push(`Route ${label} through a proxy in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.`);
       break;
     case CODE.ENDPOINT_INCOMPATIBLE:
       lines.push(`${label}'s endpoint takes Responses API requests but refuses ${extra.param ? `the "${extra.param}" field` : 'a field'} that ${label} sends with every one of them, so every run fails there. ${label} has no setting to leave it out.`);
@@ -294,14 +514,17 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
 async function directApiVerdict(agentEnv, entry, model, baseUrl, protocol) {
   const res = await callLLM(agentEnv, model, baseUrl, protocol);
   if (!res || res.success) return null;
+  // The endpoint turned the test away for not being the agent's CLI; that
+  // says nothing about the CLI's own run.
+  if (clientOnlyRefusal(res.error)) return null;
   const code = directFailureCode(res.error, protocol);
   if (code === CODE.CLI_ERROR) return null;
   return {
     ok: false,
     method: 'llm_api',
     code,
-    message: tail(res.error, OUTPUT_CAP),
-    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error) }),
+    message: htmlPageSummary(res.error) || tail(res.error, OUTPUT_CAP),
+    guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res.error), detail: res.error, page: Boolean(htmlPageSummary(res.error)) }),
   };
 }
 
@@ -386,6 +609,33 @@ function directFailureCode(error, protocol) {
   return classifyFailure(error, {});
 }
 
+/**
+ * A relay that serves only the coding CLIs it recognises, and refused the
+ * direct test for not being one: `HTTP 403: {"error":{"code":
+ * "client_not_allowed","message":"本站仅支持编程客户端使用：Codex、Claude Code、
+ * OpenCode、…"}}`. Read as any 403, it came back "invalid API key" — eight
+ * times in a minute for one OpenCode agent on the daily errors dashboard of
+ * 2026-11-18 — for a key the CLI itself may well be let through with. Only
+ * these words: an English "only allows authorized clients" is as likely a
+ * key refused for real.
+ *
+ * Another relay says it per key group: `HTTP 403: {"error":{"type":
+ * "gateway_client_policy_denied","message":"当前分组限制了可用的客户端，你使用的客户端
+ * 不在允许范围内。请改用分组允许的官方客户端（Claude Code 终端…）"}}`, and a Claude
+ * agent's test read it as a bad key (daily errors dashboard, 2026-12-16).
+ */
+const CLIENT_ONLY_REFUSAL = /client_not_allowed|gateway_client_policy_denied|仅支持[^。.\n]{0,24}客户端|客户端不在允许范围/i;
+
+/** The start of a refusal, where its code and reason are, scrubbed and capped. */
+function head(text, cap) {
+  const s = scrub(String(text || '').trim());
+  return s.length > cap ? `${s.slice(0, cap)}…` : s;
+}
+
+function clientOnlyRefusal(error) {
+  return CLIENT_ONLY_REFUSAL.test(String(error || ''));
+}
+
 /** The field a refusing endpoint named (`"param":"client_metadata"`), or ''. */
 function refusedParam(error) {
   const m = /"param"\s*:\s*"([^"]{1,64})"/.exec(String(error || ''));
@@ -467,6 +717,11 @@ const PROBE_NOISE = new RegExp([
   /^OpenAI Codex v\d/,
   /^-{4,}$/,
   /^(workdir|model|provider|approval|sandbox|reasoning effort|reasoning summaries|session id): \S+$/,
+  // A workdir with spaces in it, and the sandbox line with its writable
+  // roots: "sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network
+  // access enabled)" was quoted as why a probe timed out.
+  /^workdir: (?:[a-z]:[\\/]|\/|~).*$/,
+  /^sandbox: [\w-]+(?: \[[^\]]*\])?(?: \([^)]*\))?$/,
   /^(user|hi)$/,
   /^hook: /,
   /^mcp startup:/,
@@ -480,6 +735,14 @@ const PROBE_NOISE = new RegExp([
   /is overriding the same skill from/,
   /^Ignoring \d+ permissions\.\w+ entries/,
   /^Warning: this sign-in ends between/,
+  // Newer Claude Code: "this sign-in can end at any time from now until
+  // 2026-11-25 … Run claude auth login now" (daily errors dashboard, 2026-11-23).
+  /^Warning: this sign-in can end at any time\b/,
+  // Node's own notices from inside a CLI: "(node:68748) [DEP0190]
+  // DeprecationWarning: Passing args to a child process with shell option
+  // true …" was quoted as why Codex failed its test (2026-12-14).
+  /^\(node:\d+\) (?:\[\w+\] )?(?:Deprecation|Experimental)Warning:/,
+  /^\(Use `node --trace-(?:deprecation|warnings) /,
 ].map((r) => r.source).join('|'), 'i');
 
 /**
@@ -489,9 +752,34 @@ const PROBE_NOISE = new RegExp([
  */
 const CODEX_WS_FALLBACK = /^\s*warning: Falling back from WebSockets to HTTPS transport\.\s*/i;
 
+// The window titles a CLI sets, `ESC ]0;claude · not logged in BEL`: quoted as
+// the reason with the escape codes in it (2026-12-22). A line that is only a
+// title is read as its text, which may be all the CLI said.
+const TERMINAL_TITLE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g;
+
+function withoutTitles(line) {
+  const titles = line.match(TERMINAL_TITLE);
+  if (!titles) return line;
+  const rest = line.replace(TERMINAL_TITLE, '');
+  if (rest.trim()) return rest;
+  return titles[titles.length - 1].replace(/^\x1b\]\d*;?/, '').replace(/(?:\x07|\x1b\\)$/, '');
+}
+
+/**
+ * Output without its long bullet lists. CodeBuddy refuses a model with a
+ * sentence and then every model the account has; the tail of that was a list
+ * with the sentence cut off (2026-12-21).
+ */
+function withoutLists(text) {
+  const lines = String(text).split('\n');
+  const isItem = (l) => /^[-*•] \S+$/.test(l);
+  const kept = lines.filter((l) => !isItem(l));
+  return kept.length && lines.length - kept.length > 3 ? kept.join('\n') : text;
+}
+
 /** One line of CLI output with the notices above taken off; '' when it was only notice. */
 function probeLine(line) {
-  const l = String(line).replace(CODEX_WS_FALLBACK, '').trim();
+  const l = withoutTitles(String(line)).replace(CODEX_WS_FALLBACK, '').trim();
   return l && !PROBE_NOISE.test(l) ? l : '';
 }
 
@@ -558,8 +846,10 @@ function failureMessage(res, code, timeoutMs) {
   const lastErrorish = (ls) => [...ls].reverse().find((l) => ERRORISH.test(l));
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
-    || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
-  const detail = tail(telling || fallback, OUTPUT_CAP);
+    || withoutLists(lines(res.stderr).join('\n')) || withoutLists(lines(res.stdout).join('\n'));
+  const picked = telling || fallback;
+  const page = htmlPageSummary(picked) || pageAfter(res, picked);
+  const detail = page || tail(picked, OUTPUT_CAP);
   if (res.timedOut) {
     const prefix = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
     return detail ? `${prefix}: ${detail}` : prefix;
@@ -567,6 +857,35 @@ function failureMessage(res, code, timeoutMs) {
   if (detail) return detail;
   // "Exited with code 0" said only that the CLI finished.
   return res.code === 0 ? 'The CLI finished without replying' : `Exited with code ${res.code}`;
+}
+
+// The section headers of `codex exec`'s stderr transcript, each on a line of
+// its own: reasoning, a command and its result, an MCP tool call, a web
+// search, a patch, a plan. One after the `codex` text means that text was a
+// progress note and the turn went on.
+const CODEX_TRANSCRIPT_SECTION = /^(user|codex|thinking|exec|tokens used|plan update|turn diff|mcp startup:.*|hook:.*|apply_patch.*|file update.*|tool .*|web search.*|(succeeded|exited -?\d+) in .*)$/i;
+// Codex's log records, interleaved with the transcript.
+const CODEX_LOG_LINE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s|^(TRACE|DEBUG|INFO|WARN|ERROR)\s/;
+// What may follow the final answer of a turn that is over or merely held
+// open: its token count and log records below ERROR. An ERROR record after
+// the answer (a stream retrying, say) is a session still failing.
+const CODEX_AFTER_ANSWER = /^$|^tokens used$|^[\d,]+$|^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^(TRACE|DEBUG|INFO|WARN)\s/;
+
+/**
+ * The final message under a `codex` header in `codex exec`'s stderr
+ * transcript; '' when there is none, or when the turn went on after it.
+ */
+function codexTranscriptReply(stderr) {
+  const raw = String(stderr || '').split(/\r?\n/);
+  const lines = raw.map((l) => l.trim());
+  const at = lines.lastIndexOf('codex');
+  if (at < 0) return '';
+  const rest = lines.slice(at + 1);
+  let end = rest.findIndex((l) => l === 'tokens used' || CODEX_LOG_LINE.test(l));
+  if (end < 0) end = rest.length;
+  if (rest.slice(0, end).some((l) => CODEX_TRANSCRIPT_SECTION.test(l))) return '';
+  if (!rest.slice(end).every((l) => CODEX_AFTER_ANSWER.test(l))) return '';
+  return withoutProbeNoise(raw.slice(at + 1, at + 1 + end).join('\n')).trim();
 }
 
 /** A model id safe to pass on a command line, through a Windows shell too. */
@@ -667,6 +986,9 @@ async function probeAgentType(connector, type, opts = {}) {
     durationMs: Date.now() - startedAt,
     guidance: [],
     ...fields,
+    ...(!fields.ok && KEY_CHARACTER.test(fields.message || '') && keyHasBadCharacter(agentEnv)
+      ? { code: CODE.INVALID_API_KEY, message: KEY_CHARACTER_MESSAGE, guidance: buildGuidance(CODE.INVALID_API_KEY, entry, agentEnv) }
+      : {}),
   });
 
   const entry = connector.registry.getEntry(type);
@@ -715,7 +1037,7 @@ async function probeAgentType(connector, type, opts = {}) {
   // Hoisted above the CLI tier: a failing CLI probe consults it too (below),
   // and `skip_cli_with_key` hands keyed agents straight to it.
   // `probe.api_test: false` opts out for an agent whose key is not a model
-  // API key (Cursor's is for Cursor's own service): an OpenAI-style call with
+  // API key (Grok Build's is for its own service): an OpenAI-style call with
   // it proves nothing either way.
   const apiTestable = !(entry.probe && entry.probe.api_test === false);
   const hasApiKey = apiTestable && !!(agentEnv.LLM_API_KEY || agentEnv.OPENAI_API_KEY || agentEnv.ANTHROPIC_API_KEY
@@ -758,6 +1080,15 @@ async function probeAgentType(connector, type, opts = {}) {
   for (const [name, value] of Object.entries(probeEnv)) {
     if (env[name] == null) env[name] = String(value);
   }
+  // The site a CodeBuddy agent runs on is an env overlay the adapter adds at
+  // spawn (CODEBUDDY_REGION=china pins the China site). Without it the probe
+  // asked whichever site the session on disk belonged to: a China-pinned agent
+  // on a codebuddy.ai session read "Responded" here and then failed to sign in
+  // on every message.
+  if (type === 'codebuddy') {
+    const { resolveCodeBuddyEnv } = require('./adapters/codebuddy-stream');
+    Object.assign(env, resolveCodeBuddyEnv(agentEnv));
+  }
 
   const baseUrl = directBaseUrl(entry, agentEnv);
   const protocol = directProtocol(type, agentEnv);
@@ -791,7 +1122,12 @@ async function probeAgentType(connector, type, opts = {}) {
       }
     } else if (refused) {
       let listed = [];
-      try { listed = (await codexAccountModels(health.binary, env)).map((m) => m.id); } catch {}
+      // Codex can list the very model the plan just refused ("glm-5.3 isn't
+      // included in this ChatGPT plan. Models this account lists: …, glm-5.3,
+      // …", daily errors dashboard, 2026-11-25); offering it back says nothing.
+      try {
+        listed = (await codexAccountModels(health.binary, env)).map((m) => m.id).filter((id) => id !== refused);
+      } catch {}
       return done({
         ok: false, method: 'cli', code: CODE.BAD_MODEL,
         message: `${refused} isn't included in this ChatGPT plan.`
@@ -813,13 +1149,20 @@ async function probeAgentType(connector, type, opts = {}) {
     // can I help you with?". Sign-in, endpoint and model all just worked, and
     // chat runs the CLI as a long-lived process where exiting never matters.
     // Only for output that reads as an answer, never as a retry or an error.
-    const looksLikeAnswer = reply && !classifyOutputText(output.toLowerCase())
-      && !/\b(error|errors|failed|failure|retrying|exception)\b/i.test(reply);
+    // `codex exec` writes its answer to stdout only once the turn completes;
+    // until then it is in the stderr transcript, under a `codex` line. Held
+    // open after answering, it timed out with "Timed out after 120s: codex
+    // Hi! What can I help you with?" and an empty stdout (daily errors
+    // dashboard, 2026-11-30).
+    const answered = reply
+      || (type === 'codex' && res.timedOut ? codexTranscriptReply(res.stderr) : '');
+    const looksLikeAnswer = answered && !classifyOutputText(output.toLowerCase())
+      && !/\b(error|errors|failed|failure|retrying|exception)\b/i.test(answered);
     if (res.timedOut && !res.spawnError && looksLikeAnswer) {
       return done({
         ok: true, method: 'cli', code: CODE.OK,
         message: `Responded${planNote} (the CLI did not exit within ${Math.round(timeoutMs / 1000)}s)`,
-        reply: tail(reply, REPLY_CAP),
+        reply: tail(answered, REPLY_CAP),
       });
     }
     let code = res.code === 0 && !res.timedOut && !res.spawnError
@@ -852,10 +1195,12 @@ async function probeAgentType(connector, type, opts = {}) {
     }
     if (unexplained && staticVerdict) return done(staticVerdict);
 
+    const message = failureMessage(res, code, timeoutMs);
     return done({
-      ok: false, method: 'cli', code,
-      message: failureMessage(res, code, timeoutMs),
-      guidance: buildGuidance(code, entry, agentEnv, { timeoutMs }),
+      ok: false, method: 'cli', code, message,
+      guidance: buildGuidance(code, entry, agentEnv, {
+        timeoutMs, detail: `${res.stderr || ''}\n${res.stdout || ''}`, page: message.includes(PAGE_SENTENCE),
+      }),
     });
   }
 
@@ -904,6 +1249,12 @@ async function probeAgentType(connector, type, opts = {}) {
       apiModel = route.model;
       apiBaseUrl = route.baseURL;
     }
+    // Aider's model names its provider ("deepseek/deepseek-flash"), which
+    // LiteLLM takes off before the call; sent whole, DeepSeek refused a model
+    // it serves as "deepseek-flash" (daily errors dashboard, 2026-11-23).
+    if (type === 'aider' && apiModel) {
+      apiModel = require('./adapters/aider').aiderWireModel(agentEnv, apiModel) || apiModel;
+    }
     const res = await callLLM(apiEnv, apiModel, apiBaseUrl, protocol);
     if (res && res.success) {
       return done({
@@ -912,18 +1263,30 @@ async function probeAgentType(connector, type, opts = {}) {
         reply: tail(res.response || '', REPLY_CAP),
       });
     }
+    // Could not be checked, not failed: the endpoint only answers the coding
+    // CLIs it recognises, and this test is not one of them.
+    if (res && clientOnlyRefusal(res.error)) {
+      return done({
+        ok: null, method: 'llm_api', code: CODE.CLIENT_ONLY,
+        message: 'This endpoint only takes requests from the coding tools it recognises, and it turned away the '
+          + `connection test, which calls it directly (${head(res.error, 240)}). The key and model could not be `
+          + 'checked ahead of time; send the agent a message, and a normal reply confirms it works.',
+      });
+    }
     const code = directFailureCode(res && res.error, protocol);
     return done({
       ok: false, method: 'llm_api', code,
-      message: tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
-      guidance: buildGuidance(code, entry, agentEnv, { param: refusedParam(res && res.error) }),
+      message: htmlPageSummary(res && res.error) || tail(res && res.error, OUTPUT_CAP) || 'LLM API test failed',
+      guidance: buildGuidance(code, entry, agentEnv, {
+        param: refusedParam(res && res.error), detail: res && res.error, page: Boolean(htmlPageSummary(res && res.error)),
+      }),
     });
   }
 
   // ── No safe live probe — report the static result honestly rather than
   // inventing a CLI invocation that could misfire. Reaching here not ready
   // means the sign-in could not be checked (auth_status 'unknown'): that is
-  // ok: null, not a failure — counted as one, every signed-in Codex or Cursor
+  // ok: null, not a failure — counted as one, every signed-in Codex or Grok Build
   // whose status command was slow read as "Not configured". ──
   return done({
     ok: health.ready === true ? true : null, method: 'none', code: CODE.STATIC_ONLY,
@@ -934,4 +1297,4 @@ async function probeAgentType(connector, type, opts = {}) {
   });
 }
 
-module.exports = { probeAgentType, codexProbeArgs, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, CODE, DEFAULT_TIMEOUT_MS };
+module.exports = { probeAgentType, runCommand, codexProbeArgs, codexTranscriptReply, classifyFailure, buildGuidance, authFlavor, installCommandFor, scrub, failureMessage, localRefusal, htmlPageSummary, pageGuidance, CODE, DEFAULT_TIMEOUT_MS };

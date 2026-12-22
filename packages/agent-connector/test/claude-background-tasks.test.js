@@ -9,6 +9,7 @@
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/temp-home').useTempHome(); // keep session records out of the real ~/.openagents
 const { EventEmitter } = require('node:events');
 
 // claude.js destructures `spawn` from ../wsl at load time, so install a
@@ -119,16 +120,131 @@ describe('plan nudge vs background work', () => {
 });
 
 describe('stream handling (fake CLI)', () => {
-  function attach(adapter) {
+  function attach(adapter, forkSourceId) {
     const proc = fakeProc();
     spawnImpl = () => proc;
     try {
-      const pp = adapter._spawnPersistentProc('general', ['claude'], process.env);
+      const pp = adapter._spawnPersistentProc('general', ['claude'], process.env, forkSourceId);
       return { pp, proc };
     } finally {
       spawnImpl = null;
     }
   }
+
+  it('keeps the fork source personal and guest results out of the owner session on normal and stopped turns', async (t) => {
+    const fs = require('fs'), path = require('path'), os = require('os');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-fork-ids-'));
+    const saved = process.env.OPENAGENTS_HOME;
+    process.env.OPENAGENTS_HOME = home;
+    t.after(() => {
+      if (saved === undefined) delete process.env.OPENAGENTS_HOME; else process.env.OPENAGENTS_HOME = saved;
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const adapter = mkAdapter();
+    const { pp, proc } = attach(adapter, 'personal-id');
+    const ids = path.join(home, 'sessions', 'workspace-claude.ids');
+    for (const stopped of [false, true]) {
+      pp.userStopped = stopped;
+      pp.messageResolve = () => {};
+      proc.emitLine({ type: 'system', subtype: 'init', session_id: 'personal-id' });
+      proc.emitLine({ type: 'result', session_id: 'personal-id' });
+      await settle(pp);
+      assert.equal(adapter._channelSessions.general, undefined);
+      assert.equal(fs.existsSync(ids), false);
+    }
+    proc.emitLine({ type: 'system', subtype: 'init', session_id: 'fork-id' });
+    proc.emitLine({ type: 'result', session_id: 'fork-id' });
+    await settle(pp);
+    assert.equal(adapter._channelSessions.general, 'fork-id');
+    assert.equal(fs.readFileSync(ids, 'utf8').trim(), 'fork-id');
+
+    // A guest process can finish after the channel has returned to its owner.
+    const guest = attach(adapter);
+    guest.pp.spawnMode = 'guest';
+    for (const [sessionId, stopped] of [['guest-id', false], ['stopped-guest-id', true]]) {
+      guest.pp.userStopped = stopped;
+      guest.pp.messageResolve = () => {};
+      guest.proc.emitLine({ type: 'result', session_id: sessionId });
+      await settle(guest.pp);
+      assert.equal(adapter._channelSessions.general, 'fork-id');
+    }
+    assert.deepEqual(fs.readFileSync(ids, 'utf8').trim().split('\n'), ['fork-id', 'guest-id', 'stopped-guest-id']);
+  });
+
+  it('posts a matching final answer once, including across stdout chunks', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } });
+    await tick();
+    proc.emitLine({ type: 'result', result: 'Done.' });
+    await pp.pendingLines;
+    assert.deepEqual(progress, []);
+    assert.deepEqual(adapter.responses, ['Done.']);
+  });
+
+  it('publishes interim text on timeout and before subsequent tools', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = adapter.sendStatus = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    const text = (value) => proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: value }] } });
+    text('Starting.');
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Starting.']);
+    text('Reading.');
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } }] } });
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Starting.', 'Reading.', 'Read › README.md']);
+  });
+
+  it('keeps the preview when the following result is an error', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Partial output.' }] } });
+    proc.emitLine({ type: 'result', is_error: true, result: 'Partial output.' });
+    await pp.pendingLines;
+    assert.deepEqual(progress, ['Partial output.']);
+  });
+
+  it('drops a pending preview when the turn is stopped', async () => {
+    const adapter = mkAdapter();
+    const progress = [];
+    adapter.sendThinking = async (_, text) => progress.push(text);
+    const { pp, proc } = attach(adapter);
+    proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }] } });
+    await tick();
+    pp.userStopped = true;
+    proc.emitLine({ type: 'result', result: 'Cancelled', is_error: true });
+    await pp.pendingLines;
+    assert.deepEqual(progress, []);
+    assert.deepEqual(adapter.responses, []);
+  });
+
+  it('attaches the CLI-reported response model and clears it for the next turn', async () => {
+    const adapter = mkAdapter();
+    const replies = [];
+    adapter.sendResponse = async (channel, content, options) => replies.push({ channel, content, options });
+    const { pp, proc } = attach(adapter);
+    try {
+      const turn = adapter._sendToPersistentProc(pp, 'hello');
+      proc.emitLine({ type: 'assistant', message: { model: 'claude-sonnet-4-6', content: [{ type: 'text', text: 'Hello.' }] } });
+      proc.emitLine({ type: 'result', session_id: 's1' });
+      await turn;
+      await adapter._postTurnOutcome(pp, 'general', adapter._composeFinalResponse(pp));
+      assert.equal(replies[0].options.model, 'claude-sonnet-4-6');
+      const next = adapter._sendToPersistentProc(pp, 'again');
+      assert.equal(pp.responseModel, null);
+      proc.emitLine({ type: 'result', session_id: 's1' });
+      await next;
+    } finally {
+      adapter._stopWatchdog(pp);
+      if (pp.idleTimer) clearTimeout(pp.idleTimer);
+    }
+  });
 
   it('tracks background_tasks_changed and holds then resumes the plan', async () => {
     const adapter = mkAdapter();
@@ -182,6 +298,39 @@ describe('stream handling (fake CLI)', () => {
       adapter._stopWatchdog(pp);
       if (pp.idleTimer) clearTimeout(pp.idleTimer);
     }
+  });
+
+  it('waits past a leftover after resume that only carries `errors`, and posts the real answer as an answer', async () => {
+    const adapter = mkAdapter();
+    const kinds = [];
+    adapter.sendResponse = async (ch, t, options) => { adapter.responses.push(t); kinds.push(options && options.statusKind); };
+    adapter._channelSessions.general = 'sess-1';
+    adapter.getRemainingTodos = async () => [];
+    const proc = fakeProc();
+    adapter._buildClaudeCmd = () => ({ cmd: ['claude'], mcpConfigFile: null });
+    spawnImpl = () => proc;
+    let pp;
+    const realSpawnPP = adapter._spawnPersistentProc.bind(adapter);
+    adapter._spawnPersistentProc = (...a) => { pp = realSpawnPP(...a); return pp; };
+    try {
+      const done = adapter._handleMessage({ content: 'continue', sessionId: 'general' });
+      for (let i = 0; i < 50 && !pp; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(pp, 'process spawned');
+      proc.emitLine({ type: 'result', is_error: true, subtype: 'error_during_execution', errors: ['Background task was killed'], session_id: 'sess-1' });
+      await settle(pp);
+      proc.emitLine({ type: 'assistant', message: { content: [{ type: 'text', text: 'Back on it.' }] } });
+      proc.emitLine({ type: 'result', is_error: false, result: 'Back on it.', session_id: 'sess-1' });
+      await done;
+    } finally {
+      spawnImpl = null;
+    }
+
+    assert.deepEqual(adapter.errors, []);
+    assert.deepEqual(adapter.responses, ['Back on it.']);
+    // The leftover's error is not carried into the real turn.
+    assert.deepEqual(kinds, ['completed']);
+    adapter._stopWatchdog(pp);
+    if (pp.idleTimer) clearTimeout(pp.idleTimer);
   });
 
   it('waits past an empty leftover result after resume instead of posting an error', async () => {

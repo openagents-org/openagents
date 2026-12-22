@@ -1,7 +1,9 @@
 # OpenAgents Agent Client: The Anaconda for Local Agents
 
-**Status:** Implementation In Progress
+**Status:** Historical design document (superseded)
 **Created:** 2026-03-08
+
+> **Note:** This is the original design proposal, not current usage. The `openagents ...` commands below were never shipped in this form. The client ships as the `agn` CLI (`@openagents-org/agent-launcher`); see the [Quick start in the README](../../README.md#get-started) and the [connector CLI reference](../../packages/agent-connector/README.md#cli-usage).
 
 ---
 
@@ -178,7 +180,7 @@ Today, each adapter reimplements this logic. The connector extracts it into a sh
 
 This manifest is the **contract** between the connector and the network. A custom SDK network that exposes this manifest is automatically compatible with the client. The connector doesn't need to know whether it's talking to the hosted workspace or a self-hosted network — it reads the manifest and adapts.
 
-This should also be formalized in the [OpenAgents Network Model](../openagents_network_model.md) spec as a required discovery mechanism.
+This should also be formalized in the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md) spec as a required discovery mechanism.
 
 ### Layer 3: Networks (Remote)
 
@@ -852,7 +854,7 @@ The adapter is a bridge between the OpenAgents event protocol and the agent's na
 
 ## 7. Relationship to the OpenAgents Network Model
 
-The three-layer architecture maps directly to [ONM](../openagents_network_model.md) concepts:
+The three-layer architecture maps directly to [ONM](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md) concepts:
 
 | ONM Concept | Layer 1 (Client) | Layer 2 (Connector) | Layer 3 (Network) |
 |-------------|-----------------|--------------------|--------------------|
