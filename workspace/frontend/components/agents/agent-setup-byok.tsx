@@ -115,7 +115,9 @@ export function ByokSection({ form, node, editAgent, extensions }: { form: Agent
           role={c.credsError ? 'alert' : undefined}
           className={cn('text-xs', c.credsError ? 'font-medium text-destructive' : 'text-warning')}
         >
-          {t(isEdit ? 'connect.byokNotSignedInHint' : 'connect.byokNotSignedInRequired')}{' '}
+          {t(c.deviceSignedOut
+            ? (isEdit ? 'connect.byokSignedOutHint' : 'connect.byokSignedOutRequired')
+            : (isEdit ? 'connect.byokNotSignedInHint' : 'connect.byokNotSignedInRequired'))}{' '}
           {reDetectButton}
         </p>
       )}

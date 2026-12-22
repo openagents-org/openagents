@@ -20,7 +20,8 @@ type Status = ReturnType<typeof runtimeStatus>;
 /** An outlined chip whose dot carries the state, as status chips are drawn
  *  across the app — not a tinted block. `signIn`: the type can run on its
  *  CLI's own sign-in, which the device cannot always see, so "needs login"
- *  there means not confirmed rather than missing. */
+ *  there means not confirmed rather than missing. The caller leaves it off
+ *  when the device gave a definite "signed out". */
 export function RuntimeStatusBadge({ status, signIn = false }: { status: Status; signIn?: boolean }) {
   const t = useT();
   const map = {
@@ -62,6 +63,7 @@ export function AgentStatusHint({ form, node }: { form: AgentSetupForm; node: Ag
                 || (selected && HINT_ONLY_SIGN_IN[selected]?.command) || ''}
               note={selected ? HINT_ONLY_SIGN_IN[selected]?.note ?? SIGN_IN_NOTES[selected] : undefined}
               os={node.os}
+              signedOut={creds.deviceSignedOut}
             />)}
         {(selectedStatus === 'not_installed' || selectedStatus === 'unknown') && t('connect.nodeWillInstallHint')}
       </AlertDescription>

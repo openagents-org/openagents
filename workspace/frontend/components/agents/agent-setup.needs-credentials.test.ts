@@ -226,3 +226,56 @@ it('keeps the WorkBuddy note out of the way once the device is signed in', async
   expect(notSignedIn()).toBeNull();
   expect(signInNote()).toBeNull();
 });
+
+it("keeps the definite wording when the device's CLI said it is not logged in", async () => {
+  // `no_credentials` is the device's own answer (the CLI's "not logged in"),
+  // not a detection that could not tell: softening it would hide what is known.
+  await open('codex', { signedIn: false, authStatus: 'no_credentials', loginCommand: 'agn login codex' });
+  expect(notSignedIn()!.textContent).toContain('This device is not signed in yet');
+  expect(notSignedIn()!.textContent).not.toContain('Could not confirm');
+  expect(hint().textContent).toContain(t('connect.nodeSignedOutHint'));
+  expect(hint().textContent).not.toContain('could not be confirmed');
+  expect(host.textContent).toContain(t('connect.nodeRuntimeNeedsLogin'));
+  expect(host.textContent).not.toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+});
+
+it('says a sign-in proven dead is not signed in', async () => {
+  await open('codex', { signedIn: false, authStatus: 'expired', loginCommand: 'agn login codex' });
+  expect(notSignedIn()!.textContent).toContain(t('connect.byokSignedOutRequired'));
+});
+
+it('says "could not confirm" when the device cannot tell', async () => {
+  await open('codex', { signedIn: false, authStatus: 'unknown', loginCommand: 'agn login codex' });
+  expect(notSignedIn()!.textContent).toContain(t('connect.byokNotSignedInRequired'));
+  expect(notSignedIn()!.textContent).not.toContain('is not signed in yet');
+  expect(hint().textContent).toContain(t('connect.nodeNeedsLoginHint'));
+  expect(host.textContent).toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+});
+
+async function openGallery(runtimes: Partial<NodeRuntime>[]) {
+  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+  const api = { getAgentCatalogDetail: vi.fn(), listModelAccess: vi.fn().mockResolvedValue([]), probeModelAccess: vi.fn(), enqueueNodeCommand: vi.fn().mockResolvedValue({ commandId: 'cmd1' }) } as unknown as AgentSetupApi;
+  const node = { nodeId: 'n1', name: 'racknerd-363e14e', os: null, agents: [], runtimes: runtimes.map((r) => ({ installed: true, ready: false, ...r })) } as unknown as WorkspaceNode;
+  await act(async () => root.render(createElement(AgentSetup, {
+    node, catalog: runtimes.map((r) => ({ name: r.type, label: ENTRIES[r.type!].label, description: '', tags: [] }) as unknown as AgentCatalogEntry), api,
+    onBack: () => {}, onChanged: () => {}, onQueued: () => {},
+  })));
+  for (let i = 0; i < 3; i++) await act(async () => {});
+}
+const card = (type: string) => host.querySelector(`[data-testid="market-card-${type}"]`)!;
+
+it('labels the gallery badge the way the form does', async () => {
+  await openGallery([
+    // The device cannot tell: not "No credentials".
+    { type: 'codebuddy', signedIn: false, authStatus: 'unknown', loginCommand: 'agn login codebuddy' },
+    // Its CLI said "not logged in": a definite answer keeps the definite label.
+    { type: 'codex', signedIn: false, authStatus: 'no_credentials', loginCommand: 'agn login codex' },
+    // No sign-in of its own (`signedIn` null): no key is no credentials.
+    { type: 'openclaw', signedIn: null, authStatus: 'no_credentials' },
+  ]);
+  expect(card('codebuddy').textContent).toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+  expect(card('codebuddy').textContent).not.toContain(t('connect.nodeRuntimeNeedsLogin'));
+  expect(card('codex').textContent).toContain(t('connect.nodeRuntimeNeedsLogin'));
+  expect(card('openclaw').textContent).toContain(t('connect.nodeRuntimeNeedsLogin'));
+  expect(card('openclaw').textContent).not.toContain(t('connect.nodeRuntimeSignInUnconfirmed'));
+});
