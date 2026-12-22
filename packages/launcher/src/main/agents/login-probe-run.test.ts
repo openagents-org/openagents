@@ -97,6 +97,66 @@ describe("LoginProbe — Hermes status with slow unrelated diagnostics", () => {
     expect(await result).toBe(true)
   })
 
+  // The summary Hermes prints since 2026-10, up to its "Providers:" row.
+  const summaryStart = "\n  Model:        claude-sonnet-4-6\n  Provider:     Anthropic\n"
+
+  it("does not take the start of a 'none connected' row for a provider", async () => {
+    const result = probe.refresh("hermes")
+    child.stdout.write(`${summaryStart}  Providers:    none conn`)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.stdout.write("ected\n  Gateway:      stopped\n")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.emit("close", 0)
+    expect(await result).toBe(false)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it("does not take the start of an OpenAgents per-agent provider for a sign-in", async () => {
+    const result = probe.refresh("hermes")
+    child.stdout.write(`${summaryStart}  Providers:    openag`)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.stdout.write("ents-hermes1\n  Gateway:      stopped\n")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.emit("close", 0)
+    expect(await result).toBe(false)
+  })
+
+  it("waits for the Providers row instead of settling on the Provider line", async () => {
+    const result = probe.refresh("hermes")
+    child.stdout.write(summaryStart)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.stdout.write("  Providers:    none connected\n  Gateway:      stopped\n")
+    child.emit("close", 0)
+    expect(await result).toBe(false)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it("settles early once a whole Providers row names a real provider", async () => {
+    const result = probe.refresh("hermes")
+    child.stdout.write(`${summaryStart}  Providers:    openagents-a, Nous Por`)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.stdout.write("tal\r\n")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).toHaveBeenCalledWith("hermes", true)
+    expect(await result).toBe(true)
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+
+  it("still reads an older report with no Providers row once it has ended", async () => {
+    const result = probe.refresh("hermes")
+    child.stdout.write("◆ Environment\n  Provider:     DeepSeek\n\n◆ API Keys\n  DeepSeek      ✓ sk-b...c41d\n")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).not.toHaveBeenCalled()
+    child.emit("close", 0)
+    expect(await result).toBe(true)
+  })
+
   it("does not infer signed out from an incomplete status report", async () => {
     const result = probe.refresh("hermes")
     child.stdout.write("◆ Auth Providers\nNous Portal  ✗ not logged in\n")

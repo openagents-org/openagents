@@ -196,6 +196,25 @@ export function loginVerdict(
   return null
 }
 
+/**
+ * Whether a report that is still being printed already proves a sign-in.
+ *
+ * Only whole lines are read: a chunk can end inside a row, and
+ * "Providers:    none conn" or "Providers:    openag" is the start of a
+ * signed-out row, not a provider. And only the spec's pattern is asked, never
+ * its `signedIn` reading, which judges the report as a whole: Hermes prints
+ * "Provider:" a line before the "Providers:" row that overrules it. The full
+ * verdict is `loginVerdict`, once the process has ended.
+ */
+export function provesLoginSoFar(
+  spec: Pick<HostedLoginSpec, "loggedInPattern">,
+  raw: string,
+): boolean {
+  const lines = raw.slice(0, raw.lastIndexOf("\n") + 1)
+  if (!lines || !spec.loggedInPattern) return false
+  return spec.loggedInPattern.test(cleanStatus(stripVTControlCharacters(lines)))
+}
+
 export interface LoginProbeDeps {
   /** Absolute path to the agent's CLI, via the core's installer.which. */
   resolveBinary: (type: string) => string | null
@@ -394,7 +413,7 @@ export class LoginProbe {
           out += text
           // Only explicit positive evidence can settle an incomplete Hermes
           // report: signed-out rows for other providers say nothing yet.
-          if (type === "hermes" && loginVerdict(spec, out, null) === true) {
+          if (type === "hermes" && provesLoginSoFar(spec, out)) {
             finish(true)
             stop()
           }
