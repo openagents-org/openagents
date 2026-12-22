@@ -32,6 +32,10 @@ const FIELDS: Record<string, EnvField[]> = {
     { name: "LLM_BASE_URL" },
     { name: "LLM_MODEL" },
   ] as EnvField[],
+  qoder: [
+    { name: "QODER_PERSONAL_ACCESS_TOKEN", password: true },
+    { name: "QODER_MODEL" },
+  ] as EnvField[],
 }
 
 let api: Api
@@ -169,6 +173,18 @@ describe("LocalConfigurationFields — signing in instead of a key", () => {
     expect(last(onChange)?.values.LLM_MODEL).toBe("")
     await user.click(screen.getByTestId("auth-tab-key"))
     await waitFor(() => expect(last(onChange)?.values.LLM_MODEL).toBe("qwen3.7-plus"))
+  })
+
+  it("leaves the type's model alone on the sign-in tab of another agent without a model picker", async () => {
+    const { onChange } = setup("qoder", { QODER_PERSONAL_ACCESS_TOKEN: "pat-old", QODER_MODEL: "qoder-auto" },
+      { name: "qoder", installed: true, check_ready: { login_command: "qodercli login" } })
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId("auth-tab-cli"))
+    await waitFor(() => expect(last(onChange)?.authTab).toBe("cli"))
+    expect(last(onChange)?.values.QODER_MODEL).toBe("qoder-auto")
+    await user.click(screen.getByTestId("auth-tab-key"))
+    await waitFor(() => expect(last(onChange)?.authTab).toBe("key"))
+    expect(last(onChange)?.values.QODER_MODEL).toBe("qoder-auto")
   })
 
   it("a new agent on the sign-in tab does not take the model saved with the type's key", async () => {

@@ -165,7 +165,9 @@ export function LocalConfigurationFields({ type, name, catalog, onChange, onChan
   }
   const publish = (next: Record<string, string>, fs = fields, tab = tabRef.current): void => callback.current({ type, name, fields: fs, values: next, initial: initial.current,
     blocked: blockedBy(next), reveal, authTab: loginCmd && fs.length > 0 && decided.current ? tab : undefined })
-  const modelNames = (fs: EnvField[]): string[] => fs.filter((field) => isModelField(field.name)).map((field) => field.name)
+  // Hermes offers no list to pick from (its model is typed in), yet the saved model is passed to its CLI like a picked one.
+  const modelNames = (fs: EnvField[]): string[] => fs
+    .filter((field) => hasModelPicker(type, field.name) || (type === "hermes" && isModelField(field.name))).map((field) => field.name)
   // What a tab shows once chosen: the sign-in tab drops a model that came with the type's key.
   const shownFor = (tab: "cli" | "key", next: Record<string, string>, fs = fields): Record<string, string> =>
     decided.current ? modelsForTab(tab, modelNames(fs), next, typeEnv.current, instanceEnv.current) : next
