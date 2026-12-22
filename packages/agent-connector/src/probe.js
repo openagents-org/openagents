@@ -41,6 +41,7 @@ const { formatAuthGuidance } = require('./auth-guidance');
 const { isCliLogin, stripForCliLogin, typeEnvFor } = require('./env');
 const { configuredModel } = require('./agent-model');
 const { codexPlanRefusedModel, codexAccountModels, codexPlanFallback } = require('./cli-models');
+const { NATIVE_BUILD_MISSING } = require('./native-build');
 
 const PROBE_PROMPT = 'hi';
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -162,9 +163,10 @@ function keyHasBadCharacter(env) {
 function classifyOutputText(text) {
   // npm left out the per-platform package holding the native build (codex:
   // "Missing optional dependency @openai/codex-win32-x64"), or the package's
-  // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
-  // was a stack trace with no next step.
-  if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // placeholder is what ran, or an old codex spawned a program that is not
+  // there (see NATIVE_BUILD_MISSING). Reinstalling fixes it; read as a CLI
+  // error it was a stack trace with no next step.
+  if (NATIVE_BUILD_MISSING.test(text)) return CODE.INSTALL_INCOMPLETE;
   // The same on Windows, seen through npm's .cmd shim: it runs the native
   // program it expects next to the package ("…\node_modules\.bin\..\
   // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and

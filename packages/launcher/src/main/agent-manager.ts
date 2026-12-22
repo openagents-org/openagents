@@ -67,6 +67,7 @@ import {
 } from "./agents/daemon-logs"
 import {
   appendDaemonLog,
+  daemonRuntime,
   getLiveDaemonPid,
   readDaemonState,
   startDaemon,
@@ -74,6 +75,7 @@ import {
 import { HealthResolver, type HealthResolverDeps } from "./agents/health"
 import {
   InstallService,
+  type CliCheck,
   type InstalledAgentRecord,
   type UpdateTarget,
 } from "./agents/install-service"
@@ -312,10 +314,18 @@ export class AgentManager extends EventEmitter {
     const workspaceEndpoint = normalizeWorkspaceEndpoint(
       this._store.get("workspaceEndpoint"),
     )
-    return new AgentConnector({
+    const connector = new AgentConnector({
       configDir: CONFIG_DIR,
       ...(workspaceEndpoint ? { workspaceEndpoint } : {}),
     })
+    // The core checks that an agent's CLI starts (verifyCli) in a child run
+    // as the daemon is — its Node and environment — so the CLI is found and
+    // started as the agent will. An older core ignores it.
+    const installer = connector.installer as
+      | { cliRuntime?: () => { node: string; env: NodeJS.ProcessEnv } }
+      | undefined
+    if (installer) installer.cliRuntime = () => daemonRuntime(this.extraBinDirs())
+    return connector
   }
 
   private configuredWorkspaceEndpoint(): string | undefined {
@@ -2616,6 +2626,17 @@ export class AgentManager extends EventEmitter {
     return this._install.installAgentTypeStreaming(agentType, onData)
   }
 
+  verifyAgentCli(agentType: string): Promise<CliCheck | null> {
+    return this._install.verifyAgentCli(agentType)
+  }
+
+  repairAgentTypeStreaming(
+    agentType: string,
+    onData: (data: string) => void,
+  ): Promise<{ success: boolean; version: string | null; error?: string }> {
+    return this._install.repairAgentTypeStreaming(agentType, onData)
+  }
+
   async uninstallAgentType(agentType: string): Promise<unknown> {
     return this._install.uninstallAgentType(agentType)
   }
@@ -2633,6 +2654,11 @@ export class AgentManager extends EventEmitter {
 
   getUpdateTarget(agentType: string): UpdateTarget {
     return this._install.updateTarget(agentType)
+  }
+
+  /** getUpdateTarget(), corrected for a copy that does not start. */
+  getCheckedUpdateTarget(agentType: string): Promise<UpdateTarget> {
+    return this._install.checkedUpdateTarget(agentType)
   }
 
   private _getRegistryEntry(agentType: string): Record<string, unknown> | null {
