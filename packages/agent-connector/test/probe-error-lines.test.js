@@ -7,7 +7,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { classifyFailure, failureMessage, probeAgentType, CODE } = require('../src/probe');
+const { classifyFailure, failureMessage, buildGuidance, probeAgentType, CODE } = require('../src/probe');
 
 const msg = (res, code) => failureMessage({ code: 1, stdout: '', stderr: '', ...res }, code, 120000);
 
@@ -229,5 +229,35 @@ describe('connection test: window titles, a key no header can carry, a refusal w
     assert.equal(said, 'Pick another model for your account:');
     // A short list may be the reason itself.
     assert.match(msg({ stderr: 'Needs:\n- git\n- node' }, CODE.CLI_ERROR), /- git\n- node/);
+  });
+});
+
+describe('connection test: a proxy that drops the TLS handshake', () => {
+  // CodeBuddy's own format: every proxy variable it found, then the host.
+  const PROXY = '(proxy: http_proxy=http://127.0.0.1:7897; https_proxy=http://127.0.0.1:7897; HTTP_PROXY=http://127.0.0.1:7897; HTTPS_PROXY=http://127.0.0.1:7897; NO_PROXY=localhost,127.0.0.1,::1; no_proxy=localhost,127.0.0.1,::1 -> https://www.codebuddy.ai)';
+  const TLS = 'TLS 连接建立失败：可能被防火墙或代理拦截了 HTTPS 流量（Client network socket disconnected before secure TLS connection was established）';
+  const stderr = `${TLS} ${PROXY} (0123456789abcdef0123456789abcdef/01a2327b-cf7a-7299-b878-9df74bda3971)`;
+
+  it('reads it as a network failure, not a CLI to debug', () => {
+    const code = classifyFailure(stderr);
+    assert.equal(code, CODE.NETWORK);
+    assert.equal(classifyFailure(stderr, { timedOut: true }), CODE.NETWORK);
+    const guidance = buildGuidance(code, { label: 'WorkBuddy' }, {}, { detail: stderr }).join(' ');
+    assert.match(guidance, /network, proxy, and firewall/);
+    assert.doesNotMatch(guidance, /without producing a response/);
+  });
+
+  it('keeps the start of the reason and leaves the proxy settings out', () => {
+    const message = msg({ stderr }, CODE.NETWORK);
+    assert.ok(message.startsWith(TLS), message);
+    assert.match(message, /\(via proxy -> https:\/\/www\.codebuddy\.ai\)/);
+    assert.doesNotMatch(message, /7897|_proxy=/i);
+  });
+
+  it('leaves the word proxy alone where it is not a settings dump', () => {
+    const relay = 'HTTP 502: {"error":{"message":"proxy: upstream unavailable (proxy: none)"}}';
+    assert.equal(msg({ stderr: relay }, classifyFailure(relay)), relay);
+    const plain = 'connect ECONNREFUSED 127.0.0.1:443 (proxy: http://127.0.0.1:7890)';
+    assert.equal(msg({ stderr: plain }, classifyFailure(plain)), 'connect ECONNREFUSED 127.0.0.1:443 (via proxy)');
   });
 });
