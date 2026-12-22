@@ -38,7 +38,8 @@ const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
 const { isRecapEligible } = require('./decision-log');
 const { REASON } = require('./health-status');
 const { whichBinary, whereBinary } = require('../paths');
-const { classifyRunFailure, classifiedError, isClassifiedError } = require('./run-failure');
+const { classifyRunFailure, classifyFailureText, classifiedError, isClassifiedError } = require('./run-failure');
+const { configuredModel } = require('../agent-model');
 const { maskSecretValues } = require('./utils');
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -150,6 +151,12 @@ const HERMES_GUIDANCE = {
     'HERMES_HOME, or run `hermes setup` again.',
 };
 
+// A provider's refusal of the model id, in the wordings the shared classifier
+// (run-failure.js) leaves unlabelled: OpenAI-style "The model `x` does not
+// exist or you do not have access to it" / code model_not_found, OpenRouter's
+// "x is not a valid model ID", Anthropic's "not_found_error … model: x".
+const MODEL_REJECTED_RE = /\bmodel_not_found\b|not a valid model\b|\bmodel\b[^\n]{0,120}\b(?:does not exist|not exist|is not available)\b|\bnot_found_error\b[^\n]{0,40}\bmodel\b/i;
+
 class HermesAdapter extends BaseAdapter {
   /**
    * @param {object} opts - BaseAdapter opts plus:
@@ -171,6 +178,9 @@ class HermesAdapter extends BaseAdapter {
 
     this._channelSessions = {};
     this._channelProcesses = {};
+    // A model picked in the workspace that this Hermes's provider refused.
+    // While it is still the pick, runs go without `--model`.
+    this._refusedPick = null;
     // { bin, ok }: whether the resolved hermes reads PREFILL_ENV.
     this._prefillEnvSupport = null;
     this._sessionsFile = path.join(
@@ -694,14 +704,45 @@ class HermesAdapter extends BaseAdapter {
       '--source', this.hermesSource,
       '--max-turns', String(this.maxTurns),
     );
+    const endpoint = this._endpoint();
+    if (endpoint) args.push('--provider', endpoint.provider);
+    // One model flag for keyed and signed-in agents alike: the workspace's
+    // pick, else the agent's own. Only this invocation, never model.default,
+    // which every agent on the same profile reads. Resolved again per turn.
+    const model = this.modelLabel();
+    if (model) args.push('--model', model);
     if (resumeSessionId) args.push('--resume', resumeSessionId);
     if (this.yolo) args.push('--yolo');
-    const endpoint = this._endpoint();
-    if (endpoint) {
-      args.push('--provider', endpoint.provider);
-      if (endpoint.model) args.push('-m', endpoint.model);
-    }
     return args;
+  }
+
+  /**
+   * The model a run is started on, and whether it is the workspace's pick
+   * (`saved`) or the agent's own HERMES_MODEL / LLM_MODEL. Null when Hermes is
+   * left on its provider's default: nothing is set, or the pick was refused.
+   */
+  _runModel() {
+    const picked = String(this.workspaceModel || '').trim();
+    if (picked) return picked === this._refusedPick ? null : { id: picked, saved: true };
+    const own = configuredModel(this.agentType || 'hermes', this.agentEnv);
+    return own ? { id: own, saved: false } : null;
+  }
+
+  /** What is passed as `--model`, so the agent is never told a model it is not running on. */
+  modelLabel() {
+    const model = this._runModel();
+    return model ? model.id : null;
+  }
+
+  /**
+   * True for a run the provider turned down for its model before anything
+   * came of it. Hermes then prints nothing to stdout and the provider's error
+   * to stderr. A turn that printed anything has done work and is not this.
+   */
+  _modelRefused(run) {
+    if (!run || run.stopped || run.exitCode === 0 || run.text || run.missing) return false;
+    const kind = classifyFailureText(run.detail, { skip: ['session'] });
+    return kind === 'model' || (kind === null && MODEL_REJECTED_RE.test(run.detail || ''));
   }
 
   /**
@@ -725,7 +766,6 @@ class HermesAdapter extends BaseAdapter {
       provider: HermesAdapter.providerName(this.agentName),
       baseUrl,
       apiKey: String(env.LLM_API_KEY || env.OPENAI_API_KEY || '').trim(),
-      model: String(env.LLM_MODEL || '').trim(),
     };
   }
 
@@ -926,6 +966,32 @@ class HermesAdapter extends BaseAdapter {
    * the bookkeeping that follows from it.
    */
   async _attemptTurn(channelName, content, resumeId) {
+    const model = this._runModel();
+    const run = await this._attemptTurnOnce(channelName, content, resumeId);
+    // A pick saved before picks were passed to Hermes at all (they were
+    // ignored for an agent on Hermes's own sign-in) may name a model its
+    // provider does not serve: every turn would then fail. Run the turn once
+    // more on the provider's default, and leave the pick out from then on.
+    // Only for the workspace's pick: a model set in the agent's own
+    // HERMES_MODEL / LLM_MODEL, or for its own endpoint, is reported as it is.
+    if (!model || !model.saved || this._endpoint() || !this._modelRefused(run)) return run;
+    this._refusedPick = model.id;
+    const again = await this._attemptTurnOnce(channelName, content, resumeId);
+    if (again.stopped || again.exitCode !== 0) {
+      // The default did not answer either, so nothing was learned about the pick.
+      this._refusedPick = null;
+      return again;
+    }
+    this._log(`Hermes's provider refused the saved model ${model.id}; running on the provider's default until another is picked`);
+    await this._postNotice(
+      channelName,
+      `The model saved for this agent (${model.id}) is not available on this Hermes provider, `
+      + "so the provider's default model was used. Pick another model for this agent to change that.",
+    );
+    return again;
+  }
+
+  async _attemptTurnOnce(channelName, content, resumeId) {
     this._refreshHermesBin();
     const instructions = this._buildWorkspaceInstructions(channelName);
     const prefillFile = await this._writePrefill(instructions);

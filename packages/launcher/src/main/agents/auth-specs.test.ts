@@ -5,6 +5,7 @@ import {
   CREDENTIAL_ENV,
   DUAL_LOGIN_AGENTS,
   HOSTED_LOGIN_AGENTS,
+  hermesReady,
   keylessAuth,
   launcherAuthFields,
 } from "./auth-specs"
@@ -262,5 +263,68 @@ describe("hermes sign-in probe", () => {
   it("does not count a provider whose key is not set", () => {
     const out = status("OpenRouter", "✗ not logged in (run: hermes portal)")
     expect(loginVerdict(spec, out, 0)).toBe(false)
+  })
+
+  // The older report's "Provider:" line names what Hermes resolved, which is
+  // not the same as holding that provider's credentials.
+  describe("older report, no Providers row", () => {
+    const out = "✗ not logged in (run: hermes portal)"
+    const full = (provider: string, keys: string[], auth: string[] = [`Nous Portal   ${out}`]) =>
+      `◆ Environment\n  Model:        some-model\n  Provider:     ${provider}\n\n`
+      + `◆ API Keys\n${keys.map((k) => `  ${k}\n`).join("")}\n`
+      + `◆ Auth Providers\n${auth.map((a) => `  ${a}\n`).join("")}`
+
+    it("does not count an empty Provider value, also with trailing spaces", () => {
+      expect(hermesReady(full("", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+      expect(hermesReady(full("   ", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+      expect(hermesReady("  Provider:    \n  Model:   x\n")).toBe(false)
+    })
+
+    it("does not count 'Auto' or 'none'", () => {
+      expect(hermesReady(full("Auto", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+      expect(hermesReady(full("none", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+      expect(hermesReady(full("None  ", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+    })
+
+    it("does not count OpenAgents' own per-agent provider", () => {
+      expect(hermesReady(full("openagents-hermes1", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(false)
+      expect(hermesReady("  Provider:     openagents-hermes1\n")).toBe(false)
+    })
+
+    it("needs the ✓ on the named provider's own key row, however it is spelled", () => {
+      const glm = (mark: string) => full("Z.AI / GLM", ["OpenRouter    ✓ sk-o...1234", `Z.AI/GLM      ${mark}`])
+      expect(hermesReady(glm("✗ (not set)"))).toBe(false)
+      expect(hermesReady(glm("✓ sk-z...9f0a"))).toBe(true)
+      // Another provider's key, or one whose name only starts the same, is no evidence.
+      expect(hermesReady(full("OpenAI", ["OpenAI Codex  ✓ sk-c...1111", "OpenAI        ✗ (not set)"]))).toBe(false)
+      expect(hermesReady(full("deepseek", ["DeepSeek      ✓ sk-b...c41d"]))).toBe(true)
+    })
+
+    it("reads the 'API-Key Providers' section the same way", () => {
+      const report = (mark: string) =>
+        `${full("Z.AI / GLM", ["OpenRouter    ✗ (not set)"])}\n◆ API-Key Providers\n  Z.AI / GLM       ${mark}\n`
+      expect(hermesReady(report("✗ not configured (run: hermes model)"))).toBe(false)
+      expect(hermesReady(report("✓ configured"))).toBe(true)
+    })
+
+    it("does not count an OAuth provider that is not logged in", () => {
+      const auth = [`Nous Portal   ${out}`, "OpenAI Codex  ✗ not logged in (run: hermes model)"]
+      expect(hermesReady(full("OpenAI Codex", ["OpenRouter    ✗ (not set)"], auth))).toBe(false)
+      expect(hermesReady(full("Nous Portal", ["OpenRouter    ✗ (not set)"], auth))).toBe(false)
+      // Anthropic by login has its row under API Keys, where Hermes also shows a login token.
+      expect(hermesReady(full("Anthropic", ["Anthropic     ✗ (not set)"], auth))).toBe(false)
+      expect(hermesReady(full("Anthropic", ["Anthropic     ✓ sk-ant-...test"], auth))).toBe(true)
+    })
+
+    it("still counts a provider the report has no row for", () => {
+      expect(hermesReady(full("Ollama", ["OpenRouter    ✗ (not set)"]))).toBe(true)
+    })
+  })
+
+  it("lets the summary's Providers row decide over the Provider line", () => {
+    const summary = (providers: string) => `  Provider:     Anthropic\n  Providers:    ${providers}\n`
+    expect(hermesReady(summary("none connected"))).toBe(false)
+    expect(hermesReady(summary("openagents-hermes1"))).toBe(false)
+    expect(hermesReady(summary("openagents-hermes1, Anthropic"))).toBe(true)
   })
 })
