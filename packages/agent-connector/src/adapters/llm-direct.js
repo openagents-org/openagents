@@ -4,7 +4,7 @@
  * Calls OpenAI-compatible chat completions API directly with SSE streaming.
  * No CLI binary needed — just OPENAI_API_KEY + OPENAI_BASE_URL.
  *
- * Port of Python: sdk/src/openagents/adapters/nanoclaw.py & cursor.py
+ * Port of Python: openagents-sdk/src/openagents/adapters/nanoclaw.py & cursor.py
  */
 
 'use strict';
@@ -143,8 +143,7 @@ class LlmDirectAdapter extends BaseAdapter {
     const sender = msg.senderName || msg.senderType || 'user';
     this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
 
-    await this._autoTitleChannel(msgChannel, content);
-    await this.sendStatus(msgChannel, 'thinking...');
+    await this._autoTitleAndSendStatus(msgChannel, content);
 
     try {
       if (!this._directMode) {

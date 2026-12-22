@@ -6,7 +6,7 @@
     "cline": "Autonomous coding agent CLI by Cline Bot.",
     "codex": "OpenAI's coding agent for the terminal.",
     "copilot": "GitHub's official Copilot coding agent for the terminal (the new copilot CLI, not the retired gh copilot extension).",
-    "cursor": "Cursor's agent-mode CLI, sharing context with the editor.",
+    "cursor": "Grok Build (formerly Cursor), run headless through its grok CLI.",
     "gemini": "Google's open-source AI agent for the command line.",
     "antigravity": "Google's agent-first CLI (agy) — the successor to Gemini CLI.",
     "goose": "An open-source AI developer agent by Block (CLI — beta).",
@@ -118,13 +118,13 @@
       "label": "Model",
       "hint": "Model to use (optional; leave blank for the account default)."
     },
-    "CURSOR_API_KEY": {
+    "GROK_BUILD_API_KEY": {
       "label": "API key",
-      "hint": "Cursor API key for CLI authentication."
+      "hint": "Grok Build API key for CLI authentication."
     },
-    "CURSOR_MODEL": {
+    "GROK_BUILD_MODEL": {
       "label": "Model",
-      "hint": "Model to use (e.g. claude-sonnet-4-6, gpt-4o)."
+      "hint": "Model to use (e.g. grok-4.7, claude-sonnet-5-5)."
     },
     "DEEPSEEK_API_BASE": {
       "label": "DeepSeek base URL",

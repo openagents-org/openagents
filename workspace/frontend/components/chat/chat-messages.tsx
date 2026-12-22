@@ -6,13 +6,13 @@ import { cn } from '@/lib/utils';
 import { MessageReactionsProvider } from './message-reactions';
 import { ChatMessage } from './chat-message';
 import { IntermediateSteps } from './intermediate-steps';
-import { ThinkingMessage } from './thinking-message';
 import { WorkingBubble } from './working-bubble';
+import { ThreadDeliveryProvider } from './thread-delivery';
 import { Button } from '@/components/ui/button';
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { Spinner } from '@/components/ui/spinner';
 import { ArrowDown } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { WorkspaceMessage, WorkspaceAgent } from '@/lib/types';
 import { isControlMessage } from '@/lib/control-messages';
@@ -26,6 +26,7 @@ import { useMessageTarget, useScrollToTarget } from './use-message-target';
 interface ChatMessagesProps {
   messages: WorkspaceMessage[];
   agents?: WorkspaceAgent[];
+  agentDisplayFallback?: { agentName: string; name: string } | null;
   className?: string;
   /** Increment to force scroll to bottom (e.g. after user sends a message). */
   scrollKey?: number;
@@ -36,14 +37,16 @@ interface ChatMessagesProps {
   /** Whether older messages are currently being loaded. */
   loadingOlder?: boolean;
   /** Send a suggested prompt as the user's message (tap-to-ask chips). */
-  onSuggestion?: (text: string) => void;
+  onSuggestion?: (text: string, metadata?: Record<string, unknown>) => void;
   onMentionPerson?: (email: string) => void;
   onReply?: (message: WorkspaceMessage) => void;
+  /** Ask an agent to save one of its messages to the knowledge base. */
+  onSaveKnowledge?: (message: WorkspaceMessage) => void;
   /** The thread shown, when this is the main view: message links opened in-app scroll here. */
   targetSessionId?: string | null;
 }
 
-function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder, hasOlder, loadingOlder, onSuggestion, onMentionPerson, onReply, targetSessionId }: ChatMessagesProps) {
+function ChatMessagesContent({ messages, agents, agentDisplayFallback, className, scrollKey, loadOlder, hasOlder, loadingOlder, onSuggestion, onMentionPerson, onReply, onSaveKnowledge, targetSessionId }: ChatMessagesProps) {
   const t = useT();
   const target = useMessageTarget(targetSessionId);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -52,10 +55,11 @@ function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder
   // Separate loading indicators (optimistic) from real messages
   const [locallyRecalled, setLocallyRecalled] = useState<Set<string>>(new Set());
   const visibleMessages = useMemo(() => applyMessageRecalls(messages, locallyRecalled), [messages, locallyRecalled]);
-  const recall = async (message: WorkspaceMessage) => {
+  // Stable, so the memoized rows don't all re-render whenever the list does.
+  const recall = useCallback(async (message: WorkspaceMessage) => {
     await workspaceApi.recallMessage(message.messageId);
     setLocallyRecalled(previous => new Set([...previous, message.messageId]));
-  };
+  }, []);
   const loadingMessages = useMemo(() => visibleMessages.filter((m) => m.messageType === 'loading'), [visibleMessages]);
   // Assignment events dispatch the original request internally; they are not
   // another conversation message. Keep any actual approval cards visible.
@@ -65,6 +69,10 @@ function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder
     m.messageType !== 'loading' && !isControlMessage(m) &&
     (!m.metadata?.routing_assignment || m.messageType === 'approval' || !!m.metadata?.approval)
   ), [visibleMessages]);
+
+  // Delivery states read assignment events too: an agent handed a message
+  // later is timed from its own assignment (see thread-delivery).
+  const deliveryMessages = useMemo(() => visibleMessages.filter((m) => m.messageType !== 'loading' && !isControlMessage(m)), [visibleMessages]);
 
   // Filter: skip empty steps and thinking that only previewed the reply
   const filteredMessages = useMemo(() => filterThreadSteps(realMessages), [realMessages]);
@@ -98,9 +106,11 @@ function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder
   const { highlightedMessage } = target;
 
   return (
+    <ThreadDeliveryProvider messages={deliveryMessages} agents={agents ?? []}>
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
+        data-chat-scroll
         tabIndex={0}
         className={cn('h-full overflow-y-auto', className)}
       >
@@ -178,18 +188,13 @@ function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder
                     <ChatMessage
                       message={group.message}
                       agents={agents}
+                      fallbackLabel={agentDisplayFallback?.agentName === group.message.senderName ? agentDisplayFallback.name : undefined}
                       isLast={index === groups.length - 1}
                       onSuggestion={onSuggestion}
                       onMentionPerson={onMentionPerson}
                       onReply={onReply}
+                      onSaveKnowledge={onSaveKnowledge}
                       onRecall={recall}
-                    />
-                  ) : group.type === 'thinking' ? (
-                    <ThinkingMessage
-                      sender={group.sender}
-                      messages={group.messages}
-                      agents={agents}
-                      isActive={index === groups.length - 1}
                     />
                   ) : (
                     <IntermediateSteps
@@ -219,9 +224,12 @@ function ChatMessagesContent({ messages, agents, className, scrollKey, loadOlder
         </div>
       )}
     </div>
+    </ThreadDeliveryProvider>
   );
 }
 
-export function ChatMessages(props: ChatMessagesProps) {
+// Memoized: the thread view re-renders on every keystroke in the composer,
+// and the list only needs to when its own props change.
+export const ChatMessages = memo(function ChatMessages(props: ChatMessagesProps) {
   return <MessageReactionsProvider messages={props.messages}><ChatMessagesContent key={props.messages[0]?.sessionId} {...props} /></MessageReactionsProvider>;
-}
+});

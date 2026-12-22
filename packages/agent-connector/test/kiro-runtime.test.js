@@ -16,6 +16,7 @@ const {
   interpretUpdate,
   permissionOutcome,
   isStaleSessionError,
+  isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
 } = require('../src/adapters/kiro-runtime');
@@ -186,6 +187,10 @@ describe('kiro-runtime — errors', () => {
     assert.equal(isStaleSessionError({ code: -32603, message: 'Internal error', data: 'No session found with id' }), true);
     assert.equal(isStaleSessionError({ code: -32603, message: 'Internal error', data: 'something else' }), false);
     assert.equal(isStaleSessionError(null), false);
+    assert.equal(isStaleSessionError({ code: -32603, message: 'Internal error', data: 'Failed to start session: Session is active in another process (PID 46900)' }), false);
+    assert.equal(isSessionBusyError({ code: -32603, message: 'Internal error', data: 'Failed to start session: Session is active in another process (PID 46900)' }), true);
+    assert.equal(isSessionBusyError({ code: -32603, message: 'Internal error', data: 'Failed to start session: Session not found: x' }), false);
+    assert.equal(isSessionBusyError(null), false);
   });
 
   it('flattens a JSON-RPC error for classification', () => {

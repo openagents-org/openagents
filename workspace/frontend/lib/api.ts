@@ -1,7 +1,12 @@
 import { normalizePolicyRequirements } from './approvals';
+import { parseUsageSummary, type UsageRange, type UsageScope, type UsageSummary } from '@/lib/token-usage';
+import { FileFetchError } from './file-load-failure';
+import { currentCatalogEntry } from './agent-catalog-renames';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
+import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
+import type { VoiceResult, VoiceScreen } from './voice/types';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -15,6 +20,9 @@ import type {
   CloudAgentProvider,
   HostedAgent,
   HostedAgentProvider,
+  ExternalAgent,
+  ExternalAgentApp,
+  ExternalAgentSetup,
   AcentaAccount,
   AcentaUsage,
   DMConversation,
@@ -42,6 +50,7 @@ import type {
   PairingCode,
   RoutineDraft,
   RoutineItem,
+  RoutineRun,
   ShareSummary,
   TimerItem,
   TodoItem,
@@ -56,6 +65,7 @@ import type {
   RegistryLeaderboardEntry,
   RegistrySkill,
   WorkspaceFile,
+  WorkspaceFileStorage,
   WorkspaceMe,
   WorkspaceNode,
   WorkspaceRole,
@@ -222,6 +232,8 @@ function toRoutineItem(raw: Record<string, unknown>): RoutineItem {
     name: raw.name as string,
     message: raw.message as string,
     context: (raw.context || null) as string | null,
+    sourceChannelName: (raw.source_channel_name || null) as string | null,
+    latestRun: (raw.latest_run || null) as RoutineRun | null,
     scheduleHour: (raw.schedule_hour || 0) as number,
     scheduleMinute: (raw.schedule_minute || 0) as number,
     scheduleDays: (raw.schedule_days || null) as number[] | null,
@@ -241,10 +253,14 @@ class WorkspaceApi {
   private bearerToken: string = '';
   private workspaceId: string = '';
   // Mints a fresh identity token after the server rejected ours (401). Set by
-  // the auth context for Firebase sign-ins; null where the page cannot refresh
-  // (workspace-issued sessions, the desktop host which pushes renewals itself).
+  // the auth context: Firebase sign-ins mint a new ID token, workspace-issued
+  // sessions renew. Null where the page cannot refresh (the desktop host, which
+  // pushes renewals itself).
   private bearerRefresher: (() => Promise<string | null>) | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
+  // Public registry metadata is shared across workspaces. Reuse hover preloads
+  // and reopenings briefly, but always retry failed requests.
+  private agentDetailCache = new Map<string, { expiresAt: number; promise: Promise<AgentCatalogDetail> }>();
 
   configure(workspaceId: string, token: string, bearerToken?: string) {
     this.workspaceId = workspaceId;
@@ -267,6 +283,11 @@ class WorkspaceApi {
 
   setBearerRefresher(refresher: (() => Promise<string | null>) | null) {
     this.bearerRefresher = refresher;
+  }
+
+  /** Remove `refresher` if it is still the one installed (another sign-in may have replaced it). */
+  clearBearerRefresher(refresher: () => Promise<string | null>) {
+    if (this.bearerRefresher === refresher) this.bearerRefresher = null;
   }
 
   /** One refresh at a time, shared by every request that hit a 401 together. */
@@ -294,9 +315,28 @@ class WorkspaceApi {
     return `${API_URL}/v1/events/stream?${params}`;
   }
 
+  /**
+   * The workspace-level live stream (GET /v1/events/live, beta). Read with
+   * fetch rather than EventSource so credentials travel in headers and a 404
+   * ("not enabled for this workspace") is distinguishable from a network drop.
+   * Rebuilt on every (re)connect, so a refreshed ID token is picked up.
+   */
+  getLiveStreamRequest(): { url: string; headers: Record<string, string> } {
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const params = new URLSearchParams({ network: this.workspaceId });
+    return { url: `${API_URL}/v1/events/live?${params}`, headers };
+  }
+
   /** Whether configure() has run with a non-empty workspace id. */
   isConfigured(): boolean {
     return this.workspaceId !== '';
+  }
+
+  /** The workspace requests go to; '' before configure(). */
+  currentWorkspaceId(): string {
+    return this.workspaceId;
   }
 
   /**
@@ -359,7 +399,7 @@ class WorkspaceApi {
   // ---------------------------------------------------------------------------
 
   async getWorkspace(): Promise<Workspace> {
-    return this.request<Workspace>(`/v1/workspaces/${this.workspaceId}`);
+    return this.request<Workspace>(`/v1/workspaces/${this.workspaceId}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async updateWorkspace(updates: { name?: string; settings?: Record<string, unknown>; browserfabric_api_key?: string; require_login?: boolean }): Promise<Workspace> {
@@ -449,14 +489,14 @@ class WorkspaceApi {
    * that was already paired keeps its node id when it redeems a new code, so
    * this — not a new entry in the node list — is how such a pairing shows.
    */
-  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; nodeId: string | null; expired: boolean }> {
+  async getPairingCodeStatus(code: string): Promise<{ redeemed: boolean; redeemedAt?: string | null; nodeId: string | null; expired: boolean }> {
     return this.request(`/v1/workspaces/${this.requireWorkspace()}/pairing-codes/${encodeURIComponent(code)}`);
   }
 
   /** Queue a remote agent-management command for a node (owner/admin only). */
   async enqueueNodeCommand(
     nodeId: string,
-    action: 'create_agent' | 'configure_agent' | 'start_agent' | 'stop_agent' | 'remove_agent' | 'detect_runtimes' | 'list_dir' | 'probe_agent' | 'list_models',
+    action: 'login_start' | 'login_status' | 'login_input' | 'login_cancel' | 'credential_key' | 'create_agent' | 'configure_agent' | 'start_agent' | 'stop_agent' | 'remove_agent' | 'detect_runtimes' | 'list_dir' | 'probe_agent' | 'list_models' | 'list_local_sessions' | 'import_local_session',
     args: Record<string, unknown> = {},
   ): Promise<NodeCommand> {
     return this.request<NodeCommand>(`/v1/nodes/${nodeId}/commands`, {
@@ -465,9 +505,14 @@ class WorkspaceApi {
     });
   }
 
+  /** One remote command's status (its result data only for the device's owner). */
+  async getNodeCommand(nodeId: string, commandId: string): Promise<NodeCommand> {
+    return this.request<NodeCommand>(`/v1/nodes/${nodeId}/commands/${encodeURIComponent(commandId)}`);
+  }
+
   /** Recent remote commands for a node (to show pending/done status). */
-  async listNodeCommands(nodeId: string): Promise<NodeCommand[]> {
-    return this.request<NodeCommand[]>(`/v1/nodes/${nodeId}/commands`);
+  async listNodeCommands(nodeId: string, limit?: number): Promise<NodeCommand[]> {
+    return this.request<NodeCommand[]>(`/v1/nodes/${nodeId}/commands${limit ? `?limit=${limit}` : ''}`);
   }
 
   /** Remove/forget a node from the workspace (owner/admin only). */
@@ -778,7 +823,7 @@ class WorkspaceApi {
   async discover(readAt?: Record<string, number>): Promise<NetworkDiscovery> {
     const params = new URLSearchParams({ network: this.workspaceId });
     if (readAt) params.set('read_at', JSON.stringify(Object.fromEntries(Object.entries(readAt).filter(([id]) => !id.startsWith('dm:')).slice(-100))));
-    return this.request<NetworkDiscovery>(`/v1/discover?${params}`);
+    return this.request<NetworkDiscovery>(`/v1/discover?${params}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   /** Get network profile metadata. */
@@ -871,6 +916,28 @@ class WorkspaceApi {
   }
 
   // ---------------------------------------------------------------------------
+  // Dictation — optional; off unless the server has a speech server set up
+  // ---------------------------------------------------------------------------
+
+  async getVoiceConfig(): Promise<{ enabled: boolean }> {
+    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
+  async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
+    const form = new FormData();
+    form.append('file', audio, 'command.wav');
+    form.append('context', JSON.stringify(context));
+    form.append('network', this.requireWorkspace());
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const res = await fetch(`${API_URL}/v1/voice/command`, { method: 'POST', body: form, headers, cache: 'no-store', signal });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (await res.json()).data as VoiceResult;
+  }
+
+  // ---------------------------------------------------------------------------
   // Messages — via ONM events
   // ---------------------------------------------------------------------------
 
@@ -885,8 +952,13 @@ class WorkspaceApi {
     /** Emails of people @mentioned — the backend notifies each of them. */
     mentionedHumans?: string[],
     replyTo?: string,
+    /** Extra event metadata, e.g. `yumi_setup` for a setup choice tapped in a Yumi message. */
+    metadata?: Record<string, unknown>,
+    /** The same key on a retry stores the message once, however many attempts reach the server. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source: `human:${senderId || senderName}`,
       target: `channel/${channelName}`,
@@ -901,6 +973,7 @@ class WorkspaceApi {
         ...(mentionedHumans && mentionedHumans.length > 0 ? { mentioned_humans: mentionedHumans } : {}),
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       },
+      ...(metadata ? { metadata } : {}),
       visibility: 'channel',
     });
   }
@@ -925,14 +998,20 @@ class WorkspaceApi {
     senderId?: string,
     source = 'human:user',
     replyTo?: string,
+    metadata?: Record<string, unknown>,
+    attachments?: { fileId: string; filename: string; contentType: string; url: string }[],
+    /** See sendMessage. */
+    idempotencyKey?: string,
   ): Promise<ONMEvent> {
     const isAgent = counterpart.startsWith('openagents:');
     return this.sendEvent({
+      idempotencyKey,
       type: 'workspace.message.posted',
       source,
       target: counterpart,
       payload: {
         content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         sender_type: 'human',
         ...(senderId ? { sender_id: senderId } : {}),
@@ -940,6 +1019,7 @@ class WorkspaceApi {
         sender_name: senderName,
       },
       metadata: {
+        ...metadata,
         target_agents: isAgent
           ? [counterpart.replace(/^openagents:/, '')]
           : ['__no_response__'],
@@ -1019,16 +1099,25 @@ class WorkspaceApi {
       /** Fraction uploaded, 0–1. Never fires if the browser can't measure it. */
       onProgress?: (fraction: number) => void;
       signal?: AbortSignal;
+      /** Explicit destination; empty string means workspace root. */
+      folder?: string;
     },
   ): Promise<WorkspaceFile> {
     const formData = new FormData();
-    formData.append('file', file);
+    const explicitFolder = options?.folder !== undefined;
+    if (explicitFolder) {
+      formData.append('files', file, file.name.split('/').pop() || file.name);
+      formData.append('path', options.folder!);
+      formData.append('on_conflict', 'rename');
+    } else {
+      formData.append('file', file);
+    }
     formData.append('network', this.workspaceId);
     if (channelName) formData.append('channel_name', channelName);
 
     return new Promise<WorkspaceFile>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', `${API_URL}/v1/files`);
+      xhr.open('POST', `${API_URL}/v1/files${explicitFolder ? '/upload' : ''}`);
       if (this.token) xhr.setRequestHeader('X-Workspace-Token', this.token);
       if (this.bearerToken) xhr.setRequestHeader('Authorization', `Bearer ${this.bearerToken}`);
 
@@ -1044,7 +1133,13 @@ class WorkspaceApi {
           return;
         }
         try {
-          resolve(mapFileResponse(JSON.parse(xhr.responseText).data));
+          const data = JSON.parse(xhr.responseText).data;
+          const uploaded = explicitFolder ? data.files?.[0] : data;
+          if (!uploaded) {
+            reject(new Error(data.skipped?.[0]?.detail || data.skipped?.[0]?.reason || 'Upload failed'));
+            return;
+          }
+          resolve(mapFileResponse(uploaded));
         } catch {
           reject(new Error('Upload failed: malformed response'));
         }
@@ -1072,22 +1167,35 @@ class WorkspaceApi {
    * drops folders and makes their counts shrink as new files arrive, so we
    * walk the pages until we have them all.
    */
-  async listFiles(): Promise<{ files: WorkspaceFile[]; total: number }> {
+  async listFiles(): Promise<{ files: WorkspaceFile[]; total: number; storage?: WorkspaceFileStorage }> {
     const PAGE_SIZE = 200; // the endpoint's hard ceiling
     const MAX_PAGES = 25;  // 5k files: a backstop, not an expected limit
     const files: WorkspaceFile[] = [];
     let total = 0;
+    let storage: WorkspaceFileStorage | undefined;
 
     for (let page = 0; page < MAX_PAGES; page++) {
-      const raw = await this.request<{ files: Record<string, unknown>[]; total: number }>(
+      const raw = await this.request<{
+        files: Record<string, unknown>[];
+        total: number;
+        storage?: { used_bytes: number; active_bytes: number; trash_bytes: number; limit_bytes: number | null };
+      }>(
         `/v1/files?network=${this.workspaceId}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`
       );
       total = raw.total;
+      if (page === 0 && raw.storage) {
+        storage = {
+          usedBytes: raw.storage.used_bytes,
+          activeBytes: raw.storage.active_bytes,
+          trashBytes: raw.storage.trash_bytes,
+          limitBytes: raw.storage.limit_bytes,
+        };
+      }
       files.push(...raw.files.map(mapFileResponse));
       if (raw.files.length < PAGE_SIZE || files.length >= total) break;
     }
 
-    return { files, total };
+    return { files, total, storage };
   }
 
   /** Download bytes as the signed-in viewer, including for headerless image elements. */
@@ -1096,7 +1204,7 @@ class WorkspaceApi {
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
     const response = await fetch(`${API_URL}/v1/files/${encodeURIComponent(fileId)}`, { headers, signal, cache: 'no-store' });
-    if (!response.ok) throw new Error(`File download failed (${response.status})`);
+    if (!response.ok) throw new FileFetchError(response.status);
     return response;
   }
 
@@ -1481,7 +1589,8 @@ class WorkspaceApi {
     const headers: Record<string, string> = {};
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
-    const response = await fetch(this.getBrowserScreenshotUrl(tabId), { headers, signal, cache: 'no-store' });
+    // passive: thumbnails must not keep the tab awake or wake a sleeping tab.
+    const response = await fetch(`${this.getBrowserScreenshotUrl(tabId)}&passive=1`, { headers, signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`Browser screenshot failed (${response.status})`);
     return response;
   }
@@ -1553,12 +1662,23 @@ class WorkspaceApi {
   async getAgentCatalog(): Promise<AgentCatalogEntry[]> {
     // Bounded, so a slow backend fails the attempt (and the caller retries)
     // instead of leaving the add-agent gallery waiting indefinitely.
-    return this.request<AgentCatalogEntry[]>('/v1/agent-catalog', { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
+    const entries = await this.request<AgentCatalogEntry[]>('/v1/agent-catalog', { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
+    return Array.isArray(entries) ? entries.map(currentCatalogEntry) : entries;
   }
 
   /** Fetch full detail for one agent type (install/uninstall + supported models). */
   async getAgentCatalogDetail(agentType: string): Promise<AgentCatalogDetail> {
-    return this.request<AgentCatalogDetail>(`/v1/agent-catalog/${encodeURIComponent(agentType)}`);
+    const cached = this.agentDetailCache.get(agentType);
+    if (cached && cached.expiresAt > Date.now()) return cached.promise;
+    const promise = this.request<AgentCatalogDetail>(`/v1/agent-catalog/${encodeURIComponent(agentType)}`, {
+      signal: AbortSignal.timeout(8_000),
+    }).then(currentCatalogEntry);
+    this.agentDetailCache.set(agentType, { expiresAt: Date.now() + 60_000, promise });
+    try { return await promise; }
+    catch (error) {
+      if (this.agentDetailCache.get(agentType)?.promise === promise) this.agentDetailCache.delete(agentType);
+      throw error;
+    }
   }
 
   /**
@@ -1743,6 +1863,44 @@ class WorkspaceApi {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Agents from other apps (ChatGPT, Grok, Claude, Meta AI) over MCP
+  // ---------------------------------------------------------------------------
+
+  async listExternalAgents(): Promise<ExternalAgent[]> {
+    const res = await this.request<{ external_agents: ExternalAgent[] }>(
+      `/v1/external-agents?network=${this.requireWorkspace()}`
+    );
+    return res.external_agents;
+  }
+
+  async addExternalAgent(agentName: string, app: ExternalAgentApp, displayName?: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>('/v1/external-agents', {
+      method: 'POST',
+      body: JSON.stringify({ network: this.requireWorkspace(), agent_name: agentName, app, display_name: displayName || null }),
+    });
+  }
+
+  /** A fresh link code and setup message, to connect or reconnect the other app. */
+  async newExternalAgentLinkCode(agentName: string): Promise<ExternalAgentSetup> {
+    return this.request<ExternalAgentSetup>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/link-code?network=${this.requireWorkspace()}`, { method: 'POST' });
+  }
+
+  /** Set the wake-up webhook; an empty address clears it. Omit the key to keep the saved one. */
+  async setExternalAgentWebhook(agentName: string, url: string, key?: string): Promise<ExternalAgent> {
+    return this.request<ExternalAgent>(
+      `/v1/external-agents/${encodeURIComponent(agentName)}?network=${this.requireWorkspace()}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ webhook_url: url, ...(key !== undefined && { webhook_key: key }) }),
+      });
+  }
+
+  async testExternalAgentWebhook(agentName: string): Promise<{ ok: boolean; status: number | null; error: string | null }> {
+    return this.request(
+      `/v1/external-agents/${encodeURIComponent(agentName)}/test-webhook?network=${this.requireWorkspace()}`, { method: 'POST' });
+  }
+
   /** Mint a one-time Google OAuth consent URL. Authenticated via headers so
    * the workspace token never appears in a URL (logs, browser history). */
   async getGoogleOAuthUrl(agentName: string, model: string): Promise<{ url: string }> {
@@ -1796,6 +1954,17 @@ class WorkspaceApi {
     });
   }
 
+  /**
+   * Hand a sent message to several agents at once (a message sent without an
+   * @). Agents it already went to are skipped, so a retry after a partial
+   * failure dispatches each one once; `results` says how each went.
+   */
+  async assignRoutingAgents(messageId: string, agents: string[]): Promise<RoutingAssignment> {
+    return this.request(`/v1/events/${encodeURIComponent(messageId)}/routing?network=${encodeURIComponent(this.requireWorkspace())}`, {
+      method: 'POST', body: JSON.stringify({ agents, reclassify: true }),
+    });
+  }
+
   /** Send an event through the mod pipeline. */
   async sendEvent(event: {
     type: string;
@@ -1804,11 +1973,14 @@ class WorkspaceApi {
     payload?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
     visibility?: string;
+    /** Messages only: a UUID that makes a resent message a no-op on the server. */
+    idempotencyKey?: string;
   }): Promise<ONMEvent> {
     const network = this.requireWorkspace();
+    const { idempotencyKey, ...rest } = event;
     return this.request<ONMEvent>('/v1/events', {
       method: 'POST',
-      body: JSON.stringify({ ...event, network }),
+      body: JSON.stringify({ ...rest, network, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) }),
     });
   }
 
@@ -2379,6 +2551,14 @@ class WorkspaceApi {
     return toRoutineItem(raw);
   }
 
+  async routineRuns(id: string): Promise<{ runs: RoutineRun[] }> {
+    return this.request(`/v1/routines/${encodeURIComponent(id)}/runs?${new URLSearchParams({network: this.workspaceId})}`);
+  }
+
+  async runRoutine(id: string): Promise<void> {
+    await this.request(`/v1/routines/${encodeURIComponent(id)}/run?${new URLSearchParams({network: this.workspaceId})}`, {method: 'POST'});
+  }
+
   async cancelRoutine(routineId: string): Promise<void> {
     await this.request<unknown>(`/v1/routines/${routineId}`, { method: 'DELETE' });
   }
@@ -2450,6 +2630,21 @@ class WorkspaceApi {
       body: JSON.stringify({ network: this.requireWorkspace(), markers }),
     });
     return raw?.markers ?? {};
+  }
+
+  /** One of the signed-in person's own settings, shared by all their
+   *  devices. `persisted` is false for token-only callers (nothing kept). */
+  async getPersonalSetting<T>(key: string): Promise<{ value: T | null; persisted: boolean }> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    const raw = await this.request<{ value?: T | null; persisted?: boolean }>(`/v1/personal-settings/${encodeURIComponent(key)}?${params}`);
+    return { value: raw?.value ?? null, persisted: !!raw?.persisted };
+  }
+
+  async putPersonalSetting<T>(key: string, value: T): Promise<void> {
+    await this.request<unknown>(`/v1/personal-settings/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ network: this.requireWorkspace(), value }),
+    });
   }
 
   /** Mark the caller's unread DM / mention rows for one thread or DM read. */
@@ -2782,9 +2977,25 @@ class WorkspaceApi {
     return { items: raw?.items || [] };
   }
 
-  /** "Why can I see this?" for the caller. */
-  async explainAccess(resourceKind: ResourceKind, resourceId: string): Promise<AccessExplanation> {
+  /** Tokens agents reported for their replies, summed for the usage page. */
+  async getTokenUsage(days: UsageRange, scope?: UsageScope, agent?: string | null): Promise<UsageSummary> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), days: String(days) });
+    if (scope) params.set('scope', scope);
+    if (agent) params.set('agent', agent);
+    return parseUsageSummary(await this.request<Record<string, unknown>>(`/v1/usage?${params}`));
+  }
+
+  /** What the workspace recorded of an agent's work (replies, threads) over the last 7 and 30 days. */
+  async getAgentUsage(agentName: string): Promise<AgentUsage> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    return this.request<AgentUsage>(`/v1/agents/${encodeURIComponent(agentName)}/usage?${params}`);
+  }
+
+  /** "Why can I see this?" for the caller — or, with `right`, whether they may
+   * do that (`act` is what editing a file's content takes). */
+  async explainAccess(resourceKind: ResourceKind, resourceId: string, right?: 'read' | 'act'): Promise<AccessExplanation> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), resource_kind: resourceKind, resource_id: resourceId });
+    if (right) params.set('right', right);
     return this.request<AccessExplanation>(`/v1/access/explain?${params}`);
   }
 
@@ -2799,7 +3010,7 @@ class WorkspaceApi {
   }
 
   async resolveThreadLink(id: string): Promise<{ id: string; session_id: string }> {
-    return this.request(`/v1/thread-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+    return this.request(`/v1/thread-links/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(8_000) });
   }
 
   async publishWebProject(body: ProjectUpload, id?: string): Promise<{id: string; revision: string}> {
@@ -2811,6 +3022,16 @@ class WorkspaceApi {
   async previewWebProject(id: string): Promise<ProjectPreview> {
     const result = await this.request<ProjectPreview>(`/v1/web-projects/${encodeURIComponent(id)}/preview?network=${encodeURIComponent(this.requireWorkspace())}`, {method:'POST'});
     return {...result,preview_path:getProjectPreviewUrl(result.preview_path, API_URL)};
+  }
+
+  async createLivePreview(body: { url: string; title?: string; channel_name?: string; visibility: 'private' | 'inherit' }): Promise<{ id: string; title: string; url: string }> {
+    return this.request('/v1/live-previews', { method: 'POST', body: JSON.stringify({ ...body, network: this.requireWorkspace() }) });
+  }
+  async getLivePreview(id: string): Promise<LivePreview> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+  async getLivePreviewStatus(id: string): Promise<LivePreviewStatus> {
+    return this.request(`/v1/live-previews/${encodeURIComponent(id)}/status?network=${encodeURIComponent(this.requireWorkspace())}`, { signal: AbortSignal.timeout(15_000) });
   }
 
   async getThreadArtifact(channel: string): Promise<ThreadArtifactSetting> {
@@ -2840,10 +3061,15 @@ class WorkspaceApi {
   }
 
   /** Copy a thread's settings, agents and history into a new private thread. */
-  async forkChannel(channel: string, title?: string): Promise<{ name: string; title: string | null }> {
+  async forkChannel(channel: string, title?: string, maxMessages?: number): Promise<{ name: string; title: string | null }> {
     return this.request(`/v1/channels/${encodeURIComponent(channel)}/fork`, {
       method: 'POST',
-      body: JSON.stringify({ network: this.requireWorkspace(), ...(title ? { title } : {}) }),
+      body: JSON.stringify({
+        network: this.requireWorkspace(),
+        ...(title ? { title } : {}),
+        // Omitted copies the whole history; a number copies only the newest messages.
+        ...(maxMessages !== undefined ? { max_messages: maxMessages } : {}),
+      }),
     });
   }
 
@@ -2909,6 +3135,23 @@ class WorkspaceApi {
     });
     return mapFileResponse(raw);
   }
+}
+
+/** GET /v1/agents/{agent}/usage. Times are unix ms. */
+export interface AgentUsage {
+  agent_name: string;
+  generated_at: number;
+  windows: { days: number; since: number; replies: number; threads: number }[];
+}
+
+/** POST /v1/events/{id}/routing with several agents. `results[agent]` is
+ * `assigned`, `already_assigned`, or why that agent was refused. */
+export interface RoutingAssignment {
+  status: string;
+  agent?: string;
+  agents?: string[];
+  assignment_event_ids?: Record<string, string>;
+  results?: Record<string, string>;
 }
 
 export const workspaceApi = new WorkspaceApi();

@@ -126,6 +126,10 @@ def get_or_create_user(db: Session, claims: dict) -> Optional[User]:
     email = (claims.get("email") or "").strip().lower()
     if not email:
         return None
+    if email.endswith("@guest.invalid"):
+        # A reserved domain: existing messages may carry guest addresses
+        # under it. No sign-in may ever claim one of them.
+        return None
 
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     verified = bool(claims.get("email_verified"))
@@ -462,7 +466,9 @@ def verify_workspace_access(
             )
         ).scalar_one_or_none()
         if node is not None:
-            return True
+            # A limited connection (scope_channel set) is never workspace-wide
+            # trust. This server makes none; an existing one is refused.
+            return not node.scope_channel
 
     # 2. Member identity (membership row or legacy email match).
     if db is not None:

@@ -91,3 +91,19 @@ def test_get_current_url_sends_probe_flag():
     out = asyncio.run(mgr.get_current_url(TAB))
     assert out == {"url": "https://x/y", "title": "Y", "hibernated": False}
     assert mgr._bf_call.call_args[0][1] == {"probe": True}
+
+
+def test_passive_screenshot_sends_probe_flag():
+    import base64
+    mgr = _cloud_manager()
+    mgr._bf_call = AsyncMock(return_value={"result": {"screenshot": base64.b64encode(b"img").decode()}})
+    assert asyncio.run(mgr.screenshot(TAB, passive=True)) == b"img"
+    assert mgr._bf_call.call_args[0][1] == {"full_page": False, "probe": True}
+
+
+def test_normal_screenshot_has_no_probe_flag():
+    import base64
+    mgr = _cloud_manager()
+    mgr._bf_call = AsyncMock(return_value={"result": {"screenshot": base64.b64encode(b"img").decode()}})
+    asyncio.run(mgr.screenshot(TAB))
+    assert mgr._bf_call.call_args[0][1] == {"full_page": False}

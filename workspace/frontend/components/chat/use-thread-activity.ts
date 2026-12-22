@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useWorkspace } from '@/lib/workspace-context';
 import type { WorkspaceMessage } from '@/lib/types';
 import { TERMINAL_STATUS_RE } from './chat-message-groups';
@@ -23,25 +23,23 @@ export function useThreadActivity(currentSessionId: string | null, chatLogMessag
     const lastMsg = chatLogMessages[chatLogMessages.length - 1];
     if (lastMsg) {
       const isWorking = !isTerminalStatus(lastMsg) && isWorkingType(lastMsg);
-      updateLastMessage(currentSessionId, lastMsg.senderName, lastMsg.content, isWorking, lastMsg.senderType === 'agent');
+      const sentAt = lastMsg.createdAt ? Date.parse(lastMsg.createdAt) : NaN;
+      updateLastMessage(currentSessionId, lastMsg.senderName, lastMsg.content, isWorking, lastMsg.senderType === 'agent', Number.isFinite(sentAt) ? sentAt : undefined);
     } else {
       updateLastMessage(currentSessionId, '', '', false, false);
     }
   }, [currentSessionId, chatLogMessages, updateLastMessage]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Track whether the agent is actively working in this session
-  const prevActiveSessionRef = useRef<string | null>(null);
+  // Track whether the agent is actively working in this session.
+  //
+  // Leaving a thread must not clear its state: while it was open the
+  // background poll marked its latest event as seen, so nothing would set it
+  // active again until the agent posted something new — the sidebar shimmer
+  // vanished for the rest of the run. The state last derived here stays put,
+  // and the poll updates it when the next event arrives. Likewise an empty
+  // list means "still loading", not "idle".
   useEffect(() => {
-    // Clear active state for previously viewed session when switching
-    if (prevActiveSessionRef.current && prevActiveSessionRef.current !== currentSessionId) {
-      setSessionActive(prevActiveSessionRef.current, false);
-    }
-    prevActiveSessionRef.current = currentSessionId;
-
-    if (!currentSessionId || displayMessages.length === 0) {
-      if (currentSessionId) setSessionActive(currentSessionId, false);
-      return;
-    }
+    if (!currentSessionId || displayMessages.length === 0) return;
     const lastMsg = displayMessages[displayMessages.length - 1];
     const isAgentWorking = lastMsg.senderType === 'agent' && !isTerminalStatus(lastMsg) && isWorkingType(lastMsg);
     setSessionActive(currentSessionId, isAgentWorking);

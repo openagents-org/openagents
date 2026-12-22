@@ -10,15 +10,16 @@ import asyncio
 import hashlib
 import json as _json
 import logging
+import time
 from types import SimpleNamespace
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import and_, cast, func, or_, select, Text
-from sqlalchemy.orm import Session
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, cast, func, or_, select, Text, union_all
+from sqlalchemy.orm import Session, aliased
 from starlette.concurrency import run_in_threadpool
 
 from app import cache
@@ -29,7 +30,7 @@ from app.response import ResponseCode, json_response, success_response
 from app.routers.network import _verify_workspace_access, _workspace_filter
 from app.services.unread_window import unread_cutoff_ms
 from app.services.read_state import stream_allows as read_state_stream_allows
-from app.services.poll_queries import dm_generation, event_type_filter, poll_generation, resume_cursor, stream_head
+from app.services.poll_queries import POLL_PREFIXES, dm_generation, event_type_filter, poll_generation, resume_cursor, stream_head, workspace_types_matching
 from openagents.core.onm_events import Event
 from openagents.core.onm_mods import EventRejected, PipelineContext
 
@@ -39,9 +40,6 @@ router = APIRouter(prefix="/v1", tags=["Events"])
 
 POLL_CACHE_TTL_SECONDS = 1.5
 EMPTY_CONTROL_POLL_CACHE_TTL_SECONDS = 10.0
-# DM writes change the key, so this only bounds memory and idle viewers'
-# recomputation (see poll_queries.dm_generation).
-CONVERSATION_PAIRS_CACHE_TTL_SECONDS = 600.0
 
 
 def _poll_cache_ttl(event_type, response):
@@ -222,7 +220,8 @@ def _resolve_and_auth_cached(db, network, token, authorization):
         device_workspace_id = db.execute(
             select(Node.workspace_id)
             .join(Workspace, Workspace.id == Node.workspace_id)
-            .where(Node.token == token, _workspace_filter(network), Workspace.status != "deleted")
+            .where(Node.token == token, _workspace_filter(network), Workspace.status != "deleted",
+                   Node.scope_channel.is_(None))
         ).scalar_one_or_none()
         if device_workspace_id is not None:
             return str(device_workspace_id), None, True, None
@@ -569,6 +568,9 @@ def send_event(
         # Wake agents watching this thread / this sender (bounded subscriptions).
         from app.services.watches import notify_watchers
         background_tasks.add_task(notify_watchers, str(workspace.id), event_snapshot)
+        # Wake agents that live in another app (webhook or MCP Events).
+        from app.services.external_agents import deliver_for_event
+        background_tasks.add_task(deliver_for_event, str(workspace.id), event_snapshot)
 
     return success_response({
         "id": result.id,
@@ -597,10 +599,8 @@ def recall_message(
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if viewer.kind != "human" or not viewer.email:
         raise HTTPException(403, "Sign in as the message sender")
-    original = db.execute(select(EventRecord).where(
-        EventRecord.id == event_id, EventRecord.network_id == workspace.id,
-        EventRecord.type == "workspace.message.posted",
-    ).with_for_update()).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    original = event_by_id(db, event_id, workspace.id, type="workspace.message.posted", lock=True)
     if not original or original.source.lower() != f"human:{viewer.email.lower()}":
         raise HTTPException(403, "Only the sender can recall this message")
     if original.target.startswith("channel/"):
@@ -665,6 +665,93 @@ def recall_message(
 class RoutingChoiceRequest(BaseModel):
     agent: Optional[str] = None  # null dismisses the pending request
     reclassify: bool = False  # Explicit sender action on a human-directed message.
+    # Several agents at once, for a message sent without an @ (reclassify
+    # only). Agents it already went to are skipped, so a retry after a partial
+    # failure dispatches each agent once. Each entry is a row lock and a full
+    # dispatch, one after another, so the list is capped.
+    agents: Optional[list[str]] = Field(default=None, max_length=20)
+
+
+class _AssignmentRefused(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _assigned_agents(choice) -> list:
+    """Agents a routing choice has dispatched the message to, oldest first."""
+    if not isinstance(choice, dict) or choice.get("status") != "assigned":
+        return []
+    agents = [a for a in (choice.get("agents") or []) if isinstance(a, str)]
+    if not agents and isinstance(choice.get("agent"), str):
+        agents = [choice["agent"]]
+    return agents
+
+
+def _dispatch_assignment(db, workspace, channel, original, choice, agent, viewer, x_workspace_token, authorization,
+                         *, reclassify: bool, record):
+    """Re-post `original` to `agent` through the normal pipeline and commit.
+
+    `record(event_id)` updates the original's routing_choice in the same
+    transaction. Returns the posted event's snapshot; raises
+    _AssignmentRefused when the agent may not take it.
+    """
+    from copy import deepcopy
+    from app.models import WorkspaceMember
+    from app.services.thread_agent_requests import request_access
+    from app.services.workflow import get_active_run
+    member = db.get(WorkspaceMember, (str(workspace.id), agent))
+    if (not member or member.status == "removed"
+            or (reclassify and member.status != "online")
+            or not db.get(ChannelMember, (channel.id, agent))
+            or request_access(db, str(workspace.id), channel, member, viewer.email.lower()) == "no"):
+        raise _AssignmentRefused(403, "This agent is no longer available to you in this thread")
+    if get_active_run(db, str(workspace.id), channel.name):
+        raise _AssignmentRefused(409, "A workflow is now running in this thread")
+    payload = deepcopy(original.payload or {})
+    if choice.get("continuation"):
+        from app.services.completion_routing import latest_human, bounded
+        from app.mods.workspace_mod import _agent_chat_stopped
+        root = latest_human(db, workspace.id, original.target)
+        if not root or root.id != choice.get('root_id') or _agent_chat_stopped(db, workspace, channel):
+            raise _AssignmentRefused(409, "This request was stopped or superseded by a newer message")
+        payload = {"content": "Continue this request: " + bounded((root.payload or {}).get('content'))
+                   + "\nNext task: " + str(choice.get('task') or 'Determine and complete the remaining work.')
+                   + "\nLatest agent result (context):\n" + bounded((original.payload or {}).get('content'))}
+    payload.update({"sender_email": viewer.email.lower(), "sender_id": viewer.email.lower(),
+                    "message_type": "chat"})
+    event = Event(type="workspace.message.posted", source=f"human:{viewer.email.lower()}",
+        target=original.target, visibility=original.visibility or "channel", payload=payload,
+        metadata={"routing_assignment": {"message_id": original.id, "agent": agent, "thread_id": channel.id},
+                  "acting_for": viewer.email.lower()})
+    record(event.id)
+    context = PipelineContext(network_id=str(workspace.id), agent_address=event.source,
+        db=db, workspace=workspace, token=x_workspace_token, bearer_token=_extract_bearer(authorization),
+        routing_assignment_agent=agent)
+    try:
+        result = asyncio.run(pipeline.process(event, context))
+        if result is None:
+            raise _AssignmentRefused(403, "Could not assign this request")
+        db.commit()
+    except EventRejected as exc:
+        db.rollback()
+        raise _AssignmentRefused(403, exc.reason or "Could not assign this request") from exc
+    except Exception:
+        db.rollback()
+        raise
+    _invalidate_poll_cache(str(workspace.id), result.type)
+    snapshot = {"id": result.id, "type": result.type, "source": result.source,
+                "target": result.target, "payload": result.payload, "metadata": result.metadata,
+                "timestamp": result.timestamp}
+    try:
+        cache.publish_event(
+            f"ws:{workspace.id}:events",
+            _json.dumps(snapshot, default=str, separators=(",", ":")).encode(),
+        )
+    except Exception:
+        pass
+    return snapshot
 
 
 @router.post("/events/{event_id}/routing")
@@ -682,24 +769,21 @@ def resolve_routing_choice(
     Lock the original event so double-clicks and retries cannot start two runs.
     The follow-up goes through the normal auth, sharing, and approval pipeline.
     """
-    from copy import deepcopy
     from fastapi import HTTPException
-    from app.models import WorkspaceMember
     from app.services.visibility import resolve_viewer, can_view_channel
-    from app.services.thread_agent_requests import request_access
-    from app.services.workflow import get_active_run
     workspace = db.execute(select(Workspace).where(_workspace_filter(network))).scalar_one_or_none()
     if not workspace or not _verify_workspace_access(workspace, x_workspace_token, authorization):
         raise HTTPException(403, "No access to this workspace")
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if viewer.kind != "human" or not viewer.email:
         raise HTTPException(403, "Sign in as the message sender")
-    original = db.execute(select(EventRecord).where(
-        EventRecord.id == event_id, EventRecord.network_id == workspace.id,
-        EventRecord.type == "workspace.message.posted",
-    ).with_for_update()).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    original = event_by_id(db, event_id, workspace.id, type="workspace.message.posted", lock=True)
     metadata = (original.metadata_ or {}) if original else {}
     choice = metadata.get("routing_choice")
+    requested = list(dict.fromkeys(a for a in (body.agents or []) if isinstance(a, str) and a))
+    if body.agents is not None and (not body.reclassify or not requested):
+        raise HTTPException(400, "Choosing several agents needs reclassify and at least one agent")
     if body.reclassify:
         if not original or original.source.lower() != f"human:{viewer.email.lower()}":
             raise HTTPException(403, "Only the message sender can choose an agent")
@@ -709,10 +793,11 @@ def resolve_routing_choice(
             raise HTTPException(409, "This message cannot be reassigned")
         # Preserve idempotency when the sender retries the same assignment.
         already_assigned = isinstance(choice, dict) and choice.get("status") == "assigned"
-        if not already_assigned and (metadata.get("target_agents") != ["__no_response__"] or not body.agent):
+        if not already_assigned and (metadata.get("target_agents") != ["__no_response__"] or not (body.agent or requested)):
             raise HTTPException(409, "Only human-directed messages can be reassigned")
         if not already_assigned:
-            choice = {"status": "pending", "requester_email": viewer.email.lower(), "candidates": [body.agent]}
+            choice = {"status": "pending", "requester_email": viewer.email.lower(),
+                      "candidates": requested or [body.agent]}
     if not isinstance(choice, dict) or not original.target.startswith("channel/"):
         raise HTTPException(404, "Assignment request not found")
     if viewer.email.lower() != str(choice.get("requester_email", "")).lower():
@@ -721,6 +806,11 @@ def resolve_routing_choice(
         Channel.name == original.target[8:], Channel.status == "active")).scalar_one_or_none()
     if not channel or not can_view_channel(db, str(workspace.id), viewer, channel):
         raise HTTPException(403, "No access to this thread")
+    if requested:
+        if choice.get("continuation"):
+            raise HTTPException(409, "A continuation goes to one agent")
+        return _assign_many(db, workspace, channel, original, choice, requested, viewer,
+                            x_workspace_token, authorization, background_tasks)
     if choice.get("status") != "pending":
         return success_response(choice)
     updated = dict(choice)
@@ -730,62 +820,78 @@ def resolve_routing_choice(
         db.commit()
         _invalidate_poll_cache(str(workspace.id), original.type)
         return success_response(updated)
-    member = db.get(WorkspaceMember, (str(workspace.id), body.agent))
-    if (body.agent not in choice.get("candidates", []) or not member or member.status == "removed"
-            or (body.reclassify and member.status != "online")
-            or not db.get(ChannelMember, (channel.id, body.agent))
-            or request_access(db, str(workspace.id), channel, member, viewer.email.lower()) == "no"):
+    if body.agent not in choice.get("candidates", []):
         raise HTTPException(403, "This agent is no longer available to you in this thread")
-    if get_active_run(db, str(workspace.id), channel.name):
-        raise HTTPException(409, "A workflow is now running in this thread")
-    payload = deepcopy(original.payload or {})
-    if choice.get("continuation"):
-        from app.services.completion_routing import latest_human, bounded
-        from app.mods.workspace_mod import _agent_chat_stopped
-        root = latest_human(db, workspace.id, original.target)
-        if not root or root.id != choice.get('root_id') or _agent_chat_stopped(db, workspace, channel):
-            raise HTTPException(409, "This request was stopped or superseded by a newer message")
-        payload = {"content": "Continue this request: " + bounded((root.payload or {}).get('content'))
-                   + "\nNext task: " + str(choice.get('task') or 'Determine and complete the remaining work.')
-                   + "\nLatest agent result (context):\n" + bounded((original.payload or {}).get('content'))}
-    payload.update({"sender_email": viewer.email.lower(), "sender_id": viewer.email.lower(),
-                    "message_type": "chat"})
-    event = Event(type="workspace.message.posted", source=f"human:{viewer.email.lower()}",
-        target=original.target, visibility=original.visibility or "channel", payload=payload,
-        metadata={"routing_assignment": {"message_id": original.id, "agent": body.agent, "thread_id": channel.id},
-                  "acting_for": viewer.email.lower()})
-    updated.update(status="assigned", agent=body.agent, assignment_event_id=event.id)
-    original.metadata_ = {**(original.metadata_ or {}), "routing_choice": updated}
-    context = PipelineContext(network_id=str(workspace.id), agent_address=event.source,
-        db=db, workspace=workspace, token=x_workspace_token, bearer_token=_extract_bearer(authorization),
-        routing_assignment_agent=body.agent)
+
+    def record(assignment_id):
+        updated.update(status="assigned", agent=body.agent, agents=[body.agent], assignment_event_id=assignment_id)
+        original.metadata_ = {**(original.metadata_ or {}), "routing_choice": updated}
+
     try:
-        result = asyncio.run(pipeline.process(event, context))
-        if result is None:
-            raise HTTPException(403, "Could not assign this request")
-        db.commit()
-    except EventRejected as exc:
-        db.rollback()
-        raise HTTPException(403, exc.reason or "Could not assign this request") from exc
-    except Exception:
-        db.rollback()
-        raise
-    _invalidate_poll_cache(str(workspace.id), result.type)
-    snapshot = {"id": result.id, "type": result.type, "source": result.source,
-                "target": result.target, "payload": result.payload, "metadata": result.metadata,
-                "timestamp": result.timestamp}
-    try:
-        cache.publish_event(
-            f"ws:{workspace.id}:events",
-            _json.dumps(snapshot, default=str, separators=(",", ":")).encode(),
-        )
-    except Exception:
-        pass
+        snapshot = _dispatch_assignment(db, workspace, channel, original, choice, body.agent, viewer,
+                                        x_workspace_token, authorization, reclassify=body.reclassify, record=record)
+    except _AssignmentRefused as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
     from app.services.cloud_agent import invoke_cloud_agents
     from app.services.push import fanout_for_event
     background_tasks.add_task(invoke_cloud_agents, str(workspace.id), snapshot)
     background_tasks.add_task(fanout_for_event, str(workspace.id), snapshot)
     return success_response(updated)
+
+
+def _assign_many(db, workspace, channel, original, choice, requested, viewer,
+                 x_workspace_token, authorization, background_tasks):
+    """Dispatch a sent message to several agents, one commit per agent.
+
+    Each agent is checked and posted to on its own: one that is offline or
+    not shared does not stop the others, and the reply says how each went.
+    The original is locked again before every agent, so a concurrent retry
+    sees what this one already dispatched and skips it.
+    """
+    from app.services.event_lookup import event_by_id
+    from app.services.cloud_agent import invoke_cloud_agents
+    from app.services.push import fanout_for_event
+    results: dict = {}
+    base = dict(choice)
+    for agent in requested:
+        current = event_by_id(db, original.id, workspace.id, type="workspace.message.posted", lock=True)
+        if current is None:
+            results[agent] = "Message not found"
+            continue
+        latest = (current.metadata_ or {}).get("routing_choice")
+        if isinstance(latest, dict) and latest.get("status") == "assigned":
+            base = dict(latest)
+        assigned = _assigned_agents(base)
+        if agent in assigned:
+            results[agent] = "already_assigned"
+            continue
+
+        staged: dict = {}
+
+        def record(assignment_id, agent=agent, assigned=assigned, current=current, staged=staged):
+            ids = dict(base.get("assignment_event_ids") or {})
+            if base.get("agent") and base.get("assignment_event_id") and base["agent"] not in ids:
+                ids[base["agent"]] = base["assignment_event_id"]
+            ids[agent] = assignment_id
+            staged.update(base, status="assigned", agent=assigned[0] if assigned else agent,
+                          agents=[*assigned, agent], assignment_event_ids=ids,
+                          candidates=list(dict.fromkeys([*(base.get("candidates") or []), agent])),
+                          assignment_event_id=base.get("assignment_event_id") or assignment_id)
+            current.metadata_ = {**(current.metadata_ or {}), "routing_choice": dict(staged)}
+
+        try:
+            snapshot = _dispatch_assignment(db, workspace, channel, current, base, agent, viewer,
+                                            x_workspace_token, authorization, reclassify=True, record=record)
+        except _AssignmentRefused as exc:
+            # A refusal after `record` was rolled back with it; `base` never saw it.
+            results[agent] = exc.detail
+            continue
+        base = staged
+        results[agent] = "assigned"
+        background_tasks.add_task(invoke_cloud_agents, str(workspace.id), snapshot)
+        background_tasks.add_task(fanout_for_event, str(workspace.id), snapshot)
+    db.commit()  # release the last lock when nothing was dispatched
+    return success_response({**base, "results": results})
 
 
 # ---------------------------------------------------------------------------
@@ -995,8 +1101,12 @@ def poll_events(
             ).one_or_none()
             if cursor_row is not None:
                 after_position = {"id": cursor_row.id, "timestamp": cursor_row.timestamp}
-                # Use (timestamp, id) tuple to avoid skipping/duplicating events with the same timestamp
+                # Use (timestamp, id) tuple to avoid skipping/duplicating events with the same timestamp.
+                # The implied `timestamp >=` bound is what lets PostgreSQL range-scan
+                # (network_id, timestamp): it cannot use the OR alone, and without
+                # it every at-head poll walked the workspace's entire history.
                 query = query.where(
+                    EventRecord.timestamp >= cursor_row.timestamp,
                     or_(
                         EventRecord.timestamp > cursor_row.timestamp,
                         and_(EventRecord.timestamp == cursor_row.timestamp, EventRecord.id > cursor_row.id),
@@ -1009,6 +1119,7 @@ def poll_events(
             ).one_or_none()
             if cursor_row is not None:
                 query = query.where(
+                    EventRecord.timestamp <= cursor_row.timestamp,
                     or_(
                         EventRecord.timestamp < cursor_row.timestamp,
                         and_(EventRecord.timestamp == cursor_row.timestamp, EventRecord.id < cursor_row.id),
@@ -1021,8 +1132,25 @@ def poll_events(
         if channel:
             query = query.where(EventRecord.target == f"channel/{channel}")
 
+        split_types = None
         if type:
-            query = query.where(event_type_filter(type))
+            matching = None if type in POLL_PREFIXES else workspace_types_matching(db, workspace_id, type)
+            if matching is not None and len(matching) <= 1:
+                # One concrete type (or none): equality lets PostgreSQL range-scan
+                # (network_id, type, ...) instead of reading every other type.
+                query = query.where(EventRecord.type.in_(matching))
+            elif matching is not None and (target or channel):
+                # Several types in one thread: an IN list makes PostgreSQL read
+                # and sort the whole thread (258k rows), and the prefix filter
+                # walks the workspace's timestamp index until it finds enough of
+                # this thread's rows (10-30 s once the thread goes quiet,
+                # 2026-11-25). Instead read each type's newest rows through
+                # (network_id, type, target, timestamp) and merge (see below).
+                split_types = sorted(matching)
+            else:
+                # Workspace-wide: the prefix filter walks the timestamp index,
+                # which finds recent messages quickly.
+                query = query.where(event_type_filter(type))
 
         if exclude_message_types:
             excluded = [t.strip() for t in exclude_message_types.split(",") if t.strip()]
@@ -1094,10 +1222,20 @@ def poll_events(
         # event the main query didn't get to see (at worst a harmless re-scan).
         head_snapshot = stream_head(db, workspace_id, type, channel, target) if target_agents else None
 
-        if sort == "desc":
-            query = query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(limit + 1)
+        def ordered(q, model=EventRecord):
+            if sort == "desc":
+                return q.order_by(model.timestamp.desc(), model.id.desc()).limit(limit + 1)
+            return q.order_by(model.timestamp.asc(), model.id.asc()).limit(limit + 1)
+
+        if split_types:
+            # One ordered, limited index scan per type, then merge: the result is
+            # the same page the prefix filter would return.
+            parts = [ordered(query.where(EventRecord.type == t)).subquery() for t in split_types]
+            merged = union_all(*[select(part) for part in parts]).subquery()
+            merged_event = aliased(EventRecord, merged)
+            query = ordered(select(merged_event), merged_event)
         else:
-            query = query.order_by(EventRecord.timestamp.asc(), EventRecord.id.asc()).limit(limit + 1)
+            query = ordered(query)
         rows = db.execute(query).scalars().all()
 
         has_more = len(rows) > limit
@@ -1233,21 +1371,23 @@ def list_conversations(
     except (ValueError, TypeError):
         return json_response(ResponseCode.BAD_REQUEST, "Invalid DM read markers")
 
-    from app.services.conversation_queries import conversation_pairs_query, conversation_detail_queries
+    from app.services.conversation_queries import conversation_detail_queries
     from app.services.visibility import resolve_viewer
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
-    visibility_filters = [_dm_privacy_clause(_dm_addresses(viewer))] if _dm_viewer_scope(viewer) else []
-    # The aggregation reads a workspace's whole DM history. Its inputs are the
-    # filters plus the DM history itself, so key on exactly those.
-    dm_scope = _dm_viewer_scope(viewer)
-    pairs_key = "v1events:dm-pairs:" + hashlib.sha1("|".join([
-        str(workspace.id), str(limit), agent or "", dm_scope or "", dm_generation(workspace.id),
-    ]).encode("utf-8")).hexdigest()
-    pairs = [SimpleNamespace(**row) for row in cache.json_singleflight(
-        pairs_key, CONVERSATION_PAIRS_CACHE_TTL_SECONDS,
-        lambda: [dict(row._mapping) for row in db.execute(
-            conversation_pairs_query(workspace.id, limit, agent, visibility_filters))],
-    )]
+    # Totals come from one incrementally maintained, workspace-wide summary;
+    # visibility depends only on each pair's participants, so filter per viewer.
+    from app.services.dm_summary import SummaryWarmingError, visible_pairs, workspace_pairs
+    from app.services.poll_queries import dm_rewrite_generation
+    try:
+        all_pairs = workspace_pairs(db, workspace.id, dm_generation(workspace.id), dm_rewrite_generation(workspace.id))
+    except SummaryWarmingError as exc:
+        # Release authentication's transaction immediately; never queue a DB
+        # connection behind a slow history rebuild.
+        db.rollback()
+        from fastapi import HTTPException
+        raise HTTPException(503, str(exc), headers={"Retry-After": "5"}) from exc
+    viewer_addresses = _dm_addresses(viewer) if _dm_viewer_scope(viewer) else None
+    pairs = [SimpleNamespace(**row) for row in visible_pairs(all_pairs, viewer_addresses, agent, limit)]
 
     from app.models import DirectThreadLink, DirectThreadPreference
     # Stored per-person markers (shared across devices) merge with the ones
@@ -1326,15 +1466,15 @@ def latest_per_channel(
     from app.services.visibility import hidden_channel_targets, resolve_viewer
     from app.services.channel_previews import latest_channel_query
     visibility_filters = []
+    hidden_targets = ()
     viewer = resolve_viewer(db, workspace, x_workspace_token, authorization)
     if getattr(viewer, "kind", None) == "human":
         hidden_targets = hidden_channel_targets(db, str(workspace.id), viewer)
-        if hidden_targets:
-            visibility_filters.append(EventRecord.target.notin_(list(hidden_targets)))
         visibility_filters.append(_dm_privacy_clause(viewer.email))
 
     query = latest_channel_query(workspace.id, type, visibility_filters,
-                                 postgres=db.get_bind().dialect.name == 'postgresql')
+                                 postgres=db.get_bind().dialect.name == 'postgresql',
+                                 hidden_targets=hidden_targets)
     rows = db.execute(query).all()
 
     channels = {}
@@ -1427,6 +1567,197 @@ class _StreamVisibility:
 
     def allows(self, event: dict) -> bool:
         return _event_visible_to(event, self.email, self.hidden)
+
+
+# ---------------------------------------------------------------------------
+# GET /v1/events/agent-stream — wake-ups for agent connectors
+# ---------------------------------------------------------------------------
+
+AGENT_STREAM_KEEPALIVE_SECONDS = 15.0
+# Streams end after a few minutes (with jitter) and the connector reconnects
+# at once. That bounds how long a draining server keeps connections during a
+# deploy and re-checks credentials and the rollout allowlist regularly.
+AGENT_STREAM_MAX_SECONDS = 300.0
+AGENT_STREAM_JITTER_SECONDS = 60.0
+
+
+def _authorize_agent_stream(network, token, authorization):
+    """Same credential check as GET /v1/events (workspace, device or bearer)."""
+    db = SessionLocal()
+    try:
+        workspace_id, error, _legacy, _workspace = _resolve_and_auth_cached(db, network, token, authorization)
+        return workspace_id, error
+    finally:
+        db.close()
+
+
+@router.get("/events/agent-stream")
+async def agent_event_stream(
+    request: Request,
+    network: str = Query(...),
+    agent: Optional[str] = Query(None, description="Agent name; defaults to the X-Agent-Name header"),
+    token: Optional[str] = Query(None),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Tell a connector when to poll, instead of it polling on a timer.
+
+    Emits ``event: wake`` with ``{"kinds": [...]}`` (``message`` and/or
+    ``control``) after a commit that may have something for this agent, plus a
+    keepalive comment every 15 s. No event content is sent: the connector runs
+    its normal ``GET /v1/events`` polls, which apply all access rules. Answers
+    404 (``agent_stream_disabled``) unless the workspace is in
+    ``AGENT_STREAM_WORKSPACES``; connectors then keep polling.
+    """
+    import random
+
+    from app.services import agent_stream
+    from app.services.access_model import get_request_agent_name
+
+    agent_name = (agent or get_request_agent_name() or "").strip()
+    if not agent_name:
+        return json_response(ResponseCode.BAD_REQUEST, "Missing agent name (X-Agent-Name header or agent query parameter)")
+    workspace_id, error = await run_in_threadpool(
+        _authorize_agent_stream, network, x_workspace_token or token, authorization,
+    )
+    if error is not None:
+        return error
+    if not await run_in_threadpool(agent_stream.workspace_stream_enabled, workspace_id):
+        return json_response(
+            ResponseCode.NOT_FOUND, "Agent stream is not enabled for this workspace",
+            data={"reason": "agent_stream_disabled"},
+        )
+
+    address = agent_name if agent_name.startswith("openagents:") else f"openagents:{agent_name}"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + AGENT_STREAM_MAX_SECONDS + random.uniform(0, AGENT_STREAM_JITTER_SECONDS)
+
+    async def wakes():
+        sub = agent_stream.hub.subscribe(workspace_id, address)
+        try:
+            # Flush headers at once; proxies may otherwise hold the response.
+            yield ": connected\n\n"
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0 or await request.is_disconnected():
+                    break
+                kinds = await sub.wait(min(AGENT_STREAM_KEEPALIVE_SECONDS, remaining))
+                if kinds:
+                    payload = _json.dumps({"kinds": sorted(kinds)}, separators=(",", ":"))
+                    yield f"event: wake\ndata: {payload}\n\n"
+                else:
+                    yield ": keepalive\n\n"
+            yield "event: reconnect\ndata: {}\n\n"
+        finally:
+            agent_stream.hub.unsubscribe(sub)
+
+    return StreamingResponse(
+        wakes(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /v1/events/live — one workspace-level stream per browser tab
+# ---------------------------------------------------------------------------
+
+LIVE_STREAM_KEEPALIVE_SECONDS = 15.0
+LIVE_STREAM_MAX_SECONDS = 300.0
+LIVE_STREAM_JITTER_SECONDS = 60.0
+
+
+@router.get("/events/live")
+async def live_event_stream(
+    request: Request,
+    network: str = Query(...),
+    token: Optional[str] = Query(None),
+    access_token: Optional[str] = Query(None, description="Bearer token for browsers (EventSource cannot set headers)"),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Everything a web-app tab needs live, on one connection (beta).
+
+    Enabled per workspace (setting ``realtime_stream``, or the
+    ``AGENT_STREAM_WORKSPACES`` allowlist); otherwise 404 and the web app keeps
+    its per-thread stream and timed panel refreshes. Sends:
+
+    * unnamed SSE events: every workspace event this viewer may see, with the
+      same visibility rules as ``/v1/events/stream`` (all threads; the tab
+      picks what it shows);
+    * ``event: wake`` ``{"topics": [...]}``: content-free "refetch this panel"
+      hints (``discover``, ``todos``, ``knowledge``, ``files``, ...);
+    * ``event: resync``: something may have been missed; poll to catch up;
+    * ``event: reconnect`` after 5-6 minutes, and a keepalive every 15 s.
+    """
+    import random
+
+    from app.services import agent_stream
+
+    effective_token = x_workspace_token or token
+    if not authorization and access_token:
+        authorization = f"Bearer {access_token}"
+    scope, error = await run_in_threadpool(
+        _authorize_event_stream, network, effective_token, authorization, None,
+    )
+    if error is not None:
+        return error
+    workspace_id, viewer, dm_scope, hidden = scope
+    if not agent_stream.live_stream_enabled():
+        return json_response(
+            ResponseCode.NOT_FOUND, "Live stream is not enabled on this server",
+            data={"reason": "live_stream_disabled"},
+        )
+    stream_filter = _StreamVisibility(workspace_id, viewer, hidden) if dm_scope else None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LIVE_STREAM_MAX_SECONDS + random.uniform(0, LIVE_STREAM_JITTER_SECONDS)
+
+    async def frames():
+        sub = agent_stream.hub.subscribe_live(workspace_id)
+        try:
+            yield ": connected\n\n"
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0 or await request.is_disconnected():
+                    break
+                events, topics, resync = await sub.wait(min(LIVE_STREAM_KEEPALIVE_SECONDS, remaining))
+                if not (events or topics or resync):
+                    yield ": keepalive\n\n"
+                    continue
+                if resync:
+                    yield "event: resync\ndata: {}\n\n"
+                for data in events:
+                    try:
+                        event = _json.loads(data)
+                        if stream_filter is not None:
+                            await stream_filter.maybe_refresh(event)
+                        if not read_state_stream_allows(event, viewer):
+                            continue
+                        if stream_filter is not None and not stream_filter.allows(event):
+                            continue
+                        yield f"id: {event.get('id', '')}\ndata: {data.decode()}\n\n"
+                    except Exception:
+                        continue
+                if topics:
+                    payload = _json.dumps({"topics": sorted(topics)}, separators=(",", ":"))
+                    yield f"event: wake\ndata: {payload}\n\n"
+            yield "event: reconnect\ndata: {}\n\n"
+        finally:
+            agent_stream.hub.unsubscribe(sub)
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

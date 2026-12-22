@@ -58,6 +58,11 @@ class PersistenceMod(ObserveMod):
             visibility=event.visibility if isinstance(event.visibility, str) else event.visibility,
         )
         db.add(record)
+        for notice in db.info.pop("notices_after_event", []):
+            # A system notice this event caused while being routed (e.g. "the
+            # owner doesn't let guests ask X") belongs right after it.
+            if notice.timestamp is not None and notice.timestamp <= event.timestamp:
+                notice.timestamp = event.timestamp + 1
         db.flush()  # flush, don't commit — the router commits
 
         if event.type.startswith("workspace.message") and event.target.startswith("channel/"):

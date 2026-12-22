@@ -2,7 +2,7 @@
 
 **Status:** Design
 **Created:** 2026-03-03
-**Parent:** [agent_workspace.md](agent_workspace.md), [openagents_network_model.md](../openagents_network_model.md)
+**Parent:** [agent_workspace.md](agent_workspace.md), [openagents_network_model.md](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md)
 
 ---
 

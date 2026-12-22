@@ -8,10 +8,11 @@ they join. Later activity in either thread never reaches the other.
 """
 
 import copy
+import time
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -49,8 +50,79 @@ def _remap_reply(metadata: dict, id_map: dict) -> dict:
     return metadata
 
 
-def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optional[str] = None) -> Channel:
-    """Create and flush the fork of `source`, owned by `owner_email`."""
+def _newest_messages(db: Session, source: Channel, limit: int) -> list:
+    """The newest `limit` messages of `source` that a fork copies, oldest first.
+
+    Status lines and the other skipped rows outnumber real messages several
+    times over, so the newest rows are read in batches until enough messages
+    are found. This reads only the tail of the thread, which is what makes a
+    limited fork of a long thread quick.
+    """
+    if limit <= 0:
+        return []
+    batch = max(limit * 3, 200)
+    picked: list = []
+    cursor = None
+    while len(picked) < limit:
+        stmt = select(EventRecord).where(
+            EventRecord.network_id == source.workspace_id,
+            EventRecord.target == f"channel/{source.name}",
+            EventRecord.type == "workspace.message.posted",
+        )
+        if cursor is not None:
+            stmt = stmt.where(or_(
+                EventRecord.timestamp < cursor[0],
+                and_(EventRecord.timestamp == cursor[0], EventRecord.id < cursor[1]),
+            ))
+        rows = db.execute(
+            stmt.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(batch)
+        ).scalars().all()
+        for row in rows:
+            if _forkable(row):
+                picked.append(row)
+                if len(picked) == limit:
+                    break
+        if len(rows) < batch:
+            break
+        cursor = (rows[-1].timestamp, rows[-1].id)
+    picked.reverse()
+    return picked
+
+
+def _source_messages(db: Session, source: Channel) -> list:
+    """Every message row of `source`, oldest first.
+
+    A long thread's rows are spread over thousands of table pages, and most
+    are not in memory for a thread nobody has open. PostgreSQL's default plan
+    here (an ordered index scan; it expects a handful of rows) fetches those
+    pages one at a time: 7–18 s for 2,000–8,000 rows in production, and past
+    the 30 s statement limit for the longest threads, so the fork failed.
+    With index scans off for this one statement it collects the pages first
+    and reads them ahead in bulk, which measured 0.7–2.6 s on threads of the
+    same size.
+    """
+    stmt = select(EventRecord).where(
+        EventRecord.network_id == source.workspace_id,
+        EventRecord.target == f"channel/{source.name}",
+        EventRecord.type == "workspace.message.posted",
+    ).order_by(EventRecord.timestamp, EventRecord.id)
+    if db.get_bind().dialect.name != "postgresql":
+        return db.execute(stmt).scalars().all()
+    # SET LOCAL lasts until the transaction ends; put the planner back for the
+    # statements that follow in this request.
+    db.execute(text("SET LOCAL enable_indexscan = off"))
+    records = db.execute(stmt).scalars().all()
+    db.execute(text("SET LOCAL enable_indexscan = on"))
+    return records
+
+
+def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optional[str] = None,
+                 max_messages: Optional[int] = None) -> Channel:
+    """Create and flush the fork of `source`, owned by `owner_email`.
+
+    `max_messages` copies only that many of the newest messages (0 copies
+    none); None copies the whole history.
+    """
     fork = Channel(
         workspace_id=source.workspace_id,
         name=f"channel-{uuid.uuid4().hex[:8]}",
@@ -93,13 +165,8 @@ def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optio
             updated_by=brief.updated_by,
         ))
 
-    records = db.execute(
-        select(EventRecord).where(
-            EventRecord.network_id == source.workspace_id,
-            EventRecord.target == f"channel/{source.name}",
-            EventRecord.type == "workspace.message.posted",
-        ).order_by(EventRecord.timestamp, EventRecord.id)
-    ).scalars().all()
+    records = (_source_messages(db, source) if max_messages is None
+               else _newest_messages(db, source, max_messages))
     records = [r for r in records if _forkable(r)]
     id_map = {r.id: str(uuid.uuid4()) for r in records}
     for record in records:
@@ -116,12 +183,15 @@ def fork_channel(db: Session, source: Channel, owner_email: str, *, title: Optio
             timestamp=record.timestamp,
             visibility=record.visibility,
         ))
+    # The fork is a new thread, so it sorts by when it was made, at the top of
+    # the list, not by its newest copied message next to the original.
+    now_ms = int(time.time() * 1000)
+    fork.last_event_at = max([now_ms] + [r.timestamp for r in records])
     if records:
         fork.forked_at_event_id = records[-1].id
-        fork.last_event_at = records[-1].timestamp
         # The copied history is already read by the person who forked it.
         db.add(ReadMarker(workspace_id=source.workspace_id, user_email=owner_email,
-                          session_id=fork.name, read_at=records[-1].timestamp,
-                          updated_at=records[-1].timestamp))
+                          session_id=fork.name, read_at=fork.last_event_at,
+                          updated_at=fork.last_event_at))
     db.flush()
     return fork

@@ -1,26 +1,25 @@
 'use client';
 
 import { useRef } from 'react';
-import { Globe, RefreshCw } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { BrowserTab } from '@/lib/types';
 import type { useBrowserControl } from './use-browser-control';
 import type { BrowserSession } from './use-browser-session';
+import { BrowserRecoveryCard } from './browser-recovery-card';
 import { BrowserControlLayer } from './browser-control-layer';
+import type { StreamQuality } from '@/lib/browser-stream-quality';
 
 type SendInput = ReturnType<typeof useBrowserControl>['input'];
 
 /**
  * The live view is embedded chrome-less; the workspace draws the browser around it.
- * This is the surface people take over to read and type, so ask for the sharper
- * stream: the default preset downscales a 1920px page to 1024px JPEG.
+ * Full views ask for the sharper stream by default (the low preset downscales a
+ * 1920px page to 1024px JPEG); small ones and anyone who picks it get low.
  */
-function embedUrl(liveUrl: string): string {
-  return liveUrl + (liveUrl.includes('?') ? '&' : '?') + 'embed=1&q=high';
+export function embedUrl(liveUrl: string, quality: StreamQuality): string {
+  return liveUrl + (liveUrl.includes('?') ? '&' : '?') + `embed=1&q=${quality}`;
 }
 
 /** A local tab's screenshot, clickable and typed into while you have control. */
@@ -93,7 +92,7 @@ function ScreenshotSurface({ tab, src, controlling, keyboardRef, sendInput }: {
 }
 
 /** The page itself: the live view, a screenshot, or why there is neither. */
-export function BrowserViewport({ tab, session, controlling, controlBusy, onToggleControl, sendInput, agentActive, activityLabel }: {
+export function BrowserViewport({ tab, session, controlling, controlBusy, onToggleControl, sendInput, agentActive, activityLabel, quality }: {
   tab: BrowserTab;
   session: BrowserSession;
   controlling: boolean;
@@ -102,6 +101,7 @@ export function BrowserViewport({ tab, session, controlling, controlBusy, onTogg
   sendInput: SendInput;
   agentActive: boolean;
   activityLabel: string | null;
+  quality: StreamQuality;
 }) {
   const t = useT();
   const { sessionDead, sessionAsleep, reconnecting, recoveryError, screenshotUrl, loading, liveRevision, liveFrameRef } = session;
@@ -109,37 +109,30 @@ export function BrowserViewport({ tab, session, controlling, controlBusy, onTogg
   return (
     <div
       className={cn(
-        'relative flex flex-1 items-start justify-center overflow-hidden bg-muted transition-shadow',
+        'relative flex flex-1 items-start justify-center min-h-0 overflow-hidden bg-muted/30 transition-shadow',
         agentActive && 'ring-2 ring-info/55 ring-inset',
       )}
     >
       {sessionDead || asleep ? (
-        <Empty className="h-full">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><Globe /></EmptyMedia>
-            <EmptyTitle>{t(asleep ? 'browser.sleepingTitle' : 'browser.unavailableTitle')}</EmptyTitle>
-            <EmptyDescription role={recoveryError ? 'alert' : undefined}>{recoveryError || t(asleep ? 'browser.sleepingBody' : 'browser.unavailableBody')}</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button size="sm" onClick={session.handleReconnect} disabled={reconnecting}>
-              <RefreshCw data-icon="inline-start" className={cn(reconnecting && 'animate-spin')} />
-              {t('browser.reactivate')}
-            </Button>
-            {sessionDead && tab.contextId && (
-              <Button variant="link" size="xs" onClick={session.handleReplace} disabled={reconnecting}>{t('browser.replace')}</Button>
-            )}
-          </EmptyContent>
-        </Empty>
+        <BrowserRecoveryCard
+          tab={tab}
+          screenshotUrl={screenshotUrl}
+          asleep={!!asleep}
+          reconnecting={reconnecting}
+          error={recoveryError}
+          onReconnect={session.handleReconnect}
+          onReplace={sessionDead && tab.contextId ? session.handleReplace : undefined}
+        />
       ) : reconnecting || (!tab.liveUrl && loading && !screenshotUrl) ? (
         <div className="flex h-full w-full items-center justify-center text-muted-foreground">
           <Spinner className="size-6" />
         </div>
       ) : tab.liveUrl ? (
         <iframe
-          key={`${tab.id}:${liveRevision}`}
+          key={`${tab.id}:${liveRevision}:${quality}`}
           ref={liveFrameRef}
           onLoad={() => { if (controlling) liveFrameRef.current?.focus(); }}
-          src={embedUrl(tab.liveUrl)}
+          src={embedUrl(tab.liveUrl, quality)}
           tabIndex={controlling ? 0 : -1}
           inert={!controlling}
           className="h-full w-full border-0"

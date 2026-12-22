@@ -144,3 +144,42 @@ def test_role_changes_take_effect_immediately(client, db, workspace, people, mem
     db.delete(membership)
     db.commit()
     assert resolve_user_role(db, ws, 'Bearer mia') is None
+
+
+def test_creating_workspaces_keeps_other_workspaces_cache(db, workspace, people, memory_cache, computed, private):
+    """A burst of new workspaces (each with channels and members whose keys the
+    flush assigns) must not bump the global generation and wipe every cache."""
+    from app.models import ChannelMember, Workspace
+    from app.services import permission_cache
+    hidden_channel_names(db, workspace['id'], adam(workspace))
+    hidden_channel_names(db, workspace['id'], adam(workspace))
+    assert computed.n == 1
+    global_before = permission_cache._generation(permission_cache.GLOBAL)
+    for i in range(3):
+        ws = Workspace(name=f'burst-{i}', slug=f'burst-{uuid4().hex[:8]}')
+        channel = Channel(name='general', visibility='channel')
+        db.add(ws)
+        db.flush()
+        channel.workspace_id = ws.id
+        db.add(channel)
+        db.flush()
+        db.add(ChannelMember(channel_id=channel.id, agent_name='alpha'))
+        db.add(WorkspaceMember(workspace_id=ws.id, agent_name='alpha'))
+        db.commit()
+    assert permission_cache._generation(permission_cache.GLOBAL) == global_before
+    hidden_channel_names(db, workspace['id'], adam(workspace))
+    assert computed.n == 1
+
+
+def test_new_workspace_bumps_its_own_generation(db, memory_cache):
+    from app.models import Workspace
+    from app.services import permission_cache
+    ws = Workspace(name='fresh', slug=f'fresh-{uuid4().hex[:8]}')
+    db.add(ws)
+    db.flush()
+    before = permission_cache._generation(ws.id)
+    global_before = permission_cache._generation(permission_cache.GLOBAL)
+    db.add(Channel(workspace_id=ws.id, name='x', visibility='private', owner_email='a@b.test'))
+    db.commit()
+    assert permission_cache._generation(ws.id) != before
+    assert permission_cache._generation(permission_cache.GLOBAL) == global_before

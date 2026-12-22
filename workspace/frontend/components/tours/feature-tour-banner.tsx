@@ -5,12 +5,11 @@ import { Play } from 'lucide-react';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { FeatureTourOverlay, TOUR_BLUE, TOUR_META, type TourFeature } from './feature-tours';
+import { FeatureTourOverlay, TOUR_META, type TourFeature } from './feature-tours';
 import { TourDismissButton, type TourDismissScope } from './tour-dismiss-button';
 
-// A soft wash of the info colour, faint enough in dark to read as the app's
-// own surface rather than a navy band.
-const SURFACE = 'bg-info/5';
+// A neutral wash, the same surface as the thread banners.
+const SURFACE = 'bg-muted/50';
 
 const bannerKey = (feature: TourFeature) => `oa:tourBanner:${feature}`;
 
@@ -24,7 +23,7 @@ const hiddenThisSession = new Set<TourFeature>();
  * own dismissal flag and renders the tour overlay itself. `compact` stacks
  * the layout for narrow list panels (e.g. the routines rail).
  */
-export function FeatureTourBanner({ feature, compact = false }: { feature: TourFeature; compact?: boolean }) {
+export function FeatureTourBanner({ feature, compact = false, subtle = false }: { feature: TourFeature; compact?: boolean; subtle?: boolean }) {
   const t = useT();
   const [mounted, setMounted] = useState(false);
   const [dismissed, setDismissed] = useState(true);
@@ -56,14 +55,14 @@ export function FeatureTourBanner({ feature, compact = false }: { feature: TourF
 
   const icon = (
     <span className={cn(
-      'flex shrink-0 items-center justify-center rounded-md border bg-background',
+      'flex shrink-0 items-center justify-center rounded-md border bg-background text-foreground',
       compact ? 'size-6' : 'size-7',
-    )} style={{ color: TOUR_BLUE }}>
+    )}>
       <meta.icon className={compact ? 'size-3.5' : 'size-4'} />
     </span>
   );
   const watchButton = (
-    <Button size="xs" onClick={watch} className={cn('shrink-0', compact ? 'self-start' : 'ml-1 rounded-full')}>
+    <Button size="xs" variant={subtle ? "ghost" : "default"} onClick={watch} className={cn('shrink-0', compact ? 'self-start' : 'ml-1 rounded-full')}>
       <Play data-icon="inline-start" className="fill-current" />{t('featureTours.watch')}
     </Button>
   );
@@ -85,9 +84,9 @@ export function FeatureTourBanner({ feature, compact = false }: { feature: TourF
       ) : (
         // The X sits outside the flow so the copy centres on the full width;
         // px-12 keeps long copy clear of it.
-        <div className={cn('relative flex shrink-0 items-center justify-center gap-2.5 border-b px-12 py-2 text-sm', SURFACE)}>
-          {icon}
-          <span className="min-w-0 truncate text-foreground">{t(`featureTours.${feature}Banner`)}</span>
+        <div className={cn('relative flex shrink-0 items-center justify-center gap-2.5 border-b px-12 py-2 text-sm', SURFACE, subtle && 'justify-start gap-2 border-b-0 bg-background px-4 pr-12 py-2 text-xs')}>
+          {!subtle && icon}
+          <span className={cn("min-w-0 truncate text-foreground", subtle && "text-muted-foreground")}>{t(`featureTours.${feature}Banner`)}</span>
           {watchButton}
           <TourDismissButton onDismiss={dismiss} className="absolute right-3" />
         </div>

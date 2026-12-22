@@ -5,10 +5,13 @@ import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
 import { agentLabel } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
+import { destructiveIconClass } from '@/lib/destructive-icon';
 import type { WorkspaceIssue } from '@/lib/types';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { Badge } from '@/components/ui/badge';
+import { UnreadBadge } from '@/components/ui/unread-badge';
 import { Button } from '@/components/ui/button';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 import { IssueLabel } from './issue-label';
 import { IssueAvatar, StatusIcon, authorName, statusKeys, useIssueTime } from './issue-ui';
 
@@ -61,9 +64,9 @@ export function IssueRow({ issue, asCard = false, isSelected, unread, copied, de
         asCard
           ? 'rounded-lg border border-border/70 bg-background p-4 shadow-xs hover:border-foreground/20'
           : 'flex items-start gap-3 px-5 py-4 hover:bg-muted/40 sm:px-8',
-        isSelected && 'relative bg-info/10 ring-1 ring-info/30 ring-inset before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-info hover:bg-info/10',
+        isSelected && 'bg-accent ring-1 ring-foreground/20 ring-inset hover:bg-accent',
         working && !isSelected && 'thread-wip',
-        finished && !isSelected && 'bg-warning/10 ring-1 ring-warning/30 ring-inset motion-safe:animate-[glow_2s_ease-in-out_infinite]',
+        finished && !isSelected && 'bg-success/10 ring-1 ring-success/30 ring-inset motion-safe:animate-[glow_2s_ease-in-out_infinite]',
       )}
     >
       <StatusIcon status={issue.status} className={cn('mt-0.5', asCard && 'hidden')} />
@@ -75,13 +78,7 @@ export function IssueRow({ issue, asCard = false, isSelected, unread, copied, de
               {issue.title}
             </span>
             {!!unread && (
-              <span
-                aria-label={t('issues.unreadUpdates', { count: unread })}
-                title={t('issues.unreadUpdates', { count: unread })}
-                className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-destructive px-1 text-xs font-medium text-destructive-foreground tabular-nums"
-              >
-                {unread > 99 ? '99+' : unread}
-              </span>
+              <UnreadBadge count={unread} aria-label={t('issues.unreadUpdates', { count: unread })} />
             )}
             {!!issue.labels?.length && <span className="flex max-w-full flex-wrap gap-1.5">{issue.labels.map(label => <IssueLabel key={label} label={label} />)}</span>}
           </div>
@@ -91,7 +88,7 @@ export function IssueRow({ issue, asCard = false, isSelected, unread, copied, de
         {(working || finished) && <span role="status" className="mt-1 flex w-fit items-center gap-1.5 text-xs text-muted-foreground">
           {working
             ? <span aria-hidden="true" className="inline-flex gap-0.5">{[0, 1, 2].map(i => <span key={i} className="typing-dot size-1 rounded-full bg-current" style={{ animationDelay: `${i * 0.15}s` }} />)}</span>
-            : <Check aria-hidden="true" className="size-3 text-warning" />}
+            : <Check aria-hidden="true" className="size-3 text-success" />}
           {workingAgents.length > 0 && <span className="inline-flex items-center *:not-first:-ml-1" aria-hidden="true">{workingAgents.map(agent => <AgentAvatar key={agent.agentName} name={agent.agentName} size={16} />)}</span>}
           {workingAgents.length ? t('issueWork.working', { agents: workingAgents.map(agentLabel).join(', ') }) : t(working ? 'chat.agentWorking' : 'issueWork.finished')}
         </span>}
@@ -118,28 +115,26 @@ export function IssueRow({ issue, asCard = false, isSelected, unread, copied, de
       </div>
     </button>
     <div className={cn('absolute bottom-3 flex items-center gap-1', asCard ? 'right-3' : 'right-4 sm:right-7')}>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={t('issues.copyIssueLink', { title: issue.title })}
-        title={t('issues.copyLink')}
-        onClick={onCopyLink}
-        className="text-muted-foreground"
-      >
-        {copied ? <Check /> : <Link2 />}
-      </Button>
+      <WithTooltip label={t('issues.copyLink')}><Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('issues.copyIssueLink', { title: issue.title })}
+            onClick={onCopyLink}
+            className="text-muted-foreground"
+          >
+            {copied ? <Check /> : <Link2 />}
+          </Button></WithTooltip>
       {issue.can_delete && (
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t('issues.deleteIssue', { title: issue.title })}
-          title={t('common.delete')}
-          disabled={deleting}
-          onClick={onDelete}
-          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-        >
-          <Trash2 />
-        </Button>
+        <WithTooltip label={t('common.delete')}><Button
+              variant="ghost"
+              size="icon-xs"
+              className={destructiveIconClass}
+              aria-label={t('issues.deleteIssue', { title: issue.title })}
+              disabled={deleting}
+              onClick={onDelete}
+            >
+              <Trash2 />
+            </Button></WithTooltip>
       )}
     </div>
   </div>;

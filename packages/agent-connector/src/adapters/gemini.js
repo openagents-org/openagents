@@ -18,13 +18,16 @@ const { execSync } = require('child_process');
 const { spawn, resolveWslBinary } = require('../wsl');
 
 const BaseAdapter = require('./base');
+const { createCliEventQueue } = require('./cli-event-queue');
 const { whereBinary } = require('../paths');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
-const { buildClaudeSystemPrompt } = require('./workspace-prompt');
+const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
+const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
 const {
   isFailedRun,
   failureDetail,
   classifyGeminiFailure,
+  quietRunMessage,
   retriesWithoutResume,
 } = require('./gemini-stream');
 
@@ -220,14 +223,27 @@ class GeminiAdapter extends BaseAdapter {
     }
 
     const pinned = this.pinnedPromptOpts(channelName);
-    const systemPrompt = '\n' + buildClaudeSystemPrompt({
+    // No MCP bridge to the workspace: the commands are curl calls in a file in
+    // the working folder, named by its path. When the file cannot be written
+    // the commands go into the prompt instead.
+    const skillPath = syncWorkspaceSkillFile(this);
+    let systemPrompt = '\n' + buildClaudeSystemPrompt({
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       channelName,
       mode: this._mode,
       model: this.modelLabel(),
+      toolMode: 'skills',
+      skillPath,
+      inlineCommands: !skillPath,
       glossary: pinned.glossary ? { ...pinned.glossary, writeAccess: false } : null,
     });
+    if (!skillPath) {
+      systemPrompt += '\n' + buildApiSkillsPrompt({
+        endpoint: this.endpoint, workspaceId: this.workspaceId, token: this.token, agentName: this.agentName,
+        channelName, disabledModules: this.disabledModules, mode: this._mode,
+      });
+    }
     
     // For gemini, we combine system prompt with the user message since it doesn't have an append-system-prompt flag
     const fullPrompt = `${systemPrompt}\n\n---\n\nUser message:\n${prompt}`;
@@ -332,8 +348,6 @@ class GeminiAdapter extends BaseAdapter {
         let hasToolUseSinceLastText = false;
         let postedThinking = false;
         let stderrBuf = '';
-        let lineBuffer = '';
-        let _pendingLines = Promise.resolve();
         // Where the CLI says a run failed: the final result event, and any
         // error-severity events along the way. See gemini-stream.js.
         let resultStatus = null;
@@ -374,14 +388,8 @@ class GeminiAdapter extends BaseAdapter {
           };
           startTimeoutMonitor();
 
-          const processLine = async (line) => {
-            line = line.trim();
-            if (!line) return;
+          const events = createCliEventQueue(async (event, next) => {
             resetTimeout();
-
-            let event;
-            try { event = JSON.parse(line); } catch { return; }
-
             const eventType = event.type;
 
             if (eventType === 'init' && event.session_id) {
@@ -395,8 +403,12 @@ class GeminiAdapter extends BaseAdapter {
                   hasToolUseSinceLastText = false;
                 }
                 lastResponseText.push(text);
-                postedThinking = true;
-                try { await this.sendThinking(msgChannel, text); } catch {}
+                const confirmedFinal = lastResponseText.length === 1 && !errorMessages.length
+                  && next?.type === 'result' && next.status === 'success';
+                if (!confirmedFinal) {
+                  postedThinking = true;
+                  try { await this.sendThinking(msgChannel, text); } catch {}
+                }
               }
             } else if (eventType === 'tool_use') {
               hasToolUseSinceLastText = true;
@@ -428,17 +440,12 @@ class GeminiAdapter extends BaseAdapter {
               resultStatus = event.status || null;
               if (event.status === 'error') resultError = event.error || null;
             }
-          };
+          });
 
           proc.on('exit', async (code, signal) => {
             if (timeoutTimer) clearInterval(timeoutTimer);
 
-            try { await _pendingLines; } catch {}
-
-            const lines = lineBuffer.split('\n');
-            for (const line of lines) {
-              try { await processLine(line); } catch {}
-            }
+            await events.finish();
 
             delete this._channelProcesses[msgChannel];
 
@@ -483,7 +490,13 @@ class GeminiAdapter extends BaseAdapter {
               if (fullResponse) {
                 try { await this.sendResponse(msgChannel, fullResponse); } catch {}
               } else if (!postedThinking) {
-                try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                const why = quietRunMessage({ stderr: stderrBuf, secrets: this._knownSecrets() });
+                if (why) {
+                  this._log(`Run ended without a reply: ${this._redact(why)}`, 'error');
+                  try { await this.sendError(msgChannel, why); } catch {}
+                } else {
+                  try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                }
               }
               resolve(false);
               return;
@@ -518,13 +531,8 @@ class GeminiAdapter extends BaseAdapter {
           });
 
           proc.stdout.on('data', (chunk) => {
-            lineBuffer += chunk.toString('utf-8');
             resetTimeout();
-            const lines = lineBuffer.split('\n');
-            lineBuffer = lines.pop();
-            for (const line of lines) {
-              _pendingLines = _pendingLines.then(() => processLine(line)).catch(() => {});
-            }
+            events.write(chunk);
           });
         });
       } catch (e) {

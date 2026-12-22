@@ -20,6 +20,7 @@ src/
   mcp-server.js      JSON-RPC 2.0 over stdio: exposes workspace tools to agents via MCP protocol
   identity.js        Agent identity storage (~/.openagents/identity.json)
   paths.js           Cross-platform binary resolution (nvm, fnm, volta, homebrew, pip, cargo, etc.)
+  opencode-v2.js     Finds an OpenCode 2.x CLI (desktop app, `opencode2`, or an `opencode` whose --version is 2.x) for the OpenCode adapter and `agn join`
   tui.js             Interactive terminal dashboard (blessed library)
 
   adapters/
@@ -27,7 +28,9 @@ src/
     claude.js         ClaudeAdapter — spawns `claude` CLI with stream-json, per-channel sessions
     openclaw.js       OpenClawAdapter — TCP/HTTP gateway to OpenClaw daemon, skill auto-install
     codex.js          CodexAdapter — OpenAI Codex CLI bridge
-    opencode.js       OpenCodeAdapter — opencode-ai CLI bridge
+    opencode.js       OpenCodeAdapter — opencode-ai (1.x) CLI bridge; hands each message to opencode-acp.js when an OpenCode 2.x CLI is on the machine (OPENAGENTS_OPENCODE_RUNTIME=v1 in the agent's env keeps it on 1.x, =v2 requires 2.x). A Jam guest's turn runs read-only on the 1.x CLI (1.19+ only) as the `openagents-guest` agent from the inline config, with every MCP server off — never on 2.x or the warm server
+    opencode-acp.js   OpenCode 2.x (the desktop app's `opencode-cli`, npm `@opencode/cli`) over ACP: one `acp` process per message, session/resume per channel, model and plan mode set through session config options, workspace tools in session/new's mcpServers
+    opencode-acp-runtime.js  Pure helpers for opencode-acp.js (model choice, session/update interpretation, tool labels, provider-error reading, permission policy) and the CLI facts they were read off — unit-tested
     nanoclaw.js       NanoClawAdapter — direct OpenAI-compatible API calls (no CLI binary)
     cursor.js         CursorAdapter — extends LlmDirectAdapter for Cursor CLI
     hermes.js         HermesAdapter — Nous Research Hermes bridge
@@ -40,7 +43,7 @@ src/
     cline.js          ClineAdapter — Cline CLI bridge (`cline --json`, one run per message)
     cline-stream.js   Pure helpers for ClineAdapter (NDJSON parser, event mapping, redaction, error/auth/version classify, arg builder, session correlation) — unit-tested
     deepseek.js       DeepSeekAdapter — DeepSeek Harness (`dsh --profile headless`) bridge, one process per message
-    deepseek-runtime.js  Pure helpers for DeepSeekAdapter (prerelease-aware version gate, argv, private cordis patch, task-file paths, stderr classification, session GC) — unit-tested
+    deepseek-runtime.js  Pure helpers for DeepSeekAdapter (prerelease-aware version floor, composed-patch check, argv, private cordis patch, task-file paths, stderr classification, session GC) — unit-tested
     commandcode.js    CommandCodeAdapter — Command Code CLI (`command-code -p --output-format json`) bridge, prompt piped over stdin, one run per message
     commandcode-stream.js  Pure helpers for CommandCodeAdapter (argv builder, NDJSON frame interpreter, exit-code classification, version gate, redaction) — unit-tested
     openworker.js     OpenWorkerAdapter — OpenWorker (andrewyng/openworker). No headless CLI: spawns one shared `openworker-server` per agent and drives a WebSocket session per channel

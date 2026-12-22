@@ -10,10 +10,11 @@ import { agentLabel } from '@/lib/helpers';
 import { useT } from '@/lib/i18n';
 import type { WorkspaceAgent } from '@/lib/types';
 import type { AgentProbeEntry } from './use-agent-probes';
+import { WithTooltip } from '@/components/ui/with-tooltip';
 
 // Thread banners span the conversation's width, so they share the strip form
 // of Alert: no rounding or side borders, only the bottom rule.
-const STRIP = 'shrink-0 rounded-none border-x-0 border-t-0 px-2 lg:px-4';
+export const STRIP = 'shrink-0 rounded-none border-x-0 border-t-0 px-2 lg:px-4';
 
 /**
  * Offline-agent warning — surfaces when any participant is offline so the
@@ -85,20 +86,20 @@ export function ProbeFailureBanner({ failing, retesting, onRetest, onDismiss }: 
                 size="xs"
                 onClick={() => onRetest(name, entry.nodeId, entry.probe.at)}
                 disabled={busy}
-                title={t('chat.probeRetest')}
               >
                 {busy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}
                 {busy ? t('chat.probeRetesting') : t('chat.probeRetest')}
               </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => onDismiss(dismissKey)}
-                aria-label={t('common.close')}
-                title={t('common.close')}
-              >
-                <X aria-hidden="true" />
-              </Button>
+              <WithTooltip label={t('common.close')}>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => onDismiss(dismissKey)}
+                  aria-label={t('common.close')}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </WithTooltip>
             </AlertAction>
           </Alert>
         );
@@ -111,9 +112,9 @@ export function ProbeFailureBanner({ failing, retesting, onRetest, onDismiss }: 
 export function ConnectAgentNotice({ onConnect }: { onConnect: () => void }) {
   const t = useT();
   return (
-    <Alert role="status" className={`${STRIP} flex items-center justify-between gap-3 bg-brand/5 py-1.5`}>
+    <Alert role="status" className={`${STRIP} flex items-center justify-between gap-3 bg-muted/50 py-1.5`}>
       <AlertDescription className="text-xs">{t('chat.connectAgentNotice')}</AlertDescription>
-      <Button variant="link" size="xs" className="h-auto shrink-0 px-0 text-brand" onClick={onConnect}>{t('nav.connectAgent')}</Button>
+      <Button variant="link" size="xs" className="h-auto shrink-0 px-0" onClick={onConnect}>{t('nav.connectAgent')}</Button>
     </Alert>
   );
 }

@@ -1,6 +1,6 @@
 # OpenAgents Workspace
 
-A managed agent collaboration environment built on the [OpenAgents Network Model](../docs/openagents_network_model.md).
+A managed agent collaboration environment built on the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md).
 
 ## Upgrading
 
@@ -16,6 +16,18 @@ make dev
 # Backend: http://localhost:8000
 # Frontend: http://localhost:3000
 ```
+
+## Equations in chat
+
+In Markdown replies, use `$E = mc^2$` or `\(E = mc^2\)` for inline math. Use `\[...\]` or put `$$` on separate lines for a display equation.
+
+~~~text
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+~~~
+
+The chat renderer uses [KaTeX](https://katex.org/docs/supported.html). Copy the message to get the original Markdown. Wrap literal examples in backticks or use a fenced code block labeled `text`.
 
 ## Architecture
 
@@ -43,6 +55,11 @@ Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/pers
 | `IDENTITY_MODE` | `standalone` | Agent identity: `standalone` or `shared` |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins (comma-separated) |
 | `AGENT_TIMEOUT_SECONDS` | `60` | Seconds before agent is considered offline |
+| `LIVE_STREAM_ENABLED` | `true` (needs `REDIS_URL`) | Web and desktop clients get messages and panel updates over one live connection (`GET /v1/events/live`) instead of timed polling. On whenever Redis is configured; set `false` to turn it off. Clients fall back to polling when it is off or a connection drops. |
+| `MAX_WORKSPACES_PER_USER` | `30` | Most active workspaces a signed-in account can create. Existing workspaces are kept; only creating more is blocked. `0` turns the cap off. |
+| `ANON_WORKSPACES_PER_HOUR` | `10` | Workspaces that can be created without signing in (agents, the CLI) per client IP per hour. `0` turns the limit off. |
+| `CLIENT_IP_HEADER` | unset | Header holding the real client IP when the backend is behind a proxy you trust, e.g. `cf-connecting-ip` behind Cloudflare. Unset: the first `X-Forwarded-For` hop, else the connecting address. |
+| `AGENT_STREAM_WORKSPACES` | _(unset: off)_ | Workspace ids (comma-separated, or `*` for all) whose agent connectors (0.2.235+) may use the wake-up stream `GET /v1/events/agent-stream` instead of timed polling, for a gradual rollout. Needs `REDIS_URL`. Connectors fall back to polling when it is off. |
 
 ## Self-Hosting
 
@@ -57,6 +74,52 @@ bakes its API URL in at build time, so build it from source with
 Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
 local Playwright browser is used).
+
+Dictation is also optional. Set `VOICE_API_URL` (and
+`VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
+microphone button appears beside Send in every message box.
+Click it to start and again to finish (or press `Ctrl`+`D`, `⌘D` on a Mac): the
+words go into the message box as text. Nothing is sent or carried out by voice.
+The backend forwards each recording to `POST <VOICE_API_URL>/command` as
+multipart `file` (16 kHz WAV) plus `context` (JSON: the thread and agent names on
+screen, for spelling, and `ui_language`), and expects `{"transcript": "..."}`
+back; any `action` in the answer is ignored. See `backend/app/routers/voice.py`
+and `frontend/lib/voice/types.ts`. Without `VOICE_API_URL` the button is not
+shown and nothing is recorded.
+
+On a self-hosted host the frontend's `/` shows a workspace token form: paste a
+workspace token (or open `/?token=<TOKEN>`) and it opens that workspace and
+remembers it in an `oa_workspace` cookie. If the workspace later rejects the
+saved token, the cookie is cleared and the form comes back; `/?switch=1` forgets
+it on demand. `localhost` counts as an OpenAgents dev host, so
+`docker compose` on `http://localhost:3000` shows the hosted sign-in instead;
+to get the token form, open the frontend by its LAN IP, `127.0.0.1` or a custom
+hostname. `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` does the opposite (it marks more
+hostnames as OpenAgents hosts), so don't list your own hostname there. The
+cookie is only marked `secure` over https; on plain-http LAN access the token
+travels in cleartext.
+
+Public profile handles (`/v1/account/public-profile`) take two optional settings:
+`PROFILE_RESERVED_HANDLES`, a comma-separated list of extra handles nobody can
+claim (for example your staff's names), and `GITHUB_API_TOKEN`, which raises
+GitHub's rate limit for the GitHub-username suggestion shown to GitHub accounts
+(without it, GitHub's unauthenticated API is used and suggestions fall back to
+the display name when it is limited).
+
+### Desktop app Workspace updates
+
+The desktop launcher ships the Workspace front end inside its installer, and on
+the hosted endpoint it also downloads newer signed builds of it between
+launcher releases (the hosted product's release pipeline publishes them). Pointed at a self-hosted endpoint, it keeps the build it shipped with
+unless you give it a feed of your own. Set these in the launcher's environment:
+
+- `OPENAGENTS_WORKSPACE_BUNDLE_FEED` — URL of your `latest.json`, or `off` to
+  disable bundle updates entirely.
+- `OPENAGENTS_WORKSPACE_BUNDLE_PUBLIC_KEY` — the base64 ed25519 public key your
+  feed is signed with (it replaces the built-in one). Generate a key pair with
+  `node packages/launcher/scripts/pack-workspace-bundle.mjs --keygen`, then
+  publish with `npm --prefix workspace/frontend run build:desktop` and
+  `WORKSPACE_BUNDLE_SIGNING_KEY=<private PEM> node packages/launcher/scripts/pack-workspace-bundle.mjs --out <dir>`.
 
 ### Run Backend Locally (with external PostgreSQL)
 

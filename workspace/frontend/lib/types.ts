@@ -1,3 +1,4 @@
+
 export interface Workspace {
   /** Workspace-wide setup state; absent until a compatible backend responds. */
   needsFirstDevice?: boolean;
@@ -86,6 +87,11 @@ export interface NodeProbe {
   /** null: the sign-in could not be checked ahead of a real run (not a failure). */
   ok: boolean | null;
   at: string;
+  /** A failure only: when it began. Tests that keep finding the same failure
+   * keep this and move `at`. Absent from devices too old to report it. */
+  since?: string | null;
+  /** A failure only: how many tests in a row have found it. */
+  failures?: number | null;
   code?: string | null;
   method?: string | null;
   message?: string | null;
@@ -109,6 +115,10 @@ export interface NodeRuntime {
    * account signed in on the device" runs on. Null for a type with no
    * sign-in; absent from devices too old to report it. */
   signedIn?: boolean | null;
+  /** The device is checking, with a real request, that a sign-in found on
+   * disk still works (an expired one is still a file). Until it answers the
+   * sign-in is not trusted. Absent from devices too old to check. */
+  signInChecking?: boolean;
   /** How the type authenticates on the device: `subscription` is the CLI's
    * sign-in, but a type with a key as well reads `api_key`. */
   auth?: { mode: 'subscription' | 'api_key' | 'none'; keyMasked: string | null } | null;
@@ -125,6 +135,10 @@ export interface NodeRuntime {
    * codex`). Absent from launchers too old to have `agn login`, and for types
    * with no sign-in of their own. */
   loginCommand?: string | null;
+  /** The device can relay its native CLI's browser sign-in. Missing on older connectors. */
+  browserLogin?: boolean;
+  /** Accounts the browser sign-in offers, for an agent with a choice (OpenCode: chatgpt, copilot). */
+  browserLoginMethods?: string[];
   probe?: NodeProbe | null;
 }
 
@@ -134,6 +148,8 @@ export interface WorkspaceNode {
   name: string;
   hostname: string | null;
   deviceType: string;
+  /** Who paired it (lowercased email); only they can import its sessions. */
+  ownerEmail?: string | null;
   os: string | null;
   launcherVersion: string | null;
   status: string;
@@ -152,6 +168,9 @@ export interface NodeCommand {
   status: 'pending' | 'running' | 'done' | 'error';
   result: { ok: boolean; message: string | null; data?: unknown } | null;
   agentName: string | null;
+  agentType?: string | null;
+  /** create_agent only: what it was submitted with, minus keys and endpoints. */
+  draft?: { name: string; type: string; workingDir?: string; model?: string; codexWireApi?: 'responses' | 'chat' };
   createdAt: string | null;
   finishedAt: string | null;
 }
@@ -212,6 +231,12 @@ export interface SkillStatusEntry {
   updated_at?: number;
   path?: string;
   error?: string;
+  /** Older launchers: only SKILL.md was fetched, bundled files missing. */
+  partial?: boolean;
+  /** Partial install of a skill that requires its bundled files: not usable. */
+  incomplete?: boolean;
+  /** Failed reinstall that left the previous install in place. */
+  kept_previous?: boolean;
 }
 
 export interface SkillCatalogEntry {
@@ -373,6 +398,14 @@ export interface WorkspaceCollaborator {
   addedAt: string | null;
 }
 
+export interface WorkspaceFileStorage {
+  usedBytes: number;
+  activeBytes: number;
+  trashBytes: number;
+  /** Null when the server has no workspace storage quota. */
+  limitBytes: number | null;
+}
+
 export interface WorkspaceFile {
   id: string;
   filename: string;
@@ -460,6 +493,9 @@ export interface BrowserTabActivity {
   action: string;
   actor: string;
   at: string;
+  /** Thread or DM the action was explicitly made for, verified by the backend.
+   * Absent for unattributed (legacy) calls, which never open a preview on their own. */
+  channel?: string | null;
 }
 
 export interface BrowserTab {
@@ -572,6 +608,7 @@ export interface TimerItem {
  * Schedule is either/or: `interval_minutes`, or `hour`/`minute`/`days`.
  */
 export interface RoutineDraft {
+  source_channel?: string;
   name: string;
   message: string;
   source: string;
@@ -582,7 +619,17 @@ export interface RoutineDraft {
   conversation_history?: string;
 }
 
+export interface RoutineRun {
+  id: string;
+  started_at: number;
+  status: 'waiting' | 'responded' | 'failed' | 'unanswered';
+  summary: string | null;
+  channel_name: string;
+}
+
 export interface RoutineItem {
+  sourceChannelName?: string | null;
+  latestRun?: RoutineRun | null;
   id: string;
   name: string;
   message: string;
@@ -937,14 +984,63 @@ export interface AcentaUsage {
   agents: AcentaAgentUsage[];
   /** Acenta's dashboard, where the balance is topped up and plans are changed. */
   manageUrl: string | null;
+  /** A time-limited Acenta offer (e.g. Black Friday) while it runs. */
+  offer?: AcentaOffer | null;
+}
+
+/** A time-limited Acenta offer for new customers' first monthly agent. */
+export interface AcentaOffer {
+  name: string;
+  percentOff: number;
+  months: number;
+  tiers: string[] | null;
+  endsAt: string;
+  /** False once this user has had a monthly agent (the offer is for new customers). */
+  eligible: boolean;
+  url: string | null;
+  monthlyPrices?: Record<string, { price_cents: number; offer_cents: number }>;
 }
 
 /** An agent whose runtime a provider hosts; it joins like any other agent. */
+export type ExternalAgentApp = 'chatgpt' | 'grok' | 'claude' | 'meta' | 'other';
+
+/** An agent that lives in another app and takes part here through the MCP endpoint. */
+export interface ExternalAgent {
+  agentName: string;
+  displayName: string;
+  app: ExternalAgentApp;
+  appLabel: string;
+  ownerEmail: string;
+  /** The signed-in person owns it; the fields below `createdAt` are theirs only. */
+  mine: boolean;
+  linked: boolean;
+  linkedAt: string | null;
+  /** How a mention reaches it: pushed (webhook, events) or read on its next check-in. */
+  delivery: 'webhook' | 'events' | 'check_in';
+  lastSeenAt: string | null;
+  createdAt: string | null;
+  linkedClientName?: string | null;
+  webhookUrl?: string | null;
+  hasWebhookKey?: boolean;
+  lastDeliveryAt?: string | null;
+  lastDeliveryError?: string | null;
+  pending?: number;
+  linkCodePending?: boolean;
+}
+
+/** What the owner needs to connect the other app: shown once, when a link code is issued. */
+export interface ExternalAgentSetup extends ExternalAgent {
+  linkCode: string;
+  linkCodeExpiresAt: string | null;
+  mcpUrl: string;
+  setupMessage: string;
+}
+
 export interface HostedAgent {
   agentName: string;
   displayName: string;
   provider: string;
-  status: 'launching' | 'setup' | 'active' | 'terminating' | 'linked';
+  status: 'launching' | 'setup' | 'active' | 'terminating' | 'linked' | 'starting' | 'attention' | 'offline';
   /** Added here from the owner's Acenta account; removing only disconnects it. */
   linked?: boolean;
   externalId?: string | null;

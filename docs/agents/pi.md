@@ -8,8 +8,8 @@ executable `pi`, distributed as the npm package
 - **User-facing name:** Pi
 - **Adapter:** `packages/agent-connector/src/adapters/pi.js`
 - **Stream parser:** `packages/agent-connector/src/adapters/pi-stream.js`
-- **Registry source:** `sdk/src/openagents/registry/pi.yaml`
-  (hand-synced into `packages/agent-connector/registry.json`)
+- **Registry source:** `registry/pi.json`
+  (generated into `packages/agent-connector/registry.json` by `scripts/sync-registry.js`)
 - **Verified against:** `pi 0.83.0`
 
 ---
@@ -456,10 +456,8 @@ dialog owns native-provider and relay setup end to end.
   generator at all — `build:registry` had pointed at `<repo>/src/openagents/registry`
   ever since the SDK moved under `sdk/`, so it exited 1 before reading anything
   and all three copies were hand-maintained. They had drifted by the time it was
-  replaced. `sdk/src/openagents/registry/pi.yaml` is still hand-maintained: it
-  feeds the Python SDK only, and `test/pi.test.js` ("keeps the registry.json
-  entry identical to the pi.yaml source") is what cross-checks the fields that
-  matter there. The adapter reads the npm package name and the version floor **from** the
+  replaced. (The Python SDK's own `pi.yaml` now lives in the separate
+  `openagents-org/openagents-sdk` repo and is not part of this catalog.) The adapter reads the npm package name and the version floor **from** the
   registry entry (and the entry-point path from the installed package's own
   manifest), so a catalog bump cannot leave the runtime probing a stale path
   or enforcing a stale minimum.

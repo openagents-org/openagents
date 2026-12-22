@@ -24,7 +24,7 @@
 
 import { use, useEffect, useState } from 'react';
 import Image from 'next/image';
-import { Download, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
+import { Download, ExternalLink, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { MarkdownContent } from '@/components/chat/markdown-content';
 import { SheetStage, delimiterFor } from '@/components/files/sheet-stage';
@@ -32,6 +32,7 @@ import { getApiBaseUrl } from '@/lib/api-base';
 import { useFormatters, useT } from '@/lib/i18n';
 import { withSharedAssets } from '@/lib/share-origin';
 import type { PublicShareInfo } from '@/lib/types';
+import { Spinner } from '@/components/ui/spinner';
 
 const API_URL = getApiBaseUrl();
 /** Past this, text kinds are offered as a download instead of a preview. */
@@ -151,7 +152,7 @@ export default function SharedArtifactPage({ params }: { params: Promise<{ token
     );
   }
   if (!info || !body) {
-    return <div className="flex min-h-screen items-center justify-center bg-background"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>;
+    return <div className="flex min-h-screen items-center justify-center bg-background"><Spinner aria-hidden="true" className="size-6 text-muted-foreground" /></div>;
   }
 
   const fills = body.kind === 'svg' || body.kind === 'pdf' || body.kind === 'page';
@@ -173,13 +174,13 @@ export default function SharedArtifactPage({ params }: { params: Promise<{ token
           </Button>
         )}
         <Button size="sm" onClick={() => void download()} disabled={downloading}>
-          {downloading ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+          {downloading ? <Spinner aria-hidden="true" className="size-3.5" /> : <Download className="size-3.5" />}
           {t('sharedFile.download')}
         </Button>
       </header>
       {body.kind === 'page' && (
-        <p className="flex shrink-0 items-center gap-2 border-b bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6 dark:bg-amber-950/40 dark:text-amber-200" data-testid="shared-user-content">
-          <ShieldAlert className="size-3.5 shrink-0" />{t('sharedFile.userContent')}
+        <p className="flex shrink-0 items-center gap-2 border-b bg-warning/10 px-4 py-2 text-xs text-foreground sm:px-6" data-testid="shared-user-content">
+          <ShieldAlert className="size-3.5 shrink-0 text-warning" />{t('sharedFile.userContent')}
         </p>
       )}
       <main className={fills ? 'min-h-0 flex-1' : 'min-h-0 flex-1 overflow-auto'}>
