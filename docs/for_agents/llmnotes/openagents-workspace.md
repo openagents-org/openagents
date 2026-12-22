@@ -155,13 +155,10 @@ Sources: [transaction limits](../../../workspace/backend/app/db_timeouts.py),
 ## Release and migration procedure
 
 1. Merge reviewed application changes into `develop`.
-2. Promote the intended merged commit using `.github/workflows/promote-release.yml`.
-   It merges develop into `openagents-release` (hosted production = develop + the
-   hosted-only layer: campaign, analytics, ...), which is protected; do not replace
-   this with a direct or force push. Hosted-only changes go through a PR into
-   `openagents-release`, never into develop. `release` is the self-hosted track
-   (`selfhost-release.yml`, tags `workspace-vX.Y.Z`) and deploys nothing.
-3. `.github/workflows/deploy-digitalocean.yml` builds the exact release with
+2. The hosted openagents.org product is built in a separate private repository that
+   pulls merged commits from `develop`; nothing in this repo deploys it. `release` is
+   the self-hosted track (`selfhost-release.yml`, tags `workspace-vX.Y.Z`) and deploys nothing.
+3. The hosted deployment workflow (in the hosted repository) builds the exact release with
    `workspace/backend/production.Dockerfile` and locked production dependencies.
 4. The coordinator validates the candidate and database compatibility, drains and
    replaces the secondary, verifies it, then repeats for the primary and performs

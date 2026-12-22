@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { renamedEnv } = require('./env-renames');
+const { BUSY_CODES, BUSY_WAITS_MS, pause, replaceFile } = require('./replace-file');
 
 /**
  * Each agent's env with the settings its type renamed under their new names
@@ -14,16 +15,6 @@ function withRenamedAgentEnv(config) {
     if (agent && agent.env) agent.env = renamedEnv(agent.type, agent.env);
   }
   return config;
-}
-
-// Windows refuses to replace or open a file another process holds open (the
-// daemon and its `agn` children read daemon.yaml all the time). Such a refusal
-// passes in milliseconds, so both sides wait a little and try again.
-const BUSY_CODES = ['EPERM', 'EACCES', 'EBUSY'];
-const BUSY_WAITS_MS = [10, 25, 50, 100, 200];
-
-function pause(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {}
 }
 
 /**
@@ -97,21 +88,7 @@ class Config {
     fs.mkdirSync(this.configDir, { recursive: true });
     const text = serializeYaml(config);
     const tmp = `${this.configFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text, 'utf-8');
-    for (let attempt = 0; attempt <= BUSY_WAITS_MS.length; attempt++) {
-      if (attempt > 0) pause(BUSY_WAITS_MS[attempt - 1]);
-      try {
-        fs.renameSync(tmp, this.configFile);
-        return;
-      } catch (err) {
-        if (!BUSY_CODES.includes(err.code)) {
-          try { fs.unlinkSync(tmp); } catch {}
-          throw err;
-        }
-      }
-    }
-    try { fs.unlinkSync(tmp); } catch {}
-    fs.writeFileSync(this.configFile, text, 'utf-8');
+    replaceFile(this.configFile, tmp, text);
   }
 
   addAgent({ name, type, role, path: agentPath, env }) {

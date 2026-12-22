@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { createHash, randomUUID } = require('crypto');
+const { replaceFile } = require('../replace-file');
 const { isTransientNetworkError, isLogPoint } = require('./failure-streak');
 
 const CORRUPT_REPLY_NOTICE =
@@ -81,8 +82,10 @@ class ResponseOutbox {
     // preserve `channel` and `in_reply_to` for recovery.
     const { id, channel, createdAt, metadata, content, ...rest } = entry;
     const ordered = { id, channel, createdAt, metadata, ...rest, content };
-    fs.writeFileSync(temp, JSON.stringify(ordered), { mode: 0o600 });
-    fs.renameSync(temp, file);
+    // Without the retry, a scanner holding the new file for a moment lost the
+    // whole reply: "EPERM: operation not permitted, rename …response-outbox…"
+    // (daily errors dashboard, 2026-12-21).
+    replaceFile(file, temp, JSON.stringify(ordered), { mode: 0o600 });
   }
 
   async enqueue(reply) {

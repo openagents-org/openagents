@@ -90,7 +90,7 @@ export function HumanMessageRow({ message, agents, agentNames, agentLabels, huma
           <BubbleContent className="w-full overflow-visible [&_.markdown-content>*:last-child]:mb-0">
             {recalled ? <p className="text-xs text-muted-foreground italic">{t('messageReply.recalled')}</p> : approval ? <ApprovalCard approval={approval} /> : <>
               <ReplyCitation citation={message.metadata.reply_to as ReplyCitationData | undefined} />
-              {humanContent && <LongMessageContent content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
+              {humanContent && <LongMessageContent messageId={message.messageId} content={humanContent} agentNames={agentNames} agentLabels={agentLabels} humanNames={humanNames} selfMention={selfMention} />}
               <MessageAttachments items={attachments} />
             </>}
           </BubbleContent>

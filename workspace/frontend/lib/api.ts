@@ -916,14 +916,14 @@ class WorkspaceApi {
   }
 
   // ---------------------------------------------------------------------------
-  // Voice commands (monitor view) — optional; off unless the server has a speech server set up
+  // Dictation — optional; off unless the server has a speech server set up
   // ---------------------------------------------------------------------------
 
   async getVoiceConfig(): Promise<{ enabled: boolean }> {
     return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
   }
 
-  /** One spoken phrase plus what is on screen → what was heard and one action to carry out. */
+  /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
   async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
     const form = new FormData();
     form.append('file', audio, 'command.wav');
@@ -2978,9 +2978,10 @@ class WorkspaceApi {
   }
 
   /** Tokens agents reported for their replies, summed for the usage page. */
-  async getTokenUsage(days: UsageRange, scope?: UsageScope): Promise<UsageSummary> {
+  async getTokenUsage(days: UsageRange, scope?: UsageScope, agent?: string | null): Promise<UsageSummary> {
     const params = new URLSearchParams({ network: this.requireWorkspace(), days: String(days) });
     if (scope) params.set('scope', scope);
+    if (agent) params.set('agent', agent);
     return parseUsageSummary(await this.request<Record<string, unknown>>(`/v1/usage?${params}`));
   }
 

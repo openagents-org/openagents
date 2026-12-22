@@ -9,7 +9,7 @@ const FRAME = 1024;                 // samples per frame at the microphone's rat
 const PRE_ROLL_MS = 250;            // audio kept from before the key went down: people start speaking as they press
 const POST_ROLL_MS = 250;           // and stop pressing as they finish the last word
 export const MIN_HOLD_MS = 300;     // a shorter press is a slip, not speech
-export const MAX_HOLD_MS = 55_000;  // the server takes a minute at most
+export const MAX_HOLD_MS = 300_000; // five minutes; the server takes a few seconds more
 
 export interface VoiceCaptureEvents {
   /** One finished recording. */
@@ -116,8 +116,21 @@ export class VoiceCapture {
   private context: AudioContext | null = null;
   private recorder: HoldRecorder | null = null;
   private stopped = false;
+  private loudness = 0;
 
   constructor(private readonly events: VoiceCaptureEvents) {}
+
+  /** How loud the microphone is right now, 0 to 1, for a level display. Ordinary speech sits around the middle. */
+  get level() { return this.loudness; }
+
+  private hear(frame: Float32Array) {
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    // Loudness on a decibel scale: -55 dB and below reads 0, -12 dB and above reads 1.
+    const db = 10 * Math.log10(sum / frame.length + 1e-10);
+    this.loudness = Math.max(0, Math.min(1, (db + 55) / 43));
+    this.recorder?.push(frame);
+  }
 
   /** Asks for the microphone and opens it. Rejects when the microphone is refused or missing. */
   async start(): Promise<void> {
@@ -144,12 +157,12 @@ export class VoiceCapture {
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
       try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
       const node = new AudioWorkletNode(context, 'oa-voice-frames');
-      node.port.onmessage = (e) => { if (!this.stopped) recorder.push(e.data as Float32Array); };
+      node.port.onmessage = (e) => { if (!this.stopped) this.hear(e.data as Float32Array); };
       source.connect(node).connect(sink);
     } catch {
       // Worklets from a blob can be refused by a page's content rules; the older node does the same job.
       const node = context.createScriptProcessor(FRAME, 1, 1);
-      node.onaudioprocess = (e) => { if (!this.stopped) recorder.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+      node.onaudioprocess = (e) => { if (!this.stopped) this.hear(new Float32Array(e.inputBuffer.getChannelData(0))); };
       source.connect(node).connect(sink);
     }
     if (context.state === 'suspended') await context.resume();
@@ -167,5 +180,6 @@ export class VoiceCapture {
     this.stream = null;
     this.context = null;
     this.recorder = null;
+    this.loudness = 0;
   }
 }
