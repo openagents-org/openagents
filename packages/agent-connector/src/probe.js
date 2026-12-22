@@ -36,11 +36,12 @@ const path = require('path');
 const { spawn } = require('./wsl');
 const { getEnhancedEnv } = require('./paths');
 const { shouldUseShellForBinary, REASON } = require('./adapters/health-status');
-const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, CREDIT_EXHAUSTED, REGION_BLOCKED, stripCliNoise, redactSecrets } = require('./adapters/utils');
+const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, CREDIT_EXHAUSTED, REGION_BLOCKED, summarizeHtmlPages, stripCliNoise, stripAnsi, redactSecrets } = require('./adapters/utils');
 const { formatAuthGuidance } = require('./auth-guidance');
 const { isCliLogin, stripForCliLogin, typeEnvFor } = require('./env');
 const { configuredModel } = require('./agent-model');
 const { codexPlanRefusedModel, codexAccountModels, codexPlanFallback } = require('./cli-models');
+const { NATIVE_BUILD_MISSING } = require('./native-build');
 
 const PROBE_PROMPT = 'hi';
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -162,9 +163,10 @@ function keyHasBadCharacter(env) {
 function classifyOutputText(text) {
   // npm left out the per-platform package holding the native build (codex:
   // "Missing optional dependency @openai/codex-win32-x64"), or the package's
-  // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
-  // was a stack trace with no next step.
-  if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // placeholder is what ran, or an old codex spawned a program that is not
+  // there (see NATIVE_BUILD_MISSING). Reinstalling fixes it; read as a CLI
+  // error it was a stack trace with no next step.
+  if (NATIVE_BUILD_MISSING.test(text)) return CODE.INSTALL_INCOMPLETE;
   // The same on Windows, seen through npm's .cmd shim: it runs the native
   // program it expects next to the package ("…\node_modules\.bin\..\
   // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
@@ -469,7 +471,7 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
       lines.push(`Set GEMINI_API_KEY for this agent (a key from Google AI Studio) in the launcher (Agents → ${label} → Configure), or switch to the Antigravity agent. With a Gemini Code Assist license, sign in with that account instead.`);
       break;
     case CODE.REGION_BLOCKED:
-      lines.push(`The model provider refused requests from this device's network, usually because it does not serve this region. Your key or sign-in was not the problem.`);
+      lines.push(`The model provider refused requests from this device's network, usually because it does not serve this region or blocks the VPN or proxy in use. Your key or sign-in was not the problem.`);
       lines.push(`Route ${label} through a proxy in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.`);
       break;
     case CODE.ENDPOINT_INCOMPATIBLE:
@@ -811,7 +813,9 @@ function failureMessage(res, code, timeoutMs) {
   // file:///…`, with the `Error:` line above them cut off. JSON and URLs stay.
   // Each line is scrubbed before that test: a provider that echoes the whole
   // key (`401 Incorrect API key provided: sk-proj-…`) had the one line that
-  // explains the failure dropped as encoded.
+  // explains the failure dropped as encoded. And it loses its colour first:
+  // with FORCE_COLOR set, Claude Code's red "Ignoring 14 permissions.allow
+  // entries…" got past BENIGN_OUTPUT and was the reason, escapes and all.
   //
   // A CLI's own log records (`2026-11-08T05:37:58Z ERROR module: …`) are kept,
   // shorn of the timestamp, but rank after what it said in plain words. Codex's
@@ -826,8 +830,14 @@ function failureMessage(res, code, timeoutMs) {
   // else said, that banner was quoted as the reason — "Timed out after 120s:
   // OpenAI Codex v0.165.0 -------- workdir: …" — which explains nothing.
   // Noise lines (see PROBE_NOISE) are dropped as well.
+  // A web page an endpoint answered with is cut down to its title first: Codex
+  // quotes it a line per line of markup, and a line of markup ("<head><title>
+  // 403 Forbidden</title></head>") was quoted in place of the line that said
+  // which request failed. On one line with what came before it, the page is
+  // then worded by htmlPageSummary below, title included; left over several
+  // lines, a title below the line that was picked did not reach the message.
   const grouped = (s) => {
-    const said = String(s || '').split(/\r?\n/).map((l) => scrub(probeLine(l)))
+    const said = summarizeHtmlPages(stripAnsi(s)).split(/\r?\n/).map((l) => scrub(probeLine(l)))
       .filter((l) => l && !BENIGN_OUTPUT.test(l) && !mostlyEncoded(l) && !/^at\s+\S/.test(l));
     const own = said.filter((l) => !SIDE_SERVICE.test(l));
     const kept = own.length ? own : said;

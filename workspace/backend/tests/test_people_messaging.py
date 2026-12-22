@@ -169,12 +169,17 @@ class TestDirectMessages:
         assert [a, m] in _pairs(client, workspace, "adam")
         assert [a, m] in _pairs(client, workspace, "mia")
         assert [a, m] not in _pairs(client, workspace, "vic")
-        # Plain reads and search do not leak it either.
-        for q in ("&type=workspace.message", "&search=secret"):
+        # Plain reads and a search inside the conversation do not leak it either.
+        for q in ("&type=workspace.message", f"&conversation={a},{m}&search=secret"):
             r = client.get(f"/v1/events?network={workspace['id']}{q}", headers=_as("vic", workspace))
             assert not any("secret plan" == (e["payload"] or {}).get("content") for e in r.json()["data"]["events"])
             r = client.get(f"/v1/events?network={workspace['id']}{q}", headers=_as("adam", workspace))
             assert any("secret plan" == (e["payload"] or {}).get("content") for e in r.json()["data"]["events"])
+        # The thread-list search maps the hit onto the DM row's id.
+        search = f"/v1/events/search?network={workspace['id']}&q=secret"
+        assert client.get(search, headers=_as("vic", workspace)).json()["data"]["hits"] == []
+        hits = client.get(search, headers=_as("adam", workspace)).json()["data"]["hits"]
+        assert [(h["thread"], h["snippet"]) for h in hits] == [(f"dm:{a},{m}", "secret plan")]
         # Machines keep full read.
         r = client.get(f"/v1/events?network={workspace['id']}&conversation={a},{m}", headers=_tok(workspace))
         assert len(r.json()["data"]["events"]) == 2

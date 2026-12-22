@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentCatalogDetail, NodeAgent, NodeRuntime, WorkspaceNode } from '@/lib/types';
+import { signedOutForSure } from './agent-setup-status';
 import { HINT_ONLY_SIGN_IN } from './agent-setup-types';
 
 /**
@@ -87,6 +88,9 @@ export function useAgentCredentials({ node, editAgent, editOnKey, detail, select
   // One not installed yet cannot be signed in before it exists.
   const signInUnconfirmed = signInOffered && noKeyPicked && !keylessModel
     && !!selectedRuntime?.installed && !signedInOnDevice;
+  // The softer "could not confirm" is for a device that cannot tell. One that
+  // gave a definite answer (its CLI said "not logged in") is quoted as such.
+  const deviceSignedOut = signInOffered && !signedInOnDevice && signedOutForSure(selectedRuntime);
   const [credsError, setCredsError] = useState(false);
   const credsFieldRef = useRef<HTMLDivElement>(null);
   useEffect(() => { setCredsError(false); }, [keyMissing, signInUnconfirmed, selected]);
@@ -121,7 +125,7 @@ export function useAgentCredentials({ node, editAgent, editOnKey, detail, select
     keepCurrent, setKeepCurrent, loginCommand, deviceLoginCommand, keyOnly,
     signInOffered, onSignIn, setSignInPick, signInChosen,
     deviceKeyOffered, onDeviceKey, setUseDeviceKey,
-    keyMissing, keyRequired, setCredsTouched, signInUnconfirmed,
+    keyMissing, keyRequired, setCredsTouched, signInUnconfirmed, deviceSignedOut,
     credsError, setCredsError, credsFieldRef,
     accountModels, pickerModels, unlistedModel, currentKeyDetail, customCodex, supportsCodexMode,
   };

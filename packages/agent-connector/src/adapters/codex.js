@@ -25,17 +25,21 @@ const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 const http = require('http');
 const https = require('https');
 
-const { whereBinary } = require('../paths');
+const { whereBinary, whereEvery, resolveManagedNpmBinary } = require('../paths');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { diskFullNotice } = require('./run-failure');
 const { pendingImport } = require('../session-imports');
 const { codexTotals, usageFromCodexTotals } = require('../usage');
-const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi } = require('./utils');
+const { redactSecrets, formatAttachmentsForPrompt, decodeConsoleOutput, BENIGN_CLI_OUTPUT, networkErrorText, stripAnsi, REGION_BLOCKED, summarizeHtmlPages } = require('./utils');
+const { NATIVE_BUILD_MISSING } = require('../native-build');
 const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThreadContext, buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
 const { excludeDirFromGit } = require('./git-exclude');
 
 const IS_WINDOWS = process.platform === 'win32';
+// How long "no other Codex on this device starts" is believed before the
+// device is searched again (see _workingCodexBinary).
+const NO_OTHER_CODEX_TTL_MS = 3 * 60 * 1000;
 const MAX_HISTORY_ENTRIES = 50;
 // Direct API mode has no tools, so an attached file reaches the model only as
 // text inside the message. This caps how much goes in: a spec fits, and a log
@@ -206,6 +210,10 @@ const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 const CODEX_CONNECTION_FAILURE = /error sending request|Connection failed|failed to connect to websocket: IO error|tls handshake|dns error|failed to lookup address|stream disconnected before completion|workspace routing discovery (?:failed|timed out)|request timed out/i;
 // codex retrying a failed connection by itself: "Reconnecting... 2/5 (why)".
 const CODEX_RECONNECTING = /^Reconnecting\.\.\.\s*\d+\/\d+\s*(?:\((.*)\))?\s*$/i;
+// The same retry as a line of stderr, with or without a reason after it, and
+// one that gives no reason: "ERROR: Reconnecting... 3/5".
+const CODEX_RETRY_LINE = /(?:^|\n)\s*(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+/i;
+const CODEX_BARE_RETRY = /^(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+$/i;
 // An endpoint refusing a field of the request. Codex sends the same fields
 // (client_metadata among them) on every turn and has no setting to drop one,
 // so on a custom Responses provider this fails every run.
@@ -411,39 +419,92 @@ class CodexAdapter extends BaseAdapter {
   // ------------------------------------------------------------------
 
   _findCodexBinary() {
+    for (const candidate of this._codexBinaryCandidates()) return candidate;
+    return null;
+  }
+
+  * _codexBinaryCandidates() {
+    yield* CodexAdapter.binaryCandidates();
+  }
+
+  /**
+   * The Codex CLI this adapter runs, or null. Also what the installer's
+   * verifyCli() starts before an agent is created on it: a check that found
+   * its own copy said "fine" while the agent then ran another one.
+   */
+  static findBinary() {
+    for (const candidate of CodexAdapter.binaryCandidates()) return candidate;
+    return null;
+  }
+
+  /**
+   * How a run starts `bin` with `args`: { file, argv, shell,
+   * windowsVerbatimArguments } for spawn/execFile. The installer's verifyCli()
+   * starts the CLI this way, so the check runs it as a turn would — on Windows
+   * an npm shim is resolved to node and its entry, not handed to cmd.exe.
+   * `node`: the Node to run a JS entry with, for a caller that is not running
+   * on one (the launcher's main process is Electron).
+   */
+  static startCommand(bin, args = [], { node = null } = {}) {
+    const self = Object.create(CodexAdapter.prototype);
+    if (node) self._findNodeBin = () => node;
+    const exec = self._resolveExec(bin);
+    const { argv, windowsVerbatimArguments } = self._spawnArgv(exec, args);
+    return { file: exec.file, argv, shell: exec.shell, windowsVerbatimArguments };
+  }
+
+  /**
+   * Every Codex CLI on this device, in the order findBinary() takes them —
+   * lazily, so the first answer costs no more than it did. The rest are where
+   * a run looks when the first turns out to be broken (see
+   * _workingCodexBinary).
+   */
+  static * binaryCandidates() {
     const home = os.homedir();
     const ext = IS_WINDOWS ? '.cmd' : '';
 
-    // Tier 0: Isolated runtime prefix (~/.openagents/runtimes/codex/)
-    const runtimeCandidate = path.join(home, '.openagents', 'runtimes', 'codex', 'node_modules', '.bin', `codex${ext}`);
-    if (fs.existsSync(runtimeCandidate)) return runtimeCandidate;
-
-    // Tier 0b: Legacy portable install
-    const portableCandidate = path.join(home, '.openagents', 'nodejs', 'node_modules', '.bin', `codex${ext}`);
-    if (fs.existsSync(portableCandidate)) return portableCandidate;
+    // Tier 0: the copy OpenAgents installed — the isolated runtime prefix
+    // (~/.openagents/runtimes/codex/), then the legacy portable one. Looked up
+    // as the launcher looks it up: with no node_modules/.bin/codex link, the
+    // package's own bin. Checking only the link sent the run on to PATH, to
+    // whatever copy was there, while the launcher had verified this one.
+    const managed = resolveManagedNpmBinary('codex', '@openai/codex', ['codex']);
+    if (managed) yield managed;
 
     // Tier 1: PATH search via a codepage-safe lookup (whereBinary forces UTF-8
     // output + verifies existence so a non-ASCII/Chinese username isn't mangled
     // into an ENOENT; it also no longer returns an empty string on a miss, which
     // used to short-circuit the Node-derived fallback tiers below).
     const viaWhere = whereBinary('codex');
-    if (viaWhere) return viaWhere;
+    if (viaWhere) yield viaWhere;
+    // Every other copy on PATH. findBinary() never gets this far; the search
+    // for a working copy does. whereBinary stops at the first copy, and the
+    // enhanced PATH lists OpenAgents' runtimes before nvm, fnm and Volta, so
+    // that first copy is often the broken one this search started from.
+    for (const hit of whereEvery('codex')) {
+      if (hit !== viaWhere) yield hit;
+    }
 
     // Tier 2: Next to current Node.js interpreter (npm global)
     const nodeBinDir = path.dirname(process.execPath);
     const nearNode = path.join(nodeBinDir, `codex${ext}`);
-    if (fs.existsSync(nearNode)) return nearNode;
+    if (fs.existsSync(nearNode)) yield nearNode;
 
     // Tier 3: npm global prefix (handles custom npm prefix like D:\node\node_global)
+    let npmPrefix = '';
     try {
-      const npmPrefix = execSync('npm config get prefix', {
+      npmPrefix = execSync('npm config get prefix', {
         encoding: 'utf-8', timeout: 5000, windowsHide: true,
       }).trim();
-      if (npmPrefix) {
-        const prefixCandidate = path.join(npmPrefix, `codex${ext}`);
-        if (fs.existsSync(prefixCandidate)) return prefixCandidate;
-      }
     } catch {}
+    if (npmPrefix) {
+      // Windows puts global commands in the prefix itself, everywhere else in
+      // its bin/.
+      const prefixCandidate = IS_WINDOWS
+        ? path.join(npmPrefix, `codex${ext}`)
+        : path.join(npmPrefix, 'bin', 'codex');
+      if (fs.existsSync(prefixCandidate)) yield prefixCandidate;
+    }
 
     // Tier 4: Common install locations
     const candidates = IS_WINDOWS ? [
@@ -455,13 +516,96 @@ class CodexAdapter extends BaseAdapter {
       '/usr/local/bin/codex',
     ];
     for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+      if (fs.existsSync(c)) yield c;
     }
 
     // Nothing native anywhere. Last of all, look inside WSL: a CLI the user
     // installed in their distro is a real install, and the marked path it comes
     // back as is what the spawn bridge in ../wsl turns into a wsl.exe run.
-    return resolveWslBinary('codex');
+    const inWsl = resolveWslBinary('codex');
+    if (inWsl) yield inWsl;
+  }
+
+  /**
+   * Another Codex CLI on this device that starts, for a run whose CLI turned
+   * out to be only its npm launcher (see _nativeBuildMissing), or null. The
+   * same install reached by two paths (an npm link and its target) is
+   * tried once.
+   *
+   * "None" is remembered for NO_OTHER_CODEX_TTL_MS. The search runs `npm
+   * config get prefix` (up to 5 s) and `--version` on every other copy (up to
+   * 30 s each), and until the CLI is reinstalled every message fails the same
+   * way: without this each one repeated the whole search before saying so.
+   * A copy OpenAgents installs or repairs in the meantime ends the wait at
+   * once — whichever process did it — because the answer is kept only while
+   * the managed copy on disk is the one that was there (see _managedCodexSig).
+   */
+  async _workingCodexBinary(broken) {
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+    const brokenReal = real(broken);
+    const now = this._now ? this._now() : Date.now();
+    const sig = this._managedCodexSig();
+    const none = this._noOtherCodex;
+    if (none && none.broken === brokenReal && none.sig === sig && now >= none.at && now - none.at < NO_OTHER_CODEX_TTL_MS) {
+      return null;
+    }
+    this._noOtherCodex = null;
+    const seen = new Set([brokenReal]);
+    for (const candidate of this._codexBinaryCandidates()) {
+      const key = real(candidate);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (await this._codexStarts(candidate)) return candidate;
+    }
+    // Stamped with the copy as it is now, after the search: one put there
+    // while the search ran was tried by it or is found by the next.
+    this._noOtherCodex = { broken: brokenReal, sig: this._managedCodexSig(), at: this._now ? this._now() : Date.now() };
+    return null;
+  }
+
+  /**
+   * Which copy of Codex OpenAgents has installed, as files on disk: its path,
+   * inode, size and time. Read without starting anything. A reinstall or a
+   * repair changes it, and that is what makes a remembered "no other Codex
+   * starts" out of date.
+   */
+  _managedCodexSig() {
+    try {
+      const managed = resolveManagedNpmBinary('codex', '@openai/codex', ['codex']);
+      if (!managed) return 'none';
+      const file = fs.realpathSync(managed);
+      const st = fs.statSync(file);
+      return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return 'none';
+    }
+  }
+
+  /**
+   * Whether `codex --version` exits 0 for this CLI. A program macOS has not
+   * seen before is scanned on its first start, so the wait is generous.
+   */
+  _codexStarts(bin, timeoutMs = 30000) {
+    return new Promise((resolve) => {
+      let proc;
+      try {
+        const exec = this._resolveExec(bin);
+        const { argv, windowsVerbatimArguments } = this._spawnArgv(exec, ['--version']);
+        proc = spawn(exec.file, argv, {
+          stdio: 'ignore',
+          env: this.agentEnv || process.env,
+          windowsHide: true,
+          shell: exec.shell,
+          windowsVerbatimArguments,
+        });
+      } catch {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => { try { proc.kill(); } catch {} resolve(false); }, timeoutMs);
+      proc.on('error', () => { clearTimeout(timer); resolve(false); });
+      proc.on('exit', (code) => { clearTimeout(timer); resolve(code === 0); });
+    });
   }
 
   /**
@@ -961,6 +1105,25 @@ class CodexAdapter extends BaseAdapter {
             if (unusable) await this._dropThread(msgChannel, unusable);
           }
           return;
+        } else if (CodexAdapter._nativeBuildMissing(result)) {
+          // The CLI found is only Codex's npm launcher: the program it starts
+          // is not on disk (see NATIVE_BUILD_MISSING). Ahead of the stale-
+          // thread rule, which read this instant failure as a thread codex
+          // could not resume and dropped the channel's conversation for it.
+          // Another Codex on this device that starts runs the turn instead;
+          // otherwise every message fails the same way until it is reinstalled.
+          if (!relocated) {
+            relocated = true;
+            const other = await this._workingCodexBinary(this._codexBin);
+            if (other) {
+              this._log(`Codex CLI at ${this._codexBin} is missing its program; running ${other}`);
+              this._codexBin = other;
+              attempt--;
+              continue;
+            }
+          }
+          await this._sendBrokenInstall(msgChannel, result);
+          return;
         } else if (!planRetried && !this._effectiveModel() && !this._customProvider
           && codexPlanRefusedModel(`${result.errorMessage || ''}\n${result.stderr || ''}`)) {
           // No model was chosen, so Codex ran its default, and the ChatGPT
@@ -1388,6 +1551,40 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /**
+   * A run that failed because the Codex CLI cannot start its own program: its
+   * npm launcher ran, and the per-platform build it starts was not there.
+   * Nothing the user retries changes that, so the post says how to fix it.
+   */
+  static _nativeBuildMissing({ exitCode, turnStarted, stderr, errorMessage } = {}) {
+    if (turnStarted || exitCode === 0) return false;
+    return NATIVE_BUILD_MISSING.test(stripAnsi(`${errorMessage || ''}\n${stderr || ''}`));
+  }
+
+  async _sendBrokenInstall(msgChannel, result) {
+    const detail = CodexAdapter._failureDetail(result);
+    // A global npm reinstall does not touch the copy OpenAgents installed, and
+    // the agent keeps running that copy first. So for that copy the Launcher
+    // is the only fix offered.
+    const fix = CodexAdapter._isOpenAgentsCopy(this._codexBin)
+      ? 'In OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), then try again.'
+      : 'In OpenAgents Launcher, open Agents → Codex and click Update (or Reinstall), '
+        + 'or in a terminal run `npm uninstall -g @openai/codex && npm install -g @openai/codex@latest`, '
+        + 'then try again.';
+    await this.sendError(msgChannel, "⚠️ **Codex couldn't run** — the Codex CLI on this device is incomplete: "
+      + 'the program it starts is missing, so every message will fail the same way.'
+      + (detail ? `\n\n> ${detail}` : '')
+      + `\n\n${fix}`);
+  }
+
+  /** Whether `bin` is a copy OpenAgents installed, under ~/.openagents/. */
+  static _isOpenAgentsCopy(bin) {
+    if (!bin) return false;
+    const fold = (p) => (IS_WINDOWS ? p.toLowerCase() : p);
+    const root = path.join(os.homedir(), '.openagents') + path.sep;
+    return fold(path.resolve(bin)).startsWith(fold(root));
+  }
+
+  /**
    * Why a run that ended cleanly wrote no reply, from what codex did leave:
    * reasoning with no answer, a model that returned no output at all, or
    * commands with no summary after them, plus the last problem codex noted
@@ -1642,6 +1839,11 @@ class CodexAdapter extends BaseAdapter {
    * long stderr cannot push the advice out of the message.
    */
   static _failureDetail({ errorMessage, stderr, exitCode, signal } = {}, { customProvider = null, modelChosen = true, hasKey = Boolean(customProvider) } = {}) {
+    // A web page an endpoint answered with, cut down to its title: Codex
+    // quotes it whole, and the reason read "unexpected status 403 Forbidden:
+    // <html>" with the page's markup on the lines after it.
+    errorMessage = summarizeHtmlPages(errorMessage);
+    stderr = summarizeHtmlPages(stderr);
     // A clean exit with no turn.failed and no error event is codex saying the
     // turn finished; it just wrote no reply. Whatever stderr holds then is not
     // why (a skill it skipped, its ChatGPT connector), and quoting it read as
@@ -1661,9 +1863,14 @@ class CodexAdapter extends BaseAdapter {
    * One status line for codex retrying a connection, or '' for any other
    * error event. A retry it recovers from is not a failure, so this says it
    * is retrying, not that it failed.
+   *
+   * A web page in the reason is cut down to its title first: a retry of a 403
+   * page came as "Reconnecting... 1/5 (unexpected status 403 Forbidden:
+   * <html>" and the page's lines, which the one-line pattern did not match,
+   * so the channel showed only "thinking" (codex-cli 0.172).
    */
   static _reconnectStatus(message) {
-    const m = CODEX_RECONNECTING.exec(String(message || '').trim());
+    const m = CODEX_RECONNECTING.exec(summarizeHtmlPages(message).trim());
     if (!m) return '';
     const why = CodexAdapter._redact(m[1] || '').slice(0, 120).trim();
     return `Codex is having trouble reaching the model service and is retrying${why ? ` (${why})` : ''}…`;
@@ -1828,6 +2035,33 @@ class CodexAdapter extends BaseAdapter {
       return `${detail}\n\nUpdate the Codex CLI from OpenAgents Launcher ` +
         '(Agents → Codex → Update), or run `npm install -g @openai/codex@latest`, ' +
         'then try again. Picking an older model also works around it for now.';
+    }
+    // A CDN, firewall or proxy in front of the service turned this device's
+    // network away (REGION_BLOCKED): Codex's "Access blocked by Cloudflare …
+    // restricted region", or a 403 answered with a web page. The sign-in is
+    // not the problem, and the connection advice below would not say so.
+    // Only when that is the failure itself. Either the reason quoted says it,
+    // or the reason is a connection given up on and codex's last records say
+    // it: signed in with ChatGPT, the run fails as "workspace routing
+    // discovery failed", and the page is in the model-list refresh logged
+    // just before a run of bare retries ("ERROR: Reconnecting... 3/5", left
+    // out of the count). Not a page anywhere in the log: a tool or a web
+    // fetch that was answered 403 with a page, early in a run that later
+    // failed for a reason of its own, got told its network was blocked. And
+    // not when the reason is a refusal of its own (a quota, a model).
+    const gaveUpConnecting = (CODEX_CONNECTION_FAILURE.test(detail) || CODEX_RETRY_LINE.test(detail))
+      && !SERVICE_REFUSAL.test(detail);
+    const lastRecords = gaveUpConnecting
+      ? codexStderrLines(stderr)
+        .filter((l) => !/rmcp::/.test(l) && !isHarmlessRecord(l) && !CODEX_BARE_RETRY.test(l))
+        .slice(-CONNECTION_EVIDENCE_LINES)
+        .join('\n')
+      : '';
+    if (REGION_BLOCKED.test(detail.toLowerCase()) || REGION_BLOCKED.test(lastRecords.toLowerCase())) {
+      return `${detail}\n\nThe model service (OpenAI, or the base URL this agent is set to) turned this device's ` +
+        'network away before reading the request: usually a region it does not serve, or a VPN or proxy it blocks. ' +
+        'The sign-in and key were not the problem, so signing in again will not help. Route Codex through a proxy ' +
+        'in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.';
     }
     // The other half of a connection failure: it is this device's network,
     // not Codex and not the agent's settings. Without it the user saw log

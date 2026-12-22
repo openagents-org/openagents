@@ -780,6 +780,100 @@ describe('Codex — a device that cannot reach the model service', () => {
     assert.match(detail, /lost its connection/);
   });
 
+  // codex-cli 0.172 against an endpoint answering 403 with a web page
+  // (2026-12-07): a network turned away, which the advice above did not cover.
+  it('says the network was turned away when the service answered 403 with a web page', () => {
+    const page = '<html>\n<head><title>403 Forbidden</title></head>\n<body>\n<center>cloudflare</center>\n</body>\n</html>';
+    const raw = CodexAdapter._failureDetail({ errorMessage: `unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses`, exitCode: 1 });
+    assert.ok(raw.startsWith('unexpected status 403 Forbidden: <html><title>403 Forbidden</title>…</html>, url: https://chatgpt.com/'), raw);
+    assert.match(raw, /turned this device's network away/);
+    assert.match(raw, /HTTPS_PROXY/);
+    assert.doesNotMatch(raw, /<center>/);
+
+    const cloudflare = CodexAdapter._failureDetail({ errorMessage: 'Access blocked by Cloudflare. This usually happens when connecting from a restricted region (status 403 Forbidden), url: https://chatgpt.com/backend-api/codex/responses, cf-ray: 8f1a2b3c4d5e6f70-HKG', exitCode: 1 });
+    assert.match(cloudflare, /turned this device's network away/);
+  });
+
+  it('finds the page in the model-list refresh when a ChatGPT sign-in fails as routing discovery', () => {
+    const stderr = [
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>',
+      '<head><title>403 Forbidden</title></head>',
+      '</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      ...Array.from({ length: 10 }, (_, i) => `ERROR: Reconnecting... ${(i % 5) + 1}/5`),
+      'ERROR: workspace routing discovery failed',
+    ].join('\n');
+    const detail = CodexAdapter._failureDetail({ errorMessage: 'workspace routing discovery failed', stderr, exitCode: 1 });
+    assert.ok(detail.startsWith('workspace routing discovery failed'), detail);
+    assert.match(detail, /turned this device's network away/);
+    assert.doesNotMatch(detail, /lost its connection/);
+  });
+
+  it('still says it is retrying when the retry quotes a web page', () => {
+    const status = CodexAdapter._reconnectStatus('Reconnecting... 1/5 (unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>, url: https://chatgpt.com/backend-api/codex/responses)');
+    assert.match(status, /^Codex is having trouble reaching the model service and is retrying \(unexpected status 403 Forbidden: <html><title>403 Forbidden<\/title>…<\/html>/);
+    assert.doesNotMatch(status, /<body>/);
+  });
+
+  it('leaves a refusal of the run\'s own alone, with a blocked page logged beside it', () => {
+    const stderr = '2026-12-07T06:40:11Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html><title>403</title></html>';
+    const detail = CodexAdapter._failureDetail({ errorMessage: "You've hit your usage limit. Upgrade to Plus to continue.", stderr, exitCode: 1 });
+    assert.doesNotMatch(detail, /turned this device's network away/);
+  });
+
+  // The page has to be the failure itself, not something a tool was answered
+  // with on the way to a failure of another kind.
+  it('does not blame the network for a 403 page a tool logged before the run failed for another reason', () => {
+    const fetched = '2026-12-07T06:40:11.123456Z ERROR codex_core::tools::web_fetch: fetch https://example.com/report failed: unexpected status 403 Forbidden: <html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>, url: https://example.com/report';
+    const work = Array.from({ length: 8 }, (_, i) => `2026-12-07T06:41:0${i}.000000Z ERROR codex_core::exec: command ${i} exited with code 1`);
+
+    // A reason of the run's own, with the page logged right before it.
+    const own = CodexAdapter._failureDetail({
+      errorMessage: 'Your input exceeds the context window of this model. Please adjust your input and try again.',
+      stderr: fetched, exitCode: 1,
+    });
+    assert.doesNotMatch(own, /turned this device's network away/);
+
+    // A connection dropped long after the fetch: lost, not blocked.
+    const dropped = CodexAdapter._failureDetail({
+      errorMessage: 'stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)',
+      stderr: [fetched, ...work].join('\n'), exitCode: 1,
+    });
+    assert.doesNotMatch(dropped, /turned this device's network away/);
+    assert.match(dropped, /lost its connection/);
+
+    // No error event at all: the reason comes from the end of stderr.
+    const fromStderr = CodexAdapter._failureDetail({
+      stderr: [fetched, ...work, 'ERROR: stream disconnected before completion: request timed out'].join('\n'), exitCode: 1,
+    });
+    assert.doesNotMatch(fromStderr, /turned this device's network away/);
+  });
+
+  it('does blame the network when the 403 page is what the run failed on', () => {
+    const page = '<html>\n<head><title>403 Forbidden</title></head>\n<body></body>\n</html>';
+    // Earlier work in the log does not hide it.
+    const work = Array.from({ length: 8 }, (_, i) => `2026-12-07T06:41:0${i}.000000Z ERROR codex_core::exec: command ${i} exited with code 1`);
+    const last = CodexAdapter._failureDetail({
+      stderr: [...work, `ERROR: unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses?api_key=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789`].join('\n'),
+      exitCode: 1,
+    });
+    assert.match(last, /turned this device's network away/);
+    assert.match(last, /<html><title>403 Forbidden<\/title>…<\/html>/);
+    // What is quoted is still redacted.
+    assert.doesNotMatch(last, /abcdefghijklmnopqrstuvwxyz0123456789/);
+
+    // Retries that quote the page, then the run gives up.
+    const retried = CodexAdapter._failureDetail({
+      errorMessage: 'workspace routing discovery failed',
+      stderr: [
+        ...work,
+        ...Array.from({ length: 5 }, (_, i) => `ERROR: Reconnecting... ${i + 1}/5 (unexpected status 403 Forbidden: ${page}, url: https://chatgpt.com/backend-api/codex/responses)`),
+        'ERROR: workspace routing discovery failed',
+      ].join('\n'),
+      exitCode: 1,
+    });
+    assert.match(retried, /turned this device's network away/);
+  });
+
   it('reads a retry as a status, and anything else as nothing', () => {
     assert.equal(
       CodexAdapter._reconnectStatus('Reconnecting... 2/5 (workspace routing discovery failed)'),
