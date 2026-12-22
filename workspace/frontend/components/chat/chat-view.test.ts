@@ -9,6 +9,7 @@ import type { WorkspaceMessage } from '@/lib/types';
 const h = vi.hoisted(() => ({
   ws: {} as Record<string, unknown>,
   threads: {} as Record<string, unknown[]>,
+  health: new Map<string, unknown>(),
   seen: [] as unknown[][],
   scrollKeys: [] as (number | undefined)[],
   generation: 0,
@@ -38,6 +39,10 @@ vi.mock('@/lib/api', () => ({
     loadMessageHistory: async () => ({ events: [], has_more: false }),
     pollMessages: async () => ({ messages: [], hasMore: false }),
   },
+}));
+vi.mock('@/lib/agent-health-store', async (original) => ({
+  ...await original<typeof import('@/lib/agent-health-store')>(),
+  useAgentHealth: () => h.health,
 }));
 // Like the real hook, swaps in a thread's messages one render after the switch.
 vi.mock('@/hooks/use-polling', async () => {
@@ -79,6 +84,7 @@ vi.mock('@/components/layout/app-header', () => ({ DetailHeader: () => null }));
 vi.mock('@/components/agents/agent-avatar', () => ({ AgentAvatar: () => null }));
 vi.mock('@/components/routines/routine-dialog', () => ({ RoutineDialog: () => null }));
 
+import { resetProbeBannerStoreForTests } from '@/lib/probe-banner-store';
 import { ChatView, resetOptimisticStoreForTests } from './chat-view';
 
 function msg(messageId: string, sessionId: string, overrides: Partial<WorkspaceMessage> = {}): WorkspaceMessage {
@@ -316,4 +322,30 @@ it('keeps Yumi setup available after the welcome message and retires it once an 
   ];
   await open('welcome');
   expect(container.querySelector('[data-yumi-guide="false"]')).not.toBeNull();
+});
+
+it('keeps a closed health check failure closed in every thread, until it fails another way', async () => {
+  const failing = (code: string) => new Map([['bot', { nodeId: 'node-1', type: 'claude', checking: false, probe: { ok: false, at: code, code, message: 'Boom' } }]]);
+  const banners = () => container.querySelectorAll('[data-probe-banner]').length;
+  localStorage.clear();
+  resetProbeBannerStoreForTests();
+  h.health = failing('timeout');
+  try {
+    await open('thread-a');
+    expect(banners()).toBe(1);
+    const close = container.querySelector<HTMLButtonElement>('[data-probe-banner] [aria-label="common.close"]')!;
+    await act(async () => close.click());
+    expect(banners()).toBe(0);
+
+    await open('thread-b');
+    expect(banners()).toBe(0);
+
+    h.health = failing('network');
+    await open('thread-b');
+    expect(banners()).toBe(1);
+  } finally {
+    h.health = new Map();
+    localStorage.clear();
+    resetProbeBannerStoreForTests();
+  }
 });

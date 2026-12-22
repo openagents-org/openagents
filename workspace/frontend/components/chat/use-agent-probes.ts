@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { retestAgentHealth, useAgentHealth } from '@/lib/agent-health-store';
+import { useProbeDismissals } from '@/lib/probe-banner-store';
 import type { NodeProbe } from '@/lib/types';
 
 export type AgentProbeEntry = { probe: NodeProbe; nodeId: string };
@@ -13,7 +14,7 @@ export type AgentProbeEntry = { probe: NodeProbe; nodeId: string };
  * come from the shared health store, so the banner, the sidebar and the
  * mention picker always agree.
  */
-export function useAgentProbes() {
+export function useAgentProbes(workspaceId: string, userId: string) {
   const health = useAgentHealth();
   const agentProbes = useMemo(() => {
     const m = new Map<string, AgentProbeEntry>();
@@ -21,14 +22,9 @@ export function useAgentProbes() {
     return m;
   }, [health]);
   const retesting = useMemo(() => new Set([...health].filter(([, entry]) => entry.checking).map(([name]) => name)), [health]);
-  // Dismiss only this result in this thread; a new health check can warn again.
-  const [dismissedProbes, setDismissedProbes] = useState<Set<string>>(new Set());
+  const { dismissals, dismiss: dismissProbes } = useProbeDismissals(workspaceId, userId);
 
   const retestAgent = useCallback((name: string, nodeId: string, prevAt: string) => retestAgentHealth(name, nodeId, prevAt), []);
 
-  const dismissProbe = useCallback((key: string) => {
-    setDismissedProbes((previous) => new Set(previous).add(key));
-  }, []);
-
-  return { agentProbes, dismissedProbes, dismissProbe, retesting, retestAgent };
+  return { agentProbes, dismissals, dismissProbes, retesting, retestAgent };
 }
