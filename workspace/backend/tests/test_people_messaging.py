@@ -169,8 +169,8 @@ class TestDirectMessages:
         assert [a, m] in _pairs(client, workspace, "adam")
         assert [a, m] in _pairs(client, workspace, "mia")
         assert [a, m] not in _pairs(client, workspace, "vic")
-        # Plain reads and search do not leak it either.
-        for q in ("&type=workspace.message", "&search=secret"):
+        # Plain reads and a search inside the conversation do not leak it either.
+        for q in ("&type=workspace.message", f"&conversation={a},{m}&search=secret"):
             r = client.get(f"/v1/events?network={workspace['id']}{q}", headers=_as("vic", workspace))
             assert not any("secret plan" == (e["payload"] or {}).get("content") for e in r.json()["data"]["events"])
             r = client.get(f"/v1/events?network={workspace['id']}{q}", headers=_as("adam", workspace))

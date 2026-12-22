@@ -931,6 +931,17 @@ def poll_events(
     if err is not None:
         return err
 
+    # `search` is a substring match over the payload with no usable index, so
+    # it is only served inside one thread or conversation. Across a whole
+    # workspace it ran into the statement timeout; that search lives in
+    # GET /v1/events/search, which reads history in bounded windows.
+    if search and not (channel or target or conversation):
+        return json_response(
+            ResponseCode.BAD_REQUEST,
+            "search needs a channel, target or conversation. "
+            "To search a whole workspace use GET /v1/events/search?network=<id>&q=<text>.",
+        )
+
     # v1.1 visibility: people do not read private threads they are not in.
     # Machines (token-only callers: agents, daemons) are exempt. Deny a
     # single-thread read up front; for cross-thread reads exclude the hidden
@@ -1361,7 +1372,8 @@ def search_messages(
     except ValueError:
         return json_response(ResponseCode.BAD_REQUEST, "Invalid cursor")
 
-    # Jam guests' limited connections fail here: they read one thread only.
+    # A connection limited to one channel (Node.scope_channel) is refused
+    # here: it is never a workspace-wide reader.
     workspace_id, err, legacy_machine, resolved_workspace = _resolve_and_auth_cached(db, network, x_workspace_token, authorization)
     if err is not None:
         return err

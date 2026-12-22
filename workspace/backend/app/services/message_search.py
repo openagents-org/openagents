@@ -12,10 +12,10 @@ further back. The cost of one request is bounded however large the workspace.
 import time
 from contextlib import contextmanager
 
-from sqlalchemy import and_, case, literal_column, or_, select, text
+from sqlalchemy import and_, case, literal, literal_column, or_, select, text
 from sqlalchemy.exc import OperationalError
 
-from app.models import EventRecord
+from app.models import Channel, EventRecord
 from app.services.poll_queries import event_type_filter
 
 MESSAGE_TYPE = "workspace.message.posted"
@@ -96,6 +96,18 @@ def _dm_pair():
     return case((s <= t, s), else_=t), case((s > t, s), else_=t)
 
 
+def _not_in_deleted_thread(workspace_id):
+    """Messages of a deleted thread stay in history, but the thread list
+    does not show the thread (it lists `status != 'deleted'`), so a hit
+    there would take a page slot for nothing. The subquery reads only the
+    workspace's deleted channels (idx_channels_workspace_status) and is
+    evaluated once per statement; DMs and targets without a channel row
+    are not affected."""
+    deleted = select(literal("channel/") + Channel.name).where(
+        Channel.workspace_id == workspace_id, Channel.status == "deleted")
+    return EventRecord.target.notin_(deleted)
+
+
 def _window_matches(db, workspace_id, cursor, floor, pattern, read_filters):
     content = EventRecord.payload["content"].as_string()
     message_type = EventRecord.payload["message_type"].as_string()
@@ -107,6 +119,7 @@ def _window_matches(db, workspace_id, cursor, floor, pattern, read_filters):
         *_scope(workspace_id, cursor),
         or_(message_type.is_(None), message_type.notin_(HIDDEN_MESSAGE_TYPES)),
         content.ilike(pattern, escape="\\"),
+        _not_in_deleted_thread(workspace_id),
         *read_filters,
     )
     if floor:

@@ -9,7 +9,7 @@ import uuid
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from app.models import EventRecord
+from app.models import Channel, EventRecord
 from app.services import message_search
 
 
@@ -186,3 +186,62 @@ def test_other_database_errors_still_propagate(client, workspace, add, monkeypat
 def test_make_snippet_without_match_keeps_the_start():
     assert message_search.make_snippet("a\n b   c", "zzz") == "a b c"
     assert message_search.make_snippet(None, "x") == ""
+
+
+def test_deleted_threads_take_no_page_slot(client, db, workspace, add):
+    add("needle kept", thread="kept")
+    add("needle archived", thread="archived")
+    add("needle gone", thread="gone")
+    add("needle dm", target="openagents:bot", source="human:user", visibility="direct")
+    for name, status in (("kept", "active"), ("archived", "archived"), ("gone", "deleted")):
+        db.add(Channel(workspace_id=workspace["id"], name=name, status=status))
+    db.commit()
+    # With room for two threads the deleted one, though newest of the three
+    # channels, neither appears nor pushes a listed thread to the next page.
+    first = _search(client, workspace, "needle", limit=2)
+    assert [h["thread"] for h in first["hits"]] == ["dm:human:user,openagents:bot", "archived"]
+    rest = _search(client, workspace, "needle", limit=2, cursor=first["next_cursor"])
+    assert [h["thread"] for h in rest["hits"]] == ["kept"]
+
+
+def test_a_deleted_thread_in_another_workspace_does_not_hide_a_same_named_one(client, db, workspace, add):
+    from app.models import Workspace
+    other = Workspace(slug=f"other-{uuid.uuid4().hex[:8]}", name="Other", password_hash="x")
+    db.add(other)
+    db.flush()
+    db.add(Channel(workspace_id=other.id, name="shared-name", status="deleted"))
+    db.commit()
+    add("needle here", thread="shared-name")
+    assert [h["thread"] for h in _search(client, workspace, "needle")["hits"]] == ["shared-name"]
+
+
+# GET /v1/events?search= — the older substring search over the whole payload.
+
+def _events(client, ws, **params):
+    return client.get("/v1/events", params={"network": ws["id"], **params}, headers=_tok(ws))
+
+
+def test_events_search_needs_a_thread(client, workspace, add):
+    add("launch plan", thread="a")
+    for params in ({}, {"type": "workspace.message"}, {"member": "bot"}):
+        r = _events(client, workspace, search="launch", **params)
+        assert r.status_code == 400, r.text
+        assert "/v1/events/search" in r.json()["message"]
+    # Without `search` the same reads are served as before.
+    assert _events(client, workspace, type="workspace.message").status_code == 200
+
+
+def test_events_search_inside_a_thread_still_works(client, workspace, add):
+    add("launch plan", thread="a")
+    add("lunch plan", thread="a")
+    add("launch elsewhere", thread="b")
+    add("launch dm", target="openagents:bot", source="human:user", visibility="direct")
+
+    def found(**params):
+        r = _events(client, workspace, search="LAUNCH", **params)
+        assert r.status_code == 200, r.text
+        return [e["payload"]["content"] for e in r.json()["data"]["events"]]
+
+    assert found(channel="a", type="workspace.message") == ["launch plan"]
+    assert found(target="channel/b") == ["launch elsewhere"]
+    assert found(conversation="human:user,openagents:bot") == ["launch dm"]
