@@ -205,8 +205,23 @@ const REPAIR_CHECK_TIMEOUT_MS = 60000;
 // What a check run in a child process (see _verifyCliIn) gets on top of the
 // check's own wait: starting Node and loading the core.
 const CLI_CHECK_CHILD_SLACK_MS = 20000;
-// The CLI the child runs: this core's own, the same one this process loaded.
-const CORE_CLI = path.join(__dirname, 'cli.js');
+/**
+ * The CLI the child runs: this core's own, the same one this process loaded.
+ *
+ * In the packaged desktop app this file is read out of app.asar, an archive
+ * only Electron can open: the daemon's Node, handed a path inside it, finds
+ * no file, the child prints nothing, and every check came back "could not
+ * tell" — so nothing was ever repaired there. The core is also on disk next
+ * to the archive (the launcher's build.asarUnpack lists it), and that copy is
+ * the one a child can run; the launcher starts the daemon from it the same
+ * way (unpackedPath in its agents/runtime.ts).
+ */
+function coreCliPath(srcDir = __dirname) {
+  const file = path.join(srcDir, 'cli.js');
+  return file.includes('app.asar') && !file.includes('app.asar.unpacked')
+    ? file.replace('app.asar', 'app.asar.unpacked')
+    : file;
+}
 // The repair lock's holder touches it this often while it works. A holder
 // that has exited loses its lock at once; one whose pid is still there (or
 // reused) only after REPAIR_LOCK_STALE_MS without a touch. That is long: a
@@ -2277,7 +2292,7 @@ class Installer {
    * that cannot answer says nothing about the CLI: ok is null.
    */
   async _verifyCliIn(runtime, agentType, { timeoutMs, binary }) {
-    const args = [CORE_CLI, 'verify-cli', agentType, '--config', this.configDir, '--timeout', String(timeoutMs)];
+    const args = [coreCliPath(this._coreSrcDirForTest), 'verify-cli', agentType, '--config', this.configDir, '--timeout', String(timeoutMs)];
     if (binary) args.push('--binary', binary);
     const run = this._verifyChildForTest || execFile;
     const out = await new Promise((resolve) => {
@@ -3787,4 +3802,4 @@ function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-module.exports = { Installer, compareVersions, clearVersionCache, loginVerdict, credentialListHasTarget, parseJsonLoose, stallLastLine };
+module.exports = { Installer, coreCliPath, compareVersions, clearVersionCache, loginVerdict, credentialListHasTarget, parseJsonLoose, stallLastLine };

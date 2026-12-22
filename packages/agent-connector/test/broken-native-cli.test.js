@@ -25,7 +25,7 @@ const path = require('path');
 const os = require('os');
 const { execFileSync } = require('child_process');
 
-const { Installer } = require('../src/installer');
+const { Installer, coreCliPath } = require('../src/installer');
 const { classifyFailure, CODE } = require('../src/probe');
 const CodexAdapter = require('../src/adapters/codex');
 
@@ -733,6 +733,25 @@ describe('Installer.verifyCli — run as the daemon runs, when the launcher says
     const r = await inst.verifyCli('codex');
     assert.equal(r.ok, null);
     assert.match(r.detail, /^the check could not run/);
+  });
+
+  it('hands the child the core on disk, not the one inside the desktop app\'s archive', async () => {
+    const packaged = path.join('/Applications', 'OpenAgents.app', 'Contents', 'Resources', 'app.asar', 'node_modules', '@openagents-org', 'agent-launcher', 'src');
+    const onDisk = path.join('/Applications', 'OpenAgents.app', 'Contents', 'Resources', 'app.asar.unpacked', 'node_modules', '@openagents-org', 'agent-launcher', 'src', 'cli.js');
+    assert.equal(coreCliPath(packaged), onDisk);
+    assert.equal(coreCliPath(path.dirname(onDisk)), onDisk, 'already unpacked: left alone');
+    const dev = path.join(__dirname, '..', 'src');
+    assert.equal(coreCliPath(dev), path.join(dev, 'cli.js'), 'outside an archive: left alone');
+    assert.equal(coreCliPath(), path.join(dev, 'cli.js'));
+
+    const inst = new Installer(registry, tmp);
+    inst.cliRuntime = () => ({ node: process.execPath, env: process.env });
+    inst._coreSrcDirForTest = packaged;
+    let ranWith = null;
+    inst._verifyChildForTest = (node, args, opts, cb) => { ranWith = args; cb(null, '{"ok":true,"checked":true}\n', ''); };
+    const r = await inst.verifyCli('codex');
+    assert.equal(ranWith[0], onDisk);
+    assert.equal(r.ok, true);
   });
 
   it('runs no child for an agent whose package has no native build', async () => {
