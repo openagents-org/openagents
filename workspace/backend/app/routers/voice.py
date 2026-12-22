@@ -27,7 +27,8 @@ from app.routers.sharing import _load
 
 router = APIRouter(prefix="/v1/voice", tags=["Voice"])
 
-MAX_AUDIO_BYTES = 2 * 1024 * 1024      # a spoken command is seconds long; 30 s of 16 kHz WAV is under 1 MB
+MAX_AUDIO_BYTES = 12 * 1024 * 1024     # five minutes of dictation as 16 kHz WAV is 9.6 MB
+UPSTREAM_TIMEOUT = 90                  # seconds; five minutes of speech took about 10 s to transcribe when measured
 MAX_CONTEXT_BYTES = 64 * 1024
 PER_MINUTE = 60                        # per caller
 _recent: dict[str, deque] = defaultdict(deque)
@@ -99,7 +100,7 @@ async def voice_command(file: UploadFile = File(...), context: str = Form(...), 
     api_key = os.environ.get("VOICE_API_KEY", "").strip()
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client:
             upstream = await client.post(
                 f"{base}/command", headers=headers,
                 files={"file": (file.filename or "command.wav", audio, file.content_type or "audio/wav")},
