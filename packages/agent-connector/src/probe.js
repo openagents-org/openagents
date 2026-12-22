@@ -118,9 +118,10 @@ function tail(text, cap) {
  * Error text without the device's proxy settings. CodeBuddy ends a network
  * error with every proxy variable it found, `(proxy: http_proxy=http://
  * 127.0.0.1:7897; HTTPS_PROXY=…; no_proxy=… -> https://www.codebuddy.ai)`.
- * That is the device's own configuration, shown to the whole workspace, and at
- * some 250 characters it pushed the start of the reason past OUTPUT_CAP. That
- * a proxy was in use, and the host it was calling, are kept.
+ * That is the device's own configuration, which has no place in a message sent
+ * to the workspace, and at some 250 characters it pushed the start of the
+ * reason past OUTPUT_CAP. That a proxy was in use, and the host it was
+ * calling, are kept.
  */
 function withoutProxySettings(text) {
   return String(text || '').replace(
@@ -230,8 +231,8 @@ function classifyOutputText(text) {
   // "Reconnecting... waiting for network" until the clock runs out.
   // Node says "Client network socket disconnected before secure TLS connection
   // was established" when a local proxy or a firewall drops the handshake.
-  // CodeBuddy quotes that and nothing else a rule here knows, so a dead proxy
-  // was reported as a CLI to debug in a terminal (WorkBuddy, 2026-12-22).
+  // CodeBuddy quotes it behind a "502" of its own, so this stays ahead of the
+  // 50x rule below (WorkBuddy, 2026-12-22).
   if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|disconnected before secure tls connection|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
   // Codex with a custom provider whose env_key is unset says "Missing
   // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
@@ -1184,8 +1185,12 @@ async function probeAgentType(connector, type, opts = {}) {
         reply: tail(answered, REPLY_CAP),
       });
     }
+    // Exit 0 does not mean the model answered: CodeBuddy ends a failed model
+    // call that way, with the error on stderr. Read as "no response" without
+    // looking, a proxy that drops every connection sent people to run the CLI
+    // by hand (WorkBuddy, 2026-12-22).
     let code = res.code === 0 && !res.timedOut && !res.spawnError
-      ? CODE.EMPTY_RESPONSE
+      ? classifyOutputText(output.toLowerCase()) || CODE.EMPTY_RESPONSE
       : classifyFailure(output, res);
     // A CLI probe spawn-ENOENT despite installed=true means the binary went
     // away between checks — report it as not installed, not a mystery error.

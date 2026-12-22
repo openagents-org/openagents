@@ -233,9 +233,10 @@ describe('connection test: window titles, a key no header can carry, a refusal w
 });
 
 describe('connection test: a proxy that drops the TLS handshake', () => {
-  // CodeBuddy's own format: every proxy variable it found, then the host.
+  // What CodeBuddy 2.191.0 prints on stderr behind such a proxy, exiting 0:
+  // the error, every proxy variable it found, then the host.
   const PROXY = '(proxy: http_proxy=http://127.0.0.1:7897; https_proxy=http://127.0.0.1:7897; HTTP_PROXY=http://127.0.0.1:7897; HTTPS_PROXY=http://127.0.0.1:7897; NO_PROXY=localhost,127.0.0.1,::1; no_proxy=localhost,127.0.0.1,::1 -> https://www.codebuddy.ai)';
-  const TLS = 'TLS 连接建立失败：可能被防火墙或代理拦截了 HTTPS 流量（Client network socket disconnected before secure TLS connection was established）';
+  const TLS = '502 安全连接建立失败：可能被防火墙或代理拦截了 HTTPS 流量（Client network socket disconnected before secure TLS connection was established）';
   const stderr = `${TLS} ${PROXY} (0123456789abcdef0123456789abcdef/01a2327b-cf7a-7299-b878-9df74bda3971)`;
 
   it('reads it as a network failure, not a CLI to debug', () => {
@@ -245,6 +246,21 @@ describe('connection test: a proxy that drops the TLS handshake', () => {
     const guidance = buildGuidance(code, { label: 'WorkBuddy' }, {}, { detail: stderr }).join(' ');
     assert.match(guidance, /network, proxy, and firewall/);
     assert.doesNotMatch(guidance, /without producing a response/);
+  });
+
+  it('reads the error a CLI left on stderr even when it exits 0', async () => {
+    const run = (script) => probeAgentType({
+      registry: { getEntry: () => ({ name: 'codebuddy', label: 'WorkBuddy', probe: { args: ['-e', script], timeout_s: 30 } }) },
+      getAgentEnv: () => ({}),
+      resolveAgentEnv: (_t, e) => e,
+      healthCheck: () => ({ installed: true, ready: true, binary: process.execPath }),
+    }, 'codebuddy');
+    const r = await run(`console.error(${JSON.stringify(stderr)})`);
+    assert.equal(r.code, CODE.NETWORK, JSON.stringify(r));
+    assert.ok(r.message.startsWith(TLS), r.message);
+    assert.match(r.guidance.join(' '), /network, proxy, and firewall/);
+    // Nothing a rule knows is still an empty reply.
+    assert.equal((await run('console.error("bye")')).code, CODE.EMPTY_RESPONSE);
   });
 
   it('keeps the start of the reason and leaves the proxy settings out', () => {

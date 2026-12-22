@@ -43,8 +43,8 @@ const REQUEST_IDS = /\s*\((?:\[REDACTED\]|[0-9a-f-]{16,})(?:\/[0-9a-f-]{8,})+\)/
 const viaProxy = (_match: string, host?: string) => (host ? `(via proxy -> ${host})` : '(via proxy)');
 
 /**
- * The device's error text, fit to show to everyone in the workspace. Current
- * devices already leave their proxy settings out; older ones still send them.
+ * The device's error text without its proxy settings and request ids. Current
+ * devices already leave the proxy settings out; older ones still send them.
  */
 export function probeMessageText(message: string | null | undefined): string {
   return (message || '')
