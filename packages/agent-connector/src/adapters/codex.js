@@ -37,6 +37,9 @@ const { buildOpenclawSystemPrompt, buildCodexWorkspaceReference, buildCodexThrea
 const { excludeDirFromGit } = require('./git-exclude');
 
 const IS_WINDOWS = process.platform === 'win32';
+// How long "no other Codex on this device starts" is believed before the
+// device is searched again (see _workingCodexBinary).
+const NO_OTHER_CODEX_TTL_MS = 3 * 60 * 1000;
 const MAX_HISTORY_ENTRIES = 50;
 // Direct API mode has no tools, so an attached file reaches the model only as
 // text inside the message. This caps how much goes in: a spec fits, and a log
@@ -524,17 +527,54 @@ class CodexAdapter extends BaseAdapter {
    * out to be only its npm launcher (see _nativeBuildMissing), or null. The
    * same install reached by two paths (an npm link and its target) is
    * tried once.
+   *
+   * "None" is remembered for NO_OTHER_CODEX_TTL_MS. The search runs `npm
+   * config get prefix` (up to 5 s) and `--version` on every other copy (up to
+   * 30 s each), and until the CLI is reinstalled every message fails the same
+   * way: without this each one repeated the whole search before saying so.
+   * A copy OpenAgents installs or repairs in the meantime ends the wait at
+   * once — whichever process did it — because the answer is kept only while
+   * the managed copy on disk is the one that was there (see _managedCodexSig).
    */
   async _workingCodexBinary(broken) {
     const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
-    const seen = new Set([real(broken)]);
+    const brokenReal = real(broken);
+    const now = this._now ? this._now() : Date.now();
+    const sig = this._managedCodexSig();
+    const none = this._noOtherCodex;
+    if (none && none.broken === brokenReal && none.sig === sig && now >= none.at && now - none.at < NO_OTHER_CODEX_TTL_MS) {
+      return null;
+    }
+    this._noOtherCodex = null;
+    const seen = new Set([brokenReal]);
     for (const candidate of this._codexBinaryCandidates()) {
       const key = real(candidate);
       if (seen.has(key)) continue;
       seen.add(key);
       if (await this._codexStarts(candidate)) return candidate;
     }
+    // Stamped with the copy as it is now, after the search: one put there
+    // while the search ran was tried by it or is found by the next.
+    this._noOtherCodex = { broken: brokenReal, sig: this._managedCodexSig(), at: this._now ? this._now() : Date.now() };
     return null;
+  }
+
+  /**
+   * Which copy of Codex OpenAgents has installed, as files on disk: its path,
+   * inode, size and time. Read without starting anything. A reinstall or a
+   * repair changes it, and that is what makes a remembered "no other Codex
+   * starts" out of date.
+   */
+  _managedCodexSig() {
+    try {
+      const managed = resolveManagedNpmBinary('codex', '@openai/codex', ['codex']);
+      if (!managed) return 'none';
+      const file = fs.realpathSync(managed);
+      const st = fs.statSync(file);
+      return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return 'none';
+    }
   }
 
   /**

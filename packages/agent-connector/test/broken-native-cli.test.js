@@ -306,6 +306,45 @@ describe('Codex — a CLI whose program is missing', () => {
     assert.match(sent[0].content, /npm uninstall -g @openai\/codex && npm install -g @openai\/codex@latest/);
   });
 
+  it('does not search the device again for each failing message, until a copy is installed', async () => {
+    const { fake, sent, spawned } = fakeAdapter(() => BROKEN);
+    let listed = 0;
+    fake._codexBinaryCandidates = function* () { listed++; yield '/u/.nvm/bin/codex'; yield '/usr/local/bin/codex'; };
+    const tried = [];
+    fake._codexStarts = async (bin) => { tried.push(bin); return false; };
+    let now = 1_000_000;
+    fake._now = () => now;
+    let managed = 'none';
+    fake._managedCodexSig = () => managed;
+
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.deepEqual(tried, ['/usr/local/bin/codex']);
+    assert.equal(listed, 1);
+
+    now += 60_000;
+    await fake._handleViaSubprocess('hi again', 'general');
+    assert.equal(listed, 1, 'the second failure does not list the copies again');
+    assert.deepEqual(tried, ['/usr/local/bin/codex'], 'or start any of them');
+    assert.equal(spawned.length, 2, 'the turn itself is still tried');
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].content, /the Codex CLI on this device is incomplete/);
+
+    // OpenAgents installed (or repaired) its copy: searched again at once.
+    managed = '/h/.openagents/runtimes/codex/node_modules/@openai/codex/bin/codex.js:7:900:5';
+    now += 1000;
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(listed, 2);
+
+    // And again once the answer is a few minutes old.
+    now += 60_000;
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(listed, 2);
+    now += 3 * 60_000;
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(listed, 3);
+    assert.equal(tried.length, 3);
+  });
+
   it('reads codex 0.133+\'s "Missing optional dependency" the same way', async () => {
     const { fake, sent } = fakeAdapter(() => ({
       responseText: '', exitCode: 1, turnStarted: false,
