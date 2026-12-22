@@ -28,6 +28,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { canBlock } = require('./probe-mode');
+const { readProbe, writeProbe, clearProbes } = require('./probe-cache');
 
 /** The entry's `install.identify` block, or null when the agent did not opt in. */
 function identityOf(entry) {
@@ -110,32 +112,73 @@ function readVersionOutput(bin, { env, timeoutMs = 15000 } = {}) {
   }
 }
 
-// bin → { key: "<mtime>:<size>", ok } — the answer holds until the file changes.
+/**
+ * How long an answer stands before the binary is asked again. A yes or no is
+ * tied to the file (path, mtime, size), so it holds as long as a version
+ * answer does. "Could not tell" (the binary would not run, or timed out) is
+ * worth another try sooner, but not on every detection pass: the daemon
+ * re-detects every two minutes, and a `step` that hangs would otherwise be
+ * started, and waited on, each time.
+ */
+const VERDICT_TTL_MS = 6 * 60 * 60 * 1000;
+const UNKNOWN_TTL_MS = 60 * 60 * 1000;
+
+// bin → { sig, ok, at } — this process's copy of the shared answer.
 const verdicts = new Map();
+
+function isCurrent(entry, sig, now) {
+  if (!entry || entry.sig !== sig || ![true, false, null].includes(entry.ok)) return false;
+  const age = now - entry.at;
+  return age >= 0 && age < (entry.ok === null ? UNKNOWN_TTL_MS : VERDICT_TTL_MS);
+}
 
 /**
  * Whether the binary at `bin` is the agent's: true / false, or null when it
- * could not be told (no pattern, or the binary would not run). Cached per
- * file, since a version check can take a second or more.
+ * could not be told (no pattern, or the binary would not run).
+ *
+ * The check runs `<bin> --version`, so it follows the rules of every other
+ * detection-time probe (see probe-cache.js and probe-mode.js):
+ *
+ *   - One run per binary per lifetime, on the whole device. The answer —
+ *     "could not tell" included, for a shorter time — is kept in the shared
+ *     probe cache under the file's path, mtime and size, so the next
+ *     detection pass and the next `agn runtimes` child read it instead of
+ *     starting the binary again. A file that changed is asked afresh.
+ *   - Never on a thread that must not wait (the desktop app's main process):
+ *     there the stored answer is returned, or null when there is none, and
+ *     nothing is started. The daemon and the CLI fill the cache.
  */
-function verifyBinary(identify, bin, { env, run = readVersionOutput } = {}) {
+function verifyBinary(identify, bin, { env, run = readVersionOutput, now = Date.now() } = {}) {
   if (!identify || !identify.version_pattern) return null;
-  let key;
+  let sig;
   try {
     const st = fs.statSync(bin);
-    key = `${st.mtimeMs}:${st.size}`;
+    sig = `${st.mtimeMs}:${st.size}:${identify.version_pattern}`;
   } catch {
     return null;
   }
   const cached = verdicts.get(bin);
-  if (cached && cached.key === key) return cached.ok;
+  if (isCurrent(cached, sig, now)) return cached.ok;
+  // The longer lifetime here; isCurrent applies the shorter one to "could not tell".
+  const shared = readProbe('identity', bin, { maxAgeMs: VERDICT_TTL_MS, sig });
+  if (isCurrent(shared && { ...shared, sig }, sig, now)) {
+    verdicts.set(bin, { sig, ok: shared.ok, at: shared.at });
+    return shared.ok;
+  }
+  if (!canBlock()) return null;
   const ok = versionOutputMatches(identify, run(bin, { env }));
-  if (ok !== null) verdicts.set(bin, { key, ok });
+  verdicts.set(bin, { sig, ok, at: now });
+  writeProbe('identity', bin, { ok, at: now }, { sig });
   return ok;
 }
 
-function clearIdentityCache() {
+/**
+ * Forget the answers: this process's and, unless `memoryOnly`, the shared
+ * ones too. `memoryOnly` is what a new process starts with.
+ */
+function clearIdentityCache({ memoryOnly = false } = {}) {
   verdicts.clear();
+  if (!memoryOnly) clearProbes('identity');
 }
 
 module.exports = {
@@ -147,4 +190,6 @@ module.exports = {
   readVersionOutput,
   verifyBinary,
   clearIdentityCache,
+  VERDICT_TTL_MS,
+  UNKNOWN_TTL_MS,
 };
