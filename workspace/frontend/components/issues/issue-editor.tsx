@@ -140,7 +140,7 @@ export function IssueEditor({
             <Field className="border-t border-border/60 pt-4">
               <FieldLabel htmlFor={assigneeId}>{t('issues.assignee')}</FieldLabel>
               <IssueAssigneePicker id={assigneeId} value={assignee} onChange={setPicked} disabled={busy}
-                choices={issueAssigneeChoices(mentions, currentUser.id, issue)} />
+                choices={issueAssigneeChoices(mentions, issue)} />
             </Field>
             <AttachmentPicker value={fileIds} onChange={setFileIds} disabled={busy} onUploadingChange={setUploading} />
             <p className="text-xs text-muted-foreground">{t('issues.attachmentAudience')}</p>
