@@ -252,3 +252,71 @@ test('a reply survives a rename Windows refuses while a scanner holds the file',
   assert.equal(sent.content, 'Kept too');
   assert.deepEqual(fs.readdirSync(directory), []);
 });
+
+test('a corrupt-reply notice that cannot be saved does not abort the drain', async t => {
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => { sent.push(entry.content); } });
+  outbox.save({ id: '77777777-7777-7777-7777-777777777777', channel: 'b', content: 'good reply', metadata: {}, createdAt: 1, attempts: 0, prepared: true });
+  const bad = '88888888-8888-8888-8888-888888888888.json';
+  fs.writeFileSync(path.join(directory, bad), '{"channel":"a","content":"broken');
+  const write = fs.writeFileSync;
+  t.after(() => { fs.writeFileSync = write; });
+  fs.writeFileSync = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+
+  await outbox.flush();
+  fs.writeFileSync = write;
+
+  assert.deepEqual(sent, ['good reply']);
+  assert.equal(fs.existsSync(path.join(directory, 'quarantine', bad)), true);
+  assert.ok(logs.some(l => /Could not queue the corrupt-reply notice \(ENOSPC\)/.test(l)));
+  assert.deepEqual(fs.readdirSync(directory), ['quarantine']);
+});
+
+test('a permanently rejected corrupt-reply notice is dropped and never blocks its channel', async t => {
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => {
+    if (entry.metadata?.status_kind === 'error') throw Object.assign(new Error('forbidden'), { status: 403 });
+    sent.push(entry.content);
+  } });
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, '99999999-9999-9999-9999-999999999999.json'), '{"channel":"a","content":"broken');
+  // Sorted after the notice, so it is reached in the same drain.
+  outbox.save({ id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', channel: 'a', content: 'same drain', metadata: {}, createdAt: Date.now() + 60000, attempts: 0 });
+
+  await outbox.flush();
+  assert.deepEqual(sent, ['same drain']);
+  assert.deepEqual(fs.readdirSync(directory), ['quarantine']);
+  assert.ok(logs.some(l => /Dropped the corrupt-reply notice .*HTTP 403/.test(l)));
+
+  await outbox.enqueue({ channel: 'a', content: 'later reply', metadata: {} });
+  assert.deepEqual(sent, ['same drain', 'later reply']);
+});
+
+test('several corrupt files in one channel produce one notice per channel', async t => {
+  let failing = true;
+  const sent = [];
+  const { outbox, directory, logs } = fixture(t, { send: async entry => {
+    if (failing) throw Object.assign(new Error('unavailable'), { status: 503 });
+    sent.push(entry.channel);
+  } });
+  fs.mkdirSync(directory, { recursive: true });
+  const corrupt = (n, channel) => fs.writeFileSync(path.join(directory, `${String(n).repeat(8)}-0000-0000-0000-000000000000.json`), `{"channel":"${channel}","content":"broken`);
+  for (let n = 1; n <= 5; n++) corrupt(n, 'a');
+  corrupt(6, 'b');
+
+  await outbox.flush();
+  const queued = () => fs.readdirSync(directory).filter(f => f.endsWith('.json')).map(f => JSON.parse(fs.readFileSync(path.join(directory, f))));
+  assert.deepEqual(queued().map(e => e.channel).sort(), ['a', 'b']);
+  assert.ok(queued().every(e => e.recoveryNotice === true && e.blocked === false));
+  assert.equal(outbox.listQuarantined().length, 6);
+  assert.equal(logs.filter(l => /quarantined/.test(l)).length, 6);
+
+  // Another corrupt file while the first notice still waits adds no second one.
+  corrupt(7, 'a');
+  await outbox.flush();
+  assert.equal(queued().length, 2);
+  assert.equal(outbox.listQuarantined().length, 7);
+
+  failing = false; makeDue(outbox); await outbox.flush();
+  assert.deepEqual(sent.sort(), ['a', 'b']);
+});

@@ -144,6 +144,7 @@ class ResponseOutbox {
     catch (e) { if (e.code === 'ENOENT') return []; throw e; }
 
     const entries = [];
+    const notices = new Map(); // channel -> in_reply_to of its first corrupt file
     for (const file of files) {
       const fullPath = path.join(this.directory, file);
       let raw;
@@ -183,21 +184,35 @@ class ResponseOutbox {
       );
       if (!quarantined) continue;
 
+      // One notice per channel however many of its files were corrupt; the
+      // first one found supplies the request it answers.
       const { channel, inReplyTo } = recoverEntryMetadata(raw, parsed);
-      if (channel) {
-        const recovery = {
-          id: randomUUID(),
-          channel,
-          content: CORRUPT_REPLY_NOTICE,
-          metadata: {
-            status_kind: 'error',
-            ...(inReplyTo ? { in_reply_to: inReplyTo } : {}),
-          },
-          createdAt: Date.now(),
-          attempts: 0,
-        };
+      if (channel && !notices.has(channel)) notices.set(channel, inReplyTo);
+    }
+
+    for (const [channel, inReplyTo] of notices) {
+      // A notice from an earlier drain that is still waiting already covers this channel.
+      if (entries.some(entry => entry.recoveryNotice && entry.channel === channel)) continue;
+      const recovery = {
+        id: randomUUID(),
+        channel,
+        content: CORRUPT_REPLY_NOTICE,
+        metadata: {
+          status_kind: 'error',
+          ...(inReplyTo ? { in_reply_to: inReplyTo } : {}),
+        },
+        createdAt: Date.now(),
+        attempts: 0,
+        // Read by drain(): a notice that cannot be delivered is dropped, never `blocked`.
+        recoveryNotice: true,
+      };
+      // The corrupt file is already quarantined and logged. A notice that
+      // cannot be written (disk full) must not stop the valid replies.
+      try {
         this.save(recovery);
         entries.push(recovery);
+      } catch (e) {
+        this.log(`Could not queue the corrupt-reply notice (${e.code || e.name || 'write error'}); continuing with the saved replies.`, 'error');
       }
     }
 
@@ -222,8 +237,6 @@ class ResponseOutbox {
         fs.unlinkSync(path.join(this.directory, `${entry.id}.json`));
         if (entry.attempts) this.log(`Delivered saved reply ${entry.id} after recovery.`);
       } catch (e) {
-        waitingChannels.add(entry.channel);
-        entry.attempts++;
         // A replaced session stops this adapter. Its successor can deliver the
         // saved reply with a fresh session and the SAME idempotency key.
         if (e.name === 'SessionRevokedError') {
@@ -231,6 +244,15 @@ class ResponseOutbox {
           return;
         }
         const retry = isTransientNetworkError(e) && (!entry.prepared || entry.safeRetry);
+        // A blocked entry holds back every later reply in its channel. The
+        // notice about a corrupt file is not worth that: drop it instead.
+        if (entry.recoveryNotice && !retry) {
+          try { fs.unlinkSync(path.join(this.directory, `${entry.id}.json`)); } catch {}
+          this.log(`Dropped the corrupt-reply notice ${entry.id}: it could not be delivered${e.status ? ` (HTTP ${e.status})` : ''}.`, 'warn');
+          continue;
+        }
+        waitingChannels.add(entry.channel);
+        entry.attempts++;
         entry.blocked = !retry;
         entry.nextAttemptAt = Date.now() + Math.min(300000, 1000 * 2 ** Math.min(entry.attempts, 8));
         this.save(entry);
