@@ -35,6 +35,7 @@ const {
   parseAgyEvent,
   AgyRunState,
   classifyAgyFailure,
+  quietAgyMessage,
   agyShouldRetryStaleConversation,
   agyBinaryCandidates,
 } = require('./antigravity-stream');
@@ -312,6 +313,7 @@ class AntigravityAdapter extends BaseAdapter {
 
         const run = new AgyRunState();
         let stderrBuf = '';
+        let stderrAtStop = null; // what agy had said when we stopped it
         let lineBuffer = '';
         let _pendingLines = Promise.resolve();
 
@@ -373,6 +375,7 @@ class AntigravityAdapter extends BaseAdapter {
                 setTimeout(() => {
                   if (proc.exitCode !== null || proc.signalCode !== null) return;
                   stoppedAfterResult = true;
+                  stderrAtStop = stderrBuf;
                   this._stopProcess(proc).catch(() => {});
                 }, 5000).unref();
               }
@@ -430,7 +433,14 @@ class AntigravityAdapter extends BaseAdapter {
               resolve(false);
             } else {
               if (!run.sawText()) {
-                try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                // Not its "error: interrupted" about our own stop.
+                const why = quietAgyMessage({ stderr: stderrAtStop ?? stderrBuf, secrets: this._knownSecrets() });
+                this._log(`Run ended without a reply (status ${run.status || 'none'}): ${this._redact(stderrBuf.trim()).slice(-500) || 'nothing on stderr'}`, 'error');
+                if (why) {
+                  try { await this.sendError(msgChannel, why); } catch {}
+                } else {
+                  try { await this.sendResponse(msgChannel, 'No response generated. Please try again.'); } catch {}
+                }
               }
               resolve(false);
             }

@@ -1094,6 +1094,21 @@ describe('Codex — what counts as a stale thread', () => {
     assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'unexpected status 413 Request Entity Too Large: <html>' }), true);
   });
 
+  it('a thread this codex cannot reopen is replaced, even with a usage limit in the same stderr', async () => {
+    // Daily errors dashboard, 2026-12-21.
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: false, turnFailed: false, errorMessage: '',
+        stderr: "ERROR: You've hit your usage limit.\n"
+          + 'Error: thread/resume: thread/resume failed: list_turns is not supported yet (code -32601)' },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /could not reopen this conversation/);
+  });
+
   it('a thread codex cannot find is dropped and the turn run fresh', async () => {
     const { fake, calls, sent } = fakeAdapter([
       { exitCode: 1, responseText: '', turnStarted: false,

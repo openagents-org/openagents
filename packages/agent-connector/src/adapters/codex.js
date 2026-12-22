@@ -1518,6 +1518,18 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /**
+   * True when the installed codex cannot reopen the thread at all:
+   * `thread/resume failed: list_turns is not supported yet (code -32601)`
+   * (daily errors dashboard, 2026-12-21). Nothing reached the model, but a
+   * usage-limit line near the end of the same stderr read as the service
+   * refusing the run, so the stale-thread retry was skipped.
+   */
+  static _threadUnsupported({ errorMessage, stderr } = {}) {
+    const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
+    return /thread\/resume failed:[^\n]*\bis not supported yet\b/i.test(reason);
+  }
+
+  /**
    * Why the channel's thread can no longer be resumed, as `{ log, status }`
    * (what the daemon log and the channel are told), or null when it can.
    */
@@ -1542,6 +1554,13 @@ class CodexAdapter extends BaseAdapter {
         log: 'is held by another Codex process',
         status: 'Another Codex process is still using this conversation (the Codex app may have it open), so it '
           + 'continues in a new one. Earlier context in this thread is not carried over.',
+      };
+    }
+    if (CodexAdapter._threadUnsupported(result)) {
+      return {
+        log: 'cannot be reopened by this version of Codex',
+        status: 'The Codex installed on this device could not reopen this conversation, so it continues in a new one. '
+          + 'Earlier context in this thread is not carried over.',
       };
     }
     if (CodexAdapter._threadUnverifiable(result)) {

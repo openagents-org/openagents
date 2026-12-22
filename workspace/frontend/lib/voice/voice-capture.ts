@@ -9,7 +9,7 @@ const FRAME = 1024;                 // samples per frame at the microphone's rat
 const PRE_ROLL_MS = 250;            // audio kept from before the key went down: people start speaking as they press
 const POST_ROLL_MS = 250;           // and stop pressing as they finish the last word
 export const MIN_HOLD_MS = 300;     // a shorter press is a slip, not speech
-export const MAX_HOLD_MS = 55_000;  // the server takes a minute at most
+export const MAX_HOLD_MS = 300_000; // five minutes; the server takes a few seconds more
 
 export interface VoiceCaptureEvents {
   /** One finished recording. */
