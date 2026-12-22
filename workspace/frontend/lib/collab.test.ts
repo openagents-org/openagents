@@ -29,6 +29,26 @@ describe('agentAvailability', () => {
     expect(agentAvailability({ status: 'online', busyChannels: ['c1'] })).toBe('busy');
     expect(agentAvailability({ status: 'online', queueDepth: 0, busyChannels: [] })).toBe('online');
   });
+
+  it('reads a connected agent through its device health check', () => {
+    const probe = (ok: boolean | null, code: string | null = null) => ({ ok, at: '2026-12-07T00:00:00Z', code });
+    // A failed check: connected, yet it will not answer.
+    expect(agentAvailability({ status: 'online' }, 0, { probe: probe(false, 'auth') })).toBe('unavailable');
+    // A check that could not run is not a failure.
+    expect(agentAvailability({ status: 'online' }, 0, { probe: probe(false, 'static_only') })).toBe('unverified');
+    expect(agentAvailability({ status: 'online' }, 0, { probe: probe(null) })).toBe('unverified');
+    expect(agentAvailability({ status: 'online' }, 0, { probe: null })).toBe('unverified');
+    expect(agentAvailability({ status: 'online' }, 0, { probe: probe(true) })).toBe('online');
+    expect(agentAvailability({ status: 'online' }, 0, { probe: probe(false), checking: true })).toBe('checking');
+    // Working beats "not verified yet"; a failed check beats working.
+    expect(agentAvailability({ status: 'online', queueDepth: 1 }, 0, { probe: null })).toBe('busy');
+    expect(agentAvailability({ status: 'online', queueDepth: 1 }, 0, { probe: probe(false) })).toBe('unavailable');
+    // Offline and device-offline come first: the check is stale then.
+    expect(agentAvailability({ status: 'offline' }, 0, { probe: probe(true) })).toBe('offline');
+    expect(agentAvailability({ status: 'offline', runtimeStatus: 'offline' }, 0, { probe: probe(false) })).toBe('device_offline');
+    // No health entry (built-in or cloud agent): connected is enough.
+    expect(agentAvailability({ status: 'online' }, 0, undefined)).toBe('online');
+  });
 });
 
 describe('availabilityLabel', () => {

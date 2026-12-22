@@ -154,10 +154,9 @@ async def completion_targets(db, workspace, channel, event):
     db.execute(select(Channel).where(Channel.id == channel.id).with_for_update()).scalar_one()
     if _agent_chat_stopped(db, workspace, channel):
         return []
-    trigger = db.execute(select(EventRecord).where(
-        EventRecord.network_id == workspace.id, EventRecord.target == event.target,
-        EventRecord.type == 'workspace.message.posted', EventRecord.id == meta['in_reply_to'],
-    )).scalar_one_or_none()
+    from app.services.event_lookup import event_by_id
+    trigger = event_by_id(db, meta['in_reply_to'], workspace.id,
+                          type='workspace.message.posted', target=event.target)
     sender = event.source.removeprefix('openagents:')
     if not trigger or sender not in ((trigger.metadata_ or {}).get('target_agents') or []):
         return []

@@ -9,6 +9,8 @@ const stripAnsi = text => text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
 
 const host = (url, hosts, test) => !url.username && !url.password && !url.port && hosts.includes(url.hostname) && test(url.pathname);
 const OPENAI_DEVICE = url => host(url, ['auth.openai.com'], p => p === '/codex/device');
+const CURSOR_LOGIN = url => host(url, ['cursor.com', 'www.cursor.com'], p => p === '/loginDeepControl'
+  || (p === '/api/auth/login' && (url.searchParams.get('redirect_uri') || '').startsWith('/loginDeepControl')));
 
 /**
  * Every agent whose own CLI can sign in without a browser on the device.
@@ -24,8 +26,12 @@ const OPENAI_DEVICE = url => host(url, ['auth.openai.com'], p => p === '/codex/d
 const LOGIN_SPECS = {
   claude: { default: { args: ['auth', 'login'], link: url => host(url, ['claude.ai', 'claude.com'], p => p.endsWith('/oauth/authorize')), pasteCode: true, pipes: true } },
   codex: { default: { args: ['login', '--device-auth'], link: OPENAI_DEVICE, deviceCode: true, pipes: true } },
-  // Separate from the Cursor editor; the CLI polls cursor.com until the page approves it.
-  cursor: { default: { args: ['login'], link: url => host(url, ['cursor.com', 'www.cursor.com'], p => p === '/loginDeepControl') } },
+  // Grok Build (formerly Cursor), separate from its desktop app; the CLI polls
+  // cursor.com until the page approves it. `grok login` prints
+  // cursor.com/api/auth/login?redirect_uri=/loginDeepControl…, the legacy
+  // `cursor-agent login` cursor.com/loginDeepControl?…. Both print the link and
+  // wait over plain pipes (grok 2.0.21, cursor-agent 2026.12.04, on Windows).
+  cursor: { default: { args: ['login'], link: CURSOR_LOGIN, pipes: true } },
   // `-p`/`-m` skip OpenCode's provider and method menus (1.17+).
   opencode: {
     chatgpt: { args: ['auth', 'login', '-p', 'openai', '-m', 'ChatGPT Pro/Plus (headless)'], link: OPENAI_DEVICE, deviceCode: true, pipes: true },

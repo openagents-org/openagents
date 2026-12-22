@@ -169,6 +169,11 @@ class Config:
     # Output cap per LLM turn. The prompt asks for short replies; this bounds
     # the answer turn (which dominates latency) for verbose models.
     YUMI_MAX_TOKENS: int = int(os.environ.get("YUMI_MAX_TOKENS", "800"))
+    # Reasoning models (e.g. DeepSeek-V4.1-Flash-1017) count hidden thinking
+    # against max_tokens; with thinking on, the 800-token cap left some
+    # replies empty or cut off (2026-12-04). "off" asks the provider to skip
+    # thinking; a provider that rejects the parameter is retried without it.
+    YUMI_THINKING: str = os.environ.get("YUMI_THINKING", "off").strip().lower()
 
     # Acenta hosted agents ("Cloud" tab). Disabled unless both are set; the
     # secret authenticates this server to Acenta's integration API.
@@ -202,15 +207,6 @@ class Config:
     # own domain could pass for an OpenAgents sign-in form, so public links
     # render HTML only from this host; unset, they show its source instead.
     SHARE_CONTENT_HOST: str = os.environ.get("SHARE_CONTENT_HOST", "").strip().lower()
-    # Short host for OpenAgents Jam links (e.g. "jam.openagents.org"), pointed
-    # at this API: guest links become https://<host>/<token>, the owner link
-    # https://<host>/own/<slug>?token=…, and https://<host>/ is what an agent
-    # reads to start a jam. Unset: links stay on FRONTEND_BASE_URL/jam/….
-    JAM_HOST: str = os.environ.get("JAM_HOST", "").strip().lower()
-    # Where a person who opens the Jam host in a browser lands, and the "about"
-    # link in its llms.txt (e.g. "https://openagents.org/jam"). Unset: this
-    # server's own web app (FRONTEND_BASE_URL). Agents still get the instructions.
-    JAM_LANDING_URL: str = os.environ.get("JAM_LANDING_URL", "").strip()
     # Public origin of the agent hub: the MCP endpoint, its OAuth server and
     # the hub REST docs. A proxied CNAME to the same backend, so ChatGPT and
     # Claude see a stable, product-named URL (https://mcp.openagents.org/mcp).

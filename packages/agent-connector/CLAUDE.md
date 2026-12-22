@@ -28,7 +28,7 @@ src/
     claude.js         ClaudeAdapter — spawns `claude` CLI with stream-json, per-channel sessions
     openclaw.js       OpenClawAdapter — TCP/HTTP gateway to OpenClaw daemon, skill auto-install
     codex.js          CodexAdapter — OpenAI Codex CLI bridge
-    opencode.js       OpenCodeAdapter — opencode-ai (1.x) CLI bridge; hands each message to opencode-acp.js when an OpenCode 2.x CLI is on the machine (OPENAGENTS_OPENCODE_RUNTIME=v1 in the agent's env keeps it on 1.x, =v2 requires 2.x)
+    opencode.js       OpenCodeAdapter — opencode-ai (1.x) CLI bridge; hands each message to opencode-acp.js when an OpenCode 2.x CLI is on the machine (OPENAGENTS_OPENCODE_RUNTIME=v1 in the agent's env keeps it on 1.x, =v2 requires 2.x). A Jam guest's turn runs read-only on the 1.x CLI (1.19+ only) as the `openagents-guest` agent from the inline config, with every MCP server off — never on 2.x or the warm server
     opencode-acp.js   OpenCode 2.x (the desktop app's `opencode-cli`, npm `@opencode/cli`) over ACP: one `acp` process per message, session/resume per channel, model and plan mode set through session config options, workspace tools in session/new's mcpServers
     opencode-acp-runtime.js  Pure helpers for opencode-acp.js (model choice, session/update interpretation, tool labels, provider-error reading, permission policy) and the CLI facts they were read off — unit-tested
     nanoclaw.js       NanoClawAdapter — direct OpenAI-compatible API calls (no CLI binary)

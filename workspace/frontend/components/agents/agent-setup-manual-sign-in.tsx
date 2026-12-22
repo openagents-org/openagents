@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 export const NATIVE_LOGIN_COMMANDS: Record<string, string> = {
   claude: 'claude auth login',
   codex: 'codex login --device-auth',
-  cursor: 'cursor-agent login',
+  cursor: 'grok login',
   opencode: 'opencode auth login',
   hermes: 'hermes setup',
 };

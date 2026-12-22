@@ -12,6 +12,10 @@
  *   const prompt = usePrompt();
  *   const name = await prompt({ title: '...', placeholder: '...' });
  *   if (name == null) return; // cancelled
+ *
+ *   const promptWithChoice = usePromptWithChoice(); // a prompt plus one dropdown
+ *   const answer = await promptWithChoice({ title: '...', choice: { label, options, defaultValue } });
+ *   if (!answer) return; // else answer.value and answer.choice
  */
 
 import * as React from 'react';
@@ -26,6 +30,8 @@ import {
 } from '@/components/ui/responsive-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useT } from '@/lib/i18n';
 
 interface ConfirmOptions {
@@ -49,6 +55,19 @@ interface PromptOptions {
    * error handler keeps the answer instant instead of a round trip away.
    */
   validate?: (value: string) => string | null;
+  /** One dropdown under the input, for a setting that goes with the name. */
+  choice?: PromptChoice;
+}
+
+interface PromptChoice {
+  label: string;
+  options: { value: string; label: string }[];
+  defaultValue: string;
+}
+
+interface PromptWithChoiceResult {
+  value: string;
+  choice: string;
 }
 
 type Pending =
@@ -58,6 +77,7 @@ type Pending =
 interface DialogsApi {
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
   prompt: (opts: PromptOptions) => Promise<string | null>;
+  promptWithChoice: (opts: PromptOptions & { choice: PromptChoice }) => Promise<PromptWithChoiceResult | null>;
 }
 
 const DialogsContext = React.createContext<DialogsApi | null>(null);
@@ -74,10 +94,20 @@ export function usePrompt() {
   return ctx.prompt;
 }
 
+export function usePromptWithChoice() {
+  const ctx = React.useContext(DialogsContext);
+  if (!ctx) throw new Error('usePromptWithChoice must be used within <DialogsProvider>');
+  return ctx.promptWithChoice;
+}
+
 export function DialogsProvider({ children }: { children: React.ReactNode }) {
   const t = useT();
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [value, setValue] = React.useState('');
+  const [choice, setChoice] = React.useState('');
+  // Read when the dialog settles; state would be one render behind.
+  const choiceRef = React.useRef('');
+  const choiceId = React.useId();
   const resolverRef = React.useRef<((result: boolean | string | null) => void) | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
@@ -114,12 +144,22 @@ export function DialogsProvider({ children }: { children: React.ReactNode }) {
       new Promise<string | null>((resolve) => {
         resolverRef.current = resolve as (r: boolean | string | null) => void;
         setValue(opts.defaultValue ?? '');
+        choiceRef.current = opts.choice?.defaultValue ?? '';
+        setChoice(choiceRef.current);
         setPending({ kind: 'prompt', ...opts });
       }),
     [],
   );
 
-  const api = React.useMemo<DialogsApi>(() => ({ confirm, prompt }), [confirm, prompt]);
+  const promptWithChoice = React.useCallback(
+    async (opts: PromptOptions & { choice: PromptChoice }) => {
+      const answer = await prompt(opts);
+      return answer == null ? null : { value: answer, choice: choiceRef.current };
+    },
+    [prompt],
+  );
+
+  const api = React.useMemo<DialogsApi>(() => ({ confirm, prompt, promptWithChoice }), [confirm, prompt, promptWithChoice]);
 
   // Cancel-on-dismiss resolves to the "declined" value for each kind.
   const cancelResult = pending?.kind === 'prompt' ? null : false;
@@ -176,6 +216,24 @@ export function DialogsProvider({ children }: { children: React.ReactNode }) {
                 <p className="mt-2 min-h-4 text-xs text-destructive" role={promptError ? 'alert' : undefined}>
                   {promptError}
                 </p>
+                {pending.choice && (
+                  <div className="mt-1 flex flex-col gap-2">
+                    <Label htmlFor={choiceId}>{pending.choice.label}</Label>
+                    <Select
+                      value={choice}
+                      onValueChange={(next) => { choiceRef.current = next; setChoice(next); }}
+                    >
+                      <SelectTrigger id={choiceId} className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {pending.choice.options.map((o) => (
+                            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
               </DialogBody>
             )}
 

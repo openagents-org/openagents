@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useLayout } from '@/components/layout/layout-context';
 import { useWorkspace } from '@/lib/workspace-context';
+import { useHiddenThreads } from '@/lib/hidden-threads';
 import { useT } from '@/lib/i18n';
 import { inboxDestination, threadFilterFor } from '@/lib/inbox';
 import { requestedResource } from '@/lib/resource-link';
@@ -20,7 +21,8 @@ const LOOKUP_TIMEOUT_MS = 8000;
  */
 export function useOpenNotification() {
   const t = useT();
-  const { sessions, setCurrentSessionId, markNotificationRead, refreshAgents } = useWorkspace();
+  const { workspace, currentUser, sessions, setCurrentSessionId, markNotificationRead, refreshAgents } = useWorkspace();
+  const { hidden } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
   const { openView, openMobileDetail, setPendingIssueId, threadFilter, setThreadFilter } = useLayout();
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
 
@@ -32,8 +34,8 @@ export function useOpenNotification() {
   }, [setThreadFilter, setCurrentSessionId, openView, openMobileDetail]);
 
   const openSession = useCallback((session: WorkspaceSession) => {
-    showThread(session.sessionId, threadFilterFor(session, threadFilter));
-  }, [showThread, threadFilter]);
+    showThread(session.sessionId, threadFilterFor(session, threadFilter, hidden.has(session.sessionId)));
+  }, [showThread, threadFilter, hidden]);
 
   useEffect(() => {
     if (!waitingFor) return;

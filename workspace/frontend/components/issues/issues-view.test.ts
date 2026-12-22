@@ -796,13 +796,15 @@ it('creates a human-assigned issue and waits for attachments to upload', async (
   expect(mocks.ws.runTask).not.toHaveBeenCalled();
 });
 
-it('shows saved attachments and knowledge as links on the issue', async () => {
+it('opens saved attachments in the issue and links knowledge', async () => {
   mocks.api.getIssue.mockResolvedValue({ ...issue,
     attachments: [{ file_id: 'file-1', filename: 'evidence.txt', content_type: 'text/plain', size: 8 }],
     knowledge: [{ id: 'guide-1', title: 'Support guide' }],
   });
   await openIssue();
-  expect(host.querySelector('a[href="/workspace-1/files/file-1"]')?.getAttribute('aria-label')).toBe('evidence.txt');
+  // Not a link to the Files route: that failed for files outside the viewer's own list.
+  expect(host.querySelector('button[aria-label="evidence.txt"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/workspace-1/files/file-1"]')).toBeNull();
   expect(host.querySelector('a[href="/workspace-1/knowledge/guide-1"]')?.textContent).toBe('Support guide');
 });
 

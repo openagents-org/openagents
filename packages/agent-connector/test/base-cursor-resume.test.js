@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const BaseAdapter = require('../src/adapters/base');
-const { STALE_MESSAGE_MAX_AGE_MS, CURSOR_RESUME_MAX_AGE_MS } = BaseAdapter;
+const { STALE_MESSAGE_MAX_AGE_MS, CURSOR_RESUME_MAX_AGE_MS, POLL_GAP_REPLAY_MS } = BaseAdapter;
 
 class StubAdapter extends BaseAdapter {
   constructor(opts) {
@@ -18,9 +18,11 @@ class StubAdapter extends BaseAdapter {
     this._log = () => {};
     this.handled = [];
     this.statuses = [];
+    this.notices = [];
   }
   async _handleMessage(msg) { this.handled.push(msg); }
   async sendStatus(channel, text) { this.statuses.push({ channel, text }); }
+  async _postNotice(channel, text) { this.notices.push({ channel, text }); }
 }
 
 function makeAdapter(tmp, opts = {}) {
@@ -118,9 +120,54 @@ describe('BaseAdapter — poll cursor persistence & resume', () => {
     await a._skipExistingEvents();
     await pollOnce(a);
     assert.deepEqual(a.handled.map((m) => m.content), ['m-fresh']);
-    assert.equal(a.statuses.length, 2);
-    assert.ok(a.statuses.every((s) => /Skipped 1 message/.test(s.text)));
-    assert.deepEqual(a.statuses.map((s) => s.channel).sort(), ['general', 'other']);
+    // Told as a plain message, never a status: a status with no turn behind
+    // it leaves the thread showing "Working".
+    assert.equal(a.statuses.length, 0);
+    assert.equal(a.notices.length, 2);
+    assert.ok(a.notices.every((s) => /Skipped 1 message/.test(s.text)));
+    assert.deepEqual(a.notices.map((s) => s.channel).sort(), ['general', 'other']);
+  });
+
+  it('back in contact after a long silence: that poll is a catch-up, with the same age limit', async () => {
+    // A machine that slept, or a process that was frozen, polls again hours
+    // later with its old cursor. Requests from before the limit must not start
+    // as if they had just been sent; recent ones still run.
+    const a = makeAdapter(tmp);
+    await a._skipExistingEvents();
+    await pollOnce(a);
+    assert.ok(a._lastPollOkAt > 0);
+    a._lastPollOkAt = Date.now() - POLL_GAP_REPLAY_MS - 60_000;
+    a.client.pollPending = async () => ({
+      messages: [msg('old', STALE_MESSAGE_MAX_AGE_MS + 60_000), msg('recent', 10 * 60 * 1000)],
+      cursor: 'c-after-gap',
+    });
+    await pollOnce(a);
+    assert.deepEqual(a.handled.map((m) => m.content), ['m-recent']);
+    assert.equal(a.notices.length, 1);
+  });
+
+  it('polls a few seconds apart are live traffic and are never age-filtered', async () => {
+    const a = makeAdapter(tmp);
+    await a._skipExistingEvents();
+    await pollOnce(a);
+    a.client.pollPending = async () => ({ messages: [msg('skewed', STALE_MESSAGE_MAX_AGE_MS + 60_000)], cursor: 'c-2' });
+    await pollOnce(a);
+    assert.equal(a.handled.length, 1);
+  });
+
+  it('an adapter stopped while its poll was out handles nothing and keeps its cursor', async () => {
+    // The daemon stepped down (another one owns the device now): the messages
+    // in this response are the other daemon's to handle.
+    const a = makeAdapter(tmp);
+    await a._skipExistingEvents();
+    a._running = true;
+    a.client.pollPending = async () => {
+      a.stop();
+      return { messages: [msg('not-mine', 1000)], cursor: 'c-moved' };
+    };
+    await a._pollLoop();
+    assert.equal(a.handled.length, 0);
+    assert.equal(a._lastEventId, 'head-1');
   });
 
   it('age filter applies to the first poll after resume only — live polls are never age-filtered', async () => {

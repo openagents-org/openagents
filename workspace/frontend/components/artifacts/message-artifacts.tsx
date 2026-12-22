@@ -1,4 +1,5 @@
 'use client';
+import { useMemo } from 'react';
 import { browserLinksInText, browserFabricLiveUrl } from '@/lib/thread-browser';
 import { BrowserThumbnail } from './browser-thumbnail';
 import { FileCode2, FileText, Folder, Globe, MonitorPlay, PanelRight } from 'lucide-react';
@@ -8,15 +9,25 @@ import { useWorkspace } from '@/lib/workspace-context';
 import { useT } from '@/lib/i18n';
 import { artifactFromLink, openArtifactPreview } from '@/lib/thread-artifacts';
 
+/** Markdown links and shared-browser URLs in a message, skipping code. */
+function linksInMessage(content: string) {
+  const text = content.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').replace(/(`+)[\s\S]*?\1/g, '');
+  const markdown = [...text.matchAll(/(?<!!)\[([^\]\n]+)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g)].map(match => ({ href: match[2] || match[3], label: match[1] }));
+  return { markdown, browser: browserLinksInText(text) };
+}
+
 /** Give linked outputs the same preview affordance as uploaded attachments. */
 export function MessageArtifacts({ content, attachedIds }: { content: string; attachedIds: string[] }) {
   const { workspace, files = [], browserTabs = [] } = useWorkspace();
   const t = useT();
   const seen = new Set(attachedIds.map(id => `file:${id}`));
-  const text = content.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').replace(/(`+)[\s\S]*?\1/g, '');
   const cards = [];
-  const references = [...text.matchAll(/(?<!!)\[([^\]\n]+)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g)].map(match => ({ href: match[2] || match[3], label: match[1] }));
-  for (const url of browserLinksInText(text)) references.push({ href: url, label: t('threadLiveBrowser.shared') });
+  // Scanning the text is the costly part on a long message; it only changes with the text.
+  const links = useMemo(() => linksInMessage(content), [content]);
+  const references = [
+    ...links.markdown,
+    ...links.browser.map(href => ({ href, label: t('threadLiveBrowser.shared') })),
+  ];
   for (const match of references) {
     const artifact = artifactFromLink(match.href, files, browserTabs, workspace?.slug || workspace?.workspaceId || '');
     if (!artifact || seen.has(`${artifact.kind}:${artifact.id}`)) continue;
