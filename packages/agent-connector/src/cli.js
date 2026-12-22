@@ -280,9 +280,18 @@ async function cmdRemove(connector, _flags, positional) {
   try { connector.sendDaemonCommand('reload'); } catch {}
   print(`Agent '${name}' removed`);
   const left = result.leftBehind || [];
+  const unread = result.unreadable || [];
   if (left.length) {
     print(`Warning: ${left.length} session/cursor file(s) of '${name}' could not be deleted (in use by another program?):`);
-    for (const file of left) print(`  ${file}`);
+    for (const file of left) print(`  ${file.path} (${file.code})`);
+  }
+  for (const dir of unread) {
+    print(`Warning: could not read ${dir.path} (${dir.code}); session/cursor files of '${name}' there may be left behind.`);
+  }
+  for (const other of result.leftAlone || []) {
+    print(`Note: left ${other} alone; it is named like a session/cursor file of '${name}' but is not one.`);
+  }
+  if (left.length || unread.length) {
     print(`An agent added again as '${name}' would pick them up; delete them first.`);
   }
 }

@@ -2039,14 +2039,24 @@ async _runNodeCommand(n, cmd) {
    * Removal clears them too (AgentConnector.removeAgent), but the launcher's
    * stop only queues a command, and a reply still running then writes its
    * session map or cursor back.
+   *
+   * Skipped when an agent of the same name is running by now: it was added
+   * again and started while the old one stopped, and what is there is its
+   * own. Until a new one starts, only the old run can have written there.
    */
   _forgetRemovedAgent(name, remaining) {
     try {
+      if (this._isAgentRunning(name)) {
+        this._log(`Reload: '${name}' was added again and is running; its session/cursor files are left alone`);
+        return;
+      }
       const { forgetAgentLocalState } = require('./agent-local-state');
       const keep = remaining.map((a) => ({ name: a.name, type: a.type }));
-      const { removed, failed } = forgetAgentLocalState(name, { keep, root: this.config.configDir });
+      const { removed, failed, unreadable, leftAlone } = forgetAgentLocalState(name, { keep, root: this.config.configDir });
       if (removed.length) this._log(`Reload: cleared ${removed.length} session/cursor file(s) of removed agent '${name}'`);
-      if (failed.length) this._log(`Reload: could not delete ${failed.join(', ')} (in use?)`, 'warn');
+      if (failed.length) this._log(`Reload: could not delete ${failed.map((f) => `${f.path} (${f.code})`).join(', ')} (in use?)`, 'warn');
+      if (unreadable.length) this._log(`Reload: could not read ${unreadable.map((d) => `${d.path} (${d.code})`).join(', ')}; files of '${name}' there may be left`, 'warn');
+      if (leftAlone.length) this._log(`Reload: left ${leftAlone.join(', ')} alone (not a session/cursor file)`);
     } catch {}
   }
 

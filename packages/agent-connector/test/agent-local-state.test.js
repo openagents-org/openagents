@@ -59,7 +59,7 @@ describe('forgetAgentLocalState', () => {
   });
 
   it('is a no-op when nothing was ever written', () => {
-    assert.deepEqual(forgetAgentLocalState('ghost', { root }), { removed: [], failed: [] });
+    assert.deepEqual(forgetAgentLocalState('ghost', { root }), { removed: [], failed: [], leftAlone: [], unreadable: [] });
   });
 
   // WeJot review (12-21): a kept agent's name shielded files it never writes.
@@ -114,24 +114,128 @@ describe('forgetAgentLocalState', () => {
     assert.ok(exists(`sessions/${WS}_writer_codex.json`));
   });
 
+  const busy = (t, locked, { times = Infinity, code = 'EBUSY' } = {}) => {
+    const unlinkSync = fs.unlinkSync;
+    let calls = 0;
+    t.mock.method(fs, 'unlinkSync', (target) => {
+      if (target === locked && calls++ < times) {
+        throw Object.assign(new Error(`${code}: resource busy or locked`), { code });
+      }
+      return unlinkSync(target);
+    });
+  };
+
   it('reports what it could not delete instead of claiming success', (t) => {
     const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
     touch(`cursors/${WS}__cici-codex.json`);
-    const rmSync = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (target, opts) => {
-      if (target === locked) {
-        const e = new Error('EBUSY: resource busy or locked');
-        e.code = 'EBUSY';
-        throw e;
-      }
-      return rmSync(target, opts);
-    });
+    busy(t, locked);
+
+    const { removed, failed } = forgetAgentLocalState('cici-codex', { root, retryForMs: 50 });
+
+    assert.deepEqual(failed, [{ path: locked, code: 'EBUSY' }]);
+    assert.deepEqual(removed, [path.join(root, 'cursors', `${WS}__cici-codex.json`)]);
+    assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
+  });
+
+  // WeJot Windows retest (12-22): a file held open for 160 ms was given up at once.
+  it('waits for a file held open for a moment, then deletes it', (t) => {
+    const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
+    busy(t, locked, { times: 3 });
 
     const { removed, failed } = forgetAgentLocalState('cici-codex', { root });
 
-    assert.deepEqual(failed, [locked]);
-    assert.deepEqual(removed, [path.join(root, 'cursors', `${WS}__cici-codex.json`)]);
-    assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
+    assert.deepEqual(failed, []);
+    assert.deepEqual(removed, [locked]);
+  });
+
+  it('gives up on a busy file within the time allowed for the whole call', (t) => {
+    const a = touch(`sessions/${WS}_cici-codex_codex.json`);
+    const b = touch(`cursors/${WS}__cici-codex.json`);
+    const unlinkSync = fs.unlinkSync;
+    t.mock.method(fs, 'unlinkSync', (target) => {
+      if (target === a || target === b) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      return unlinkSync(target);
+    });
+
+    const started = Date.now();
+    const { failed } = forgetAgentLocalState('cici-codex', { root, retryForMs: 200 });
+
+    assert.deepEqual(failed.map((f) => f.code), ['EPERM', 'EPERM']);
+    assert.ok(Date.now() - started < 1000, 'one budget for both files');
+  });
+
+  it('does not retry an error that will not go away', (t) => {
+    const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
+    busy(t, locked, { code: 'EROFS' });
+    const started = Date.now();
+    assert.deepEqual(forgetAgentLocalState('cici-codex', { root }).failed, [{ path: locked, code: 'EROFS' }]);
+    assert.ok(Date.now() - started < 500);
+  });
+
+  it('leaves a folder named like a session file alone, and says so', () => {
+    const folder = path.join(root, 'sessions', `${WS}_writer_codex.json`);
+    touch(`sessions/${WS}_writer_codex.json/keep.txt`);
+    const cursor = touch(`cursors/${WS}__writer.json`);
+
+    const { removed, leftAlone } = forgetAgentLocalState('writer', { root });
+
+    assert.ok(exists(`sessions/${WS}_writer_codex.json/keep.txt`));
+    assert.deepEqual(leftAlone, [folder]);
+    assert.deepEqual(removed, [cursor]);
+  });
+
+  it('deletes an Aider folder with its contents, but not a file where the folder belongs', () => {
+    touch(`sessions/aider/${WS}_writer/thread.chat.history.md`);
+    const stray = touch(`sessions/mini-swe-agent/${WS}_writer`);
+
+    const { leftAlone } = forgetAgentLocalState('writer', { root });
+
+    assert.equal(exists(`sessions/aider/${WS}_writer`), false);
+    assert.ok(exists(`sessions/mini-swe-agent/${WS}_writer`));
+    assert.deepEqual(leftAlone, [stray]);
+  });
+
+  it('reports a folder it could not read instead of treating it as empty', (t) => {
+    touch(`sessions/${WS}_writer_codex.json`);
+    const cursor = touch(`cursors/${WS}__writer.json`);
+    const sessions = path.join(root, 'sessions');
+    const readdirSync = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+      if (path.resolve(dir) === sessions) throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      return readdirSync(dir, ...rest);
+    });
+
+    const { removed, unreadable } = forgetAgentLocalState('writer', { root });
+
+    assert.deepEqual(unreadable, [{ path: sessions, code: 'EACCES' }]);
+    assert.deepEqual(removed, [cursor]);
+    assert.ok(exists(`sessions/${WS}_writer_codex.json`));
+  });
+
+  it('a folder that does not exist is nothing to report', () => {
+    assert.deepEqual(forgetAgentLocalState('writer', { root: path.join(root, 'missing') }).unreadable, []);
+  });
+
+  it("a kept agent of another type does not shield an Aider or mini-swe-agent folder", () => {
+    touch(`sessions/aider/${WS}_writer/thread.chat.history.md`);
+    touch(`sessions/mini-swe-agent/${WS}_writer/trajectory.json`);
+    touch(`sessions/${WS}_Writer_codex.json`);
+    touch(`cursors/${WS}__writer.json`);
+
+    forgetAgentLocalState('writer', { root, platform: 'win32', keep: [{ name: 'Writer', type: 'codex' }] });
+
+    assert.equal(exists(`sessions/aider/${WS}_writer`), false);
+    assert.equal(exists(`sessions/mini-swe-agent/${WS}_writer`), false);
+    assert.ok(exists(`sessions/${WS}_Writer_codex.json`)); // Writer's own map
+    assert.ok(exists(`cursors/${WS}__writer.json`)); // one file for both there
+  });
+
+  it('a kept Aider agent differing only in case shields the shared folder there', () => {
+    touch(`sessions/aider/${WS}_writer/thread.chat.history.md`);
+    touch(`sessions/mini-swe-agent/${WS}_writer/trajectory.json`);
+    forgetAgentLocalState('writer', { root, platform: 'win32', keep: [{ name: 'Writer', type: 'aider' }] });
+    assert.ok(exists(`sessions/aider/${WS}_writer`));
+    assert.equal(exists(`sessions/mini-swe-agent/${WS}_writer`), false);
   });
 });
 
@@ -151,17 +255,28 @@ describe('AgentConnector.removeAgent', () => {
     assert.ok(exists(`sessions/${WS}_cici-codex-001_codex.json`));
   });
 
-  it('returns the files it could not delete', (t) => {
+  it('returns what it could not clear', (t) => {
     const connector = new AgentConnector({ configDir: root });
     connector.addAgent({ name: 'cici-codex', type: 'codex' });
     const locked = touch(`sessions/${WS}_cici-codex_codex.json`);
-    const rmSync = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (target, opts) => {
-      if (target === locked) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
-      return rmSync(target, opts);
+    const folder = path.join(root, 'cursors', `${WS}__cici-codex.json`);
+    touch(`cursors/${WS}__cici-codex.json/keep.txt`);
+    const unlinkSync = fs.unlinkSync;
+    t.mock.method(fs, 'unlinkSync', (target) => {
+      if (target === locked) throw Object.assign(new Error('EROFS'), { code: 'EROFS' });
+      return unlinkSync(target);
     });
 
-    assert.deepEqual(connector.removeAgent('cici-codex'), { success: true, leftBehind: [locked] });
+    assert.deepEqual(connector.removeAgent('cici-codex'), {
+      success: true, leftBehind: [{ path: locked, code: 'EROFS' }], leftAlone: [folder],
+    });
+  });
+
+  it('a clean removal reports nothing', () => {
+    const connector = new AgentConnector({ configDir: root });
+    connector.addAgent({ name: 'cici-codex', type: 'codex' });
+    touch(`sessions/${WS}_cici-codex_codex.json`);
+    assert.deepEqual(connector.removeAgent('cici-codex'), { success: true });
   });
 });
 
@@ -189,5 +304,32 @@ describe('Daemon reload after a removal', () => {
     assert.equal(exists(`sessions/${WS}_cici-codex_old.json`), false);
     assert.equal(exists(`cursors/${WS}__cici-codex_old.json`), false);
     assert.ok(exists(`sessions/${WS}_cici-codex_codex.json`));
+  });
+
+  // WeJot Windows retest (12-22): added again under the same name and started
+  // while the old one stopped, the new agent lost its own files.
+  it("leaves the files alone when an agent of the same name already runs again", async () => {
+    const { Daemon } = require('../src/daemon');
+    const { Config } = require('../src/config');
+    const { EnvManager } = require('../src/env');
+    const { Registry } = require('../src/registry');
+    const config = new Config(root);
+    const daemon = new Daemon(config, new EnvManager(root), new Registry(root));
+    config.addAgent({ name: 'writer', type: 'codex' });
+    daemon._cachedAgentNames = new Set(['writer']);
+    daemon._cachedAgentConfigs = Object.fromEntries(config.getAgents().map((a) => [a.name, daemon._agentConfigFingerprint(a)]));
+    daemon._launchAgent = () => {};
+    daemon._ensureAdapterCleared = async () => {};
+    daemon.stopAgent = async (name) => {
+      // Meanwhile: added again, started, and already saving its first thread.
+      config.addAgent({ name, type: 'codex' });
+      daemon._adapters = { ...(daemon._adapters || {}), [name]: { stop() {} } };
+      fs.writeFileSync(touch(`sessions/${WS}_${name}_codex.json`), '{"thread":"new-instance"}');
+    };
+
+    config.removeAgent('writer');
+    await daemon._reload();
+
+    assert.equal(fs.readFileSync(path.join(root, 'sessions', `${WS}_writer_codex.json`), 'utf8'), '{"thread":"new-instance"}');
   });
 });

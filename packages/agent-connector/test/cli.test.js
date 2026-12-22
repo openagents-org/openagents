@@ -141,6 +141,29 @@ describe('CLI', () => {
     }
   });
 
+  it('remove says what it left alone', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-'));
+    try {
+      runWithConfig(tmpDir, 'create', 'test-agent', '--type', 'codex');
+      const ws = '633d46a8-0000-4000-8000-000000000001';
+      const folder = path.join(tmpDir, 'sessions', `${ws}_test-agent_codex.json`);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'keep.txt'), 'x');
+      fs.mkdirSync(path.join(tmpDir, 'cursors'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'cursors', `${ws}__test-agent.json`), '{}');
+
+      const out = runWithConfig(tmpDir, 'remove', 'test-agent');
+
+      assert.ok(out.includes("'test-agent' removed"));
+      assert.ok(out.includes(`Note: left ${folder} alone`), out);
+      assert.ok(!out.includes('Warning'), out);
+      assert.ok(fs.existsSync(path.join(folder, 'keep.txt')));
+      assert.ok(!fs.existsSync(path.join(tmpDir, 'cursors', `${ws}__test-agent.json`)));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('create rejects an unknown agent type without creating an entry', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-'));
     try {

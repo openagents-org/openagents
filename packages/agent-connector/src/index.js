@@ -258,21 +258,28 @@ class AgentConnector {
     // workspace and NAME, so an agent added later under this name would resume
     // this one's CLI sessions and its place in the event stream. A running
     // daemon clears them again once it has stopped the agent (daemon.js).
-    const leftBehind = agent ? this.forgetAgentLocalState(name) : [];
-    return leftBehind.length ? { success: true, leftBehind } : { success: true };
+    // What could not be cleared is returned, so the caller can say so.
+    const result = { success: true };
+    if (!agent) return result;
+    const { failed, unreadable, leftAlone } = this.forgetAgentLocalState(name);
+    if (failed.length) result.leftBehind = failed;
+    if (unreadable.length) result.unreadable = unreadable;
+    if (leftAlone.length) result.leftAlone = leftAlone;
+    return result;
   }
 
   /**
    * Delete the session maps and cursors left under `name`, keeping files the
-   * agents still configured write. Returns the paths that could not be
-   * deleted (in use by another program, no permission).
+   * agents still configured write. Returns what agent-local-state reports:
+   * `{ removed, failed, leftAlone, unreadable }`.
    */
   forgetAgentLocalState(name) {
     try {
       const keep = (this.config.load().agents || []).map((a) => ({ name: a.name, type: a.type }));
-      return require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir }).failed;
-    } catch {
-      return [];
+      return require('./agent-local-state').forgetAgentLocalState(name, { keep, root: this._configDir });
+    } catch (e) {
+      // Without the list of agents to keep, delete nothing and say so.
+      return { removed: [], failed: [], leftAlone: [], unreadable: [{ path: this._configDir, code: (e && e.code) || 'ERROR' }] };
     }
   }
 
