@@ -17,6 +17,8 @@ import type { Grantee } from '@/lib/types';
 export interface ParticipantOption extends Grantee {
   kind: 'human' | 'agent';
   detail?: string;
+  /** Listed but not pickable (e.g. already in the thread); shown in place of the detail. */
+  disabledReason?: string;
 }
 
 /** Shared, bounded roster for creating a thread and adding participants later. */
@@ -41,6 +43,12 @@ export function ParticipantPicker({ options, value, onChange, disabled, onToggle
   );
   const counts = { all: options.length, human: options.filter((p) => p.kind === 'human').length, agent: options.filter((p) => p.kind === 'agent').length, selected: value.length };
   const labels = { all: t('newThread.all'), human: t('newThread.teammates'), agent: t('newThread.agents'), selected: t('newThread.selected') };
+  // "No matching" only when a search filtered rows out; an empty roster says
+  // there is nobody to pick, so it doesn't read as a failed search.
+  const emptyText = filter === 'selected'
+    ? t(value.length ? 'newThread.noResults' : 'newThread.noneSelected')
+    : search ? t('newThread.noResults')
+    : t(filter === 'human' ? 'newThread.noPeopleToPick' : filter === 'agent' ? 'newThread.noAgentsToPick' : 'newThread.nothingToPick');
 
   return <div className="flex flex-col gap-3">
     <InputGroup>
@@ -64,21 +72,24 @@ export function ParticipantPicker({ options, value, onChange, disabled, onToggle
       {results.map((option) => {
         const key = granteeKey(option);
         const checked = selected.has(key);
-        const toggle = () => onChange(checked ? value.filter((p) => granteeKey(p) !== key) : [...value, { kind: option.kind, id: option.id, label: option.label }]);
+        const blocked = !!option.disabledReason;
+        const toggle = () => {
+          if (blocked) return;
+          onChange(checked ? value.filter((p) => granteeKey(p) !== key) : [...value, { kind: option.kind, id: option.id, label: option.label }]);
+        };
+        const detail = option.disabledReason || option.detail;
         return <Item key={key} asChild size="xs" className={cn('cursor-pointer flex-nowrap gap-3 px-3 hover:bg-muted/60 has-disabled:cursor-default has-disabled:opacity-50', checked && 'bg-muted/40')}>
           <label>
             {option.kind === 'human' ? <HumanAvatar email={option.id} /> : <AgentAvatar name={option.id} size={28} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium">{option.label}</span>
-              {option.detail && <span className="block truncate text-xs text-muted-foreground">{option.detail}</span>}
+              {detail && <span className="block truncate text-xs text-muted-foreground">{detail}</span>}
             </span>
-            <Checkbox checked={checked} disabled={disabled} onCheckedChange={toggle} />
+            <Checkbox checked={checked} disabled={disabled || blocked} onCheckedChange={toggle} />
           </label>
         </Item>;
       })}
-      {!results.length && <p className="px-3 py-12 text-center text-sm text-muted-foreground">
-        {filter === 'selected' && !value.length ? t('newThread.noneSelected') : t('newThread.noResults')}
-      </p>}
+      {!results.length && <p className="px-3 py-12 text-center text-sm text-muted-foreground">{emptyText}</p>}
     </div>
     <div className="flex min-h-5 items-center justify-between gap-2 text-xs text-muted-foreground">
       <span aria-live="polite">{t('newThread.selectionSummary', { people: peopleCount, agents: agentsCount })}</span>

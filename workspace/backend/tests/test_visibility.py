@@ -132,13 +132,20 @@ class TestPrivateThreads:
         assert r.status_code == 403
         r = client.get(f"/v1/events?network={workspace['id']}&channel=secret-3", headers=_bearer("mia", workspace))
         assert r.status_code == 200 and any("launch codes" in (e["payload"] or {}).get("content", "") for e in r.json()["data"]["events"])
-        # cross-thread read + search
-        for extra in ("", "&search=launch"):
-            r = client.get(f"/v1/events?network={workspace['id']}&type=workspace.message{extra}", headers=_bearer("adam", workspace))
-            assert r.status_code == 200
-            assert not any(e["target"] == "channel/secret-3" for e in r.json()["data"]["events"])
-        r = client.get(f"/v1/events?network={workspace['id']}&type=workspace.message&search=launch", headers=_tok(workspace))
+        # cross-thread read
+        r = client.get(f"/v1/events?network={workspace['id']}&type=workspace.message", headers=_bearer("adam", workspace))
+        assert r.status_code == 200
+        assert not any(e["target"] == "channel/secret-3" for e in r.json()["data"]["events"])
+        # search inside the thread (search across a workspace is /v1/events/search, below)
+        scoped = f"/v1/events?network={workspace['id']}&type=workspace.message&channel=secret-3&search=launch"
+        assert client.get(scoped, headers=_bearer("adam", workspace)).status_code == 403
+        r = client.get(scoped, headers=_tok(workspace))
         assert any(e["target"] == "channel/secret-3" for e in r.json()["data"]["events"])
+        # thread-list search
+        search = f"/v1/events/search?network={workspace['id']}&q=launch"
+        assert not client.get(search, headers=_bearer("adam", workspace)).json()["data"]["hits"]
+        assert [h["thread"] for h in client.get(search, headers=_bearer("mia", workspace)).json()["data"]["hits"]] == ["secret-3"]
+        assert [h["thread"] for h in client.get(search, headers=_tok(workspace)).json()["data"]["hits"]] == ["secret-3"]
 
     def test_non_participant_cannot_post(self, client, workspace, people):
         _create_thread(client, workspace, name="secret-4", by="mia")
