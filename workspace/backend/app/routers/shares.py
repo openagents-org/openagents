@@ -13,6 +13,7 @@ access check reads the person's identity from it.
 """
 
 import logging
+import re
 import secrets
 from typing import Optional
 
@@ -73,6 +74,35 @@ def _may_publish(workspace: Workspace, viewer) -> bool:
     return signed_in or legacy_open
 
 
+_ADDRESS_RE = re.compile(r"[^\s@:]+@[^\s@]+\.[^\s@]+")
+
+
+def _public_sender_name(db: Session, workspace_id: str, event: EventRecord, names: dict) -> str:
+    """The name shown on the public page. A person's email address never is:
+    a message without a sender name used to fall back to its source,
+    `human:<email>`, and some clients send the address as the name."""
+    from app.services.people_notify import public_name
+
+    def resolve(email: str) -> str:
+        email = email.strip().lower()
+        if email not in names:
+            names[email] = public_name(db, workspace_id, email)
+        return names[email]
+
+    payload = event.payload or {}
+    source = event.source or ""
+    name = payload.get("sender_name")
+    name = name.strip() if isinstance(name, str) else ""
+    if name and not _ADDRESS_RE.search(name):
+        return name
+    address = source.split(":", 1)[1] if source.startswith("human:") else ""
+    for candidate in (address, payload.get("sender_email"), name[len("human:"):] if name.startswith("human:") else name):
+        if isinstance(candidate, str) and _ADDRESS_RE.fullmatch(candidate.strip()):
+            return resolve(candidate)
+    # No address to look up (an agent, or the legacy `human:user`).
+    return _ADDRESS_RE.sub(lambda m: m.group(0).split("@", 1)[0], name or source)
+
+
 # ---------------------------------------------------------------------------
 # POST /v1/shares — create a snapshot
 # ---------------------------------------------------------------------------
@@ -118,6 +148,13 @@ def create_share(
         .order_by(EventRecord.timestamp.asc())
     ).scalars().all()
 
+    # The snapshot is readable without signing in, so it carries no member's
+    # email address: mentions (stored as `@<email>` tokens) and sender names
+    # read as display names.
+    from app.services.people_notify import _readable_mentions
+    workspace_id = str(workspace.id)
+    sender_names: dict = {}
+
     # Filter to chat messages only (exclude status, thinking, todos, loading)
     chat_messages = []
     for ev in events:
@@ -125,10 +162,11 @@ def create_share(
         msg_type = payload.get("message_type", "chat")
         if msg_type != "chat":
             continue
+        content = payload.get("content", "")
         chat_messages.append({
-            "sender_name": payload.get("sender_name", ev.source),
+            "sender_name": _public_sender_name(db, workspace_id, ev, sender_names),
             "sender_type": "human" if ev.source.startswith("human:") else "agent",
-            "content": payload.get("content", ""),
+            "content": _readable_mentions(db, workspace_id, content, hide_addresses=True) if isinstance(content, str) else content,
             "created_at": ev.created_at.isoformat() if ev.created_at else None,
         })
 
@@ -142,7 +180,8 @@ def create_share(
             Channel.name == body.channel,
         )
     ).scalar_one_or_none()
-    title = channel.title if channel and channel.title else body.channel
+    title = _readable_mentions(
+        db, workspace_id, channel.title if channel and channel.title else body.channel, hide_addresses=True)
 
     share_token = secrets.token_urlsafe(9)
 

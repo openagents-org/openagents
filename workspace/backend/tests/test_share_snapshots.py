@@ -7,9 +7,11 @@ the access check a bare token instead of the Authorization header, so every
 signed-in person got 401 here.
 """
 
+import json
+
 from sqlalchemy import select
 
-from app.models import Channel, ShareSnapshot, Workspace
+from app.models import Channel, ShareSnapshot, User, Workspace, WorkspaceMembership
 from tests.test_visibility import _bearer, _create_thread, _post, _tok, no_push, people  # noqa: F401
 
 
@@ -111,3 +113,68 @@ def test_deleting_the_workspace_takes_its_snapshots_down(client, workspace, peop
     db.commit()
     assert _public(client, share["share_token"]).status_code == 404
     assert db.execute(select(ShareSnapshot).where(ShareSnapshot.id == share["id"])).scalar_one().status == "active"
+
+
+# A snapshot is read without signing in, so no member's email address may be in it.
+
+def _message(client, ws, channel, *, source, content, **payload):
+    r = client.post("/v1/events", json={
+        "type": "workspace.message.posted", "source": source, "target": f"channel/{channel}",
+        "network": ws["id"], "payload": {"content": content, "message_type": "chat", **payload},
+    }, headers=_tok(ws))
+    assert r.status_code == 200, r.text
+
+
+def _published(client, ws, channel):
+    share = _share(client, ws, channel, _bearer("mia", ws))
+    assert share.status_code == 200, share.text
+    view = _public(client, share.json()["data"]["share_token"])
+    assert view.status_code == 200
+    return view
+
+
+def test_public_snapshot_carries_no_email_address(client, db, workspace, people):
+    # Noname is a member who never set a display name.
+    noname = User(email="noname@acme.test", display_name=None)
+    db.add(noname)
+    db.flush()
+    db.add(WorkspaceMembership(workspace_id=workspace["id"], user_id=noname.id, role="member"))
+    db.commit()
+    _create_thread(client, workspace, name="plans", by="mia", visibility="public")
+    db.execute(select(Channel).where(Channel.name == "plans")).scalar_one().title = "Plan with @adam@acme.test"
+    db.commit()
+    # Mentions are stored as `@<email>` tokens; these senders carry no name.
+    _message(client, workspace, "plans", source="human:mia@acme.test",
+             content="@adam@acme.test and @Noname@acme.test, can you review? cc @stranger@other.test.")
+    _message(client, workspace, "plans", source="human:noname@acme.test", content="on it")
+    _message(client, workspace, "plans", source="human:vic", content="me too", sender_email="vic@acme.test")
+    # Some clients send the address as the name.
+    _message(client, workspace, "plans", source="human:adam@acme.test", content="done",
+             sender_name="adam@acme.test")
+    _message(client, workspace, "plans", source="human:mia@acme.test", content="thanks", sender_name="Mia R.")
+    _message(client, workspace, "plans", source="openagents:agent-alpha", content="noted")
+
+    view = _published(client, workspace, "plans")
+    body = json.dumps(view.json())
+    assert "@acme.test" not in body and "@other.test" not in body, body
+    data = view.json()["data"]
+    assert data["title"] == "Plan with @Adam"
+    assert [(m["sender_name"], m["sender_type"], m["content"]) for m in data["messages"]] == [
+        ("Mia", "human", "@Adam and @noname, can you review? cc @stranger."),
+        ("noname", "human", "on it"),
+        ("Vic", "human", "me too"),
+        ("Adam", "human", "done"),
+        ("Mia R.", "human", "thanks"),
+        ("openagents:agent-alpha", "agent", "noted"),
+    ]
+    # The members' own view of the thread is unchanged: it keeps the tokens.
+    events = client.get("/v1/events", params={"network": workspace["id"], "channel": "plans"},
+                        headers=_bearer("mia", workspace)).json()["data"]["events"]
+    assert any("@adam@acme.test" in (e["payload"].get("content") or "") for e in events)
+
+
+def test_notification_text_still_shows_an_unnamed_person_by_address(db, workspace, people):
+    from app.services.people_notify import _readable_mentions
+    text = "ping @adam@acme.test and @stranger@other.test"
+    assert _readable_mentions(db, workspace["id"], text) == "ping @Adam and @stranger@other.test"
+    assert _readable_mentions(db, workspace["id"], text, hide_addresses=True) == "ping @Adam and @stranger"

@@ -72,15 +72,33 @@ def _person_email(address: str) -> Optional[str]:
 _EMAIL_MENTION_RE = re.compile(r"@([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 
 
-def _readable_mentions(db: Session, workspace_id: str, content) -> str:
-    """`@sam@acme.test` → `@Sam Okafor`, the way the web app renders it."""
+def _readable_mentions(db: Session, workspace_id: str, content, *, hide_addresses: bool = False) -> str:
+    """`@sam@acme.test` → `@Sam Okafor`, the way the web app renders it.
+
+    Someone without a display name stays `@sam@acme.test` for a member's own
+    notifications. `hide_addresses` is for text that leaves the workspace
+    (a public snapshot): the mention then reads `@sam`, never the address.
+    """
     text = str(content or "")
 
     def repl(m):
         email = m.group(1).lower()
+        if hide_addresses:
+            return "@" + public_name(db, workspace_id, email)
         return "@" + (_display_name(db, workspace_id, email) or email)
 
     return _EMAIL_MENTION_RE.sub(repl, text)
+
+
+def public_name(db: Session, workspace_id: str, email: str) -> str:
+    """What to call this person where anyone can read it: their display
+    name, else the part of the address before the `@`. Never the address,
+    also not when the display name itself is one."""
+    email = email.strip().lower()
+    name = (_display_name(db, workspace_id, email) or "").strip()
+    if not name or "@" in name:
+        name = email.split("@", 1)[0]
+    return name or "Someone"
 
 
 def _snippet(content) -> str:
