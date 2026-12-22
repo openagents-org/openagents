@@ -39,7 +39,7 @@ import logging
 import time
 from typing import Iterable, Iterator, List, Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select
 
 from app.models import ApprovalRequest, EventRecord, WorkspaceMember
 
@@ -210,6 +210,28 @@ def _already_told(db, workspace, channel, agent_name: str, ids: Iterable[str], s
     return ids <= told
 
 
+def _acted_on(db, workspace, channel, agent_name: str, row) -> bool:
+    """The agent answered this request, or was at work in the thread while its
+    connector would still have accepted it.
+
+    Later posts say nothing about it: past the replay limit the connector skips
+    the request, and what follows is that skip's own notice or other work."""
+    # Compared as text: agents write this metadata themselves, and casting an
+    # odd value to a boolean is an error on Postgres. SQLite reads true as 1.
+    is_notice = func.coalesce(cast(EventRecord.metadata_["notice"].as_string(), Text), "").in_(("true", "1"))
+    return db.execute(select(EventRecord.id).where(
+        EventRecord.network_id == workspace.id,
+        EventRecord.type == MESSAGE_POSTED,
+        EventRecord.target == f"channel/{channel.name}",
+        EventRecord.source == f"openagents:{agent_name}",
+        EventRecord.timestamp > row.timestamp,
+        or_(
+            EventRecord.metadata_["in_reply_to"].as_string() == row.id,
+            and_(EventRecord.timestamp <= row.timestamp + PENDING_WINDOW_MS, ~is_notice),
+        ),
+    ).limit(1)).first() is not None
+
+
 def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> bool:
     """The agent has run, or is about to run, this request it still holds."""
     if agent_name not in _targets(row):
@@ -217,9 +239,9 @@ def _picked_up(db, workspace, channel, agent_name: str, row, now_ts: int) -> boo
     member = _member(db, workspace.id, agent_name)
     if member is None or (member.status or "") == "removed":
         return False
-    if _last_post_at(db, workspace.id, channel.name, agent_name) > row.timestamp:
+    if _acted_on(db, workspace, channel, agent_name, row):
         return True
-    if row.timestamp <= now_ts - PENDING_WINDOW_MS:
+    if now_ts - row.timestamp > PENDING_WINDOW_MS:
         return False  # its connector skips requests this old
     # Online, its next poll returns it; a thread reported busy is running.
     return not _offline(member) or channel.name in (member.busy_channels or [])

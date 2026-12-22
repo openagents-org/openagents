@@ -84,11 +84,11 @@ def post(client, workspace, channel, by, content, reply_to=None):
     return data["id"], data["metadata"] or {}
 
 
-def agent_post(client, workspace, channel, agent, content, message_type="status"):
+def agent_post(client, workspace, channel, agent, content, message_type="status", metadata=None):
     r = client.post("/v1/events", json={
         "type": "workspace.message.posted", "source": f"openagents:{agent}",
         "target": f"channel/{channel}", "network": workspace["id"],
-        "payload": {"content": content, "message_type": message_type},
+        "payload": {"content": content, "message_type": message_type}, "metadata": metadata or {},
     }, headers=_tok(workspace))
     assert r.status_code == 200, r.text
 
@@ -348,6 +348,62 @@ class TestHandOverWaitsForApproval:
         assert len(agent_poll(client, workspace, "agent-beta")) == 1
         assert len(notices(workspace, ch, "offline_agent_handover_taken")) == told
 
+    # WeJot Windows retest (12-22): any post by the offline agent counted as it
+    # taking the request, its connector's "Skipped 1 message" notice included.
+    @pytest.mark.parametrize("came_back,started", [
+        ("not at all", True),
+        ("too late, says nothing", True),
+        ("too late, posts a status", True),
+        ("too late, says it skipped the request", True),
+        ("too late, answers a newer request", True),
+        # Approved after the hour, but the job was taken within it.
+        ("in time, finished within the hour", False),
+        ("in time, finished after the hour", False),
+        ("in time, still at work", False),
+    ])
+    def test_approved_more_than_an_hour_after_the_request(self, client, workspace, team, gated, came_back, started):
+        ch = thread(client, workspace)
+        first, _ = post(client, workspace, ch, "mia", "@agent-alpha fix the login bug")
+        post(client, workspace, ch, "mia", "@agent-beta please take this over", reply_to=first)
+        in_time = came_back.startswith("in time")
+        age(workspace, ch, 10 if in_time else 61)
+        if came_back != "not at all":
+            set_online(workspace, "agent-alpha", True)
+        if came_back.endswith("posts a status"):
+            agent_post(client, workspace, ch, "agent-alpha", "Syncing the status of another thread")
+        elif came_back.endswith("skipped the request"):  # BaseAdapter._postNotice
+            agent_post(client, workspace, ch, "agent-alpha", "Skipped 1 message(s) sent more than 60 minutes ago "
+                       "while this agent was offline — resend if still needed.", "chat", {"notice": True})
+        elif came_back.endswith("answers a newer request"):
+            newer, _ = post(client, workspace, ch, "mia", "@agent-alpha check the home page copy")
+            agent_post(client, workspace, ch, "agent-alpha", "The copy is fine.", "chat", {"in_reply_to": newer})
+        elif came_back.endswith("within the hour"):
+            agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat")
+            age(workspace, ch, 55)
+        elif came_back.endswith("after the hour"):
+            age(workspace, ch, 55)
+            agent_post(client, workspace, ch, "agent-alpha", "Fixed the login page.", "chat", {"in_reply_to": first})
+        elif came_back.endswith("still at work"):
+            agent_post(client, workspace, ch, "agent-alpha", "Reading the login page")
+            age(workspace, ch, 55)
+
+        self.approve(client, workspace)
+
+        assert len(agent_poll(client, workspace, "agent-beta")) == (1 if started else 0)
+        assert len(notices(workspace, ch, "offline_agent_handover_taken")) == (0 if started else 1)
+
+    @pytest.mark.parametrize("over_ms,taken", [(0, True), (1, False)])
+    def test_the_hour_ends_where_the_connector_ends_it(self, db, workspace, team, over_ms, taken):
+        """STALE_MESSAGE_MAX_AGE_MS: exactly an hour old still runs, older is skipped."""
+        from app.models import Channel, Workspace
+        from app.services.offline_withdrawal import PENDING_WINDOW_MS, _picked_up
+        set_online(workspace, "agent-alpha", True)
+        row = EventRecord(id=str(uuid.uuid4()), network_id=workspace["id"], type="workspace.message.posted",
+                          source="human:mia", target="channel/login-fix", timestamp=1_000,
+                          payload={"content": "fix"}, metadata_={"target_agents": ["agent-alpha"]})
+        assert _picked_up(db, db.get(Workspace, workspace["id"]), Channel(name="login-fix"), "agent-alpha",
+                          row, 1_000 + PENDING_WINDOW_MS + over_ms) is taken
+
     def test_a_request_never_handed_over_does_not_hold_up_an_approval(self, client, workspace, team, gated):
         ch = thread(client, workspace)
         set_online(workspace, "agent-alpha", True)
@@ -443,6 +499,15 @@ class TestHandOverWaitsForApproval:
 
         assert self.pending_approval(workspace)
         assert [p["recipient_email"] for p in sent] == ["ned@acme.test"]
+
+
+def age(workspace, channel, minutes):
+    """Move everything in the thread that many minutes into the past."""
+    s = TestingSessionLocal()
+    for row in s.execute(select(EventRecord).where(EventRecord.network_id == workspace["id"],
+                                                   EventRecord.target == f"channel/{channel}")).scalars():
+        row.timestamp -= minutes * 60 * 1000
+    s.commit(); s.close()
 
 
 def backdate(message_id, minutes):
