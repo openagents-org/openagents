@@ -7,9 +7,10 @@ on:
         description: "Sign Windows EXE/MSI via SignPath (Foundation OSS production cert)"
         type: boolean
         default: false
-  # No tag trigger: release installers are built in the hosted repository and
-  # published here by installer-release.yml. A manual run still builds this
-  # repository's own (open-source) installers as artifacts; nothing is published.
+  push:
+    tags:
+      - 'launcher-v*'
+      - 'desktop-v*'
 
 permissions:
   contents: write
