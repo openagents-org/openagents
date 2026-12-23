@@ -118,6 +118,52 @@ function buildKiroArgs({ agent = null, model = null } = {}) {
 }
 
 /**
+ * Values that ask Kiro to pick the model itself. They are never matched
+ * against what a session offers, so an agent configured with one keeps
+ * working whatever the CLI's list looks like.
+ */
+const MODEL_WILDCARDS = new Set(['auto', 'default']);
+
+/**
+ * The model ids a `session/new` or `session/load` answer offers, or null when
+ * it names none. ACP answers with `models: { currentModelId, availableModels:
+ * [{ modelId, name }] }`; a build that answers with a bare list is read the
+ * same way. A list the adapter cannot read is not a reason to block a turn —
+ * the same leniency the version probe has.
+ */
+function sessionModelIds(response) {
+  const models = response && (response.models || response.availableModels);
+  const list = Array.isArray(models)
+    ? models
+    : (models && Array.isArray(models.availableModels) ? models.availableModels : null);
+  if (!list) return null;
+  const ids = list
+    .map((m) => (typeof m === 'string' ? m : (m && (m.modelId || m.id)) || null))
+    .filter((id) => typeof id === 'string' && id.trim())
+    .map((id) => id.trim());
+  return ids.length ? ids : null;
+}
+
+/**
+ * The configured model against what the opened session offers:
+ * `{ requested, available }` when the session's list does not name it, null
+ * when there is nothing to hold against it — no model configured, Kiro picks
+ * the model itself, the session names no models, or the model is listed (ids
+ * are trimmed and compared case-insensitively).
+ *
+ * Not being listed is not proof the model fails: the adapter only refuses a
+ * turn up front once Kiro itself has rejected that model at prompt time.
+ */
+function modelUnavailable(requested, response) {
+  const model = String(requested || '').trim();
+  if (!model || MODEL_WILDCARDS.has(model.toLowerCase())) return null;
+  const available = sessionModelIds(response);
+  if (!available) return null;
+  const wanted = model.toLowerCase();
+  return available.some((id) => id.toLowerCase() === wanted) ? null : { requested: model, available };
+}
+
+/**
  * The ACP stdio form of an MCP server: env is a list of {name, value}, not
  * an object. Values travel to Kiro over stdin in the JSON-RPC message; they are
  * never in argv or written to disk by OpenAgents (Kiro may persist them).
@@ -308,6 +354,40 @@ function agentNotFoundMessage(params, fallbackAgent) {
     + `<working dir>/.kiro/agents/${requested}.json or ~/.kiro/agents, or clear KIRO_AGENT for this agent.`;
 }
 
+/**
+ * True when a failed request says this Kiro account cannot use the model:
+ * "The model 'claude-opus-5.5' is not available. Please use '/model' to select
+ * a different model." Kept here rather than in the shared classifier, whose
+ * `model` pattern does not read this wording and where widening it would
+ * outrank the `provider` kind for every other CLI.
+ */
+function isModelUnavailableError(error) {
+  if (!error) return false;
+  return /\bmodel\b[^\n]{0,80}\bis not available\b/i.test(rpcErrorText(error));
+}
+
+/** Model ids come from the CLI's answer; one line of the message each, at most. */
+const MODEL_ID_MAX = 80;
+const shortModelId = (id) => {
+  const text = String(id).replace(/\s+/g, ' ').trim();
+  return text.length > MODEL_ID_MAX ? `${text.slice(0, MODEL_ID_MAX - 1)}…` : text;
+};
+
+/**
+ * What the channel reads when this account cannot use the configured model.
+ * `prompted` is true when Kiro itself refused the prompt, false when the turn
+ * was refused here because Kiro had already refused this model.
+ */
+function modelUnavailableMessage({ requested, available = [], prompted = false } = {}) {
+  const offered = available.slice(0, 8).map(shortModelId).join(', ');
+  const more = available.length > 8 ? ` (${available.length} in total)` : '';
+  return `Kiro CLI cannot use the model "${shortModelId(requested)}" on this account, `
+    + (prompted ? 'so this turn got no answer. ' : 'so this turn was not run. ')
+    + (available.length ? `This account offers: ${offered}${more}. ` : '')
+    + 'Pick one of those for this agent in the workspace, or clear the model so Kiro uses its default, '
+    + 'then send the message again.';
+}
+
 module.exports = {
   KIRO_BINARY,
   KIRO_MIN_VERSION,
@@ -315,12 +395,15 @@ module.exports = {
   WORKSPACE_MCP_NAME,
   READ_ONLY_KINDS,
   KIRO_GUIDANCE,
+  MODEL_WILDCARDS,
   installHint,
   parseKiroVersion,
   compareVersions,
   classifyKiroVersion,
   resolveKiroSettings,
   buildKiroArgs,
+  sessionModelIds,
+  modelUnavailable,
   toAcpMcpServer,
   contentText,
   toolLabel,
@@ -331,4 +414,6 @@ module.exports = {
   isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
+  isModelUnavailableError,
+  modelUnavailableMessage,
 };
