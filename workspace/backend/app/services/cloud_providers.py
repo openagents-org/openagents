@@ -634,6 +634,7 @@ async def _perplexity_chat(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "X-Pplx-Integration": "openagents",
     }
     api_messages = []
     if system_prompt:
