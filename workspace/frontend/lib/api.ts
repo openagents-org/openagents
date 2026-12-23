@@ -933,14 +933,14 @@ class WorkspaceApi {
   // Dictation — optional; off unless the server has a speech server set up
   // ---------------------------------------------------------------------------
 
-  async getVoiceConfig(): Promise<{ enabled: boolean }> {
-    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  async getVoiceConfig(): Promise<{ enabled: boolean; audio?: 'wav' | 'opus' }> {
+    return this.request<{ enabled: boolean; audio?: 'wav' | 'opus' }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
   }
 
   /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
   async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
     const form = new FormData();
-    form.append('file', audio, 'command.wav');
+    form.append('file', audio, audio.type === 'audio/ogg' ? 'command.ogg' : 'command.wav');
     form.append('context', JSON.stringify(context));
     form.append('network', this.requireWorkspace());
     const headers: Record<string, string> = {};

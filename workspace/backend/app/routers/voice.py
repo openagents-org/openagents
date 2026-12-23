@@ -9,6 +9,12 @@ Off unless VOICE_API_URL is set. The speech server must offer
     POST <VOICE_API_URL>/command   multipart: file=<audio>, context=<JSON>
     -> {"transcript": "...", "action": {"action": "open_thread", "target": "<thread id>", ...}}
 and is sent `Authorization: Bearer <VOICE_API_KEY>` when a key is set.
+
+The audio is 16 kHz mono WAV. With VOICE_AUDIO=opus the browser sends Ogg Opus
+instead where it can (a tenth of the size); set it only when the speech server
+reads Ogg Opus. A long dictation arrives as several requests, one per piece,
+while the person is still speaking. The speech server may add "language"
+("English" or "Chinese") to its answer; it is passed on.
 """
 import json
 import os
@@ -69,7 +75,8 @@ def voice_config(network: str, db: Session = Depends(get_db),
     _, err = _caller(db, network, x_workspace_token, authorization)
     if err:
         return err
-    return success_response({"enabled": bool(_api_url())})
+    audio = "opus" if os.environ.get("VOICE_AUDIO", "").strip().lower() == "opus" else "wav"
+    return success_response({"enabled": bool(_api_url()), "audio": audio})
 
 
 @router.post("/command")
@@ -119,6 +126,7 @@ async def voice_command(file: UploadFile = File(...), context: str = Form(...), 
         return _unavailable("The speech server's answer could not be read")
     return success_response({
         "transcript": str(result.get("transcript") or ""),
+        "language": result.get("language") if isinstance(result.get("language"), str) else None,
         "action": action,
         "ms": result.get("ms") if isinstance(result.get("ms"), dict) else None,
     })

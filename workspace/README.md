@@ -83,7 +83,11 @@ words go into the message box as text. Nothing is sent or carried out by voice.
 The backend forwards each recording to `POST <VOICE_API_URL>/command` as
 multipart `file` (16 kHz WAV) plus `context` (JSON: the thread and agent names on
 screen, for spelling, and `ui_language`), and expects `{"transcript": "..."}`
-back; any `action` in the answer is ignored. See `backend/app/routers/voice.py`
+back; any `action` in the answer is ignored. A long dictation is sent in pieces
+while the person is still speaking, one request per piece, each cut in a pause,
+so the text starts to arrive before they stop. If your speech server reads Ogg
+Opus, set `VOICE_AUDIO=opus` and browsers that can encode it send that instead
+of WAV (about a tenth of the size). See `backend/app/routers/voice.py`
 and `frontend/lib/voice/types.ts`. Without `VOICE_API_URL` the button is not
 shown and nothing is recorded.
 
