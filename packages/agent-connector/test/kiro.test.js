@@ -27,6 +27,18 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const args = process.argv.slice(2);
 const scenario = process.env.FAKE_SCENARIO || 'success';
+const model = args.includes('--model') ? args[args.indexOf('--model') + 1] : null;
+// The account's model list, as a session answer carries it. 'model_unavailable'
+// and 'model_rejected' offer a model the agent is NOT configured with — the
+// first answers the prompt all the same (an alias, or a list that leaves the
+// id out), the second refuses it. 'prompt_model_error' offers the configured
+// one and still refuses the prompt (a CLI that checks later). FAKE_MODELS
+// replaces the list with its comma-separated ids.
+const OFFERED = { currentModelId: 'gpt-5.6-sol', availableModels: [{ modelId: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' }] };
+const listed = (process.env.FAKE_MODELS || '').split(',').filter(Boolean);
+const models = listed.length ? { currentModelId: listed[0], availableModels: listed.map((id) => ({ modelId: id, name: id })) }
+  : (scenario === 'model_unavailable' || scenario === 'model_rejected') ? OFFERED
+  : (scenario === 'prompt_model_error' ? { currentModelId: model, availableModels: [{ modelId: model, name: model }] } : null);
 const cap = (o) => { if (process.env.FAKE_CAPTURE) fs.appendFileSync(process.env.FAKE_CAPTURE, JSON.stringify({ pid: process.pid, args, cwd: process.cwd(), ...o }) + '\\n'); };
 const w = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const note = (method, params) => w({ jsonrpc: '2.0', method, params });
@@ -87,6 +99,10 @@ async function prompt(msg) {
     fail(msg.id, -32603, 'Internal error', 'throttling: too many requests for ' + process.env.ACME_SERVICE_KEY);
     return;
   }
+  if (scenario === 'prompt_model_error' || scenario === 'model_rejected') {
+    fail(msg.id, -32603, 'Internal error', "The model '" + model + "' is not available. Please use '/model' to select a different model.");
+    return;
+  }
   // success: narration, an MCP tool call, then the answer.
   note('_kiro.dev/metadata', { sessionId: sid, contextUsagePercentage: 9 });
   upd(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Need the codeword.' } });
@@ -133,7 +149,7 @@ process.stdin.on('data', (c) => {
       if (scenario === 'agent_not_found') {
         note('_kiro.dev/agent/not_found', { sessionId: SID, requestedAgent: args[args.indexOf('--agent') + 1], fallbackAgent: 'kiro_default' });
       }
-      ok(msg.id, { sessionId: SID, modes: { currentModeId: 'kiro_default', availableModes: [] } });
+      ok(msg.id, { sessionId: SID, modes: { currentModeId: 'kiro_default', availableModes: [] }, ...(models ? { models } : {}) });
     } else if (msg.method === 'session/load') {
       if (scenario === 'stale' && msg.params.sessionId !== SID) {
         fail(msg.id, -32603, 'Internal error', 'Failed to start session: Session not found: ' + msg.params.sessionId);
@@ -147,7 +163,7 @@ process.stdin.on('data', (c) => {
       upd(msg.params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' }, _meta: meta });
       upd(msg.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD ANSWER' }, _meta: meta });
       upd(msg.params.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'old', title: 'old_tool', _meta: meta });
-      ok(msg.id, { modes: { currentModeId: 'kiro_default', availableModes: [] } });
+      ok(msg.id, { modes: { currentModeId: 'kiro_default', availableModes: [] }, ...(models ? { models } : {}) });
     } else if (msg.method === 'session/prompt') {
       prompt(msg);
     } else if (msg.method === 'session/cancel') {
@@ -410,6 +426,160 @@ describe('KiroAdapter — refusals and failures', () => {
     assert.equal(requests('session/prompt').length, 0, 'no prompt is sent');
     assert.equal(a._captured.error.length, 1);
     assert.match(a._captured.error[0], /"researcher" was not found/);
+    assert.deepEqual(a._captured.response, []);
+  });
+
+  // #1132: the workspace model was one this Kiro account could not use, so the
+  // agent looked ready and only the first prompt failed. A model the session's
+  // list does not name is still prompted once: only Kiro's own rejection makes
+  // later turns stop before the prompt.
+  const REMEMBERED = 'b07c91e7-ebd7-4551-8651-7159b0a70331';
+  const rememberSession = () => {
+    fs.mkdirSync(path.dirname(sessionsFile()), { recursive: true });
+    fs.writeFileSync(sessionsFile(), JSON.stringify({
+      thread: { sessionId: REMEMBERED, workingDir: workDir, agent: null, briefing: 'x' },
+    }));
+  };
+  const unlisted = (scenario, model = 'claude-opus-5.5') => {
+    const a = makeAdapter({ scenario });
+    a.workspaceModel = model;
+    return a;
+  };
+  const prompts = () => requests('session/prompt').length;
+
+  it('prompts with a model the account does not list, and never refuses it once Kiro answered', async () => {
+    const a = unlisted('model_unavailable');
+    await send(a);
+    assert.equal(prompts(), 1, 'the prompt is sent');
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    await send(a);
+    assert.equal(prompts(), 2, 'and sent again on the next turn');
+    assert.equal(a._captured.response.length, 2);
+    // Even a later rejection does not turn into an up-front refusal.
+    a.agentEnv.FAKE_SCENARIO = 'model_rejected';
+    await send(a);
+    await send(a);
+    assert.equal(prompts(), 4);
+    assert.equal(a._captured.error.length, 2);
+  });
+
+  it('names what the account offers when Kiro rejects an unlisted model, then refuses later turns before prompting', async () => {
+    const a = unlisted('model_rejected');
+    await send(a);
+    assert.equal(prompts(), 1, 'the first turn is prompted');
+    assert.equal(a._captured.error.length, 1);
+    assert.match(a._captured.error[0], /"claude-opus-5\.5"/);
+    assert.match(a._captured.error[0], /This account offers: gpt-5\.6-sol\./);
+    assert.match(a._captured.error[0], /got no answer/);
+
+    await send(a);
+    assert.equal(requests('session/new').length, 2);
+    assert.equal(prompts(), 1, 'no second prompt is sent');
+    assert.equal(a._captured.error.length, 2);
+    assert.match(a._captured.error[1], /"claude-opus-5\.5"/);
+    assert.match(a._captured.error[1], /gpt-5\.6-sol/);
+    assert.match(a._captured.error[1], /was not run/);
+    assert.deepEqual(a._captured.response, []);
+  });
+
+  it('refuses a resumed session the same way and leaves the remembered one alone', async () => {
+    rememberSession();
+    const a = unlisted('model_rejected');
+    await send(a);
+    await send(a);
+    assert.equal(requests('session/load').length, 2);
+    assert.equal(requests('session/new').length, 0);
+    assert.equal(prompts(), 1, 'only the first turn was prompted');
+    assert.match(a._captured.error[1], /was not run/);
+    assert.equal(JSON.parse(fs.readFileSync(sessionsFile(), 'utf-8')).thread.sessionId, REMEMBERED);
+  });
+
+  it('forgets the rejection when the configured model changes', async () => {
+    const a = unlisted('model_rejected');
+    await send(a);
+    assert.equal(prompts(), 1);
+    a.workspaceModel = 'gpt-5.6-sol';
+    a.agentEnv.FAKE_SCENARIO = 'model_unavailable';
+    await send(a);
+    assert.equal(prompts(), 2, 'a listed model runs');
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+
+    // Back to the first model: prompted again, refused up front only after
+    // Kiro rejects it again.
+    a.workspaceModel = 'claude-opus-5.5';
+    a.agentEnv.FAKE_SCENARIO = 'model_rejected';
+    fs.rmSync(sessionsFile(), { force: true });
+    await send(a);
+    assert.equal(prompts(), 3, 'not refused up front');
+    await send(a);
+    assert.equal(prompts(), 3, 'refused once rejected again');
+    assert.equal(a._captured.error.length, 3);
+  });
+
+  it('forgets the rejection when a later session lists the model', async () => {
+    const a = unlisted('model_rejected');
+    await send(a);
+    await send(a);
+    assert.equal(prompts(), 1);
+    a.agentEnv.FAKE_SCENARIO = 'success';
+    a.agentEnv.FAKE_MODELS = 'gpt-5.6-sol,claude-opus-5.5';
+    await send(a);
+    assert.equal(prompts(), 2, 'the turn runs');
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    // The list dropping it again is not a rejection by itself.
+    a.agentEnv.FAKE_MODELS = '';
+    a.agentEnv.FAKE_SCENARIO = 'model_unavailable';
+    await send(a);
+    assert.equal(prompts(), 3);
+  });
+
+  it('keeps a confirmed rejection, without refusing, while a session names no models', async () => {
+    const a = unlisted('model_rejected');
+    await send(a);
+    a.agentEnv.FAKE_SCENARIO = 'prompt_error';
+    await send(a);
+    assert.equal(prompts(), 2, 'nothing to check against: the prompt is sent');
+    a.agentEnv.FAKE_SCENARIO = 'model_rejected';
+    await send(a);
+    assert.equal(prompts(), 2, 'the list is back and still leaves the model out');
+  });
+
+  it('treats an id that differs only by case or spacing as listed', async () => {
+    const a = unlisted('model_rejected', ' Claude-Opus-5.5 ');
+    a.agentEnv.FAKE_MODELS = 'gpt-5.6-sol,claude-opus-5.5';
+    await send(a);
+    await send(a);
+    assert.equal(prompts(), 2, 'never refused up front');
+    assert.equal(a._captured.error.length, 2);
+    // Listed and still rejected: the PR's prompt-time guidance, not the list.
+    assert.match(a._captured.error[0], /list-models/);
+  });
+
+  for (const wildcard of ['auto', 'default']) {
+    it(`never checks "${wildcard}" against the list`, async () => {
+      const a = unlisted('model_rejected', wildcard);
+      await send(a);
+      await send(a);
+      assert.equal(prompts(), 2);
+      assert.match(a._captured.error[1], /list-models/);
+    });
+  }
+
+  it('runs the turn when the session names no models at all', async () => {
+    const a = makeAdapter({ agentEnv: { KIRO_MODEL: 'claude-opus-5.5' } });
+    await send(a);
+    assert.equal(requests('session/prompt').length, 1);
+    assert.deepEqual(a._captured.response, ['The codeword is AZUL.']);
+    assert.deepEqual(a._captured.error, []);
+  });
+
+  it('explains a prompt the account\'s model list refused', async () => {
+    const a = makeAdapter({ scenario: 'prompt_model_error' });
+    a.workspaceModel = 'claude-opus-5.5';
+    await send(a);
+    assert.equal(a._captured.error.length, 1);
+    assert.match(a._captured.error[0], /list-models/);
+    assert.match(a._captured.error[0], /is not available/);
     assert.deepEqual(a._captured.response, []);
   });
 

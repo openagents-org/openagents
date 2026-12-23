@@ -19,6 +19,10 @@ const {
   isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
+  sessionModelIds,
+  modelUnavailable,
+  isModelUnavailableError,
+  modelUnavailableMessage,
 } = require('../src/adapters/kiro-runtime');
 
 // Frames below are copied from what kiro-cli 2.37.0 sent a recording client.
@@ -203,5 +207,72 @@ describe('kiro-runtime — errors', () => {
     assert.match(msg, /"researcher" was not found/);
     assert.match(msg, /kiro_default/);
     assert.match(msg, /\.kiro\/agents\/researcher\.json/);
+  });
+
+  it('recognises a prompt the account\'s model list refused', () => {
+    assert.equal(isModelUnavailableError({
+      code: -32603, message: 'Internal error',
+      data: "The model 'claude-opus-5.5' is not available. Please use '/model' to select a different model.",
+    }), true);
+    assert.equal(isModelUnavailableError({ code: -32603, message: 'Internal error', data: 'model claude-opus-5.5 is not available' }), true);
+    assert.equal(isModelUnavailableError({ code: -32603, message: 'Internal error', data: 'Failed to start session: Session is active in another process (PID 46900)' }), false);
+    assert.equal(isModelUnavailableError({ code: -32603, message: 'Internal error', data: 'You are not logged in, please log in with kiro-cli login' }), false);
+    assert.equal(isModelUnavailableError(null), false);
+  });
+});
+
+describe('kiro-runtime — model availability', () => {
+  const ACP_MODELS = {
+    currentModelId: 'gpt-5.6-sol',
+    availableModels: [
+      { modelId: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' },
+      { modelId: 'claude-haiku-4.5', name: 'Claude Haiku 4.5' },
+    ],
+  };
+
+  it('reads the model ids a session answer offers, and nothing when it names none', () => {
+    assert.deepEqual(sessionModelIds({ sessionId: 's1', models: ACP_MODELS }), ['gpt-5.6-sol', 'claude-haiku-4.5']);
+    assert.deepEqual(sessionModelIds({ models: ['gpt-5.6-sol', ' claude-haiku-4.5 '] }), ['gpt-5.6-sol', 'claude-haiku-4.5']);
+    assert.deepEqual(sessionModelIds({ availableModels: [{ id: 'gpt-5.6-sol' }] }), ['gpt-5.6-sol']);
+    // Entries with no id (a display name alone) are not ids.
+    assert.deepEqual(sessionModelIds({ models: [{ name: 'GPT-5.6 Sol' }] }), null);
+    assert.deepEqual(sessionModelIds({ models: { currentModelId: 'x', availableModels: [] } }), null);
+    assert.deepEqual(sessionModelIds({ sessionId: 's1', modes: { currentModeId: 'kiro_default', availableModes: [] } }), null);
+    assert.deepEqual(sessionModelIds(null), null);
+  });
+
+  it('reports only a model the opened session does not list', () => {
+    assert.deepEqual(modelUnavailable('claude-opus-5.5', { models: ACP_MODELS }),
+      { requested: 'claude-opus-5.5', available: ['gpt-5.6-sol', 'claude-haiku-4.5'] });
+    assert.equal(modelUnavailable('gpt-5.6-sol', { models: ACP_MODELS }), null);
+    assert.equal(modelUnavailable('GPT-5.6-SOL', { models: ACP_MODELS }), null, 'ids compare case-insensitively');
+    assert.equal(modelUnavailable('  Gpt-5.6-Sol ', { models: ACP_MODELS }), null, 'and trimmed');
+  });
+
+  it('stays lenient when there is nothing to check', () => {
+    assert.equal(modelUnavailable(null, { models: ACP_MODELS }), null, 'no model configured');
+    assert.equal(modelUnavailable('', { models: ACP_MODELS }), null);
+    assert.equal(modelUnavailable('auto', { models: ACP_MODELS }), null, 'Kiro picks the model itself');
+    assert.equal(modelUnavailable('default', { models: ACP_MODELS }), null);
+    assert.equal(modelUnavailable('claude-opus-5.5', { sessionId: 's1' }), null, 'the session names no models');
+    assert.equal(modelUnavailable('claude-opus-5.5', null), null);
+  });
+
+  it('names the model and what the account offers', () => {
+    const msg = modelUnavailableMessage({ requested: 'claude-opus-5.5', available: ['gpt-5.6-sol', 'claude-haiku-4.5'] });
+    assert.match(msg, /"claude-opus-5\.5"/);
+    assert.match(msg, /gpt-5\.6-sol, claude-haiku-4\.5/);
+    assert.match(msg, /clear the model/);
+    const long = modelUnavailableMessage({ requested: 'x', available: Array.from({ length: 10 }, (_, i) => `m${i}`) });
+    assert.match(long, /10 in total/);
+    assert.match(modelUnavailableMessage({ requested: 'x' }), /"x"/);
+    assert.match(modelUnavailableMessage({ requested: 'x' }), /was not run/);
+    assert.match(modelUnavailableMessage({ requested: 'x', prompted: true }), /got no answer/);
+  });
+
+  it('cuts an overlong model id in the message', () => {
+    const msg = modelUnavailableMessage({ requested: 'x', available: ['a'.repeat(500), 'ok\nmodel'] });
+    assert.match(msg, /offers: a{79}…, ok model\. /);
+    assert.ok(msg.length < 400);
   });
 });

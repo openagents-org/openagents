@@ -80,6 +80,10 @@ const {
   isSessionBusyError,
   rpcErrorText,
   agentNotFoundMessage,
+  sessionModelIds,
+  modelUnavailable,
+  isModelUnavailableError,
+  modelUnavailableMessage,
 } = require('./kiro-runtime');
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -421,9 +425,10 @@ class KiroAdapter extends BaseAdapter {
    * prompt, stream its updates into the channel, end the server.
    *
    * @returns {Promise<object>} { stopReason, text, sessionId, anyOutput,
-   *   userStopped, staleSession, agentNotFound, error, stderr, watchdog }
+   *   userStopped, staleSession, agentNotFound, modelUnavailable,
+   *   modelRejected, error, stderr, watchdog }
    */
-  async _runTurn({ channel, bin, args, cwd, env, resumeId, mcpServers, blocks, secrets }) {
+  async _runTurn({ channel, bin, args, cwd, env, resumeId, mcpServers, blocks, secrets, model }) {
     if (this._stoppedBeforeStart(channel)) return { userStopped: true };
 
     let proc;
@@ -546,7 +551,8 @@ class KiroAdapter extends BaseAdapter {
 
     const result = {
       stopReason: null, text: '', sessionId: null, anyOutput: false, userStopped: false,
-      staleSession: false, sessionBusy: false, agentNotFound: null, error: null, stderr: '', watchdog: false,
+      staleSession: false, sessionBusy: false, agentNotFound: null, modelUnavailable: null,
+      modelRejected: null, error: null, stderr: '', watchdog: false,
     };
 
     try {
@@ -558,9 +564,10 @@ class KiroAdapter extends BaseAdapter {
       }, hs);
 
       let sessionId = null;
+      let opened = null;
       if (resumeId) {
         try {
-          await client.request('session/load', { sessionId: resumeId, cwd, mcpServers }, hs);
+          opened = await client.request('session/load', { sessionId: resumeId, cwd, mcpServers }, hs);
           sessionId = resumeId;
         } catch (e) {
           if (e instanceof AcpRpcError && isStaleSessionError(e.rpcError)) {
@@ -575,8 +582,8 @@ class KiroAdapter extends BaseAdapter {
           throw e;
         }
       } else {
-        const created = await client.request('session/new', { cwd, mcpServers }, hs);
-        sessionId = created && created.sessionId;
+        opened = await client.request('session/new', { cwd, mcpServers }, hs);
+        sessionId = opened && opened.sessionId;
         if (!sessionId) throw new Error('Kiro CLI did not return a session id');
       }
       run.sessionId = sessionId;
@@ -591,8 +598,31 @@ class KiroAdapter extends BaseAdapter {
         return result;
       }
 
-      const answer = await client.request('session/prompt', { sessionId, prompt: blocks });
+      // A model the session's list does not name is not refused on that
+      // alone: Kiro may accept an alias or an id the list leaves out. The
+      // prompt is sent, and only once Kiro itself has rejected this model are
+      // later turns refused here, without the round-trip (#1132).
+      const memo = this._modelMemo(model);
+      const unlisted = modelUnavailable(model, opened);
+      if (!unlisted && sessionModelIds(opened)) memo.verdict = null;
+      if (unlisted && memo.verdict === 'rejected') {
+        result.modelUnavailable = unlisted;
+        return result;
+      }
+
+      let answer;
+      try {
+        answer = await client.request('session/prompt', { sessionId, prompt: blocks });
+      } catch (e) {
+        if (unlisted && e instanceof AcpRpcError && isModelUnavailableError(e.rpcError)) {
+          result.modelRejected = unlisted;
+          // A model that already answered once is never refused up front.
+          if (memo.verdict !== 'works') memo.verdict = 'rejected';
+        }
+        throw e;
+      }
       result.stopReason = (answer && answer.stopReason) || 'end_turn';
+      if (unlisted && result.stopReason !== 'cancelled') memo.verdict = 'works';
     } catch (e) {
       result.error = e;
     } finally {
@@ -616,6 +646,19 @@ class KiroAdapter extends BaseAdapter {
       if (spawnError) result.spawnError = spawnError;
     }
     return result;
+  }
+
+  /**
+   * What Kiro has shown about the configured model when a session's list does
+   * not name it: 'works' after a prompt was answered, 'rejected' after Kiro
+   * refused it at prompt time, null while unknown. One entry, for the model
+   * configured now — a different model starts unknown again, and so does a
+   * restarted adapter.
+   */
+  _modelMemo(model) {
+    const id = String(model || '').trim().toLowerCase();
+    if (!this._kiroModelMemo || this._kiroModelMemo.id !== id) this._kiroModelMemo = { id, verdict: null };
+    return this._kiroModelMemo;
   }
 
   _clientVersion() {
@@ -724,6 +767,7 @@ class KiroAdapter extends BaseAdapter {
 
       const run = await this._runTurn({
         channel, bin, args, cwd: workingDir, env, resumeId, mcpServers, blocks, secrets,
+        model: settings.model,
       });
 
       if (run.staleSession || run.sessionBusy) {
@@ -752,6 +796,14 @@ class KiroAdapter extends BaseAdapter {
       if (run.agentNotFound) {
         this._log(`Kiro agent profile ${settings.agent} not found — turn refused`, 'warn');
         await this.sendError(channel, agentNotFoundMessage(run.agentNotFound, settings.agent));
+        return;
+      }
+
+      if (run.modelUnavailable) {
+        // Nothing was sent, so the channel's remembered session is left as it
+        // was: the model, not the session, is what has to change.
+        this._log(this._redact(`Kiro model ${run.modelUnavailable.requested} was rejected by Kiro earlier and is still not offered — turn refused`), 'warn');
+        await this.sendError(channel, this._redact(modelUnavailableMessage(run.modelUnavailable)));
         return;
       }
 
@@ -811,6 +863,21 @@ class KiroAdapter extends BaseAdapter {
     else if (e instanceof AcpTimeoutError) text = `${e.message} (timed out)`;
     else if (e instanceof AcpClosedError) text = e.message;
     else text = (e && e.message) || '';
+    // A prompt the account's model list refused gets the Kiro-specific
+    // guidance: the shared classifier has no wording for "is not available",
+    // and a turn that produced no output is the case #1132 reports.
+    if (e instanceof AcpRpcError && isModelUnavailableError(e.rpcError)) {
+      // The session's list did not name the model either: say what it does offer.
+      if (run.modelRejected) {
+        return { kind: 'model', message: this._redact(modelUnavailableMessage({ ...run.modelRejected, prompted: true })) };
+      }
+      // Redact before cutting, so a key split across the cut cannot survive.
+      const detail = truncate(redactSecrets(text.replace(/\s+/g, ' ').trim(), secrets), 300);
+      return {
+        kind: 'model',
+        message: detail ? `${KIRO_GUIDANCE.model}\n\nDetails: ${detail}` : KIRO_GUIDANCE.model,
+      };
+    }
     return classifyRunFailure({
       code: run.exitCode === undefined ? null : run.exitCode,
       stderr: run.stderr,
