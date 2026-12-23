@@ -149,7 +149,7 @@ export function ChatView() {
   const failingProbes: FailingProbe[] = participants.flatMap((name) => {
     const entry = agentProbes.get(name);
     if (!entry || entry.probe.ok !== false || entry.probe.code === 'static_only') return [];
-    const dismissKey = probeDismissKey(entry.nodeId, name, entry.probe.code);
+    const dismissKey = probeDismissKey(entry.nodeId, name, entry.probe.code, entry.probe.since);
     if (isDismissed(dismissals, dismissKey)) return [];
     const agent = agents.find((a) => a.agentName === name);
     return [{ name, label: agent ? agentLabel(agent) : name, entry, dismissKey }];

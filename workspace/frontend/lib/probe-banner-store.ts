@@ -26,8 +26,15 @@ export function dismissalsKey(workspaceId: string, userId: string): string {
   return DISMISSED_PREFIX + JSON.stringify([workspaceId, userId]);
 }
 
-/** One kind of failure of one agent. A different kind is news and warns again. */
-export function probeDismissKey(nodeId: string, agentName: string, code: string | null | undefined): string {
+/**
+ * One kind of failure of one agent. A different kind is news and warns again.
+ *
+ * A device that names no kind (an older connector) gives nothing to tell two
+ * failures apart by, so there the key is the failure itself, by when it began:
+ * closing one must not silence whatever goes wrong after the agent recovered.
+ */
+export function probeDismissKey(nodeId: string, agentName: string, code: string | null | undefined, since?: string | null): string {
+  if (!code && since) return JSON.stringify([nodeId, agentName, '', since]);
   return JSON.stringify([nodeId, agentName, code || '']);
 }
 

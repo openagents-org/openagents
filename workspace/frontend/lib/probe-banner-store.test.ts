@@ -25,6 +25,22 @@ describe('closed health check failures', () => {
     }
   });
 
+  it('from a device that names no kind: stay closed for that failure, and warn again for the next one', () => {
+    const first = probeDismissKey('node-1', 'claude', '', '2026-12-22T08:00:00Z');
+    dismissProbes('ws-1', 'a@example.com', [first], 1000);
+    // The device's re-tests keep finding it: same start, still closed.
+    expect(isDismissed(stored(), probeDismissKey('node-1', 'claude', null, '2026-12-22T08:00:00Z'), 2000)).toBe(true);
+    // The agent recovered and then failed again, in whatever way.
+    expect(isDismissed(stored(), probeDismissKey('node-1', 'claude', '', '2026-12-22T15:30:00Z'), 2000)).toBe(false);
+    expect(isDismissed(stored(), probeDismissKey('node-1', 'claude', undefined, '2026-12-22T15:30:00Z'), 2000)).toBe(false);
+  });
+
+  it('with a kind named, stay closed through a recovery and a new start', () => {
+    dismissProbes('ws-1', 'a@example.com', [probeDismissKey('node-1', 'claude', 'timeout', '2026-12-22T08:00:00Z')], 1000);
+    expect(isDismissed(stored(), probeDismissKey('node-1', 'claude', 'timeout', '2026-12-22T15:30:00Z'), 2000)).toBe(true);
+    expect(isDismissed(stored(), timeout, 2000)).toBe(true);
+  });
+
   it('are kept per workspace and per account', () => {
     dismissProbes('ws-1', 'a@example.com', [timeout], 1000);
     expect(stored('ws-2')).toEqual({});

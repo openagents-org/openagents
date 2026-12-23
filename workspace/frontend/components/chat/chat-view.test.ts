@@ -349,3 +349,32 @@ it('keeps a closed health check failure closed in every thread, until it fails a
     resetProbeBannerStoreForTests();
   }
 });
+
+it('warns again about a new failure from a device that names no kind, and not about the one that was closed', async () => {
+  const failing = (since: string, at: string) => new Map([['bot', { nodeId: 'node-1', type: 'claude', checking: false, probe: { ok: false, at, since, message: 'Boom' } }]]);
+  const banners = () => container.querySelectorAll('[data-probe-banner]').length;
+  localStorage.clear();
+  resetProbeBannerStoreForTests();
+  h.health = failing('2026-12-22T08:00:00Z', '2026-12-22T08:00:00Z');
+  try {
+    await open('thread-a');
+    expect(banners()).toBe(1);
+    const close = container.querySelector<HTMLButtonElement>('[data-probe-banner] [aria-label="common.close"]')!;
+    await act(async () => close.click());
+    expect(banners()).toBe(0);
+
+    // A re-test finds the same failure: it began when it began.
+    h.health = failing('2026-12-22T08:00:00Z', '2026-12-22T09:00:00Z');
+    await open('thread-b');
+    expect(banners()).toBe(0);
+
+    // It recovered, and something went wrong again later.
+    h.health = failing('2026-12-22T15:30:00Z', '2026-12-22T15:30:00Z');
+    await open('thread-a');
+    expect(banners()).toBe(1);
+  } finally {
+    h.health = new Map();
+    localStorage.clear();
+    resetProbeBannerStoreForTests();
+  }
+});
