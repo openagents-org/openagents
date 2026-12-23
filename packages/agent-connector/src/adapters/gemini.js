@@ -21,7 +21,8 @@ const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { whereBinary } = require('../paths');
 const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
-const { buildClaudeSystemPrompt } = require('./workspace-prompt');
+const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
+const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
 const {
   isFailedRun,
   failureDetail,
@@ -222,14 +223,27 @@ class GeminiAdapter extends BaseAdapter {
     }
 
     const pinned = this.pinnedPromptOpts(channelName);
-    const systemPrompt = '\n' + buildClaudeSystemPrompt({
+    // No MCP bridge to the workspace: the commands are curl calls in a file in
+    // the working folder, named by its path. When the file cannot be written
+    // the commands go into the prompt instead.
+    const skillPath = syncWorkspaceSkillFile(this);
+    let systemPrompt = '\n' + buildClaudeSystemPrompt({
       agentName: this.agentName,
       workspaceId: this.workspaceId,
       channelName,
       mode: this._mode,
       model: this.modelLabel(),
+      toolMode: 'skills',
+      skillPath,
+      inlineCommands: !skillPath,
       glossary: pinned.glossary ? { ...pinned.glossary, writeAccess: false } : null,
     });
+    if (!skillPath) {
+      systemPrompt += '\n' + buildApiSkillsPrompt({
+        endpoint: this.endpoint, workspaceId: this.workspaceId, token: this.token, agentName: this.agentName,
+        channelName, disabledModules: this.disabledModules, mode: this._mode,
+      });
+    }
     
     // For gemini, we combine system prompt with the user message since it doesn't have an append-system-prompt flag
     const fullPrompt = `${systemPrompt}\n\n---\n\nUser message:\n${prompt}`;

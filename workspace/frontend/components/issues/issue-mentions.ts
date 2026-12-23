@@ -12,6 +12,8 @@ export interface IssueMention {
   name: string;
   token: string;
   kind: 'human' | 'agent';
+  /** On the workspace's team, not just seen in the discussion or online. */
+  member?: boolean;
 }
 
 export function issueMention(source: string, name: string): IssueMention {
@@ -60,15 +62,33 @@ export function issueMentionOptions({
   }
   onlineUsers.forEach((user) => add(`human:${user.id}`, user.name));
   add(`human:${currentUser.id}`, currentUser.name);
-  team.forEach((user) =>
-    add(`human:${user.email}`, user.displayName || user.email),
-  );
+  team.forEach((user) => {
+    const source = `human:${user.email}`;
+    people.set(source, { ...issueMention(source, user.displayName || user.email), member: true });
+  });
   agents.forEach((agent) =>
     add(`openagents:${agent.agentName}`, agentLabel(agent)),
   );
   return Array.from(people.values()).sort(
     (a, b) => a.kind.localeCompare(b.kind) * -1 || a.name.localeCompare(b.name),
   );
+}
+
+/** Workspace members an issue can be assigned to, plus whoever holds it now. */
+export function issueAssigneeChoices(
+  mentions: IssueMention[],
+  issue?: Pick<WorkspaceIssue, 'assignee' | 'assignee_name'> | null,
+): { id: string; name: string }[] {
+  const choices = new Map<string, string>();
+  // The server refuses guests and former members, failing the whole save.
+  // Saved assignees are lowercase.
+  for (const { member, source, name } of mentions) if (member) choices.set(source.toLowerCase(), name);
+  const held = issue?.assignee;
+  if (held && !choices.has(held)) {
+    choices.set(held, mentions.find((m) => m.source === held)?.name
+      || issue.assignee_name || held.replace(/^(human:|openagents:)/, ''));
+  }
+  return Array.from(choices, ([id, name]) => ({ id, name }));
 }
 
 /** Same exact-handle rule the server uses to route agent work; code and quotes are passive. */
@@ -79,8 +99,11 @@ export function mentionsAgent(content: string, name: string): boolean {
 }
 
 export function mentionQuery(value: string, cursor: number) {
-  // A fresh @ after whitespace/punctuation, never the @ inside an email.
-  const match = /(?:^|[\s(])@([^\s@]*)$/.exec(value.slice(0, cursor));
+  // Any fresh @ opens the picker, including one typed straight after CJK text
+  // or punctuation ("吗@", "，@"): CJK writing puts no space before it. Only an
+  // @ right after an ASCII word or address character stays plain, so typing an
+  // email address ("alice@example.com") never pops the picker.
+  const match = /(?<![A-Za-z0-9._%+@-])@([^\s@]*)$/.exec(value.slice(0, cursor));
   if (!match) return null;
   return { start: cursor - match[1].length - 1, end: cursor, query: match[1] };
 }

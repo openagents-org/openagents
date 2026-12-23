@@ -616,10 +616,23 @@ def test_assignment_handoffs_labels_and_paused(client, workspace, db, two_member
     legacy = db.get(Issue, issue['id'])
     legacy.assignee = 'openagents:agent-alpha'
     db.commit()
-    # The assigned agent's owner retains the ability to hand work to a human.
     assert client.patch(url, headers=_bearer('ben'), json={'assignee':'human:ann@acme.test'}).status_code == 200
-    assert client.patch(url, headers=_bearer('ben'), json={'assignee':None}).status_code == 403
+    assert client.patch(url, headers=_bearer('ben'), json={'assignee':None}).status_code == 200
     assert client.patch(url, headers=_bearer('ann'), json={'labels':[' ']}).status_code == 422
+
+
+def test_any_member_can_reassign_an_issue_opened_by_an_agent(client, workspace, two_members):
+    issue = create(client, workspace, source='openagents:agent-alpha', assignee='human:ann@acme.test')
+    # Ben neither opened the issue nor holds it.
+    response = client.patch(path(workspace, f"/{issue['id']}"), headers=_bearer('ben'),
+                            json={'title': 'Renamed', 'assignee': 'human:ben@acme.test'})
+    assert response.status_code == 200, response.text
+    assert response.json()['data']['assignee'] == 'human:ben@acme.test'
+    response = client.patch(path(workspace, f"/{issue['id']}"), headers=_bearer('ben'),
+                            json={'title': 'Renamed again', 'assignee': 'human:ann@acme.test'})
+    assert response.status_code == 200, response.text
+    [signal] = _signals(client, workspace, 'ann')['notifications']
+    assert signal['kind'] == 'issue' and signal['title'] == 'Ben assigned you Renamed again'
 
 
 def seed_issue_context(db, workspace, owner="human:ann@acme.test"):
@@ -837,6 +850,17 @@ def test_active_issues_exclude_paused_closed_before_pagination(client, workspace
         assert [row['id'] for row in response.json()['data']['issues']] == [by_status[status]]
     # Existing API callers can still explicitly enumerate every issue.
     assert len(client.get(path(workspace), headers=headers(workspace)).json()['data']['issues']) == 4
+
+
+@pytest.mark.parametrize("content", ["这个有视频吗@agent-alpha", "@agent-alpha看一下", "好的，@agent-alpha跟进"])
+def test_mention_without_spaces_in_chinese_text_dispatches(client, workspace, cloud_dispatch, content):
+    # Chinese puts no space around a mention; Python's Unicode \w must not hide it.
+    issue = create(client, workspace)
+    add_agents(client, workspace, issue)
+    response = client.post(path(workspace, f"/{issue['id']}/comments"), headers=headers(workspace),
+                           json={"content": content, "source": "human:alice"})
+    assert response.status_code == 200, response.text
+    assert cloud_dispatch.call_args.args[1]["metadata"]["target_agents"] == ["agent-alpha"]
 
 
 @pytest.mark.parametrize("instruction", ["", "Investigate the screenshots"])

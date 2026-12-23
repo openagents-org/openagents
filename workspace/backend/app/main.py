@@ -10,7 +10,7 @@ import logging
 import re
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -200,6 +200,17 @@ async def _fire_due_in_thread():
                 },
                 metadata={"target_agents": [agent_name]},
             )
+            # The reply continues the request the timer was set under, so the
+            # person who asked sees the thread finish.
+            try:
+                from app.services.thread_activity import timer_requester
+                set_at = timer.created_at or (timer.fires_at - timedelta(seconds=timer.delay_seconds or 0))
+                requester = timer_requester(db, str(workspace.id), timer.channel_name, timer.created_by,
+                                            int(set_at.timestamp() * 1000))
+                if requester:
+                    event.metadata["requester_email"] = requester
+            except Exception:
+                logger.exception("Timer requester lookup failed for %s", timer.id)
             ctx = PipelineContext(
                 network_id=str(workspace.id),
                 agent_address=timer.created_by,

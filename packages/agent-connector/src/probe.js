@@ -36,11 +36,12 @@ const path = require('path');
 const { spawn } = require('./wsl');
 const { getEnhancedEnv } = require('./paths');
 const { shouldUseShellForBinary, REASON } = require('./adapters/health-status');
-const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, CREDIT_EXHAUSTED, REGION_BLOCKED, stripCliNoise, redactSecrets } = require('./adapters/utils');
+const { decodeConsoleOutput, BENIGN_CLI_OUTPUT, CREDIT_EXHAUSTED, REGION_BLOCKED, summarizeHtmlPages, stripCliNoise, stripAnsi, redactSecrets } = require('./adapters/utils');
 const { formatAuthGuidance } = require('./auth-guidance');
 const { isCliLogin, stripForCliLogin, typeEnvFor } = require('./env');
 const { configuredModel } = require('./agent-model');
 const { codexPlanRefusedModel, codexAccountModels, codexPlanFallback } = require('./cli-models');
+const { NATIVE_BUILD_MISSING } = require('./native-build');
 
 const PROBE_PROMPT = 'hi';
 const DEFAULT_TIMEOUT_MS = 90_000;
@@ -115,6 +116,22 @@ function tail(text, cap) {
 }
 
 /**
+ * Error text without the device's proxy settings. CodeBuddy ends a network
+ * error with every proxy variable it found, `(proxy: http_proxy=http://
+ * 127.0.0.1:7897; HTTPS_PROXY=…; no_proxy=… -> https://www.codebuddy.ai)`.
+ * That is the device's own configuration, which has no place in a message sent
+ * to the workspace, and at some 250 characters it pushed the start of the
+ * reason past OUTPUT_CAP. That a proxy was in use, and the host it was
+ * calling, are kept.
+ */
+function withoutProxySettings(text) {
+  return String(text || '').replace(
+    /\(proxy: (?=[^()]*(?:_proxy=|:\/\/))[^()]*?(?: -> ([^\s()]+))?\)/gi,
+    (m, host) => (host ? `(via proxy -> ${host})` : '(via proxy)'),
+  );
+}
+
+/**
  * Whether this agent authenticates via API key (configured/expected) rather
  * than a CLI login. Steers the wording for auth-flavored failures.
  */
@@ -135,6 +152,25 @@ function authFlavor(entry, agentEnv) {
   return hasKeyField ? 'api_key' : 'cli_login';
 }
 
+// A value no HTTP header can carry. Often the key, such as Chinese text pasted
+// into the key field. fetch says "Cannot convert argument to a ByteString
+// because the character at index 7 has a value of 23567…" (daily errors
+// dashboard, 2026-12-22; index 7 is right after "Bearer "), Node's http
+// "Invalid character in header content ["authorization"]".
+const KEY_CHARACTER = /cannot convert argument to a bytestring|invalid character in header content \["?(?:authorization|x-api-key)/i;
+const KEY_CHARACTER_MESSAGE = 'The API key contains a character that cannot be part of a key (Chinese text or a '
+  + 'full-width symbol, for example), so the request was never sent. Paste the key again, on its own.';
+
+/**
+ * Whether one of the agent's own keys holds such a character. The error does
+ * not name the header, and a custom one with a Chinese name in it fails the
+ * same way, so the key is blamed only when it is the key.
+ */
+function keyHasBadCharacter(env) {
+  return Object.entries(env || {}).some(([name, value]) => /(?:KEY|TOKEN)$/i.test(name)
+    && typeof value === 'string' && /[^\t\x20-\x7e\x80-\xff]/.test(value.trim()));
+}
+
 /**
  * Classify a failed live check into a code. Pattern-matches the combined
  * output; callers turn the code into guidance via buildGuidance().
@@ -143,9 +179,10 @@ function authFlavor(entry, agentEnv) {
 function classifyOutputText(text) {
   // npm left out the per-platform package holding the native build (codex:
   // "Missing optional dependency @openai/codex-win32-x64"), or the package's
-  // placeholder is what ran. Reinstalling fixes it; read as a CLI error it
-  // was a stack trace with no next step.
-  if (/missing optional dependency|native binary not installed|postinstall (script )?(was|did) not run/.test(text)) return CODE.INSTALL_INCOMPLETE;
+  // placeholder is what ran, or an old codex spawned a program that is not
+  // there (see NATIVE_BUILD_MISSING). Reinstalling fixes it; read as a CLI
+  // error it was a stack trace with no next step.
+  if (NATIVE_BUILD_MISSING.test(text)) return CODE.INSTALL_INCOMPLETE;
   // The same on Windows, seen through npm's .cmd shim: it runs the native
   // program it expects next to the package ("…\node_modules\.bin\..\
   // @anthropic-ai\claude-code\bin\claude.exe" is not recognized …), and
@@ -194,7 +231,11 @@ function classifyOutputText(text) {
   // that was all the probe saw before its clock ran out, and it was reported
   // as a CLI waiting for a login prompt. With no route at all it prints
   // "Reconnecting... waiting for network" until the clock runs out.
-  if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
+  // Node says "Client network socket disconnected before secure TLS connection
+  // was established" when a local proxy or a firewall drops the handshake.
+  // CodeBuddy quotes it behind a "502" of its own, so this stays ahead of the
+  // 50x rule below (WorkBuddy, 2026-12-22).
+  if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|disconnected before secure tls connection|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
   // Codex with a custom provider whose env_key is unset says "Missing
   // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
   // 2026-12-15).
@@ -450,7 +491,7 @@ function buildGuidance(code, entry, agentEnv, extra = {}) {
       lines.push(`Set GEMINI_API_KEY for this agent (a key from Google AI Studio) in the launcher (Agents → ${label} → Configure), or switch to the Antigravity agent. With a Gemini Code Assist license, sign in with that account instead.`);
       break;
     case CODE.REGION_BLOCKED:
-      lines.push(`The model provider refused requests from this device's network, usually because it does not serve this region. Your key or sign-in was not the problem.`);
+      lines.push(`The model provider refused requests from this device's network, usually because it does not serve this region or blocks the VPN or proxy in use. Your key or sign-in was not the problem.`);
       lines.push(`Route ${label} through a proxy in a supported region (HTTPS_PROXY), or point the agent at a different endpoint.`);
       break;
     case CODE.ENDPOINT_INCOMPATIBLE:
@@ -733,9 +774,34 @@ const PROBE_NOISE = new RegExp([
  */
 const CODEX_WS_FALLBACK = /^\s*warning: Falling back from WebSockets to HTTPS transport\.\s*/i;
 
+// The window titles a CLI sets, `ESC ]0;claude · not logged in BEL`: quoted as
+// the reason with the escape codes in it (2026-12-22). A line that is only a
+// title is read as its text, which may be all the CLI said.
+const TERMINAL_TITLE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g;
+
+function withoutTitles(line) {
+  const titles = line.match(TERMINAL_TITLE);
+  if (!titles) return line;
+  const rest = line.replace(TERMINAL_TITLE, '');
+  if (rest.trim()) return rest;
+  return titles[titles.length - 1].replace(/^\x1b\]\d*;?/, '').replace(/(?:\x07|\x1b\\)$/, '');
+}
+
+/**
+ * Output without its long bullet lists. CodeBuddy refuses a model with a
+ * sentence and then every model the account has; the tail of that was a list
+ * with the sentence cut off (2026-12-21).
+ */
+function withoutLists(text) {
+  const lines = String(text).split('\n');
+  const isItem = (l) => /^[-*•] \S+$/.test(l);
+  const kept = lines.filter((l) => !isItem(l));
+  return kept.length && lines.length - kept.length > 3 ? kept.join('\n') : text;
+}
+
 /** One line of CLI output with the notices above taken off; '' when it was only notice. */
 function probeLine(line) {
-  const l = String(line).replace(CODEX_WS_FALLBACK, '').trim();
+  const l = withoutTitles(String(line)).replace(CODEX_WS_FALLBACK, '').trim();
   return l && !PROBE_NOISE.test(l) ? l : '';
 }
 
@@ -767,7 +833,9 @@ function failureMessage(res, code, timeoutMs) {
   // file:///…`, with the `Error:` line above them cut off. JSON and URLs stay.
   // Each line is scrubbed before that test: a provider that echoes the whole
   // key (`401 Incorrect API key provided: sk-proj-…`) had the one line that
-  // explains the failure dropped as encoded.
+  // explains the failure dropped as encoded. And it loses its colour first:
+  // with FORCE_COLOR set, Claude Code's red "Ignoring 14 permissions.allow
+  // entries…" got past BENIGN_OUTPUT and was the reason, escapes and all.
   //
   // A CLI's own log records (`2026-11-08T05:37:58Z ERROR module: …`) are kept,
   // shorn of the timestamp, but rank after what it said in plain words. Codex's
@@ -782,8 +850,14 @@ function failureMessage(res, code, timeoutMs) {
   // else said, that banner was quoted as the reason — "Timed out after 120s:
   // OpenAI Codex v0.165.0 -------- workdir: …" — which explains nothing.
   // Noise lines (see PROBE_NOISE) are dropped as well.
+  // A web page an endpoint answered with is cut down to its title first: Codex
+  // quotes it a line per line of markup, and a line of markup ("<head><title>
+  // 403 Forbidden</title></head>") was quoted in place of the line that said
+  // which request failed. On one line with what came before it, the page is
+  // then worded by htmlPageSummary below, title included; left over several
+  // lines, a title below the line that was picked did not reach the message.
   const grouped = (s) => {
-    const said = String(s || '').split(/\r?\n/).map((l) => scrub(probeLine(l)))
+    const said = summarizeHtmlPages(stripAnsi(s)).split(/\r?\n/).map((l) => scrub(probeLine(l)))
       .filter((l) => l && !BENIGN_OUTPUT.test(l) && !mostlyEncoded(l) && !/^at\s+\S/.test(l));
     const own = said.filter((l) => !SIDE_SERVICE.test(l));
     const kept = own.length ? own : said;
@@ -802,10 +876,10 @@ function failureMessage(res, code, timeoutMs) {
   const lastErrorish = (ls) => [...ls].reverse().find((l) => ERRORISH.test(l));
   const errorish = (s) => { const g = grouped(s); return lastErrorish(g.plain) || lastErrorish(g.logged); };
   const fallback = errorish(res.stderr) || errorish(res.stdout)
-    || lines(res.stderr).join('\n') || lines(res.stdout).join('\n');
+    || withoutLists(lines(res.stderr).join('\n')) || withoutLists(lines(res.stdout).join('\n'));
   const picked = telling || fallback;
   const page = htmlPageSummary(picked) || pageAfter(res, picked);
-  const detail = page || tail(picked, OUTPUT_CAP);
+  const detail = page || tail(withoutProxySettings(picked), OUTPUT_CAP);
   if (res.timedOut) {
     const prefix = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
     return detail ? `${prefix}: ${detail}` : prefix;
@@ -942,6 +1016,9 @@ async function probeAgentType(connector, type, opts = {}) {
     durationMs: Date.now() - startedAt,
     guidance: [],
     ...fields,
+    ...(!fields.ok && KEY_CHARACTER.test(fields.message || '') && keyHasBadCharacter(agentEnv)
+      ? { code: CODE.INVALID_API_KEY, message: KEY_CHARACTER_MESSAGE, guidance: buildGuidance(CODE.INVALID_API_KEY, entry, agentEnv) }
+      : {}),
   });
 
   const entry = connector.registry.getEntry(type);
@@ -1118,8 +1195,13 @@ async function probeAgentType(connector, type, opts = {}) {
         reply: tail(answered, REPLY_CAP),
       });
     }
+    // Exit 0 does not mean the model answered: CodeBuddy ends a failed model
+    // call that way, with the error on stderr. Read as "no response" without
+    // looking, a proxy that drops every connection sent people to run the CLI
+    // by hand (WorkBuddy, 2026-12-22). `output` is already without the notices
+    // (withoutProbeNoise above), as classifyFailure reads it.
     let code = res.code === 0 && !res.timedOut && !res.spawnError
-      ? CODE.EMPTY_RESPONSE
+      ? classifyOutputText(output.toLowerCase()) || CODE.EMPTY_RESPONSE
       : classifyFailure(output, res);
     // A CLI probe spawn-ENOENT despite installed=true means the binary went
     // away between checks — report it as not installed, not a mystery error.

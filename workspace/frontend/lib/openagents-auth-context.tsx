@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { AppNotReadyError, appSession, callApp, inMobileApp, onAppReady, type AppSession } from './app-host';
 import { desktopHost } from './desktop-host';
 import { workspaceApi } from './api';
 import {
@@ -9,6 +10,9 @@ import {
 
 /** How often a page on a workspace session checks whether to renew it. */
 const SESSION_CHECK_MS = 60 * 60 * 1000;
+
+/** Inside the mobile app: how long the page shows "loading" while the app has not announced itself. */
+const APP_WAIT_MS = 60 * 1000;
 
 interface OpenAgentsUser {
   email: string;
@@ -21,6 +25,11 @@ interface OpenAgentsAuthContextValue {
   idToken: string | null;
   loading: boolean;
   isOpenAgentsDomain: boolean;
+  /**
+   * The page is shown inside the OpenAgents mobile app, which holds the sign-in. The page can't
+   * sign that account out, so sign-out and switch-account controls are not offered there.
+   */
+  insideApp: boolean;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   /** Sign in on a workspace session just issued by the sign-in callback. */
@@ -54,6 +63,9 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   const [idToken, setIdToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isOpenAgentsDomain, setIsOpenAgentsDomain] = useState(false);
+  const [insideApp, setInsideApp] = useState(false);
+  // Inside the mobile app: asks the app for its session again (set by the effect below).
+  const appLoadRef = useRef<(() => Promise<string | null>) | null>(null);
   // The workspace session this page signed in on, if any (the Google-free
   // path). Firebase renews its own tokens; this one is renewed below.
   const [session, setSession] = useState<WorkspaceSession | null>(null);
@@ -64,6 +76,51 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
     const isDomain = OPENAGENTS_HOSTNAMES.includes(hostname);
     setIsOpenAgentsDomain(isDomain);
+
+    // Inside the mobile app (one of its mini-apps): the app holds the sign-in and hands it over.
+    if (inMobileApp()) {
+      setInsideApp(true);
+      let stopped = false;
+      let signedIn = false;
+      let inFlight: Promise<string | null> | null = null;
+      const ask = async (): Promise<string | null> => {
+        let s: AppSession | null;
+        try {
+          s = await appSession();
+        } catch (error) {
+          // No answer is not "signed out": whoever is signed in stays so, and a 401 refresh
+          // just reports that it failed. A page the app has not announced itself to yet keeps
+          // loading (up to APP_WAIT_MS); `onAppReady` below asks again when it does.
+          if (!stopped && !(error instanceof AppNotReadyError)) setLoading(false);
+          return null;
+        }
+        if (stopped) return null;
+        // Only the app's own answer decides: a session signs the page in, `null` signs it out.
+        signedIn = !!s;
+        setUser(s ? { email: s.email, displayName: s.displayName || s.email, photoURL: null } : null);
+        setIdToken(s?.token ?? null);
+        setLoading(false);
+        return s?.token ?? null;
+      };
+      const load = (): Promise<string | null> => {
+        inFlight ??= ask().finally(() => { inFlight = null; });
+        return inFlight;
+      };
+      appLoadRef.current = load;
+      void load();
+      // A slow page: the app announces itself only once the page has finished loading, which
+      // can be after a call gave up waiting, and even after the page stopped showing "loading".
+      const stopListening = onAppReady(() => { if (!signedIn) void load(); });
+      const giveUp = setTimeout(() => setLoading(false), APP_WAIT_MS);
+      workspaceApi.setBearerRefresher(load);
+      return () => {
+        stopped = true;
+        appLoadRef.current = null;
+        stopListening();
+        clearTimeout(giveUp);
+        workspaceApi.clearBearerRefresher(load);
+      };
+    }
 
     if (!isDomain) {
       setLoading(false);
@@ -218,6 +275,11 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   }, [hasSession]);
 
   const signIn = useCallback(async () => {
+    // The app signs in on its own screen; a mini-app only reads what it holds.
+    if (inMobileApp()) {
+      await appLoadRef.current?.();
+      return;
+    }
     const host = desktopHost();
     if (host) { host.signIn(); return; }
     const { signInWithGoogle, getIdToken, getFreshIdToken, getResolvedEmail } = await import('./firebase');
@@ -256,6 +318,13 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   }, []);
 
   const signOut = useCallback(async () => {
+    // Inside the mobile app the account is the app's: the page can't sign it out, and clearing
+    // it here would be undone by the next request or reload. So the session stays, and the app
+    // is asked to close this mini-app, which is the only way out its bridge offers.
+    if (inMobileApp()) {
+      await callApp('app.close').catch(() => null);
+      return;
+    }
     // Drop the workspace session first so a Firebase failure (Google
     // unreachable) can't leave the user signed in.
     clearWorkspaceSession();
@@ -269,7 +338,7 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
   }, []);
 
   return (
-    <OpenAgentsAuthContext.Provider value={{ user, idToken, loading, isOpenAgentsDomain, signIn, signOut, adoptWorkspaceSession }}>
+    <OpenAgentsAuthContext.Provider value={{ user, idToken, loading, isOpenAgentsDomain, insideApp, signIn, signOut, adoptWorkspaceSession }}>
       {children}
     </OpenAgentsAuthContext.Provider>
   );

@@ -600,7 +600,7 @@ describe('shared issues', () => {
 
 it('adds people and agents without starting work, and omits the issue Tasks section', async () => {
   mocks.api.getTeam.mockResolvedValue([{ email: 'bob@example.com', displayName: 'Bob', role: 'member' }]);
-  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
+  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:research-agent', display_name: 'Research agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
   await openIssue();
   expect(host.textContent).not.toContain('Break out a task');
   const header = host.querySelector('main > header')!;
@@ -609,6 +609,10 @@ it('adds people and agents without starting work, and omits the issue Tasks sect
   expect(participants.textContent).toContain('Research agent');
   await click([...participants.querySelectorAll('button')].find(button => button.textContent === 'Add people or agents')!);
   const dialog = host.querySelector('[role=dialog]')!;
+  // An agent already on the issue stays listed, greyed out, instead of vanishing.
+  const existing = Array.from(dialog.querySelectorAll('label')).find((label) => label.textContent?.includes('Research agent'))!;
+  expect(existing.textContent).toContain('Already on this issue');
+  expect(existing.querySelector<HTMLButtonElement>('[role=checkbox]')!.disabled).toBe(true);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('Bob'))!);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('New agent'))!);
   mocks.api.getIssue.mockResolvedValue({ ...issue, participants: [...issue.participants,
@@ -761,7 +765,29 @@ it('searches the assignee picker and saves a selected person', async () => {
 });
 
 
+it('reassigns from the edit dialog an issue someone else opened and holds', async () => {
+  const held = { ...issue, created_by: 'openagents:research-agent', assignee: 'human:carol@example.com', assignee_name: 'Carol',
+    participants: [{ source: 'human:dana@example.com', name: 'Dana' }] };
+  mocks.api.getTeam.mockResolvedValue([{ email: 'Bob@example.com', displayName: 'Bob', role: 'member' }]);
+  mocks.api.getIssue.mockResolvedValue(held);
+  await openIssue();
+  expect(host.querySelector('button[aria-labelledby="issue-assignee-issue-1"]')).not.toBeNull();
+  await click(button('Edit'));
+  const picker = () => host.querySelector<HTMLButtonElement>('form button[aria-label="Assignee"]')!;
+  expect(picker().textContent).toContain('Carol');
+  await click(button('Save'));
+  expect(mocks.api.updateIssue.mock.calls.at(-1)![1]).not.toHaveProperty('assignee');
+  await click(button('Edit'));
+  await click(picker());
+  // Dana took part but has left the workspace.
+  expect(document.querySelector('[cmdk-item][data-value="human:dana@example.com"]')).toBeNull();
+  await click(document.querySelector('[cmdk-item][data-value="human:bob@example.com"]')!);
+  await click(button('Save'));
+  expect(mocks.api.updateIssue).toHaveBeenLastCalledWith('issue-1', expect.objectContaining({ assignee: 'human:bob@example.com' }));
+});
+
 it('creates a human-assigned issue and waits for attachments to upload', async () => {
+  mocks.api.getTeam.mockResolvedValue([{ email: 'alice-id', displayName: 'Alice', role: 'member' }]);
   mocks.ws.agents = [{ agentName: 'research-agent', displayName: 'Research agent', ownerEmail: 'alice-id', status: 'offline' },
     { agentName: 'other-agent', displayName: 'Other agent', ownerEmail: 'someone-else', status: 'online' }];
   mocks.ws.knowledge = [{ id: 'guide-1', title: 'Support guide', description: 'Reference notes' }];
@@ -809,6 +835,7 @@ it('opens saved attachments in the issue and links knowledge', async () => {
 });
 
 it('offers only human assignees even when an agent is online', async () => {
+  mocks.api.getTeam.mockResolvedValue([{ email: 'alice-id', displayName: 'Alice', role: 'member' }]);
   mocks.ws.agents = [{ agentName: 'research-agent', displayName: 'Research agent', ownerEmail: 'alice-id', status: 'online' }];
   await act(async () => root.render(createElement(IssuesView)));
   await click(button('New issue'));

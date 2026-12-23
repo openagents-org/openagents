@@ -15,6 +15,12 @@ interface Props {
   command?: string
   /** One line under the command, e.g. that an admin prompt will follow. */
   note?: string
+  /**
+   * The user's own copy does not start, so a fresh copy goes into the
+   * launcher's directory and theirs is left alone. Said in words: no npm
+   * command shown here would be the one that runs.
+   */
+  repair?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -42,6 +48,7 @@ export function InstallConfirmDialog({
   entry,
   command,
   note,
+  repair = false,
   onConfirm,
   onCancel,
 }: Props): React.JSX.Element | null {
@@ -54,7 +61,7 @@ export function InstallConfirmDialog({
   // command is bare or carries a stale pin of its own (see
   // AgentManager.updateAgentTypeStreaming) — without mirroring that here, this
   // dialog promises a command the launcher does not run.
-  const installCmd = command || displayInstallCommand(
+  const installCmd = repair ? undefined : command || displayInstallCommand(
     entry.install?.[platformKey],
     verb,
     (entry.install as Record<string, unknown> | undefined)
@@ -75,7 +82,9 @@ export function InstallConfirmDialog({
       })}
       description={
         <>
-          {installCmd ? (
+          {repair ? (
+            <>{t("agents.installConfirm.willRepair", { name: label })}</>
+          ) : installCmd ? (
             <>{t("agents.installConfirm.willRunCommand")}</>
           ) : (
             <Trans

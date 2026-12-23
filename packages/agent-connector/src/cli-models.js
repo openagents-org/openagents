@@ -17,10 +17,12 @@
 
 const os = require('os');
 const { stripVTControlCharacters } = require('node:util');
+const fs = require('fs');
+const path = require('path');
 // spawn() here is the WSL bridge from ./wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn } = require('./wsl');
+const { spawn, isWslBinary, wslBinaryPath, toUncPath, toWslPath } = require('./wsl');
 const { getEnhancedEnv } = require('./paths');
 const { shouldUseShellForBinary } = require('./adapters/health-status');
 const { stripForCliLogin, typeEnvFor } = require('./env');
@@ -35,6 +37,13 @@ const MODEL_ID_RE = /^[\w.:@/[\]-]{1,128}$/;
 function cleanId(value) {
   const id = String(value == null ? '' : value).trim();
   return MODEL_ID_RE.test(id) ? id : null;
+}
+
+/** The reasoning effort levels a CLI reported for one model, as picker fields. */
+function effortFields(levels) {
+  const efforts = [...new Set((Array.isArray(levels) ? levels : [])
+    .filter((e) => typeof e === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(e)))];
+  return efforts.length ? { efforts } : {};
 }
 
 /** A label cut to a length the picker can show; falls back to the id. */
@@ -61,7 +70,9 @@ function parseCodexModels(text) {
     .forEach(({ m }) => {
       const id = cleanId(m.slug);
       if (!id || seen.has(id)) return;
-      seen.set(id, { id, label: cleanLabel(m.display_name, id) });
+      const levels = Array.isArray(m.supported_reasoning_levels)
+        ? m.supported_reasoning_levels.map((l) => l && l.effort) : [];
+      seen.set(id, { id, label: cleanLabel(m.display_name, id), ...effortFields(levels) });
     });
   return [...seen.values()].slice(0, MAX_MODELS);
 }
@@ -97,12 +108,22 @@ function parseClaudeModels(text) {
     }
   }
   const seen = new Map();
+  // "default" is the picker's "let the CLI decide", which the workspace
+  // picker already offers as its own first entry. It is not listed, but the
+  // model it resolves to is marked, so the picker knows that model's levels.
+  const fallback = (models || []).find((m) => m && m.value === 'default');
+  let defaultResolved = (fallback && fallback.resolvedModel) || null;
   for (const m of models || []) {
     const id = cleanId(m && m.value);
-    // "default" is the picker's "let the CLI decide", which the workspace
-    // picker already offers as its own first entry.
     if (!id || id === 'default' || seen.has(id)) continue;
-    seen.set(id, { id, label: cleanLabel(claudeLabel(m), id) });
+    const isDefault = Boolean(defaultResolved) && m.resolvedModel === defaultResolved;
+    if (isDefault) defaultResolved = null;
+    seen.set(id, {
+      id,
+      label: cleanLabel(claudeLabel(m), id),
+      ...effortFields(m.supportsEffort ? m.supportedEffortLevels : []),
+      ...(isDefault ? { cliDefault: true } : {}),
+    });
   }
   return [...seen.values()].slice(0, MAX_MODELS);
 }
@@ -123,6 +144,73 @@ function parseQoderModels(text) {
     seen.set(id, { id, label: cleanLabel(custom ? custom[1] : line, id) });
   }
   return [...seen.values()].slice(0, MAX_MODELS);
+}
+
+/** The first `bytes` of a file as text: a launcher is read, never run, and may be a large executable. */
+function readHead(file, bytes) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(bytes);
+    return buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, bytes, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Hermes has an interactive model picker, so ask its installed Python package. */
+function hermesModelsCommand(binary) {
+  const inWsl = isWslBinary(binary);
+  const paths = inWsl ? path.posix : path;
+  const local = (file) => inWsl ? toUncPath(file) : file;
+  const original = inWsl ? wslBinaryPath(binary) : binary;
+  let resolved = original;
+  if (!inWsl) {
+    try { resolved = fs.realpathSync(binary); } catch {}
+  }
+  const dirs = [...new Set([paths.dirname(resolved), paths.dirname(original)])];
+  const windows = process.platform === 'win32' && !inWsl;
+  const candidates = [];
+  for (const dir of dirs) {
+    candidates.push(paths.join(dir, windows ? 'python.exe' : 'python'));
+    // The official installer puts the launcher in <home>/bin and Python in
+    // <home>/hermes-agent/venv. Use the installation belonging to this binary.
+    candidates.push(paths.join(dir, '..', 'hermes-agent', 'venv', windows ? 'Scripts' : 'bin', windows ? 'python.exe' : 'python'));
+    candidates.push(paths.join(dir, 'venv', 'bin', 'python'));
+    // Unix installer shims explicitly exec their venv interpreter. Read the
+    // literal path only; never execute or source a launcher to discover it.
+    if (!windows) {
+      try {
+        const shim = readHead(local(resolved), 4096);
+        const interpreter = /^exec "([^"\r\n]+\/python[\d.]*)" /m.exec(shim);
+        if (interpreter && paths.isAbsolute(interpreter[1])) candidates.unshift(interpreter[1]);
+        // A pip or pipx install is a Python script whose first line names the
+        // interpreter it was installed for. `#!/usr/bin/env python3` names
+        // whichever Python is first on PATH, not Hermes's, so it is not used.
+        const shebang = /^#![ \t]*(\/(?:[^\s/]+\/)*python[\d.]*)(?:[ \t]|$)/.exec(shim.split(/\r?\n/, 1)[0]);
+        if (shebang) candidates.unshift(shebang[1]);
+      } catch {}
+    }
+  }
+  const python = candidates.find((file) => {
+    try { return fs.statSync(local(file)).isFile(); } catch { return false; }
+  });
+  const helper = path.join(__dirname, 'hermes-models.py');
+  return python ? { binary: inWsl ? `wsl:${python}` : python, args: [inWsl ? toWslPath(helper) : helper] } : null;
+}
+
+function parseHermesModels(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return []; }
+  const provider = cleanId(parsed && parsed.provider);
+  if (!provider || !Array.isArray(parsed.models)) return [];
+  const seen = new Map();
+  for (const value of parsed.models) {
+    const id = cleanId(value);
+    if (!id || seen.has(id)) continue;
+    seen.set(id, { id, label: cleanLabel(`${id} (${provider})`, id) });
+    if (seen.size >= MAX_MODELS) break;
+  }
+  return [...seen.values()];
 }
 
 /**
@@ -186,6 +274,12 @@ const LISTERS = {
     parse: parsePiModels,
     timeoutMs: 30_000,
     env: { PI_SKIP_VERSION_CHECK: '1', NO_COLOR: '1' },
+  },
+  hermes: {
+    command: hermesModelsCommand,
+    parse: parseHermesModels,
+    timeoutMs: 30_000,
+    env: { PYTHONIOENCODING: 'utf-8', NO_COLOR: '1' },
   },
   codex: {
     args: ['debug', 'models'],
@@ -328,7 +422,13 @@ async function listCliModels(connector, type, opts = {}) {
   } catch {}
   const env = stripForCliLogin(type, { ...getEnhancedEnv(), ...agentEnv, ...(lister.env || {}) }, connector.registry, opts.agentEnv);
 
-  const res = await runCli(binary, lister.args, {
+  const command = lister.command ? lister.command(binary) : { binary, args: lister.args };
+  if (!command) return fail('Could not locate the Python installation used by Hermes.');
+  if (type === 'hermes' && opts.agentName) {
+    const profile = require('./adapters/hermes').prototype._resolveProfile(null, opts.agentName);
+    if (profile !== 'default') command.args.push(profile);
+  }
+  const res = await runCli(command.binary, command.args, {
     env,
     timeoutMs: opts.timeoutMs || lister.timeoutMs,
     input: lister.input,

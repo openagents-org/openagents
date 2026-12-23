@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
 
 /** The "Copy" action under a message: copies its text, says "Copied" for 2s. */
-export function CopyMessageButton({ text }: { text: string }) {
+export function CopyMessageButton({ text, label }: { text: string; /** Its name for screen readers, when it copies something other than a message. */ label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -25,7 +25,7 @@ export function CopyMessageButton({ text }: { text: string }) {
   };
 
   return (
-    <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={handleCopy} aria-label={t('chat.copyMessage')} data-copy-message="">
+    <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={handleCopy} aria-label={label ?? t('chat.copyMessage')} data-copy-message="">
       {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
       {copied ? t('common.copied') : t('common.copy')}
     </Button>

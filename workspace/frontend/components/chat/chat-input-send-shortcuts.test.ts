@@ -15,7 +15,8 @@ vi.mock('@/lib/i18n', () => ({
   useT: () => (key: string) => key,
   useFormatters: () => ({ formatFileSize: (n: number) => `${n} B` }),
 }));
-vi.mock('@/lib/api', () => ({ workspaceApi: { getChannelParticipants: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ workspaceApi: { getChannelParticipants: vi.fn(), isConfigured: () => true, currentWorkspaceId: () => 'workspace' } }));
+vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ idToken: 'id' }) }));
 vi.stubGlobal('React', React);
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 

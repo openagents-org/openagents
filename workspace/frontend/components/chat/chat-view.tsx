@@ -41,7 +41,10 @@ import { useMessageListActions } from './use-message-list-actions';
 import { AcentaStarterCards } from './acenta-starter-cards';
 import { ChatViewHeader } from './chat-view-header';
 import { SaveKnowledgeDialog } from './save-knowledge-dialog';
-import { ConnectAgentNotice, OfflineAgentsBanner, ProbeFailureBanner, type FailingProbe } from './chat-view-banners';
+import { ConnectAgentNotice, OfflineAgentsBanner } from './chat-view-banners';
+import { ProbeFailureBanner, type FailingProbe } from './probe-failure-banner';
+import { agentLabel } from '@/lib/helpers';
+import { isDismissed, probeDismissKey } from '@/lib/probe-banner-store';
 import { NoThreadSelected, ThreadEmpty } from './chat-view-empty';
 
 export { resetOptimisticStoreForTests } from './chat-message-cache';
@@ -57,7 +60,8 @@ export function ChatView() {
   // An open routine queue is edited right here, not only from the Routines list.
   const queueRoutines = routines.filter(r => r.channelName === currentSessionId && r.status !== 'cancelled');
   const currentRoutine = queueRoutines.length === 1 ? queueRoutines[0] : null;
-  const { agentProbes, dismissedProbes, dismissProbe, retesting, retestAgent } = useAgentProbes();
+  const workspaceKey = workspace?.workspaceId ?? '';
+  const { agentProbes, dismissals, dismissProbes, retesting, retestAgent } = useAgentProbes(workspaceKey, currentUser.id);
   const { openView, viewMode, openNewThread, selectedRoutineId, setSelectedRoutineId, isMobile } = useLayout();
   useRoutines();
   const { openRoutineThread, editInThread } = useRoutineNavigation();
@@ -81,7 +85,6 @@ export function ChatView() {
   const { notifyFocus, notifyBlur, notifyTyping } = useComposingSignal(currentSessionId);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
 
-  const workspaceKey = workspace?.workspaceId ?? '';
   const sessionMessages = useMemo(
     () => currentSessionId ? messagesForSession(currentSessionId, messages) : [],
     [currentSessionId, messages]
@@ -146,11 +149,10 @@ export function ChatView() {
   const failingProbes: FailingProbe[] = participants.flatMap((name) => {
     const entry = agentProbes.get(name);
     if (!entry || entry.probe.ok !== false || entry.probe.code === 'static_only') return [];
-    // Keyed by when the failure began, not by the last test: the device tests
-    // a failing agent again on its own, and a banner closed for one expired
-    // sign-in came back with every test that found it still expired.
-    const dismissKey = JSON.stringify([workspaceKey, currentSessionId, entry.nodeId, name, entry.probe.since || entry.probe.at]);
-    return dismissedProbes.has(dismissKey) ? [] : [{ name, entry, dismissKey }];
+    const dismissKey = probeDismissKey(entry.nodeId, name, entry.probe.code, entry.probe.since);
+    if (isDismissed(dismissals, dismissKey)) return [];
+    const agent = agents.find((a) => a.agentName === name);
+    return [{ name, label: agent ? agentLabel(agent) : name, entry, dismissKey }];
   });
   const yumi = agents.find((agent) => agent.builtin && agent.agentName === 'yumi');
   const isYumiDm = !!yumi && isDM && dmCounterpart === `openagents:${yumi.agentName}`;
@@ -185,7 +187,7 @@ export function ChatView() {
       <ThreadResources key={currentSessionId} messages={browserMessages} queueMessages={displayMessages} pendingQueue={sessionPendingQueue} />
 
       {!needsConnection && <OfflineAgentsBanner participants={participants} agents={agents} />}
-      <ProbeFailureBanner failing={failingProbes} retesting={retesting} onRetest={retestAgent} onDismiss={dismissProbe} />
+      <ProbeFailureBanner key={`probes:${currentSessionId}`} failing={failingProbes} retesting={retesting} onRetest={retestAgent} onDismiss={dismissProbes} />
       {needsConnection && !dmWithPerson && !hasYumi && <ConnectAgentNotice onConnect={() => openView('connect')} />}
 
       {/* Messages */}

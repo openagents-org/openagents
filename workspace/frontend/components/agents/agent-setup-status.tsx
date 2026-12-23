@@ -50,11 +50,34 @@ export function runtimeStatus(rt: import('@/lib/types').NodeRuntime | undefined,
   return 'needs_login' as const;
 }
 
+/**
+ * The device gave a definite answer that the type is signed out: its CLI said
+ * "not logged in", the only place a sign-in could be is empty, or a sign-in
+ * was proven dead (`expired`). `unknown` is the device saying it cannot tell
+ * (codex, codebuddy), and a device too old to report `authStatus` never said:
+ * neither is a definite answer. `signedIn: false` alone is not one either;
+ * the device sends it for every type that is not ready.
+ */
+export function signedOutForSure(rt: import('@/lib/types').NodeRuntime | undefined) {
+  return rt?.authStatus === 'no_credentials' || rt?.authStatus === 'expired';
+}
+
+/** The gallery's badge state: `runtimeStatus`, with a type that has a sign-in
+ *  of its own, and no definite "signed out" from the device, told apart from
+ *  one with no credentials. The gallery has no catalog detail, so whether the
+ *  type has a sign-in comes from the device (`signedIn` is null without one). */
+export function galleryStatus(rt: import('@/lib/types').NodeRuntime | undefined) {
+  const status = runtimeStatus(rt);
+  if (status !== 'needs_login' || !rt) return status;
+  const hasSignIn = (rt.signedIn !== undefined && rt.signedIn !== null) || !!rt.loginCommand;
+  return hasSignIn && !signedOutForSure(rt) ? 'sign_in_unconfirmed' as const : status;
+}
+
 // ── Marketplace building blocks (Add-agent gallery) ─────────────────────────
 // Shared by the gallery (agent-setup-market) and the desktop app's compact
 // picker (agent-setup-compact).
 
-export type GalleryStatus = ReturnType<typeof runtimeStatus>;
+export type GalleryStatus = ReturnType<typeof galleryStatus>;
 
 export function marketStatusMeta(t: ReturnType<typeof useT>, status: GalleryStatus) {
   switch (status) {
@@ -62,6 +85,8 @@ export function marketStatusMeta(t: ReturnType<typeof useT>, status: GalleryStat
       return { label: t('connect.nodeRuntimeReady'), dot: 'bg-success', text: 'text-success' };
     case 'needs_login':
       return { label: t('connect.nodeRuntimeNeedsLogin'), dot: 'bg-warning', text: 'text-warning' };
+    case 'sign_in_unconfirmed':
+      return { label: t('connect.nodeRuntimeSignInUnconfirmed'), dot: 'bg-warning', text: 'text-warning' };
     default:
       return { label: t('connect.nodeRuntimeWillInstall'), dot: 'bg-muted-foreground/60', text: 'text-muted-foreground' };
   }

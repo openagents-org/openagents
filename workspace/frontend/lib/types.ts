@@ -217,6 +217,8 @@ export interface WorkspaceAgent {
   enabledSkills: Record<string, unknown> | null;
   /** User-picked model id; null = the agent's own default. */
   model: string | null;
+  /** User-picked effort level; null = the agent's own default. Undefined: a server too old to store one. */
+  reasoningEffort?: string | null;
   status: string;
   lastHeartbeatAt: string | null;
   joinedAt: string | null;
@@ -847,6 +849,10 @@ export interface AgentCatalogModel {
   id: string;
   label: string;
   category?: string;
+  /** Reasoning effort levels the agent's CLI reports for this model. */
+  efforts?: string[];
+  /** The model the agent's CLI runs when none is picked, where it says. */
+  cliDefault?: boolean;
 }
 
 /** Full per-type detail from GET /v1/agent-catalog/{type}. */
@@ -1082,6 +1088,28 @@ export interface ONMEvent {
   visibility: string;
 }
 
+/** One thread-list search hit: the newest matching message in a thread. */
+export interface MessageSearchHit {
+  id: string;
+  /** Thread-list id: a channel's name, or `dm:<a>,<b>` for a direct message. */
+  thread: string;
+  target: string;
+  timestamp: number;
+  /** One-line excerpt around the match. */
+  snippet: string;
+}
+
+export interface MessageSearchPage {
+  hits: MessageSearchHit[];
+  /** Pass back to search further back while `has_more` (null = from the newest). */
+  next_cursor: string | null;
+  has_more: boolean;
+  /** Timestamp (ms) the search has covered back to. */
+  scanned_until: number | null;
+  /** The last slice took too long; `next_cursor` retries it. */
+  timed_out: boolean;
+}
+
 export interface EventPollResponse {
   events: ONMEvent[];
   has_more: boolean;
@@ -1103,6 +1131,7 @@ export interface NetworkAgent {
   enabled_skills: Record<string, unknown> | null;
   /** User-picked model id; null = the agent's own default. */
   model?: string | null;
+  reasoning_effort?: string | null;
   last_heartbeat_at: string | null;
   joined_at: string | null;
   /** True only for the built-in Yumi assistant; false/absent for all others. */
@@ -1233,6 +1262,7 @@ export function networkAgentToWorkspaceAgent(agent: NetworkAgent): WorkspaceAgen
     description: agent.description || null,
     enabledSkills: agent.enabled_skills || null,
     model: agent.model || null,
+    reasoningEffort: agent.reasoning_effort,
     status: agent.status,
     lastHeartbeatAt: agent.last_heartbeat_at || null,
     joinedAt: agent.joined_at || null,

@@ -1,0 +1,28 @@
+{
+  "version": "1.1.22",
+  "date": "2026-12-21",
+  "entries": [
+    {
+      "type": "fix",
+      "title": {
+        "en": "OpenCode 2.x sign-ins are recognised",
+        "zh": "可识别 OpenCode 2.x 的登录"
+      },
+      "description": {
+        "en": "An OpenCode agent signed in with OpenCode 2.x no longer shows “Not configured” while it is working normally.",
+        "zh": "使用 OpenCode 2.x 登录的智能体在正常工作时，不再显示“未配置”。"
+      }
+    },
+    {
+      "type": "fix",
+      "title": {
+        "en": "More reliable Antigravity runs",
+        "zh": "Antigravity 运行更稳定"
+      },
+      "description": {
+        "en": "A brief network drop no longer erases the conversation or replays a task whose tools have already run, long-running tools are no longer stopped after five quiet minutes, and connection errors are no longer reported as a location restriction.",
+        "zh": "短暂断网不再清空对话，也不会重跑已执行过工具的任务；长时间运行的工具不会在静默五分钟后被停止；连接错误不再被误报为地区限制。"
+      }
+    }
+  ]
+}

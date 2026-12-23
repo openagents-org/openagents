@@ -17,6 +17,18 @@ make dev
 # Frontend: http://localhost:3000
 ```
 
+## Equations in chat
+
+In Markdown replies, use `$E = mc^2$` or `\(E = mc^2\)` for inline math. Use `\[...\]` or put `$$` on separate lines for a display equation.
+
+~~~text
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+~~~
+
+The chat renderer uses [KaTeX](https://katex.org/docs/supported.html). Copy the message to get the original Markdown. Wrap literal examples in backticks or use a fenced code block labeled `text`.
+
 ## Architecture
 
 ```
@@ -66,7 +78,7 @@ local Playwright browser is used).
 Dictation is also optional. Set `VOICE_API_URL` (and
 `VOICE_API_KEY` if your speech server wants a bearer key) on the backend and a
 microphone button appears beside Send in every message box.
-Click it to start and again to finish (or press `Ctrl`+`Shift`+`Space`, `⌘⇧Space` on a Mac): the
+Click it to start and again to finish (or press `Ctrl`+`D`, `⌘D` on a Mac): the
 words go into the message box as text. Nothing is sent or carried out by voice.
 The backend forwards each recording to `POST <VOICE_API_URL>/command` as
 multipart `file` (16 kHz WAV) plus `context` (JSON: the thread and agent names on
@@ -98,8 +110,7 @@ the display name when it is limited).
 
 The desktop launcher ships the Workspace front end inside its installer, and on
 the hosted endpoint it also downloads newer signed builds of it between
-launcher releases (`.github/workflows/workspace-bundle-publish.yml` publishes
-them). Pointed at a self-hosted endpoint, it keeps the build it shipped with
+launcher releases (the hosted product's release pipeline publishes them). Pointed at a self-hosted endpoint, it keeps the build it shipped with
 unless you give it a feed of your own. Set these in the launcher's environment:
 
 - `OPENAGENTS_WORKSPACE_BUNDLE_FEED` — URL of your `latest.json`, or `off` to
