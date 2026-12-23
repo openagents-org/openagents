@@ -737,12 +737,13 @@ describe('probeAgentType', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe space '));
     try {
       const shim = path.join(dir, 'agent.cmd');
-      fs.writeFileSync(shim, '@echo off\r\necho hello %1\r\n');
+      fs.writeFileSync(shim, '@echo off\r\necho hello %*\r\n');
       const entry = { name: 'codebuddy', label: 'CodeBuddy', probe: { args: ['hi'], timeout_s: 30 } };
       const c = fakeConnector({ entry, health: { installed: true, ready: true, binary: shim } });
       const r = await probeAgentType(c, 'codebuddy');
       assert.equal(r.ok, true, JSON.stringify(r));
-      assert.equal(r.reply, 'hello hi');
+      // Every argument arrives, the prompt last.
+      assert.equal(r.reply, 'hello --no-session-persistence hi');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

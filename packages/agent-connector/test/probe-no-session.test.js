@@ -89,6 +89,24 @@ for (const type of Object.keys(FLAG)) {
       assert.deepEqual(second, first.filter((a) => a !== FLAG[type]));
     });
 
+    // A CLI that took the flag and got as far as the server: a second run would
+    // ask the model again and save the session.
+    it('does not run twice when another error mentions the flag', async () => {
+      for (const [fail, code] of [
+        [`API Error: 401 Invalid API key (argv: ${FLAG[type]} hi)`, CODE.INVALID_API_KEY],
+        [`ERROR: {"error":{"message":"Request rejected by proxy (request label: ${FLAG[type]})","type":"invalid_request_error"}}`, CODE.CLI_ERROR],
+        [`ERROR: {"error":{"message":"error: unknown option '${FLAG[type]}'"}}`, CODE.CLI_ERROR],
+        // Codex puts "ERROR: " before what the server said; its parser writes "error: ".
+        [`ERROR: unexpected argument '${FLAG[type]}' found`, CODE.CLI_ERROR],
+      ]) {
+        const cli = fakeCli(type, { fail });
+        const r = await probe(type, cli);
+        assert.equal(r.code, code, JSON.stringify(r));
+        assert.equal(cli.runs().length, 1, fail);
+        assert.equal(cli.sessions(), 0);
+      }
+    });
+
     it('does not run twice for a failure of any other kind', async () => {
       const cli = fakeCli(type, { fail: 'API Error: 401 Invalid API key' });
       const r = await probe(type, cli);

@@ -959,15 +959,18 @@ function withoutSession(type, args) {
 }
 
 /**
- * Whether the CLI is too old to know its no-session flag. It then exits at
- * once naming the flag, before any model call: Codex 0.80 "unexpected argument
- * '--ephemeral' found", Claude Code 2.0.30 "unknown option
- * '--no-session-persistence'".
+ * Whether the CLI is too old to know its no-session flag. Its argument parser
+ * then exits at once, before any model call, with a line of its own: Codex
+ * 0.80 "error: unexpected argument '--ephemeral' found", Claude Code 2.0.30
+ * "error: unknown option '--no-session-persistence'". Only that whole line
+ * counts: a server error or a log that merely mentions the flag comes from a
+ * CLI that took it, and running that again would ask the model twice and save
+ * the session after all.
  */
 function refusedSessionFlag(type, res) {
-  const flag = NO_SESSION_FLAG[type];
-  return !!flag && res.code !== 0 && !res.timedOut && !res.spawnError
-    && `${res.stdout}\n${res.stderr}`.includes(flag);
+  if (res.code === 0 || res.timedOut || res.spawnError) return false;
+  const line = new RegExp(`^\\s*error: (?:unexpected argument|unknown option) '${NO_SESSION_FLAG[type]}'(?: found)?\\s*$`, 'm');
+  return line.test(stripAnsi(`${res.stdout}\n${res.stderr}`));
 }
 
 /** Run a CLI to completion with a hard timeout. Never rejects. */
@@ -1145,26 +1148,24 @@ async function probeAgentType(connector, type, opts = {}) {
   // ── Live tier 1: the agent's own CLI, when the registry declares how ──
   if (hasLiveCli) {
     const shell = probeArgs && health.binary ? shouldUseShellForBinary(health.binary) : true;
-    const runOnce = (m, saveSession) => {
-      const argsFor = (args) => (saveSession ? args : withoutSession(type, args));
-      if (!probeArgs || !health.binary) {
-        return runCommand(argsFor(altCheck.split(' ')).join(' '), [], { env, timeoutMs, shell: true });
-      }
+    const byBinary = !!(probeArgs && health.binary);
+    const plainArgs = byBinary ? probeArgs : altCheck.split(' ');
+    let args = withoutSession(type, plainArgs);
+    const runArgs = (m) => {
+      if (!byBinary) return runCommand(args.join(' '), [], { env, timeoutMs, shell: true });
       // Node refuses to spawn .cmd/.bat without a shell (EINVAL since the
       // CVE-2024-27980 hardening), which made every Windows CLI probe of an
       // npm-shim binary fail as "Exited with code 1" with no output.
-      const args = argsFor(probeArgs);
       return runCommand(shellQuoted(health.binary, shell),
         type === 'codex' ? codexProbeArgs(args, env, m) : args, { env, timeoutMs, shell });
     };
     // A CLI from before its no-session flag still has to be tested: run it
     // again the old way, session and all.
-    let saveSession = false;
     const runProbeCli = async (m) => {
-      const r = await runOnce(m, saveSession);
-      if (saveSession || !refusedSessionFlag(type, r)) return r;
-      saveSession = true;
-      return runOnce(m, true);
+      const r = await runArgs(m);
+      if (args === plainArgs || !refusedSessionFlag(type, r)) return r;
+      args = plainArgs;
+      return runArgs(m);
     };
     let res = await runProbeCli(model);
     // A ChatGPT sign-in refusing the model Codex ran on. With no model
