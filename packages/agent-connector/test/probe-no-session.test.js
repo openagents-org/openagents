@@ -27,10 +27,10 @@ const UNKNOWN = {
 
 /**
  * A stand-in CLI that logs each run's arguments and "saves a session" unless
- * told not to. `old` rejects the no-session flag; `fail` is what a run prints
- * before exiting 1.
+ * told not to. `old` rejects the no-session flag, after printing `warns`;
+ * `fail` is what a run prints, on `to`, before exiting 1.
  */
-function fakeCli(type, { old = false, fail = '' } = {}) {
+function fakeCli(type, { old = false, warns = '', fail = '', to = 'stderr' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-session-'));
   const script = path.join(dir, 'cli.js');
   const [text, exit] = UNKNOWN[type](FLAG[type]);
@@ -40,9 +40,9 @@ const args = process.argv.slice(2);
 const log = (name, line) => fs.appendFileSync(path.join(__dirname, name), line + '\\n');
 log('runs', JSON.stringify(args));
 const quiet = args.includes(${JSON.stringify(FLAG[type])});
-if (quiet && ${old}) { process.stderr.write(${JSON.stringify(text)}); process.exit(${exit}); }
+if (quiet && ${old}) { process.stderr.write(${JSON.stringify(warns + text)}); process.exit(${exit}); }
 if (!quiet) log('sessions', 'hi');
-if (${JSON.stringify(fail)}) { process.stderr.write(${JSON.stringify(fail)}); process.exit(1); }
+if (${JSON.stringify(fail)}) { process.${to}.write(${JSON.stringify(fail)}); process.exit(1); }
 console.log('Hello!');
 `);
   let bin = path.join(dir, `${type}.cmd`);
@@ -89,6 +89,18 @@ for (const type of Object.keys(FLAG)) {
       assert.deepEqual(second, first.filter((a) => a !== FLAG[type]));
     });
 
+    it('still tests one that warns about something else first', async () => {
+      for (const warns of [
+        'WARNING: proceeding, even though we could not update PATH: Access is denied. (os error 5)\n',
+        '(node:4321) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n',
+      ]) {
+        const cli = fakeCli(type, { old: true, warns });
+        const r = await probe(type, cli);
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.equal(cli.runs().length, 2);
+      }
+    });
+
     // A CLI that took the flag and got as far as the server: a second run would
     // ask the model again and save the session.
     it('does not run twice when another error mentions the flag', async () => {
@@ -103,6 +115,17 @@ for (const type of Object.keys(FLAG)) {
         const r = await probe(type, cli);
         assert.equal(r.code, code, JSON.stringify(r));
         assert.equal(cli.runs().length, 1, fail);
+        assert.equal(cli.sessions(), 0);
+      }
+    });
+
+    it("does not run twice when a line of the server's error reads like the parser's", async () => {
+      const refusal = UNKNOWN[type](FLAG[type])[0].split('\n')[0];
+      for (const to of ['stdout', 'stderr']) {
+        const cli = fakeCli(type, { to, fail: `API Error: 400 Request rejected by proxy\n${refusal}\n` });
+        const r = await probe(type, cli);
+        assert.equal(r.code, CODE.CLI_ERROR, JSON.stringify(r));
+        assert.equal(cli.runs().length, 1, to);
         assert.equal(cli.sessions(), 0);
       }
     });

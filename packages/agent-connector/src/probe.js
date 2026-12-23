@@ -960,17 +960,20 @@ function withoutSession(type, args) {
 
 /**
  * Whether the CLI is too old to know its no-session flag. Its argument parser
- * then exits at once, before any model call, with a line of its own: Codex
- * 0.80 "error: unexpected argument '--ephemeral' found", Claude Code 2.0.30
- * "error: unknown option '--no-session-persistence'". Only that whole line
- * counts: a server error or a log that merely mentions the flag comes from a
- * CLI that took it, and running that again would ask the model twice and save
- * the session after all.
+ * then exits at once, before any model call, and that is the first thing it
+ * says: Codex 0.80 "error: unexpected argument '--ephemeral' found", Claude
+ * Code 2.0.30 "error: unknown option '--no-session-persistence'". The same
+ * words further down, or on stdout, are a server's, quoted by a CLI that took
+ * the flag; running that again would ask the model twice and save the session
+ * after all. Warnings can come before the parser's line: Codex 0.92's
+ * "WARNING: proceeding, even though we could not update PATH", Node's own.
  */
 function refusedSessionFlag(type, res) {
   if (res.code === 0 || res.timedOut || res.spawnError) return false;
-  const line = new RegExp(`^\\s*error: (?:unexpected argument|unknown option) '${NO_SESSION_FLAG[type]}'(?: found)?\\s*$`, 'm');
-  return line.test(stripAnsi(`${res.stdout}\n${res.stderr}`));
+  const flag = NO_SESSION_FLAG[type];
+  const first = stripCliNoise(res.stderr).split('\n').map((l) => l.trim())
+    .find((l) => l && !/^warning:/i.test(l));
+  return first === `error: unexpected argument '${flag}' found` || first === `error: unknown option '${flag}'`;
 }
 
 /** Run a CLI to completion with a hard timeout. Never rejects. */
