@@ -10,7 +10,8 @@
 Never push directly to `release`; a ruleset blocks it.
 
 The hosted openagents.org product is no longer built from this repo. Since 2026-12-22 it lives in a separate
-private repository that pulls from `develop`. The old `openagents-release` branch here is frozen and will be removed;
+repository, `acenta-ai/openagents-cloud`, that pulls from `develop`. That repository is public but is not the
+open-source project: hosted-only code stays there and is not copied back here. The old `openagents-release` branch here is frozen and will be removed;
 don't open PRs into it.
 
 ## What belongs where
@@ -36,7 +37,7 @@ Self-hosters build the frontend from source with `workspace/docker-compose.prod.
 ## Other release tracks
 
 - Agent connector (`@openagents-org/agent-launcher` on npm): version bump merged to `develop` → `agent-connector.yml`.
-- Launcher installers: tag `launcher-v*` / `desktop-v*` → `desktop-build.yml`. The openagents.org installer is being moved to the hosted repository; ask before tagging one here.
+- Launcher installers: built and signed in the hosted repository (tag `launcher-v*` there). That build uploads the files to the download storage and pushes the same tag here, on the `develop` commit it contains; `installer-release.yml` then publishes them as the GitHub Release. Don't push a `launcher-v*` / `desktop-v*` tag here by hand. `desktop-build.yml` is manual-only and builds this repository's own installers as artifacts, without publishing.
 
 ## Repo conventions
 
