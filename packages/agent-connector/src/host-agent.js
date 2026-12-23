@@ -24,7 +24,10 @@ const HOSTS = [
   { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID', exe: /^codebuddy$/i },
   { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID', exe: /^gemini$/i },
   { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID', exe: /^opencode(?:-cli)?$/i },
-  { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null, exe: /^cursor-agent$/i },
+  // Grok Build (formerly Cursor): grok sets both CURSOR_AGENT and GROK_AGENT
+  // for its commands; its process is grok (agent-host underneath), or the
+  // legacy cursor-agent.
+  { type: 'cursor', label: 'Grok Build', match: (e) => has(e.GROK_AGENT) || has(e.CURSOR_AGENT), session: null, exe: /^(?:grok|agent-host|cursor-agent)$/i },
   // Hermes sets nothing its commands could be told apart by in every mode,
   // so it is only ever recognised by its process (`processOnly`).
   { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes(?:_cli)?$/i, processOnly: true },
@@ -139,7 +142,7 @@ const HOST_SESSION_KEYS = new Set([
   'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_VERSION',
   'CODEBUDDY_SESSION_ID', 'CODEBUDDY_TOOL_CALL_ID', 'CODEBUDDY_CONVERSATION_REQUEST_ID',
   'CODEBUDDY_SESSION_KIND', 'CODEBUDDY_SESSION_NAME', 'CODEBUDDY_SESSION_LOG',
-  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID',
+  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'GROK_AGENT',
 ]);
 // CLAUDE_CODE_* is mostly the host session's own wiring; these say how it signs in.
 const KEPT_CLAUDE_CODE_KEYS = new Set(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']);
@@ -174,7 +177,8 @@ const AUTH_SETTINGS = {
     'GOOGLE_CLOUD_PROJECT', 'VERTEX_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS',
     'AWS_REGION', 'AWS_PROFILE',
   ],
-  cursor: ['CURSOR_API_KEY'],
+  // CURSOR_API_KEY is what grok reads; saved, it becomes GROK_BUILD_API_KEY (env-renames.js).
+  cursor: ['GROK_BUILD_API_KEY', 'CURSOR_API_KEY', 'XAI_API_KEY'],
 };
 const SECRET_RE = /(KEY|TOKEN|SECRET)$/;
 

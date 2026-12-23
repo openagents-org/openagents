@@ -5,10 +5,29 @@ import { MarkdownContent } from '@/components/chat/markdown-content';
 import { SheetStage, delimiterFor } from '@/components/files/sheet-stage';
 import { MAX_XLSX_BYTES, isXlsx, parseXlsx, type WorkbookSheet } from '@/components/files/xlsx';
 import { WorkbookView } from '@/components/files/xlsx-stage';
+import { AudioStage, VideoStage } from '@/components/files/media-stage';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/lib/i18n';
 import { WEB_PROJECT_TYPE } from '@/lib/web-projects';
 import { LIVE_PREVIEW_TYPE } from '@/lib/live-previews';
+import { dispositionFilename } from '@/lib/api';
+import { extensionOf } from '@/components/files/file-types';
+
+/** Players and viewers the browser has, by extension, for files stored without a real type. */
+const PLAYABLE_TYPES: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', pdf: 'application/pdf',
+};
+
+/**
+ * The type to render a file as. Agents often store media as
+ * application/octet-stream, which made an MP3 or a video a download link
+ * instead of a player; the extension says what it is.
+ */
+export function renderableType(declared: string, filename: string): string {
+  const generic = !declared || /^(application|binary)\/octet-stream/i.test(declared);
+  return (generic && PLAYABLE_TYPES[extensionOf(filename)]) || declared;
+}
 
 /** A file's bytes, read into what the artifact viewer renders. */
 export interface LoadedArtifact {
@@ -17,6 +36,8 @@ export interface LoadedArtifact {
   url?: string;
   type?: string;
   sheets?: WorkbookSheet[];
+  /** Bytes behind `url`, for the media players' details. */
+  size?: number;
   failed?: boolean;
 }
 
@@ -29,9 +50,12 @@ export async function readArtifactResponse(
   response: Response,
   meta: { contentType?: string | null; filename?: string | null; size?: number | null },
   signal?: AbortSignal,
+  /** Called as a blob's bytes arrive: (received, total). Only when the size is known. */
+  onProgress?: (received: number, total: number) => void,
 ): Promise<LoadedArtifact | null> {
-  const type = meta.contentType || response.headers.get('content-type') || '';
-  const filename = meta.filename || '';
+  // A file outside the viewer's own list comes with no name; the response has it.
+  const filename = meta.filename || dispositionFilename(response.headers.get('content-disposition')) || '';
+  const type = renderableType(meta.contentType || response.headers.get('content-type') || '', filename);
   if (type.includes(LIVE_PREVIEW_TYPE)) {
     await response.body?.cancel();
     return { type: 'live' };
@@ -54,9 +78,30 @@ export async function readArtifactResponse(
     if (signal?.aborted) return null;
     return sheets ? { type: 'xlsx', sheets } : { url: URL.createObjectURL(new Blob([bytes], { type })), type };
   }
-  const blob = await response.blob();
+  const blob = await readBlob(response, type, onProgress);
   if (signal?.aborted) return null;
-  return { url: URL.createObjectURL(blob), type: type || blob.type };
+  return { url: URL.createObjectURL(blob), type: type || blob.type, size: blob.size };
+}
+
+/**
+ * A response's bytes as a blob, reporting how much has arrived. A video is
+ * tens of megabytes and the viewer waits for all of it; a bare spinner for
+ * that long reads as a preview that hung.
+ */
+async function readBlob(response: Response, type: string, onProgress?: (received: number, total: number) => void): Promise<Blob> {
+  const total = Number(response.headers.get('content-length'));
+  const reader = onProgress && total > 0 ? response.body?.getReader() : undefined;
+  if (!reader) return response.blob();
+  const chunks: BlobPart[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    onProgress!(received, total);
+  }
+  return new Blob(chunks, { type: type || response.headers.get('content-type') || '' });
 }
 
 /**
@@ -78,6 +123,9 @@ export function ArtifactBody({ loaded, filename, onDownload }: {
   if (delimiter) return <div className="h-full overflow-auto"><SheetStage content={loaded.text || ''} delimiter={delimiter} /></div>;
   if (loaded.text !== undefined) return <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-5 text-sm" data-artifact-text="">{loaded.text}</pre>;
   if (loaded.type?.startsWith('image/')) return <div className="flex h-full items-center justify-center overflow-auto p-4"><img src={loaded.url} alt={filename} className="max-h-full max-w-full object-contain" /></div>;
+  // Keyed on the URL: the players hold state (playhead, volume) that belongs to one file.
+  if (loaded.url && loaded.type?.startsWith('video/')) return <VideoStage key={loaded.url} src={loaded.url} filename={filename} contentType={loaded.type} size={loaded.size ?? 0} infoOpen={false} />;
+  if (loaded.url && loaded.type?.startsWith('audio/')) return <AudioStage key={loaded.url} src={loaded.url} filename={filename} contentType={loaded.type} size={loaded.size ?? 0} infoOpen={false} />;
   if (loaded.type?.includes('pdf')) return <iframe src={loaded.url} title={filename || t('artifactPanel.document')} className="h-full w-full border-0" />;
   if (onDownload) {
     return (
@@ -87,5 +135,10 @@ export function ArtifactBody({ loaded, filename, onDownload }: {
       </div>
     );
   }
-  return <div className="p-6"><a className="text-sm text-primary underline" href={loaded.url} download={filename}>{t('artifactPanel.download')}</a></div>;
+  return (
+    <div className="flex flex-col gap-2 p-6">
+      <p className="text-sm text-muted-foreground">{t('artifactPanel.noPreview')}</p>
+      <a className="text-sm text-primary underline" href={loaded.url} download={filename}>{t('artifactPanel.download')}</a>
+    </div>
+  );
 }

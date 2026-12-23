@@ -103,6 +103,18 @@ describe("output markers", () => {
     expect(LOGIN_SUCCESS.test(CLAUDE_LOGIN)).toBe(false)
   })
 
+  it("reads grok's (Grok Build) sign-in, and never its signed-out line", () => {
+    const GROK_LOGIN =
+      "Open this URL in a browser to sign in:\n\n  https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc&force_authkit=1\n\nWaiting for the sign-in to finish...\n"
+    // grok opens no browser under a pipe, so the launcher opens the link.
+    expect(BROWSER_CLAIMED.test(GROK_LOGIN)).toBe(false)
+    expect(findAuthUrl(GROK_LOGIN)).toBe(
+      "https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc&force_authkit=1",
+    )
+    expect(LOGIN_SUCCESS.test("\u001b[K✓ Signed in")).toBe(true)
+    expect(LOGIN_SUCCESS.test("Not signed in")).toBe(false)
+  })
+
   it("reads mimo's verdicts, and asks again after a code that did not decrypt", () => {
     expect(LOGIN_SUCCESS.test("●  Login successful")).toBe(true)
     expect(LOGIN_FAILURE.test("■  Login failed")).toBe(true)

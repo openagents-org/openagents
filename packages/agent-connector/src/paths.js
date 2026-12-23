@@ -27,6 +27,17 @@ const SEP = IS_WINDOWS ? ';' : ':';
 const HOME = process.env.HOME || process.env.USERPROFILE || '';
 const PATH_LOOKUP_CACHE_TTL_MS = 30 * 1000;
 
+/**
+ * Grok Build's home (formerly Cursor): $GROK_HOME, else ~/.grok. Its
+ * installers keep the CLI in <home>/bin and the sign-in in <home>/auth.json.
+ * The Windows installer reads the profile from USERPROFILE, not HOME.
+ */
+function grokHome(env = process.env) {
+  if (env.GROK_HOME && String(env.GROK_HOME).trim()) return String(env.GROK_HOME).trim();
+  const profile = IS_WINDOWS ? (env.USERPROFILE || HOME) : (env.HOME || HOME);
+  return path.join(profile || '', '.grok');
+}
+
 let knownBinDirsCache = { value: null, at: 0 };
 let extraBinDirsCache = { value: null, at: 0, path: '' };
 const whichBinaryCache = new Map();
@@ -304,6 +315,7 @@ function _isCommandFile(p) {
 /**
  * What `where name` (Windows: every match, PATH order, PATHEXT applied to a
  * bare name) or `which name` (Unix: the first executable) would report.
+ * `every`: every match on Unix as well (see whereEvery).
  *
  * Walked in-process rather than by spawning either command. Detection asks
  * this for every agent type every time a lookup cache expires, and each spawn
@@ -313,7 +325,7 @@ function _isCommandFile(p) {
  * printed paths in the OEM codepage (936 on zh-CN), mangling any non-ASCII
  * user name, whereas these paths never leave UTF-16.
  */
-function _searchPath(name, env) {
+function _searchPath(name, env, { every = false } = {}) {
   const hits = [];
   if (!name) return hits;
   const source = env || process.env;
@@ -345,7 +357,7 @@ function _searchPath(name, env) {
       seen.add(key);
       if (!_isCommandFile(full)) continue;
       hits.push(full);
-      if (!IS_WINDOWS) return hits;
+      if (!IS_WINDOWS && !every) return hits;
     }
   }
   return hits;
@@ -416,6 +428,33 @@ function whereBinary(names, env) {
  */
 function whereAll(name, env) {
   return _searchPath(name, env || process.env);
+}
+
+/**
+ * Every copy of a command on PATH, in PATH order, on every platform. whereBinary
+ * and whereAll stop at the first on Unix, as `which` does. This is for a caller
+ * that needs the others because the first one does not start: the enhanced
+ * PATH puts OpenAgents' own runtimes ahead of nvm, fnm and Volta, so on a Mac
+ * the first copy was the broken one, and a working copy under nvm was never
+ * found (Mac test, 2026-12-03). On Windows only the `.cmd` and `.exe` forms
+ * are listed. The extensionless file npm writes next to them is a shell
+ * script that Windows cannot start.
+ *
+ * @param {string|string[]} names
+ * @param {object} [env]  env whose PATH to search (defaults to the enhanced env)
+ * @returns {string[]}
+ */
+function whereEvery(names, env) {
+  const lookupEnv = env || getEnhancedEnv();
+  const hits = [];
+  for (const b of Array.isArray(names) ? names : [names]) {
+    for (const form of IS_WINDOWS ? [`${b}.cmd`, `${b}.exe`] : [b]) {
+      for (const hit of _searchPath(form, lookupEnv, { every: true })) {
+        if (!hits.includes(hit)) hits.push(hit);
+      }
+    }
+  }
+  return hits;
 }
 
 /**
@@ -925,7 +964,13 @@ function _addWindowsPaths(dirs) {
   // Portable Node.js installed by OpenAgents Launcher
   _push(dirs, path.join(HOME, '.openagents', 'nodejs'));
 
-  // Cursor CLI native installer.
+  // Grok Build (formerly Cursor): its installer
+  // (irm https://x.ai/cli/unified/install.ps1 | iex) puts grok.exe and agent.exe
+  // in %GROK_HOME%\bin (default ~\.grok\bin) and edits the *registry* PATH —
+  // the same staleness as the legacy Cursor CLI below.
+  _push(dirs, path.join(grokHome(), 'bin'));
+
+  // Legacy Cursor CLI native installer.
   //   - ~/.cursor/bin            : the curl|bash layout (also used by some setups)
   //   - %LOCALAPPDATA%\cursor-agent : where the Windows installer
   //     (irm 'https://cursor.com/install?win32=true' | iex) actually drops
@@ -1061,7 +1106,12 @@ function _addUnixPaths(dirs) {
   // cargo
   _push(dirs, path.join(HOME, '.cargo', 'bin'));
 
-  // Cursor CLI native installer (curl https://cursor.com/install | bash)
+  // Grok Build (formerly Cursor): curl -fsSL https://x.ai/cli/unified/install.sh | bash
+  // keeps the binaries in $GROK_HOME/bin (default ~/.grok/bin) and links them
+  // into ~/.local/bin (listed above).
+  _push(dirs, path.join(grokHome(), 'bin'));
+
+  // Legacy Cursor CLI native installer (curl https://cursor.com/install | bash)
   _push(dirs, path.join(HOME, '.cursor', 'bin'));
 
   // Amp CLI native installer (curl https://ampcode.com/install.sh | bash)
@@ -1327,10 +1377,10 @@ function managedNpmModuleDirs(agentType) {
  * prefix. This covers packages such as Cline whose root package is installed
  * successfully but npm does not create a node_modules/.bin shim for it.
  */
-function resolveManagedNpmPackageBin(agentType, packageName, binaryName) {
+function resolveManagedNpmPackageBin(agentType, packageName, binaryName, dirs = managedNpmModuleDirs(agentType)) {
   if (!agentType || !packageName || !binaryName) return null;
 
-  for (const modules of managedNpmModuleDirs(agentType)) {
+  for (const modules of dirs) {
     const pkgDir = path.join(modules, packageName);
     const pkgJsonPath = path.join(pkgDir, 'package.json');
     try {
@@ -1356,11 +1406,11 @@ function resolveManagedNpmPackageBin(agentType, packageName, binaryName) {
  * Package presence gates the lookup so an orphaned shim cannot shadow a
  * working global install. The package's own bin is the final managed fallback.
  */
-function resolveManagedNpmBinary(agentType, packageName, names) {
+function resolveManagedNpmBinary(agentType, packageName, names, dirs = managedNpmModuleDirs(agentType)) {
   const list = (Array.isArray(names) ? names : [names]).filter(Boolean);
   if (!agentType || !packageName || !list.length) return null;
 
-  for (const modules of managedNpmModuleDirs(agentType)) {
+  for (const modules of dirs) {
     try {
       if (!fs.existsSync(path.join(modules, packageName, 'package.json'))) continue;
     } catch {
@@ -1376,7 +1426,7 @@ function resolveManagedNpmBinary(agentType, packageName, names) {
         }
       }
     }
-    const own = resolveManagedNpmPackageBin(agentType, packageName, list[0]);
+    const own = resolveManagedNpmPackageBin(agentType, packageName, list[0], [modules]);
     if (own) return own;
   }
   return null;
@@ -1456,6 +1506,7 @@ module.exports = {
   whichBinary,
   whereBinary,
   whereAll,
+  whereEvery,
   resolveManagedNpmBinary,
   resolveManagedNpmPackageBin,
   isNodeShebangScript,
@@ -1470,6 +1521,7 @@ module.exports = {
   resolveAgentWorkdir,
   aiderBinDirs,
   uvToolBinDirs,
+  grokHome,
   IS_WINDOWS,
   IS_MACOS,
   SEP,

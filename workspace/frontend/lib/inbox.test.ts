@@ -111,6 +111,11 @@ describe('threadFilterFor', () => {
     expect(threadFilterFor(thread, 'channels')).toBe('all');
     expect(threadFilterFor(thread, 'dms')).toBe('all');
   });
+
+  it('shows a thread hidden on this device under Hidden', () => {
+    expect(threadFilterFor(thread, 'all', true)).toBe('hidden');
+    expect(threadFilterFor({ ...thread, status: 'archived' }, 'archived', true)).toBe('hidden');
+  });
 });
 
 

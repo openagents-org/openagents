@@ -3,7 +3,8 @@
 import { toast } from 'sonner';
 import { useState, useMemo } from 'react';
 import { Plus } from 'lucide-react';
-import { channelSessions, isIssueWorkSession, isRoutineSession, mergeConversationRows, rowsInProject, sessionActivityTime, type ConversationRow } from '@/lib/conversation-list';
+import { mergeConversationRows, rowsInProject, type ConversationRow } from '@/lib/conversation-list';
+import { useThreadListSessions } from './use-thread-list-sessions';
 import { agentLabel } from '@/lib/helpers';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
@@ -18,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { DmRow } from './dm-row';
 import { NewDmMenu } from './new-dm-menu';
-import { ThreadListEmpty } from './thread-list-empty';
+import { ThreadListEmpty, ThreadSearchFooter, type ThreadSearchState } from './thread-list-empty';
 import { ThreadConversationFilter, ThreadListHeader, ThreadSearch } from './thread-list-header';
 import { buildThreadPreview } from './thread-preview';
 import { ThreadRow } from './thread-row';
@@ -34,7 +35,7 @@ export function ThreadList() {
   const {
     workspace, sessions, currentSessionId, setCurrentSessionId, agents, lastMessageBySession,
     activeSessionIds, completedSessionIds, dmConversations,
-    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers,
+    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers, setMonitorMode,
   } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -43,23 +44,14 @@ export function ThreadList() {
   const { timeAgo } = useFormatters();
 
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
-  const { searchQuery, setSearchQuery, searching, hitsByChannel, isSearching } = useThreadSearch();
+  const {
+    inputValue, searchQuery, setSearchQuery, onInputChange, onCompositionStart, onCompositionEnd,
+    searching, hitsByChannel, isSearching, hasMore, scannedUntil, error: searchError, searchMore,
+  } = useThreadSearch();
+  const searchState: ThreadSearchState = { searching, error: searchError, hasMore, scannedUntil, onMore: searchMore };
 
-  // Sort by backend last_event_at so rows don't jump around client-side
-  const sortedSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) =>
-        s.status !== 'deleted' && !isIssueWorkSession(s) &&
-        // Task working threads live on the Kanban board, not the thread list.
-        !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:') &&
-        !isRoutineSession(s))
-      .sort((a, b) => {
-        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-        if (sortOrder === 'title') return (a.title || '').localeCompare(b.title || '');
-        if (sortOrder === 'oldest') return sessionActivityTime(a) - sessionActivityTime(b);
-        return sessionActivityTime(b) - sessionActivityTime(a);
-      });
-  }, [sessions, currentSessionId, sortOrder]);
+  const { sortedSessions, shownSessions, hiddenSessions, activeSessions, channels, starredSessions, archivedSessions } =
+    useThreadListSessions(sessions, sortOrder, workspace?.workspaceId || '', currentUser.id);
 
   // Keep the viewer's DM history even when the counterpart is offline.
   const visibleDMs = useMemo(() => {
@@ -88,17 +80,14 @@ export function ThreadList() {
   // were moved to, otherwise under Unorganized.
   const projectOf = (rowId: string) => projectModel.assignments[rowId] || 'unorganized';
 
-  const activeSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'active'), [sortedSessions]);
-  const channels = useMemo(() => channelSessions(sortedSessions), [sortedSessions]);
-  const starredSessions = useMemo(() => activeSessions.filter((s) => s.starred), [activeSessions]);
-  const archivedSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'archived'), [sortedSessions]);
 
   // While searching, the query spans every thread regardless of the active tab
   const tabSessions = isSearching
-    ? sortedSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
+    ? shownSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
     : filter === 'channels' ? channels
     : filter === 'starred' ? starredSessions
     : filter === 'archived' ? archivedSessions
+    : filter === 'hidden' ? hiddenSessions
     : activeSessions;
   const visibleSessions = isSearching || projectModel.selected === 'all' ? tabSessions
     : tabSessions.filter(s => projectOf(s.sessionId) === projectModel.selected);
@@ -135,6 +124,7 @@ export function ThreadList() {
     starred: starredSessions.filter(inProject).length + (projectModel.selected === 'all' ? visibleDMs : []).filter(dm => dm.starred).length,
     archived: archivedSessions.filter(inProject).length,
     dms: unreadDmCount,
+    hidden: hiddenSessions.filter(inProject).length,
   };
 
   const selectSession = (sessionId: string) => {
@@ -235,6 +225,7 @@ export function ThreadList() {
     <ThreadListEmpty
       tab={tab}
       isSearching={isSearching}
+      search={searchState}
       onClearSearch={() => setSearchQuery('')}
       onNewThread={openNewThread}
       onNewChannel={openNewChannel}
@@ -245,13 +236,18 @@ export function ThreadList() {
     <div className="flex h-full flex-col bg-background">
       <ThreadListHeader
         onNewThread={openNewThread}
+        // The monitor grid is a desktop view; the phone layout has no place for it.
+        onMonitor={isMobile ? undefined : () => setMonitorMode(true)}
         onRefresh={() => { refreshAgents(); refreshDMConversations(); }}
         onSort={setSortOrder}
         sortOrder={sortOrder}
       />
 
       <div className="flex shrink-0 items-center gap-1 px-3 pt-2 pb-1">
-        <ThreadSearch inline value={searchQuery} searching={searching} onChange={setSearchQuery} />
+        <ThreadSearch
+          inline value={inputValue} searching={searching} onChange={onInputChange}
+          onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} onClear={() => setSearchQuery('')}
+        />
         <ThreadConversationFilter value={isSearching ? 'all' : filter} counts={tabCount} disabled={isSearching} onChange={value => { setFilter(value); if (value === 'dms') projectModel.select('all'); }} />
       </div>
 
@@ -269,7 +265,10 @@ export function ThreadList() {
                 collided with the scrollbar. */}
             <ScrollArea className="h-full" viewportClassName="px-2 [&>div]:flex! [&>div]:min-h-full [&>div]:flex-col">
               {tab.id === 'all' ? (
-                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : renderConversations(allRows)
+                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : <>
+                  {renderConversations(allRows)}
+                  {isSearching && <ThreadSearchFooter search={searchState} />}
+                </>
               ) : tab.id === 'dms' ? (
                 <>
                   {!isSearching && <NewDmMenu agents={agents} people={me === LEGACY_HUMAN ? [] : dmPeople} onStart={startDM} />}
@@ -290,7 +289,7 @@ export function ThreadList() {
               ) : visibleSessions.length === 0 ? (
                 emptyState(tab.id)
               ) : (
-                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), tab.id === 'archived' && !isSearching)
+                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), (tab.id === 'archived' || tab.id === 'hidden') && !isSearching)
               )}
             </ScrollArea>
           </div>

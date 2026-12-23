@@ -869,7 +869,7 @@ describe('Daemon', () => {
       { type: 'claude', installed: true, ready: false, loginCommand: 'agn login claude', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}), cliModels: null },
       { type: 'pi', installed: true, ready: true, loginCommand: 'agn login pi', cliModels: piModels },
       { type: 'gemini', installed: true, ready: true, loginCommand: 'agn login gemini' },
-      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true } : {}) },
+      { type: 'cursor', installed: false, ready: false, loginCommand: 'agn login cursor', ...(['linux', 'darwin', 'win32'].includes(process.platform) ? { browserLogin: true } : {}) },
       // A choice of accounts is named, so the workspace can ask which one.
       // On Windows only ChatGPT's runs without a terminal, so there is no choice.
       { type: 'opencode', installed: false, ready: false, loginCommand: 'agn login opencode', ...(['linux', 'darwin'].includes(process.platform) ? { browserLogin: true, browserLoginMethods: ['chatgpt', 'copilot'] } : process.platform === 'win32' ? { browserLogin: true } : {}) },
@@ -1630,8 +1630,10 @@ describe('Daemon', () => {
       { commandId: 'cm', action: 'list_models', args: { name: 'cu' } },
     );
     assert.deepEqual(keys, ['crsr_agent_123456']);
-    // Its own settings travel with it (an endpoint, a proxy).
-    assert.equal(seenEnv.CURSOR_API_KEY, 'crsr_agent_123456');
+    // Its own settings travel with it (an endpoint, a proxy) — a key saved
+    // under the old name as GROK_BUILD_API_KEY (Grok Build, formerly Cursor).
+    assert.equal(seenEnv.GROK_BUILD_API_KEY, 'crsr_agent_123456');
+    assert.equal(seenEnv.CURSOR_API_KEY, undefined);
     assert.equal(reported.ok, false);
     assert.equal(reported.message, 'Cursor rejected this API key.');
   });
@@ -2088,6 +2090,8 @@ describe('Daemon', () => {
     let agent = { name: 'codex-2', type: 'codex' };
     config.load = () => {};
     config.getAgents = () => [{ ...agent }];
+    // The reload takes its agents from one read() of the file.
+    config.read = () => ({ ok: true, complete: true, config: { version: 2, agents: [{ ...agent }], networks: [] }, error: null });
     config.getAgent = () => ({ ...agent });
     const launches = [];
     daemon._launchAgent = (cfg) => { launches.push(cfg.network || '(local)'); };

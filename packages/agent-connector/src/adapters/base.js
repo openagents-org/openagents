@@ -1718,7 +1718,12 @@ class BaseAdapter {
       // A normal end after a healthy run reconnects soon; anything else
       // (errors, streams that die young) backs off. The jitter spreads the
       // reconnects when a deploy closes every stream on a server at once.
-      if (reason === 'ended' && opened && Date.now() - openedAt > 10000) {
+      // A stream cut mid-flight after a healthy run (a proxy's connection
+      // limit shows up as the error "aborted" every few minutes) is the same
+      // normal end. Counted as a failure it doubled the wait before each
+      // reconnect, up to five minutes, and an idle agent then learned of a
+      // new message only from the timed poll, up to 15 s late.
+      if ((reason === 'ended' || reason === 'error') && opened && Date.now() - openedAt > 10000) {
         retryMs = STREAM_RETRY_MIN_MS;
         await this._streamSleep(Math.floor(Math.random() * 5000));
         continue;
@@ -1979,6 +1984,27 @@ class BaseAdapter {
     return true;
   }
 
+  /**
+   * The id of the last request this agent's own session for `channel` holds,
+   * or null when the thread excerpt must carry the whole recent thread (no
+   * session, or the adapter does not track it).
+   */
+  _threadHistorySeenThrough(_channel) {
+    return null;
+  }
+
+  /** `content` with the narrowed thread excerpt (see _applyThreadHistory) widened back to the full one. */
+  static withFullThreadHistory(content, msg) {
+    const h = msg && msg._threadHistory;
+    if (!h) return content;
+    // Matched without its closing line break: an adapter may have trimmed the
+    // request, and a request with no text ends right after the block.
+    const applied = h.applied.trimEnd();
+    const at = String(content).lastIndexOf(applied);
+    if (at < 0) return content;
+    return content.slice(0, at) + h.full.trimEnd() + content.slice(at + applied.length);
+  }
+
   async _applyThreadHistory(channel, msg) {
     // DMs have separate peer sessions. Synthetic nudges have no event boundary.
     if (!channel || channel.startsWith('dm:') || !msg.messageId || msg._threadHistoryApplied) return;
@@ -1987,11 +2013,21 @@ class BaseAdapter {
       const messages = await this.client.getRecentMessages(this.workspaceId, channel, this.token, 100, {
         before: msg.messageId, timeout: 5000, throwOnError: true,
       });
-      const block = buildThreadHistory(messages, channel, msg);
-      if (!block) return;
+      msg._threadHistoryFetched = true;
+      const full = buildThreadHistory(messages, channel, msg);
+      if (!full) return;
+      // An agent that resumes its own session for this thread already holds
+      // everything up to the last request it handled there; sending that
+      // again costs input the model service has not cached. The full excerpt
+      // is kept beside it for a turn that ends up in a new session after all.
+      const seenThrough = this._threadHistorySeenThrough(channel);
+      const block = seenThrough
+        ? buildThreadHistory(messages, channel, msg, { messageId: seenThrough, agentName: this.agentName })
+        : full;
       if (msg.originalContent === undefined) msg.originalContent = msg.content;
       msg.content = block + (msg.content || '');
       msg._threadHistoryApplied = true;
+      if (block !== full) msg._threadHistory = { applied: block, full };
     } catch (e) {
       this._log(`Recent thread history unavailable for ${channel}: ${e.message}`);
     }
@@ -2263,12 +2299,14 @@ class BaseAdapter {
    * structured field: an earlier attempt matched the word "completed" in the
    * message text and fired on every bash for-loop that ended in `done`.
    */
-  async sendResponse(channel, content, { statusKind = 'completed', model } = {}) {
+  async sendResponse(channel, content, { statusKind = 'completed', model, usage } = {}) {
     if (this._isMuted(channel)) return;
     try {
       await this._replyOutbox().enqueue({
         channel, content,
-        metadata: { status_kind: statusKind, ...((model || this.modelLabel()) ? { model: model || this.modelLabel() } : {}), ...(this._channelTriggerId?.[channel] ? { in_reply_to: this._channelTriggerId[channel] } : {}) },
+        // `usage`: the tokens this reply cost, as built by src/usage.js. Only
+        // adapters whose CLI reports them pass it.
+        metadata: { status_kind: statusKind, ...((model || this.modelLabel()) ? { model: model || this.modelLabel() } : {}), ...(this._channelTriggerId?.[channel] ? { in_reply_to: this._channelTriggerId[channel] } : {}), ...(usage && usage.total_tokens ? { usage } : {}) },
       });
     } catch (e) {
       this._log('Could not save or deliver the final reply; check the local response outbox and disk permissions.', 'error');

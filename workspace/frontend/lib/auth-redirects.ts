@@ -1,3 +1,4 @@
+import { inMobileApp } from './app-host';
 import { desktopHost } from './desktop-host';
 
 // Central auth redirects for the workspace app.
@@ -48,7 +49,9 @@ export async function goToCentralLogout(signOut: () => Promise<void>): Promise<v
   } catch {
     /* already signed out */
   }
-  if (typeof window === 'undefined' || isLocalhost() || desktopHost()) return;
+  // Inside the mobile app the account is the app's and stays signed in; the central page would
+  // open in the phone's browser and end the session there instead.
+  if (typeof window === 'undefined' || isLocalhost() || desktopHost() || inMobileApp()) return;
   window.location.href = `${CENTRAL}/logout`;
 }
 

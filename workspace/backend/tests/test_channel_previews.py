@@ -41,11 +41,12 @@ def previews(query_db, rows, prefix='workspace.message', human=False):
         return (cast(param, c.type) if postgres else param).label(c.name)
     selects = [select(*(value(i, c, row) for c in columns)) for i, row in enumerate(rows)]
     events = (union_all(*selects) if len(selects) > 1 else selects[0]).cte('fixture_events')
-    filters = []
+    filters, hidden = [], ()
     if human:
-        filters = [events.c.target != 'channel/private',
-                   ClauseAdapter(events, adapt_on_names=True).traverse(_dm_privacy_clause(ME))]
-    query = latest_channel_query(WID, prefix, filters, postgres=postgres, events=events)
+        filters = [ClauseAdapter(events, adapt_on_names=True).traverse(_dm_privacy_clause(ME))]
+        hidden = {'channel/private', 'channel/never-used'}
+    query = latest_channel_query(WID, prefix, filters, postgres=postgres, events=events,
+                                 hidden_targets=hidden)
     return {r.target: dict(r._mapping) for r in conn.execute(query)}
 
 
@@ -102,3 +103,14 @@ def test_empty_result(query_db, kind):
     else:
         row['target'] = 'channel/private'
     assert previews(query_db, [row], human=True) == {}
+
+
+def test_a_hidden_channel_is_skipped_as_a_whole_not_read_event_by_event():
+    """The slow shape: `target NOT IN (...)` inside the newest-first scan of each channel."""
+    from sqlalchemy.dialects import postgresql
+    query = latest_channel_query(WID, 'workspace.message', postgres=True, hidden_targets={'channel/private'})
+    sql = str(query.compile(dialect=postgresql.dialect()))
+    assert sql.count('NOT IN') == 1
+    per_channel = sql[sql.index('LATERAL', sql.index('preview_winners')):]
+    scan, outer = per_channel.split('ON true', 1)
+    assert 'NOT IN' not in scan and 'preview_targets.target NOT IN' in outer

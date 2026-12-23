@@ -839,6 +839,17 @@ def test_active_issues_exclude_paused_closed_before_pagination(client, workspace
     assert len(client.get(path(workspace), headers=headers(workspace)).json()['data']['issues']) == 4
 
 
+@pytest.mark.parametrize("content", ["这个有视频吗@agent-alpha", "@agent-alpha看一下", "好的，@agent-alpha跟进"])
+def test_mention_without_spaces_in_chinese_text_dispatches(client, workspace, cloud_dispatch, content):
+    # Chinese puts no space around a mention; Python's Unicode \w must not hide it.
+    issue = create(client, workspace)
+    add_agents(client, workspace, issue)
+    response = client.post(path(workspace, f"/{issue['id']}/comments"), headers=headers(workspace),
+                           json={"content": content, "source": "human:alice"})
+    assert response.status_code == 200, response.text
+    assert cloud_dispatch.call_args.args[1]["metadata"]["target_agents"] == ["agent-alpha"]
+
+
 @pytest.mark.parametrize("instruction", ["", "Investigate the screenshots"])
 def test_invite_then_mention_posts_discussion_and_dispatches_without_changing_assignee(client, workspace, db, instruction):
     from app.models import KanbanTask

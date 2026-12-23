@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * Where Cursor's Windows launcher keeps the node it runs. Shared by the
+ * Where the legacy Cursor CLI's Windows launcher keeps the node it runs (the
+ * Grok Build CLI that replaced it is a native grok.exe). Shared by the
  * adapter (to start a turn) and the installer (to ask `cursor-agent status`),
  * so neither goes through cmd.exe and PowerShell.
  */
@@ -51,9 +52,17 @@ function entryUnder(dir) {
  * %LOCALAPPDATA%\cursor-agent, is tried next.
  */
 function resolveCursorNodeEntry(binPath, env = process.env) {
+  // A native executable runs itself: grok.exe (Grok Build, formerly Cursor)
+  // has no node behind it, and falling through to the cursor-agent root below
+  // would start the legacy CLI in its place.
+  if (/\.exe$/i.test(String(binPath || ''))) return null;
   const dir = path.dirname(path.resolve(binPath));
   const found = entryUnder(dir);
   if (found) return found;
+  // The installer-root fallback is for a cursor-agent launcher found outside
+  // its install (a copy in ~/.local/bin). Any other CLI's launcher is not one.
+  const base = path.basename(String(binPath)).toLowerCase().replace(/\.(cmd|bat|ps1)$/, '');
+  if (base !== 'cursor-agent' && base !== 'agent') return null;
   const localAppData = env && env.LOCALAPPDATA;
   if (!localAppData) return null;
   const root = path.join(localAppData, 'cursor-agent');

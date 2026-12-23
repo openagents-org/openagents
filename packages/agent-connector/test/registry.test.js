@@ -124,10 +124,33 @@ describe('Registry', () => {
     const reg = new Registry(tmpDir);
     const cursor = reg.getEntry('cursor');
 
-    assert.equal(cursor.install.binary, 'cursor-agent');
-    assert.deepEqual(cursor.install.binary_aliases, ['agent']);
+    // Grok Build (formerly Cursor): grok first, the legacy names still detected.
+    assert.equal(cursor.install.binary, 'grok');
+    assert.deepEqual(cursor.install.binary_aliases, ['cursor-agent', 'agent']);
     assert.equal(cursor.install.npm, undefined);
     assert.match(cursor.install.windows, /WindowsPowerShell\\v1\.0\\powershell\.exe/);
+    assert.match(cursor.install.windows, /https:\/\/x\.ai\/cli\/unified\/install\.ps1/);
+  });
+
+  it('bundled name, homepage and vendor override a stale cached copy', () => {
+    // A server still on the old registry: Cursor, not Grok Build.
+    const stale = [{
+      name: 'cursor', label: 'Cursor', vendor: 'Cursor', homepage: 'https://cursor.com',
+      description: 'AI-powered code editor with agent mode CLI', install: { binary: 'cursor-agent' },
+      env_config: [{ name: 'CURSOR_API_KEY', password: true }, { name: 'CURSOR_MODEL' }],
+    }];
+    fs.writeFileSync(path.join(tmpDir, 'agent_catalog.json'), JSON.stringify(stale), 'utf-8');
+
+    const reg = new Registry(tmpDir);
+    for (const cursor of [reg.getEntry('cursor'), reg.getCatalogSync().find((e) => e.name === 'cursor')]) {
+      assert.equal(cursor.label, 'Grok Build');
+      assert.equal(cursor.homepage, 'https://docs.grok.com/build');
+      assert.notEqual(cursor.vendor, 'Cursor');
+      assert.match(cursor.description, /formerly Cursor/);
+      // The fields the form asks for are the ones the adapter here reads.
+      assert.deepEqual(cursor.env_config.map((f) => f.name), ['GROK_BUILD_API_KEY', 'GROK_BUILD_MODEL']);
+    }
+    assert.deepEqual(reg.getEnvFields('cursor').map((f) => f.name), ['GROK_BUILD_API_KEY', 'GROK_BUILD_MODEL']);
   });
 
   it('bundled check_ready overrides a stale cached copy', () => {

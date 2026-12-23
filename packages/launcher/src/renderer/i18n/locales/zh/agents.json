@@ -302,6 +302,7 @@
     "confirmTitle": "{{verb}} {{name}}？",
     "willRunCommand": "这将在你的系统上运行以下命令：",
     "willInstall": "这将在你的系统上{{verb}} <1>{{name}}</1>。",
+    "willRepair": "你自行安装的 {{name}} 无法启动：它要运行的程序不见了。这将在 $t(common.appName) 目录（~/.openagents）中另装一份新的供工作区使用，你自己的安装保持不变。",
     "cancel": "取消"
   },
   "envFields": {
@@ -343,6 +344,7 @@
     "title": "自行安装的版本",
     "originalBody": "这份 {{name}} 由你自行安装，不在 $t(common.appName) 目录（~/.openagents）下。更新将按原安装路径进行，不会另装一份。",
     "managedBody": "这份 {{name}} 由你自行安装（例如通过 Homebrew 或官方安装脚本），$t(common.appName) 无法按原安装路径更新。点击更新会在 $t(common.appName) 目录（~/.openagents）中另装一份新版本供工作区使用，原安装保持不变。",
+    "brokenBody": "这份 {{name}} 由你自行安装，但无法启动：它要运行的程序不见了。点击更新会在 $t(common.appName) 目录（~/.openagents）中另装一份新的供工作区使用，原安装保持不变。",
     "installPath": "安装路径：",
     "adminPrompt": "该路径需要管理员权限，更新时系统会请求授权。",
     "adminManual": "该路径需要管理员权限，无法在此直接更新。请以管理员身份打开终端并执行："
@@ -426,7 +428,7 @@
   "credentials": {
     "unprobeable": {
       "codebuddy": "CodeBuddy 向腾讯自有服务认证，此处无法校验密钥——保存后启动智能体即可验证。注意 CODEBUDDY_BASE_URL 指向的是另一套 CodeBuddy 部署（企业版或私有化），不是 OpenAI 兼容接口：模型网关或中转站的密钥在这里用不了。",
-      "cursor": "Cursor 通过自有服务登录，没有可供校验密钥的接口——保存后启动智能体即可验证。",
+      "cursor": "Grok Build 通过自有服务登录，没有可供校验密钥的接口——保存后启动智能体即可验证。",
       "amp": "Amp 向 Sourcegraph 自有服务认证，其密钥由运行 CLI 时校验——保存后启动智能体，或运行 `amp login`。",
       "commandcode": "Command Code 用自有账号服务校验密钥，此处没有可测的接口——保存后启动智能体，或运行 `command-code login`。",
       "copilot": "Copilot 使用你的 GitHub 账号认证，令牌由 GitHub 在首次使用时校验，此处没有模型接口可探测——保存后启动智能体即可验证。",
@@ -445,7 +447,7 @@
     "noEndpoint": {
       "commandcode": "Command Code 的自定义服务商（BYOK）配置在它自己的 ~/.commandcode/providers.json 中，请求直接从本机发出，因此这里没有接口地址字段。配好之后，在上面的模型里填「服务商/模型」即可，例如 openrouter/deepseek-v4-flash。",
       "cline": "Cline 的服务商与接口地址由 `cline auth` 配置，因此这里没有接口地址字段。上面的服务商只是在已配置好的项中选择。",
-      "cursor": "Cursor 通过自有服务认证，不支持自定义接口地址，因此这里没有该字段。",
+      "cursor": "Grok Build 通过自有服务认证，不支持自定义接口地址，因此这里没有该字段。",
       "copilot": "Copilot 使用你的 GitHub 账号，端点由 GitHub 决定，因此这里没有接口地址字段。",
       "codearts": "CodeArts Agent 使用华为云自有的模型服务，因此这里没有接口地址字段。在上面的模型里填「服务商/模型」即可，运行 `codearts models` 可查看账号能用的模型。",
       "qoder": "Qoder 使用你 Qoder 账号里的模型，不接受自定义接口地址，因此这里没有该字段。其它服务商的 API Key 无法用于它；运行 `qodercli --list-models` 可查看账号能用的模型。",

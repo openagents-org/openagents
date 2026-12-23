@@ -85,11 +85,12 @@ describe('Windows: the sign-ins that run over plain pipes', () => {
     return { calls, manager: new BrowserLogin({ spawnProcess, verify: async () => true }) };
   }
 
-  it('offers Claude, Codex and OpenCode-ChatGPT, not Cursor or Copilot', () => {
+  it('offers Claude, Codex, Grok Build and OpenCode-ChatGPT, not Copilot', () => {
     assert.deepEqual(loginMethods('claude', 'win32'), ['default']);
     assert.deepEqual(loginMethods('codex', 'win32'), ['default']);
     assert.deepEqual(loginMethods('opencode', 'win32'), ['chatgpt']);
-    assert.deepEqual(loginMethods('cursor', 'win32'), []);
+    // grok 2.0.21 and cursor-agent 2026.12.04 both print their link over pipes.
+    assert.deepEqual(loginMethods('cursor', 'win32'), ['default']);
     assert.deepEqual(loginMethods('opencode', 'linux'), ['chatgpt', 'copilot']);
   });
 
@@ -131,7 +132,21 @@ describe('Windows: the sign-ins that run over plain pipes', () => {
     const { manager } = fakeSpawn();
     try {
       assert.throws(() => manager.start('owner', 'opencode', 'C:\\npm\\opencode.cmd', {}, 'win32', 'copilot'), /not supported/);
-      assert.throws(() => manager.start('owner', 'cursor', 'C:\\c\\cursor-agent.exe', {}, 'win32'), /not supported/);
+    } finally { manager.close(); }
+  });
+
+  it('runs grok.exe directly for a Grok Build sign-in', () => {
+    const { calls, manager } = fakeSpawn();
+    try {
+      const s = manager.start('owner', 'cursor', 'C:\\Users\\u\\.grok\\bin\\grok.exe', { CURSOR_API_KEY: 'k', XAI_API_KEY: 'x' }, 'win32');
+      const { program, args, opts, proc } = calls[0];
+      assert.equal(program, 'C:\\Users\\u\\.grok\\bin\\grok.exe');
+      assert.deepEqual(args, ['login']);
+      // A key in the env would be used instead of the sign-in being set up.
+      assert.equal(opts.env.CURSOR_API_KEY, undefined);
+      assert.equal(opts.env.XAI_API_KEY, undefined);
+      proc.stdout.emit('data', 'Open this URL in a browser to sign in:\r\n\r\n  https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc&force_authkit=1\r\n\r\nWaiting for the sign-in to finish...\r\n');
+      assert.equal(manager.read('owner', s.sessionId).url, 'https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc&force_authkit=1');
     } finally { manager.close(); }
   });
 });
@@ -159,7 +174,7 @@ it('runs the sign-in bridge through a real pseudo-terminal', { skip: !['linux', 
   } finally { manager.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', () => {
+it('relays Grok Build and OpenCode sign-ins with the exact login each CLI needs', () => {
   assert.deepEqual(BROWSER_LOGIN_TYPES, ['claude', 'codex', 'cursor', 'opencode']);
   assert.deepEqual(loginMethods('opencode', 'linux'), ['chatgpt', 'copilot']);
   assert.deepEqual(loginMethods('deepseek'), []);
@@ -168,6 +183,13 @@ it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', ()
   assert.deepEqual(loginDetails('cursor', cursorOut), { url: 'https://cursor.com/loginDeepControl?challenge=abc&uuid=1&mode=login&redirectTarget=cli', code: undefined });
   assert.equal(loginDetails('cursor', 'https://cursor.com.evil.example/loginDeepControl?x').url, undefined);
   assert.equal(loginDetails('cursor', 'https://cursor.com/settings').url, undefined);
+  // Captured from grok 2.0.21 (Grok Build, formerly Cursor): the same polled
+  // page, reached through the sign-in route.
+  const grokOut = 'Open this URL in a browser to sign in:\n\n  https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc%26uuid%3D1%26surface%3Dgrok-build&force_authkit=1\n\nWaiting for the sign-in to finish...\n';
+  assert.deepEqual(loginDetails('cursor', grokOut), { url: 'https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dabc%26uuid%3D1%26surface%3Dgrok-build&force_authkit=1', code: undefined });
+  // The sign-in route only counts when it lands on that page.
+  assert.equal(loginDetails('cursor', 'https://cursor.com/api/auth/login?redirect_uri=https%3A%2F%2Fevil.example%2F').url, undefined);
+  assert.equal(loginDetails('cursor', 'https://cursor.com/api/auth/login').url, undefined);
   // Captured from opencode 1.17.11/1.19.6 (clack prompts with box drawing).
   assert.deepEqual(loginDetails('opencode', '●  Go to: https://auth.openai.com/codex/device\n│\n●  Enter code: X51S-2VSP5\n', 'chatgpt'),
     { url: 'https://auth.openai.com/codex/device', code: 'X51S-2VSP5' });
@@ -196,7 +218,6 @@ it('relays Cursor and OpenCode sign-ins with the exact login each CLI needs', ()
     manager.start('owner', 'opencode', '/bin/opencode', {}, 'linux', 'chatgpt');
     assert.match(args()[1][3], /'-p' 'openai' '-m' 'ChatGPT Pro\/Plus \(headless\)'$/);
     assert.throws(() => manager.start('owner', 'deepseek', '/bin/dsh', {}, 'linux'), /not supported/);
-    assert.throws(() => manager.start('owner', 'cursor', '/bin/cursor-agent', {}, 'win32'), /not supported/);
   } finally { manager.close(); }
 });
 
