@@ -32,9 +32,7 @@ export function IssueProperties({ issue, busy, update }: {
   const [assignOpen, setAssignOpen] = useState(false);
   useEffect(() => { let active = true; void workspaceApi.getTeam().then(value => { if (active) setTeam(value); }).catch(() => {}); return () => { active = false; }; }, [workspace?.workspaceId]);
   const email = me?.email?.toLowerCase();
-  const owned = agents.filter(agent => email && agent.ownerEmail?.toLowerCase() === email);
   const actor = email ? `human:${email}` : '';
-  const canAssign = !!actor && (actor === issue.created_by || actor === issue.assignee || owned.some(agent => `openagents:${agent.agentName}` === issue.assignee));
   const choices = team.map(person => ({ id: `human:${person.email.toLowerCase()}`, name: person.displayName || person.email }));
   const selectedName = choices.find(choice => choice.id === issue.assignee?.toLowerCase())?.name
     || agents.find(agent => `openagents:${agent.agentName}` === issue.assignee)?.displayName
@@ -42,17 +40,14 @@ export function IssueProperties({ issue, busy, update }: {
     || issue.assignee?.replace(/^(human:|openagents:)/, '') || t('issues.unassigned');
   const labels = issue.labels || [];
   const assign = (id: string | null) => { update({ assignee: id }); setAssignOpen(false); };
-  const current = <>
-    <AssigneeAvatar id={issue.assignee || ''} />
-    <span className={cn('min-w-0 flex-1 truncate text-left text-xs font-medium', !issue.assignee && 'text-muted-foreground')}>{selectedName}</span>
-  </>;
   return <>
     <section className="flex min-w-0 items-center gap-2">
       <h3 id={`issue-assignee-${issue.id}`} className="shrink-0 text-xs font-medium text-muted-foreground">{t('issues.assignee')}</h3>
-      {canAssign ? <Popover open={assignOpen} onOpenChange={setAssignOpen}>
+      <Popover open={assignOpen} onOpenChange={setAssignOpen}>
         <PopoverTrigger asChild>
           <Button variant="ghost" size="sm" disabled={busy} aria-labelledby={`issue-assignee-${issue.id}`} className="min-w-0 flex-1 justify-start gap-2 px-1.5">
-            {current}
+            <AssigneeAvatar id={issue.assignee || ''} />
+            <span className={cn('min-w-0 flex-1 truncate text-left text-xs font-medium', !issue.assignee && 'text-muted-foreground')}>{selectedName}</span>
             <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
           </Button>
         </PopoverTrigger>
@@ -73,7 +68,6 @@ export function IssueProperties({ issue, busy, update }: {
           </Command>
         </PopoverContent>
       </Popover>
-        : <div role="group" aria-labelledby={`issue-assignee-${issue.id}`} className="flex min-h-7 min-w-0 flex-1 items-center gap-2 px-1.5">{current}</div>}
     </section>
     <IssueDueDate issue={issue} busy={busy} canEdit={!!actor && actor === issue.created_by.toLowerCase()} update={update} />
     <section className="flex min-w-0 flex-wrap items-center gap-2">
