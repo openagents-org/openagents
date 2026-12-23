@@ -8,7 +8,7 @@
  * saved theirs too.
  */
 
-const { describe, it } = require('node:test');
+const { after, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -25,6 +25,11 @@ const UNKNOWN = {
   codebuddy: (f) => [`error: unknown option '${f}'\n`, 1],
 };
 
+const dirs = [];
+after(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+});
+
 /**
  * A stand-in CLI that logs each run's arguments and "saves a session" unless
  * told not to. `old` rejects the no-session flag, after printing `warns`;
@@ -32,6 +37,7 @@ const UNKNOWN = {
  */
 function fakeCli(type, { old = false, warns = '', fail = '', to = 'stderr' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-session-'));
+  dirs.push(dir);
   const script = path.join(dir, 'cli.js');
   const [text, exit] = UNKNOWN[type](FLAG[type]);
   fs.writeFileSync(script, `
