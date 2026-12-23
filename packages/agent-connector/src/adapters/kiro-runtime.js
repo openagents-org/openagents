@@ -146,9 +146,13 @@ function sessionModelIds(response) {
 
 /**
  * The configured model against what the opened session offers:
- * `{ requested, available }` when this account cannot use it, null when the
- * turn may run — no model configured, Kiro picks the model itself, the
- * session names no models, or the model is offered.
+ * `{ requested, available }` when the session's list does not name it, null
+ * when there is nothing to hold against it — no model configured, Kiro picks
+ * the model itself, the session names no models, or the model is listed (ids
+ * are trimmed and compared case-insensitively).
+ *
+ * Not being listed is not proof the model fails: the adapter only refuses a
+ * turn up front once Kiro itself has rejected that model at prompt time.
  */
 function modelUnavailable(requested, response) {
   const model = String(requested || '').trim();
@@ -362,11 +366,23 @@ function isModelUnavailableError(error) {
   return /\bmodel\b[^\n]{0,80}\bis not available\b/i.test(rpcErrorText(error));
 }
 
-/** What the channel reads when this account cannot use the configured model. */
-function modelUnavailableMessage({ requested, available = [] } = {}) {
-  const offered = available.slice(0, 8).join(', ');
+/** Model ids come from the CLI's answer; one line of the message each, at most. */
+const MODEL_ID_MAX = 80;
+const shortModelId = (id) => {
+  const text = String(id).replace(/\s+/g, ' ').trim();
+  return text.length > MODEL_ID_MAX ? `${text.slice(0, MODEL_ID_MAX - 1)}…` : text;
+};
+
+/**
+ * What the channel reads when this account cannot use the configured model.
+ * `prompted` is true when Kiro itself refused the prompt, false when the turn
+ * was refused here because Kiro had already refused this model.
+ */
+function modelUnavailableMessage({ requested, available = [], prompted = false } = {}) {
+  const offered = available.slice(0, 8).map(shortModelId).join(', ');
   const more = available.length > 8 ? ` (${available.length} in total)` : '';
-  return `Kiro CLI cannot use the model "${requested}" on this account, so this turn was not run. `
+  return `Kiro CLI cannot use the model "${shortModelId(requested)}" on this account, `
+    + (prompted ? 'so this turn got no answer. ' : 'so this turn was not run. ')
     + (available.length ? `This account offers: ${offered}${more}. ` : '')
     + 'Pick one of those for this agent in the workspace, or clear the model so Kiro uses its default, '
     + 'then send the message again.';

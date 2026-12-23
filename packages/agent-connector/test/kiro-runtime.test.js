@@ -241,11 +241,12 @@ describe('kiro-runtime — model availability', () => {
     assert.deepEqual(sessionModelIds(null), null);
   });
 
-  it('refuses only a model the opened session does not offer', () => {
+  it('reports only a model the opened session does not list', () => {
     assert.deepEqual(modelUnavailable('claude-opus-5.5', { models: ACP_MODELS }),
       { requested: 'claude-opus-5.5', available: ['gpt-5.6-sol', 'claude-haiku-4.5'] });
     assert.equal(modelUnavailable('gpt-5.6-sol', { models: ACP_MODELS }), null);
     assert.equal(modelUnavailable('GPT-5.6-SOL', { models: ACP_MODELS }), null, 'ids compare case-insensitively');
+    assert.equal(modelUnavailable('  Gpt-5.6-Sol ', { models: ACP_MODELS }), null, 'and trimmed');
   });
 
   it('stays lenient when there is nothing to check', () => {
@@ -265,5 +266,13 @@ describe('kiro-runtime — model availability', () => {
     const long = modelUnavailableMessage({ requested: 'x', available: Array.from({ length: 10 }, (_, i) => `m${i}`) });
     assert.match(long, /10 in total/);
     assert.match(modelUnavailableMessage({ requested: 'x' }), /"x"/);
+    assert.match(modelUnavailableMessage({ requested: 'x' }), /was not run/);
+    assert.match(modelUnavailableMessage({ requested: 'x', prompted: true }), /got no answer/);
+  });
+
+  it('cuts an overlong model id in the message', () => {
+    const msg = modelUnavailableMessage({ requested: 'x', available: ['a'.repeat(500), 'ok\nmodel'] });
+    assert.match(msg, /offers: a{79}…, ok model\. /);
+    assert.ok(msg.length < 400);
   });
 });
