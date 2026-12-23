@@ -1,0 +1,121 @@
+'use strict';
+
+/**
+ * User report, 2026-12: on Windows the Codex app's thread list was full of
+ * unread threads titled "hi", under the project named after the home folder.
+ * They were the connection test's: it runs every hour or two, and each
+ * `codex exec … hi` was saved like a conversation. Claude Code and CodeBuddy
+ * saved theirs too.
+ */
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { probeAgentType, CODE } = require('../src/probe');
+
+const REGISTRY = require('../registry.json');
+const FLAG = { codex: '--ephemeral', claude: '--no-session-persistence', codebuddy: '--no-session-persistence' };
+// What each CLI printed for a flag it does not know (Codex 0.80.0, Claude Code
+// 2.0.30, CodeBuddy 2.191.5), and its exit code.
+const UNKNOWN = {
+  codex: (f) => [`error: unexpected argument '${f}' found\n\n  tip: a similar argument exists: '--experimental-json'\n\nUsage: codex exec --json [PROMPT]\n`, 2],
+  claude: (f) => [`error: unknown option '${f}'\n`, 1],
+  codebuddy: (f) => [`error: unknown option '${f}'\n`, 1],
+};
+
+/**
+ * A stand-in CLI that logs each run's arguments and "saves a session" unless
+ * told not to. `old` rejects the no-session flag; `fail` is what a run prints
+ * before exiting 1.
+ */
+function fakeCli(type, { old = false, fail = '' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-session-'));
+  const script = path.join(dir, 'cli.js');
+  const [text, exit] = UNKNOWN[type](FLAG[type]);
+  fs.writeFileSync(script, `
+const fs = require('fs'), path = require('path');
+const args = process.argv.slice(2);
+const log = (name, line) => fs.appendFileSync(path.join(__dirname, name), line + '\\n');
+log('runs', JSON.stringify(args));
+const quiet = args.includes(${JSON.stringify(FLAG[type])});
+if (quiet && ${old}) { process.stderr.write(${JSON.stringify(text)}); process.exit(${exit}); }
+if (!quiet) log('sessions', 'hi');
+if (${JSON.stringify(fail)}) { process.stderr.write(${JSON.stringify(fail)}); process.exit(1); }
+console.log('Hello!');
+`);
+  let bin = path.join(dir, `${type}.cmd`);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(bin, `@"${process.execPath}" "%~dp0cli.js" %*\r\n`);
+  } else {
+    bin = path.join(dir, type);
+    fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    fs.chmodSync(bin, 0o755);
+  }
+  const lines = (name) => {
+    try { return fs.readFileSync(path.join(dir, name), 'utf8').trim().split('\n'); } catch { return []; }
+  };
+  return { bin, dir, runs: () => lines('runs').map((l) => JSON.parse(l)), sessions: () => lines('sessions').length };
+}
+
+function probe(type, cli, { entry = REGISTRY.find((e) => e.name === type), binary = cli.bin } = {}) {
+  return probeAgentType({
+    registry: { getEntry: () => entry, getResolveRules: () => [] },
+    healthCheck: () => ({ installed: true, ready: true, binary }),
+    getAgentEnv: () => ({}),
+    resolveAgentEnv: () => ({}),
+  }, type, { agentEnv: { CODEX_HOME: cli.dir }, timeoutMs: 20000 });
+}
+
+for (const type of Object.keys(FLAG)) {
+  describe(`the ${type} connection test`, () => {
+    it('leaves no session behind', async () => {
+      const cli = fakeCli(type);
+      const r = await probe(type, cli);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(cli.sessions(), 0);
+      assert.equal(cli.runs().length, 1);
+      assert.deepEqual(cli.runs()[0].slice(-2), [FLAG[type], 'hi']);
+    });
+
+    it('still tests a CLI too old to know the flag', async () => {
+      const cli = fakeCli(type, { old: true });
+      const r = await probe(type, cli);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.message, 'Responded');
+      const [first, second] = cli.runs();
+      assert.equal(cli.runs().length, 2);
+      assert.deepEqual(second, first.filter((a) => a !== FLAG[type]));
+    });
+
+    it('does not run twice for a failure of any other kind', async () => {
+      const cli = fakeCli(type, { fail: 'API Error: 401 Invalid API key' });
+      const r = await probe(type, cli);
+      assert.equal(r.code, CODE.INVALID_API_KEY, JSON.stringify(r));
+      assert.equal(cli.runs().length, 1);
+      assert.equal(cli.sessions(), 0);
+    });
+  });
+}
+
+describe('the connection test by command line (CLI installed, its path unknown)', () => {
+  for (const old of [false, true]) {
+    it(old ? 'falls back for an old CLI' : 'leaves no session behind', async () => {
+      const cli = fakeCli('claude', { old });
+      const entry = { name: 'claude', label: 'Claude Code', check_ready: { alt_check: `${cli.bin} --print hi` } };
+      const r = await probe('claude', cli, { entry, binary: null });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(cli.runs(), [['--print', FLAG.claude, 'hi'], ...(old ? [['--print', 'hi']] : [])]);
+    });
+  }
+});
+
+describe('agents without such a flag', () => {
+  it('run exactly what the registry says', async () => {
+    const cli = fakeCli('claude');
+    const r = await probe('gemini', cli);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(cli.runs(), [['-p', 'hi']]);
+  });
+});

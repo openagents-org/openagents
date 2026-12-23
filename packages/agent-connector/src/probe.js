@@ -913,6 +913,7 @@ const CODEX_MODEL_ARG = /^[\w.:@/-]{1,128}$/;
  *
  * Only `-c` overrides, never newer flags: an older Codex rejects a flag it
  * does not know, but ignores (with a warning) a feature it does not know.
+ * (`--ephemeral` is the exception, with its own retry: see NO_SESSION_FLAG.)
  * Server names are taken from the `[mcp_servers.<name>]` tables and only
  * bare names are used, so nothing needs quoting through a Windows shell.
  */
@@ -931,6 +932,42 @@ function codexProbeArgs(args, env = {}, model = null) {
   if (model && CODEX_MODEL_ARG.test(model)) extra.push('-m', model);
   // After the subcommand: `codex exec -c … hi`.
   return [args[0], ...extra, ...args.slice(1)];
+}
+
+/**
+ * The flag that keeps a run out of the CLI's saved sessions, per agent type.
+ *
+ * The test runs every hour or two for as long as the device is on, and each
+ * run was saved like a conversation of the user's own: the Codex app's thread
+ * list filled up with unread threads titled "hi", and `claude --resume` with
+ * the same.
+ *
+ * Kept here and not in the registry entry: the `probe` a remote registry
+ * serves wins over the bundled one, and may be older than this.
+ */
+const NO_SESSION_FLAG = {
+  claude: '--no-session-persistence',
+  codebuddy: '--no-session-persistence',
+  codex: '--ephemeral',
+};
+
+/** `args` with the type's no-session flag, just before the test prompt. */
+function withoutSession(type, args) {
+  const flag = NO_SESSION_FLAG[type];
+  if (!flag || args[args.length - 1] !== PROBE_PROMPT) return args;
+  return [...args.slice(0, -1), flag, PROBE_PROMPT];
+}
+
+/**
+ * Whether the CLI is too old to know its no-session flag. It then exits at
+ * once naming the flag, before any model call: Codex 0.80 "unexpected argument
+ * '--ephemeral' found", Claude Code 2.0.30 "unknown option
+ * '--no-session-persistence'".
+ */
+function refusedSessionFlag(type, res) {
+  const flag = NO_SESSION_FLAG[type];
+  return !!flag && res.code !== 0 && !res.timedOut && !res.spawnError
+    && `${res.stdout}\n${res.stderr}`.includes(flag);
 }
 
 /** Run a CLI to completion with a hard timeout. Never rejects. */
@@ -1108,14 +1145,28 @@ async function probeAgentType(connector, type, opts = {}) {
   // ── Live tier 1: the agent's own CLI, when the registry declares how ──
   if (hasLiveCli) {
     const shell = probeArgs && health.binary ? shouldUseShellForBinary(health.binary) : true;
-    const runProbeCli = (m) => runCommand(shellQuoted(health.binary, shell),
-      type === 'codex' ? codexProbeArgs(probeArgs, env, m) : probeArgs, { env, timeoutMs, shell });
-    let res = probeArgs && health.binary
+    const runOnce = (m, saveSession) => {
+      const argsFor = (args) => (saveSession ? args : withoutSession(type, args));
+      if (!probeArgs || !health.binary) {
+        return runCommand(argsFor(altCheck.split(' ')).join(' '), [], { env, timeoutMs, shell: true });
+      }
       // Node refuses to spawn .cmd/.bat without a shell (EINVAL since the
       // CVE-2024-27980 hardening), which made every Windows CLI probe of an
       // npm-shim binary fail as "Exited with code 1" with no output.
-      ? await runProbeCli(model)
-      : await runCommand(altCheck, [], { env, timeoutMs, shell: true });
+      const args = argsFor(probeArgs);
+      return runCommand(shellQuoted(health.binary, shell),
+        type === 'codex' ? codexProbeArgs(args, env, m) : args, { env, timeoutMs, shell });
+    };
+    // A CLI from before its no-session flag still has to be tested: run it
+    // again the old way, session and all.
+    let saveSession = false;
+    const runProbeCli = async (m) => {
+      const r = await runOnce(m, saveSession);
+      if (saveSession || !refusedSessionFlag(type, r)) return r;
+      saveSession = true;
+      return runOnce(m, true);
+    };
+    let res = await runProbeCli(model);
     // A ChatGPT sign-in refusing the model Codex ran on. With no model
     // chosen that is Codex's default, and the chat adapter then runs the
     // first model the account lists (adapters/codex.js); test that one. With
