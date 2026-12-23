@@ -2702,7 +2702,27 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     conversation_targets = director_targets if director_targets is not None else await _conversation_targets(
         event, channel, db, workspace, [n for n in known_agents if n not in protected]
     )
-    if event.source.startswith("openagents:") and _agent_chat_stopped(db, workspace, channel):
+    stopped = event.source.startswith("openagents:") and _agent_chat_stopped(db, workspace, channel)
+    completion_routed = (
+        event.source.startswith("openagents:")
+        and config.COMPLETION_ROUTING_ENABLED and len(real_participants) >= 2
+        and (channel.orchestration_mode or 'dynamic') == 'dynamic'
+        # Completion routing never continues a passive thread; leave its
+        # agent messages to the passive rule, which honors an explicit
+        # leading @hand-off instead of dropping it with everything else.
+        and (channel.response_mode or 'proactive') != 'passive'
+        and not channel.service_id
+        and not channel.name.startswith(('task:', 'routine:', 'routines:', 'dm:', 'issue-work-')))
+    if completion_routed and explicit and not stopped:
+        # Where completion routing decides who continues, an agent's explicit
+        # hand-off reaches only the agents that routing could have chosen:
+        # thread participants the latest requester may already use, with no
+        # approval step. With none left the message is no hand-off at all and
+        # goes to completion routing like any other reply (nobody is added to
+        # the thread for it either).
+        from app.services.completion_routing import authorized_handoff_targets
+        explicit = authorized_handoff_targets(db, workspace, channel, event, explicit) or None
+    if stopped:
         # The user stopped this thread. Route nothing from one agent to
         # another until a human speaks again, or the agent that was mid-post
         # when the stop landed pulls the stopped one right back up. Checked
@@ -2712,15 +2732,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             channel.name,
         )
         targets = []
-    elif (event.source.startswith("openagents:")
-          and config.COMPLETION_ROUTING_ENABLED and len(real_participants) >= 2
-          and (channel.orchestration_mode or 'dynamic') == 'dynamic'
-          # Completion routing never continues a passive thread; leave its
-          # agent messages to the passive rule, which honors an explicit
-          # leading @hand-off instead of dropping it with everything else.
-          and (channel.response_mode or 'proactive') != 'passive'
-          and not channel.service_id
-          and not channel.name.startswith(('task:', 'routine:', 'routines:', 'dm:', 'issue-work-'))):
+    elif completion_routed and explicit is None:
         from app.services.completion_routing import completion_targets
         targets = await completion_targets(db, workspace, channel, event)
     elif conversation_targets is not None:
