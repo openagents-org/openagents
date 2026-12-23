@@ -3,7 +3,7 @@ import uuid
 from types import SimpleNamespace
 import pytest
 from app.models import Channel, EventRecord
-from app.services.thread_activity import reply_requester, thread_activity
+from app.services.thread_activity import reply_requester, thread_activity, timer_requester
 from tests.test_people_messaging import people, _as
 
 ME = 'adam@acme.test'
@@ -52,6 +52,29 @@ def test_requester_survives_human_conversation_and_can_follow_explicit_parent(db
     assert reply_requester(db, workspace['id'], 'openagents:agent-alpha', f'channel/{ch}', {'in_reply_to': original.id}) == ME
     assert reply_requester(db, workspace['id'], 'openagents:unknown', f'channel/{ch}', {}) is None
     assert reply_requester(db, workspace['id'], 'openagents:agent-alpha', 'channel/another', {'in_reply_to': newer.id}) is None
+
+
+
+def test_reply_to_an_agents_own_timer_belongs_to_the_person_it_was_working_for(db, workspace):
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first().name
+    agent = 'openagents:agent-alpha'
+    args = (db, workspace['id'], ch, agent)
+    assert timer_requester(*args, 500) is None
+    event(db, workspace, ch, f'human:{ME}', 100, metadata={'target_agents': ['agent-alpha']})
+    event(db, workspace, ch, agent, 110, kind='status')
+    # Set while working on ME's request; a later request by someone else does not take it over.
+    event(db, workspace, ch, f'human:{OTHER}', 200, metadata={'target_agents': ['agent-alpha']})
+    assert timer_requester(*args, 150) == ME
+    assert timer_requester(*args, 250) == OTHER
+    assert timer_requester(*args, 50) is None
+    assert timer_requester(db, workspace['id'], ch, 'openagents:someone-else', 250) is None
+    # The fired timer carries the requester, so the reply to it is attributed
+    # and a timer set during that reply still belongs to the same person.
+    fired = event(db, workspace, ch, 'system:timer', 300, metadata={'target_agents': ['agent-alpha'], 'requester_email': ME})
+    assert reply_requester(db, workspace['id'], agent, f'channel/{ch}', {'in_reply_to': fired.id}) == ME
+    assert reply_requester(db, workspace['id'], agent, f'channel/{ch}', {}) is None  # two people asked since its last answer
+    event(db, workspace, ch, agent, 310, metadata={'requester_email': ME})
+    assert timer_requester(*args, 320) == ME
 
 
 def test_thirty_day_boundary_preserves_read_marker_and_history(db, workspace, monkeypatch):
@@ -214,3 +237,26 @@ def test_a_first_load_too_large_for_one_request_is_finished_by_the_next_polls(db
     second = thread_activity(db, workspace['id'], many, markers, ME)
     assert len(second) == len(many) and second[ch.name]['unread_count'] == 1
     assert kept.scans[-1] == {ch.name: old} and len(kept.scans[-2]) == 2 * ta.COLD_BATCH
+
+
+def test_a_fired_timer_names_the_person_the_agent_was_working_for(client, workspace, db, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from app import database
+    from app.main import _fire_due
+    from app.models import TimerRecord
+    from tests.conftest import TestingSessionLocal
+    name = workspace['channel']['name']
+    now = datetime.now(timezone.utc)
+    asked = int((now - timedelta(minutes=10)).timestamp() * 1000)
+    event(db, workspace, name, f'human:{ME}', asked, metadata={'target_agents': ['agent-alpha']})
+    db.add(TimerRecord(workspace_id=workspace['id'], channel_name=name, created_by='openagents:agent-alpha',
+                       message='Check the build', delay_seconds=300, created_at=now - timedelta(minutes=9),
+                       fires_at=now - timedelta(minutes=4), status='active'))
+    db.commit()
+    monkeypatch.setattr(database, 'SessionLocal', TestingSessionLocal)
+    asyncio.run(_fire_due())
+    db.expire_all()
+    fired = db.query(EventRecord).filter_by(network_id=workspace['id'], source='system:timer').one()
+    assert fired.metadata_['requester_email'] == ME
+    assert fired.metadata_['target_agents'] == ['agent-alpha']

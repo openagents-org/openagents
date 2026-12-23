@@ -20,7 +20,7 @@ import { newDesktopAgentReply } from './desktop-agent-reply';
 import { useUploadQueue } from '@/hooks/use-upload-queue';
 import { dmCounterpart, dmStopTargetAgentName, isMyAddress, myAddress } from './dm';
 import { dmUnreadCounts } from './dm-unread';
-import { threadUnreadState } from './thread-unread';
+import { threadOnScreen, threadUnreadState } from './thread-unread';
 import { adoptRemoteMarkers, queueRead } from './read-state';
 import { unreadCutoffMs } from './unread-window';
 import { useDiscoveryPolling } from '@/hooks/use-discovery-polling';
@@ -182,6 +182,8 @@ interface WorkspaceContextValue {
   stoppingSessionIds: Set<string>;
   completedSessionIds: Set<string>;
   monitorMode: boolean;
+  /** The thread opened full screen on the monitor wall, or null. */
+  setMonitorOpenSessionId: (sessionId: string | null) => void;
   /** Switch the threads view between the thread list and the monitor grid (kept per browser). */
   setMonitorMode: (on: boolean) => void;
   acknowledgeCompletion: (sessionId: string) => void;
@@ -403,6 +405,33 @@ export function WorkspaceProvider({
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [sessions, setSessions] = useState<WorkspaceSession[]>([]);
   const [currentSessionId, _setCurrentSessionId] = useState<string | null>(null);
+  // Monitor view is each person's own choice of how to look at their threads,
+  // kept in this browser. It used to be a workspace setting only an admin
+  // could change (under Experimental); that setting is still the starting
+  // point for someone who has not chosen yet.
+  const monitorKey = workspace?.workspaceId ? `${MONITOR_MODE_KEY}:${workspace.workspaceId}` : null;
+  const [monitorChoice, setMonitorChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!monitorKey) { setMonitorChoice(null); return; }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(monitorKey); } catch { /* storage unavailable */ }
+    setMonitorChoice(stored === null ? null : stored === '1');
+  }, [monitorKey]);
+  const monitorMode = monitorChoice ?? !!(workspace?.settings?.monitorMode);
+  const setMonitorMode = useCallback((on: boolean) => {
+    setMonitorChoice(on);
+    if (!monitorKey) return;
+    try { localStorage.setItem(monitorKey, on ? '1' : '0'); } catch { /* storage unavailable */ }
+  }, [monitorKey]);
+
+  // The thread on screen. On the monitor wall that is the tile opened full
+  // screen, or none: the selected thread stays selected behind the wall, and
+  // treating it as open kept it read, so its finished replies never showed.
+  const [monitorOpenSessionId, setMonitorOpenSessionId] = useState<string | null>(null);
+  const viewedSessionId = threadOnScreen(monitorMode, monitorOpenSessionId, currentSessionId);
+  const viewedSessionIdRef = useRef(viewedSessionId);
+  viewedSessionIdRef.current = viewedSessionId;
+
 
   // ── Thread read state ──
   // A thread is unread when it has messages newer than the last time the user
@@ -471,7 +500,7 @@ export function WorkspaceProvider({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onAttention = () => {
-      const sid = currentSessionIdRef.current;
+      const sid = viewedSessionIdRef.current;
       const at = sid ? lastReadRef.current[sid] : undefined;
       if (sid && at !== undefined && windowAttentive()) reportRead(sid, at);
     };
@@ -1050,7 +1079,8 @@ export function WorkspaceProvider({
       // On the web, ChatView handles the selected thread. On desktop, keep its
       // previous timestamp until the reply check completes below.
       // Other channels' timestamps are updated after successful preview fetch.
-      const currentSid = currentSessionIdRef.current;
+      // (Behind the monitor wall no ChatView is showing it.)
+      const currentSid = viewedSessionIdRef.current;
       if (currentSid && !host) {
         const currentCh = updated.find((ch) => ch.sessionId === currentSid);
         if (currentCh) lastKnownEventAtRef.current[currentSid] = currentCh.lastEventAt;
@@ -1880,8 +1910,8 @@ export function WorkspaceProvider({
   );
 
   const { counts: unreadThreadCounts, completed: ownCompletions } = useMemo(
-    () => threadUnreadState(sessions, lastReadBySession, currentSessionId),
-    [sessions, lastReadBySession, currentSessionId],
+    () => threadUnreadState(sessions, lastReadBySession, viewedSessionId),
+    [sessions, lastReadBySession, viewedSessionId],
   );
   useEffect(() => {
     setCompletedSessionIds(previous => previous.size === ownCompletions.size && [...previous].every(id => ownCompletions.has(id)) ? previous : ownCompletions);
@@ -1889,10 +1919,10 @@ export function WorkspaceProvider({
   const unreadSessionIds = useMemo(() => {
     const unread = new Set(Object.keys(unreadThreadCounts));
     for (const [channel, sig] of Object.entries(unreadSignals)) {
-      if (sig.mentions > 0 && channel !== currentSessionId && sessions.some(s => s.sessionId === channel)) unread.add(channel);
+      if (sig.mentions > 0 && channel !== viewedSessionId && sessions.some(s => s.sessionId === channel)) unread.add(channel);
     }
     return unread;
-  }, [unreadThreadCounts, unreadSignals, sessions, currentSessionId]);
+  }, [unreadThreadCounts, unreadSignals, sessions, viewedSessionId]);
 
   // DM unread: a DM signal (person DMs), or — for agent DMs, which raise no
   // signals — a last message from the other side newer than the read marker.
@@ -1960,7 +1990,7 @@ export function WorkspaceProvider({
         additions[session.sessionId] = activityAt(session);
       }
     }
-    const open = sessions.find((s) => s.sessionId === currentSessionId);
+    const open = sessions.find((s) => s.sessionId === viewedSessionId);
     if (open && (known[open.sessionId] || 0) < activityAt(open)) {
       additions[open.sessionId] = activityAt(open);
       // Server time, so other devices see everything shown here as read.
@@ -1969,28 +1999,28 @@ export function WorkspaceProvider({
     if (Object.keys(additions).length > 0) {
       persistRead({ ...known, ...additions });
     }
-  }, [sessions, currentSessionId, persistRead, activityAt, reportRead]);
+  }, [sessions, viewedSessionId, persistRead, activityAt, reportRead]);
 
   // Opening a thread / DM reads its signals. New signals for the open one are
   // read on arrival only while the window is focused — otherwise they stay
   // unread (and notify) until the user comes back to it.
   const prevSignalSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!currentSessionId) {
+    if (!viewedSessionId) {
       prevSignalSessionRef.current = null;
       return;
     }
-    const justOpened = prevSignalSessionRef.current !== currentSessionId;
-    prevSignalSessionRef.current = currentSessionId;
-    if (!unreadSignals[currentSessionId]) return;
+    const justOpened = prevSignalSessionRef.current !== viewedSessionId;
+    prevSignalSessionRef.current = viewedSessionId;
+    if (!unreadSignals[viewedSessionId]) return;
     const focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
-    if (justOpened || focused) markChannelSignalsRead(currentSessionId);
-  }, [currentSessionId, unreadSignals, markChannelSignalsRead]);
+    if (justOpened || focused) markChannelSignalsRead(viewedSessionId);
+  }, [viewedSessionId, unreadSignals, markChannelSignalsRead]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onFocus = () => {
-      const sid = currentSessionIdRef.current;
+      const sid = viewedSessionIdRef.current;
       if (sid && document.visibilityState === 'visible') markChannelSignalsRead(sid);
     };
     window.addEventListener('focus', onFocus);
@@ -2307,25 +2337,6 @@ export function WorkspaceProvider({
     }
   }, []);
 
-  // Monitor view is each person's own choice of how to look at their threads,
-  // kept in this browser. It used to be a workspace setting only an admin
-  // could change (under Experimental); that setting is still the starting
-  // point for someone who has not chosen yet.
-  const monitorKey = workspace?.workspaceId ? `${MONITOR_MODE_KEY}:${workspace.workspaceId}` : null;
-  const [monitorChoice, setMonitorChoice] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!monitorKey) { setMonitorChoice(null); return; }
-    let stored: string | null = null;
-    try { stored = localStorage.getItem(monitorKey); } catch { /* storage unavailable */ }
-    setMonitorChoice(stored === null ? null : stored === '1');
-  }, [monitorKey]);
-  const monitorMode = monitorChoice ?? !!(workspace?.settings?.monitorMode);
-  const setMonitorMode = useCallback((on: boolean) => {
-    setMonitorChoice(on);
-    if (!monitorKey) return;
-    try { localStorage.setItem(monitorKey, on ? '1' : '0'); } catch { /* storage unavailable */ }
-  }, [monitorKey]);
-
   const acknowledgeCompletion = useCallback((sessionId: string) => {
     markSessionRead(sessionId);
     setCompletedSessionIds((prev) => {
@@ -2390,6 +2401,7 @@ export function WorkspaceProvider({
         stoppingSessionIds,
         completedSessionIds,
         monitorMode,
+        setMonitorOpenSessionId,
         setMonitorMode,
         acknowledgeCompletion,
         agentModes,
