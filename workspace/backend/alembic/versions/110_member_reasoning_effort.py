@@ -3,8 +3,8 @@ from alembic import op
 
 # One nullable column without a default; old application versions ignore it.
 deployment_backward_compatible = True
-revision = "109"
-down_revision = "108"
+revision = "110"
+down_revision = "109"
 branch_labels = None
 depends_on = None
 
