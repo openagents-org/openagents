@@ -610,7 +610,7 @@ class WorkspaceApi {
     });
   }
 
-  async updateMember(agentName: string, updates: { description?: string; role?: string; enabled_skills?: Record<string, boolean>; display_name?: string; model?: string }): Promise<unknown> {
+  async updateMember(agentName: string, updates: { description?: string; role?: string; enabled_skills?: Record<string, boolean>; display_name?: string; model?: string; reasoning_effort?: string }): Promise<unknown> {
     return this.request(`/v1/workspaces/${this.workspaceId}/members/${agentName}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
@@ -1665,6 +1665,7 @@ class WorkspaceApi {
       description: a.description || null,
       enabledSkills: a.enabled_skills || null,
       model: a.model || null,
+      reasoningEffort: a.reasoning_effort,
       status: a.status,
       lastHeartbeatAt: null,
       joinedAt: null,

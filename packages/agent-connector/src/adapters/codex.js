@@ -1009,7 +1009,7 @@ class CodexAdapter extends BaseAdapter {
           '-c', `model_providers.openagents.env_key=${q('OPENAI_API_KEY')}`,
           '-c', `model_providers.openagents.wire_api=${q('responses')}`,
         );
-        if (this._customProvider.reasoningEffort) {
+        if (this._customProvider.reasoningEffort && !this.workspaceEffort) {
           cmd.push('-c', `model_reasoning_effort=${q(this._customProvider.reasoningEffort)}`);
         }
       }
@@ -1018,6 +1018,12 @@ class CodexAdapter extends BaseAdapter {
         // The owner's own model provider, which --ignore-user-config dropped.
         const own = this._guestModelArgs();
         cmd.push(...(effectiveModel ? own.filter((arg, i) => !(arg.startsWith('model=') || own[i + 1]?.startsWith('model='))) : own));
+      }
+
+      // Workspace-picked effort (agent profile panel). After the provider and
+      // guest args, so it wins over an effort either of them carries.
+      if (this.workspaceEffort) {
+        cmd.push('-c', `model_reasoning_effort=${JSON.stringify(this.workspaceEffort)}`);
       }
 
       // Working directory
