@@ -163,6 +163,91 @@ def test_completion_still_arbitrates_non_explicit_replies(db, setup):
     assert model.await_count == 1
 
 
+@pytest.mark.parametrize('permission', ['no', 'approval'])
+@pytest.mark.parametrize('form', ['mention', 'metadata'])
+def test_explicit_handoff_never_grants_permission(db, setup, monkeypatch, permission, form):
+    """An explicit hand-off wakes only agents the latest requester may use."""
+    ws, ch, _, model = setup
+    monkeypatch.setattr(routing, 'request_access', lambda *args: permission)
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}',
+                        '@agent-worker please review.' if form == 'mention' else 'Handing off for review.')
+    if form == 'metadata':
+        event.metadata['explicit_targets'] = ['agent-worker']
+    assert route(db, setup, event) == ['__no_response__']
+    model.assert_not_awaited()
+
+
+def test_explicit_handoff_cannot_bypass_required_approval(db, setup):
+    from app.models import WorkspaceMember
+    ws, ch, _, model = setup
+    db.get(WorkspaceMember, (ws.id, 'agent-worker')).request_approver_email = ws.creator_email
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}', '@agent-worker please review.')
+    assert route(db, setup, event) == ['__no_response__']
+    model.assert_not_awaited()
+
+
+@pytest.mark.parametrize('form', ['mention', 'metadata'])
+def test_explicit_handoff_cannot_pull_in_an_agent_outside_the_thread(db, setup, form):
+    from app.models import ChannelMember, WorkspaceMember
+    ws, ch, _, model = setup
+    db.add(WorkspaceMember(workspace_id=ws.id, agent_name='outsider', role='member', status='online',
+                           owner_email='someone-else@example.com'))
+    db.flush()
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}',
+                        '@outsider please review.' if form == 'mention' else 'Handing off for review.')
+    if form == 'metadata':
+        # The participant the requester may use is still reached.
+        event.metadata['explicit_targets'] = ['outsider', 'agent-worker']
+    assert route(db, setup, event) == (['__no_response__'] if form == 'mention' else ['agent-worker'])
+    assert db.get(ChannelMember, (ch.id, 'outsider')) is None
+    model.assert_not_awaited()
+
+
+def test_explicit_handoff_with_no_allowed_target_is_an_ordinary_completion(db, setup):
+    """With every explicit target dropped, completion routing decides as before."""
+    from app.models import ChannelMember, WorkspaceMember
+    ws, ch, _, model = setup
+    db.add(WorkspaceMember(workspace_id=ws.id, agent_name='outsider', role='member', status='online',
+                           owner_email='someone-else@example.com'))
+    db.flush()
+    event = completion(ws, ch, content='@outsider please review the OAuth change.')
+    assert route(db, setup, event) == ['agent-worker']
+    assert model.await_count == 1
+    assert db.get(ChannelMember, (ch.id, 'outsider')) is None
+
+
+def test_explicit_handoffs_stop_at_the_hop_limit(db, setup, monkeypatch):
+    ws, ch, _, model = setup
+    monkeypatch.setattr(config, 'COMPLETION_ROUTING_MAX_HANDOFFS', 4)
+    for i in range(6):
+        sender, other = ('agent-master', 'agent-worker') if i % 2 == 0 else ('agent-worker', 'agent-master')
+        event = _make_event('openagents:' + sender, f'channel/{ch.name}', f'@{other} your turn ({i})')
+        targets = route(db, setup, event)
+        persist(db, ws, event, 101 + i)
+        if i < 4:
+            assert targets == [other]
+        else:
+            assert targets == ['__no_response__']
+            assert event.metadata['loop_guard'] == 'agent_handoff'
+    model.assert_not_awaited()
+
+
+def test_explicit_handoff_respects_a_stopped_thread(db, setup, monkeypatch):
+    ws, ch, _, model = setup
+    monkeypatch.setattr('app.mods.workspace_mod._agent_chat_stopped', lambda *args: True)
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}', '@agent-worker please review.')
+    assert route(db, setup, event) == ['__no_response__']
+
+
+def test_explicit_handoff_is_unfiltered_with_completion_routing_off(db, setup, monkeypatch):
+    """The candidate rule belongs to completion routing; off, nothing changes."""
+    ws, ch, _, model = setup
+    monkeypatch.setattr(config, 'COMPLETION_ROUTING_ENABLED', False)
+    monkeypatch.setattr(routing, 'request_access', lambda *args: 'no')
+    event = _make_event('openagents:agent-master', f'channel/{ch.name}', '@agent-worker please review.')
+    assert route(db, setup, event) == ['agent-worker']
+
+
 def test_parallel_assignees_finish_before_followup_decision(db, setup):
     ws, ch, root, model = setup
     root.metadata_ = {'target_agents': ['agent-master', 'agent-worker']}
