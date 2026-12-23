@@ -951,10 +951,14 @@ const NO_SESSION_FLAG = {
   codex: '--ephemeral',
 };
 
-/** `args` with the type's no-session flag, just before the test prompt. */
+/**
+ * `args` with the type's no-session flag, just before the test prompt. The
+ * same array when the registry entry already has it: Codex refuses the flag
+ * given twice ("cannot be used multiple times").
+ */
 function withoutSession(type, args) {
   const flag = NO_SESSION_FLAG[type];
-  if (!flag || args[args.length - 1] !== PROBE_PROMPT) return args;
+  if (!flag || args.includes(flag) || args[args.length - 1] !== PROBE_PROMPT) return args;
   return [...args.slice(0, -1), flag, PROBE_PROMPT];
 }
 

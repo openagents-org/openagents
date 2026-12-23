@@ -79,6 +79,20 @@ for (const type of Object.keys(FLAG)) {
       assert.deepEqual(cli.runs()[0].slice(-2), [FLAG[type], 'hi']);
     });
 
+    // A registry of the user's own, or a later one of ours. Codex 0.177.3
+    // refuses the flag given twice, before any model call.
+    it('gives the flag once when the registry already has it', async () => {
+      const own = REGISTRY.find((e) => e.name === type);
+      const args = Object.freeze([...own.probe.args.slice(0, -1), FLAG[type], 'hi']);
+      const cli = fakeCli(type);
+      const r = await probe(type, cli, { entry: { ...own, probe: { ...own.probe, args } } });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(cli.runs().length, 1);
+      assert.equal(cli.runs()[0].filter((a) => a === FLAG[type]).length, 1, cli.runs()[0].join(' '));
+      assert.equal(cli.runs()[0].at(-1), 'hi');
+      assert.equal(cli.sessions(), 0);
+    });
+
     it('still tests a CLI too old to know the flag', async () => {
       const cli = fakeCli(type, { old: true });
       const r = await probe(type, cli);
