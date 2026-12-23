@@ -1198,7 +1198,8 @@ async function probeAgentType(connector, type, opts = {}) {
     // Exit 0 does not mean the model answered: CodeBuddy ends a failed model
     // call that way, with the error on stderr. Read as "no response" without
     // looking, a proxy that drops every connection sent people to run the CLI
-    // by hand (WorkBuddy, 2026-12-22).
+    // by hand (WorkBuddy, 2026-12-22). `output` is already without the notices
+    // (withoutProbeNoise above), as classifyFailure reads it.
     let code = res.code === 0 && !res.timedOut && !res.spawnError
       ? classifyOutputText(output.toLowerCase()) || CODE.EMPTY_RESPONSE
       : classifyFailure(output, res);

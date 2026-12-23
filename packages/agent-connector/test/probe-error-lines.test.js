@@ -299,6 +299,27 @@ describe('connection test: a proxy that drops the TLS handshake', () => {
     assert.equal((await run('console.error("bye")')).code, CODE.EMPTY_RESPONSE);
   });
 
+  it('does not take a notice for the error when a CLI exits 0 having said nothing else', async () => {
+    const run = (script) => probeAgentType({
+      registry: { getEntry: () => ({ name: 'codebuddy', label: 'WorkBuddy', probe: { args: ['-e', script], timeout_s: 30 } }) },
+      getAgentEnv: () => ({}),
+      resolveAgentEnv: (_t, e) => e,
+      healthCheck: () => ({ installed: true, ready: true, binary: process.execPath }),
+    }, 'codebuddy');
+    // Harmless lines that happen to hold a word a rule knows.
+    for (const notice of [
+      'hook: billing check answered 402 payment required',
+      'mcp startup: failed: billing: 401 Unauthorized, invalid api key',
+      'Warning: this sign-in ends between 2026-12-24 and 2026-12-26. Run claude auth login before then.',
+    ]) {
+      const r = await run(`console.error(${JSON.stringify(notice)})`);
+      assert.equal(r.code, CODE.EMPTY_RESPONSE, `${notice} -> ${JSON.stringify(r)}`);
+    }
+    // The same words outside a notice are the reason.
+    const told = await run('console.error("Error: 401 Unauthorized, invalid api key")');
+    assert.notEqual(told.code, CODE.EMPTY_RESPONSE, JSON.stringify(told));
+  });
+
   it('keeps the start of the reason and leaves the proxy settings out', () => {
     const message = msg({ stderr }, CODE.NETWORK);
     assert.ok(message.startsWith(TLS), message);
