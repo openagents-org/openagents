@@ -7,6 +7,10 @@ on:
         description: "Sign Windows EXE/MSI via SignPath (Foundation OSS production cert)"
         type: boolean
         default: false
+      hosted_frontend:
+        description: "Pack the hosted Workspace front end (as release installers do) instead of building this repository's own"
+        type: boolean
+        default: false
   push:
     tags:
       - 'launcher-v*'
@@ -15,6 +19,15 @@ on:
 permissions:
   contents: write
   actions: read   # lets the SignPath connector read the job and download the artifact
+
+env:
+  # Which Workspace front end the installer ships (packages/launcher/scripts/build-workspace.mjs).
+  # A release tag packs the hosted one: the build the hosted repository
+  # (acenta-ai/openagents-cloud) last published to the feed installed launchers
+  # update from, accepted only when its signature verifies against the keys the
+  # launcher is compiled with. Release the hosted front end first, then tag.
+  # A manual run builds this repository's own unless asked otherwise.
+  OPENAGENTS_WORKSPACE_BUNDLE: ${{ (github.event_name == 'push' || inputs.hosted_frontend) && 'hosted' || 'source' }}
 
 jobs:
   # Fails a launcher-v* tag whose version has no release notes, or whose notes
