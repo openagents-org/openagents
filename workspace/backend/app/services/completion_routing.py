@@ -140,6 +140,38 @@ def latest_human(db, workspace_id, target):
     ).order_by(EventRecord.timestamp.desc(), EventRecord.id.desc()).limit(1).execution_options(populate_existing=True)).scalar_one_or_none()
 
 
+def may_continue(db, workspace, channel, member, requester):
+    """Require already-approved access for automatic continuation. The router
+    cannot grant or broaden rights; thread-only permission stays independent."""
+    return (member.status != 'removed' and not member.request_approver_email
+            and request_access(db, workspace.id, channel, member, requester) == 'yes')
+
+
+def authorized_candidates(db, workspace, channel, sender, requester):
+    """Thread participants, other than the sender, that may continue the
+    requester's work without a new permission or approval."""
+    members = db.execute(select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == workspace.id, WorkspaceMember.status != 'removed',
+        WorkspaceMember.agent_name.in_([p.agent_name for p in channel.participants or []]),
+    )).scalars().all()
+    return [m for m in members if m.agent_name != sender
+            and may_continue(db, workspace, channel, m, requester)]
+
+
+def authorized_handoff_targets(db, workspace, channel, event, names):
+    """The agents among ``names`` that an agent's explicit hand-off may wake
+    while completion routing is on: the same candidates completion routing
+    would consider for the latest human requester. An explicit hand-off is no
+    more able to broaden rights than the router is."""
+    root = latest_human(db, workspace.id, event.target)
+    requester = sender_email(root) if root else None
+    if not requester:
+        return []
+    sender = event.source.removeprefix('openagents:')
+    allowed = {m.agent_name for m in authorized_candidates(db, workspace, channel, sender, requester)}
+    return [name for name in names if name in allowed]
+
+
 async def completion_targets(db, workspace, channel, event):
     """Called only for dynamic conversation channels when the flag is enabled."""
     meta = event.metadata
@@ -192,14 +224,7 @@ async def completion_targets(db, workspace, channel, event):
     if pending:
         return finish('wait', 'Waiting for the other assigned agents to finish.')
 
-    members = db.execute(select(WorkspaceMember).where(
-        WorkspaceMember.workspace_id == workspace.id, WorkspaceMember.status != 'removed',
-        WorkspaceMember.agent_name.in_([p.agent_name for p in channel.participants or []]),
-    )).scalars().all()
-    # Require already-approved access for automatic continuation. The router
-    # cannot grant or broaden rights; thread-only permission stays independent.
-    candidates = [m for m in members if m.agent_name != sender and not m.request_approver_email
-                  and request_access(db, workspace.id, channel, m, requester) == 'yes']
+    candidates = authorized_candidates(db, workspace, channel, sender, requester)
     if not candidates:
         state['finished'] = True
         return finish('wait', 'No other agent is authorized to continue this request.')
@@ -231,8 +256,8 @@ async def completion_targets(db, workspace, channel, event):
     for member in candidates:
         db.refresh(member)
     current_members = set(db.execute(select(ChannelMember.agent_name).where(ChannelMember.channel_id == channel.id)).scalars())
-    names = [m.agent_name for m in candidates if m.agent_name in current_members and m.status != 'removed' and not m.request_approver_email
-             and request_access(db, workspace.id, channel, m, requester) == 'yes']
+    names = [m.agent_name for m in candidates if m.agent_name in current_members
+             and may_continue(db, workspace, channel, m, requester)]
     if not names:
         state['finished'] = True
         return finish('wait', 'Access changed while choosing the next agent.')
