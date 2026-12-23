@@ -2775,6 +2775,10 @@ export const messages: Messages = {
     noMessages: '还没有消息',
     threadFallback: '会话',
     thinking: '思考中…',
+    workingFor: '工作中 · {time}',
+    workingNow: '工作中',
+    finishedAgo: '已完成 · {time}',
+    noReplyYet: '尚未回复',
     compacting: '整理中…',
   },
 

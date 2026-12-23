@@ -2807,6 +2807,10 @@ export const messages = {
     noMessages: 'No messages yet',
     threadFallback: 'Thread',
     thinking: 'thinking...',
+    workingFor: 'Working · {time}',
+    workingNow: 'Working',
+    finishedAgo: 'Finished · {time}',
+    noReplyYet: 'No reply yet',
     compacting: 'Vibing...',
   },
 

@@ -145,8 +145,15 @@ export function MonitorGrid() {
   // What the wall is showing, in the header: how many of the threads are on
   // it, and how many of all threads are working or finished and unopened —
   // including ones that did not make the grid.
-  const workingCount = activeSessions.filter((s) => activeSessionIds.has(s.sessionId)).length;
-  const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
+  // A tile's own messages can show work a few seconds before the workspace's
+  // list does; the header counts what the tiles show.
+  const isWorking = (id: string) => {
+    if (activeSessionIds.has(id)) return true;
+    const kind = tileData[id]?.lastAgentMessage?.messageType;
+    return kind === 'status' || kind === 'thinking';
+  };
+  const workingCount = activeSessions.filter((s) => isWorking(s.sessionId)).length;
+  const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !isWorking(s.sessionId)).length;
   const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
 
 
