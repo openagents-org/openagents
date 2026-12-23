@@ -68,6 +68,30 @@ def reply_requester(db, workspace_id, source, target, metadata):
     return next(iter(requesters)) if len(requesters) == 1 else None
 
 
+
+def timer_requester(db, workspace_id, channel_name, source, set_at_ms):
+    """The person an agent was working for when it set a timer.
+
+    The agent's reply to its own timer continues that person's request, so
+    it is attributed to them: otherwise the thread never shows as finished
+    for the one who asked. Read from the newest message up to the moment the
+    timer was set that was either routed to the agent or its own answer; a
+    timer set outside anyone's request stays unattributed.
+    """
+    agent = source.removeprefix('openagents:')
+    rows = db.execute(select(EventRecord).where(
+        EventRecord.network_id == workspace_id, EventRecord.target == f'channel/{channel_name}',
+        EventRecord.type == 'workspace.message.posted', EventRecord.timestamp <= set_at_ms,
+    ).order_by(EventRecord.timestamp.desc()).limit(200)).scalars()
+    for row in rows:
+        if (row.payload or {}).get('message_type', 'chat') != 'chat':
+            continue
+        metadata = row.metadata_ or {}
+        if row.source == source or agent in (metadata.get('target_agents') or []):
+            return sender_email(row) or metadata.get('requester_email') or None
+    return None
+
+
 # Clients display "99+" above 99, so a thread's unread count (and the
 # "your request was answered" completion time) only looks at its newest
 # UNREAD_CAP unread messages instead of up to 30 days of history.
