@@ -1,5 +1,6 @@
 import json
 import uuid
+from types import SimpleNamespace
 import pytest
 from app.models import Channel, EventRecord
 from app.services.thread_activity import reply_requester, thread_activity
@@ -103,3 +104,113 @@ def test_unread_counts_stop_at_the_cap_clients_display_as_99_plus(db, workspace)
     assert activity['completion_at'] is None, 'only the newest UNREAD_CAP unread messages are read'
     event(db, workspace, ch.name, 'openagents:agent-alpha', 1000, metadata={'requester_email': ME})
     assert thread_activity(db, workspace['id'], [ch], {ch.name: 100}, ME)[ch.name]['completion_at'] == 1000
+
+
+@pytest.fixture
+def kept(monkeypatch):
+    """An in-memory stand-in for Redis, plus a record of where each scan started."""
+    import app.services.thread_activity as ta
+    store, scans = {}, []
+    monkeypatch.setattr(ta.cache, 'get_bytes', store.get)
+    monkeypatch.setattr(ta.cache, 'set_bytes', lambda key, value, ttl: store.__setitem__(key, value))
+    scan = ta._thread_activity_python
+
+    def recorded(db, workspace_id, markers, *rest):
+        scans.append(dict(markers))
+        return scan(db, workspace_id, markers, *rest)
+    monkeypatch.setattr(ta, '_thread_activity_python', recorded)
+    clock = SimpleNamespace(now=10_000_000, store=store, scans=scans)
+    monkeypatch.setattr(ta, '_now_ms', lambda: clock.now)
+    return clock
+
+
+def test_a_later_poll_only_reads_what_arrived_since_the_last_one(db, workspace, kept):
+    from app.services.thread_activity import SETTLE_MS
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first()
+    old = kept.now - 10 * SETTLE_MS
+    event(db, workspace, ch.name, f'human:{OTHER}', old + 1)
+    event(db, workspace, ch.name, 'openagents:agent-alpha', old + 2, metadata={'requester_email': ME})
+    for ts in range(old + 3, old + 40):
+        event(db, workspace, ch.name, 'openagents:agent-alpha', ts, kind='status')
+    poll = lambda at=old: thread_activity(db, workspace['id'], [ch], {ch.name: at}, ME)[ch.name]
+    assert poll() == {'read_at': old, 'unread_count': 2, 'completion_at': old + 2}
+    assert kept.scans == [{ch.name: old}]
+
+    kept.now += 5_000
+    event(db, workspace, ch.name, f'human:{OTHER}', kept.now - 1)
+    assert poll() == {'read_at': old, 'unread_count': 3, 'completion_at': old + 2}
+    assert kept.scans[-1] == {ch.name: kept.now - 5_000 - SETTLE_MS}, 'starts where the first poll settled'
+    # The newest message is inside the settle window: read again, counted once.
+    kept.now += 5_000
+    assert poll()['unread_count'] == 3
+    # Once settled it is stored and no longer read.
+    kept.now += 2 * SETTLE_MS
+    assert poll()['unread_count'] == 3
+    kept.now += 1_000
+    assert poll()['unread_count'] == 3
+    assert kept.scans[-1][ch.name] > kept.now - 2 * SETTLE_MS
+
+    # Reading the thread moves the marker: the stored count is not reused.
+    assert poll(old + 2) == {'read_at': old + 2, 'unread_count': 1, 'completion_at': None}
+    assert kept.scans[-1] == {ch.name: old + 2}
+    # Another person has their own count.
+    mine = thread_activity(db, workspace['id'], [ch], {ch.name: old}, OTHER)[ch.name]
+    assert mine['unread_count'] == 1 and kept.scans[-1] == {ch.name: old}
+
+
+def test_a_row_stamped_late_is_still_counted_and_everything_is_recounted_in_time(db, workspace, kept):
+    from app.services.thread_activity import RECOUNT_MS, SETTLE_MS
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first()
+    old = kept.now - 10 * SETTLE_MS
+    poll = lambda: thread_activity(db, workspace['id'], [ch], {ch.name: old}, ME)[ch.name]['unread_count']
+    assert poll() == 0
+    # Committed after that poll, with a timestamp from just before it.
+    event(db, workspace, ch.name, f'human:{OTHER}', kept.now - SETTLE_MS + 500)
+    kept.now += 1_000
+    assert poll() == 1
+    # A row dated before anything stored (imported history) waits for the recount.
+    event(db, workspace, ch.name, f'human:{OTHER}', old + 5)
+    kept.now += 1_000
+    assert poll() == 1
+    kept.now += RECOUNT_MS
+    assert poll() == 2 and kept.scans[-1] == {ch.name: old}
+
+
+def test_stored_counts_respect_the_cap_and_first_loads_go_in_groups(db, workspace, kept):
+    from app.services.thread_activity import COLD_BATCH, SETTLE_MS, UNREAD_CAP
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first()
+    old = kept.now - 10 * SETTLE_MS
+    for ts in range(old + 1, old + 1 + UNREAD_CAP + 20):
+        event(db, workspace, ch.name, f'human:{OTHER}', ts)
+    poll = lambda: thread_activity(db, workspace['id'], [ch], {ch.name: old}, ME)[ch.name]
+    assert poll()['unread_count'] == UNREAD_CAP
+    kept.now += 1_000
+    event(db, workspace, ch.name, 'openagents:agent-alpha', kept.now - 1, metadata={'requester_email': ME})
+    assert poll() == {'read_at': old, 'unread_count': UNREAD_CAP, 'completion_at': kept.now - 1}
+
+    many = [SimpleNamespace(name=f'bulk-{i}') for i in range(COLD_BATCH + 3)]
+    kept.scans.clear()
+    thread_activity(db, workspace['id'], many, {c.name: old for c in many}, ME)
+    assert [len(s) for s in kept.scans] == [COLD_BATCH, 3]
+    kept.now += 1_000
+    thread_activity(db, workspace['id'], many, {c.name: old for c in many}, ME)
+    assert [len(s) for s in kept.scans][2:] == [COLD_BATCH + 3], 'once counted, one query covers them all'
+
+
+def test_a_first_load_too_large_for_one_request_is_finished_by_the_next_polls(db, workspace, kept, monkeypatch):
+    import app.services.thread_activity as ta
+    ch = db.query(Channel).filter_by(workspace_id=workspace['id']).first()
+    old = kept.now - 10 * ta.SETTLE_MS
+    event(db, workspace, ch.name, f'human:{OTHER}', old + 1)
+    many = [SimpleNamespace(name=f'bulk-{i}') for i in range(2 * ta.COLD_BATCH)] + [ch]
+    markers = {c.name: old for c in many}
+    # Every group of first counts takes two fifths of the budget.
+    ticks = iter(range(1000))
+    monkeypatch.setattr(ta, 'monotonic', lambda: next(ticks) * ta.COLD_BUDGET_MS * 0.4 / 1000)
+    first = thread_activity(db, workspace['id'], many, markers, ME)
+    assert len(first) == 2 * ta.COLD_BATCH and ch.name not in first, 'no answer rather than a wrong zero'
+    assert all(entry == {'read_at': old, 'unread_count': 0, 'completion_at': None} for entry in first.values())
+    kept.now += 1_000
+    second = thread_activity(db, workspace['id'], many, markers, ME)
+    assert len(second) == len(many) and second[ch.name]['unread_count'] == 1
+    assert kept.scans[-1] == {ch.name: old} and len(kept.scans[-2]) == 2 * ta.COLD_BATCH

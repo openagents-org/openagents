@@ -113,7 +113,7 @@ export class HealthResolver {
    * clear "click Login" hint rather than a misleading "Ready"; unknown (probe
    * failed/timed out) ⇒ optimistic Ready so a working agent is never blocked.
    */
-  hostedLoginHealth(type: string): Record<string, unknown> {
+  hostedLoginHealth(type: string, instanceEnv?: Record<string, string>): Record<string, unknown> {
     if (!this.deps.isInstalled(type)) {
       return {
         installed: false,
@@ -126,12 +126,12 @@ export class HealthResolver {
     }
     const signedIn = this.deps.loginIsAuthed(type)
     // A saved key is a valid alternative to the browser sign-in here — Cursor
-    // accepts CURSOR_API_KEY, and reconcileAgentHealth has always honored it
+    // accepts GROK_BUILD_API_KEY, and reconcileAgentHealth has always honored it
     // for the per-agent verdict. This per-TYPE verdict didn't, which nobody
     // could hit while the field was hidden; now that it's reachable, "signed
     // out" alone must not read as unusable or a user who just pasted a key
     // watches the badge stay red.
-    const hasKey = this.hasConfiguredCredentials(type)
+    const hasKey = !isCliLogin(instanceEnv) && this.hasConfiguredCredentials(type)
     if (signedIn === false && !hasKey) {
       return {
         installed: true,
@@ -265,9 +265,12 @@ export class HealthResolver {
     // Hosted-login agents (e.g. Cursor, Hermes) sign in through their own CLI,
     // not an API key the launcher collects. Readiness = installed + signed in
     // (or, where the CLI accepts one, an API key set in env). A power user who
-    // set CURSOR_API_KEY skips the browser login, so honor that before login.
+    // set GROK_BUILD_API_KEY skips the browser login, so honor that before login.
     const hostedLogin = HOSTED_LOGIN_AGENTS[type]
     if (hostedLogin) {
+      // A signed-in instance never receives the type's saved key. The cached
+      // type verdict can be API-key-ready while this instance uses CLI auth.
+      if (isCliLogin(instanceEnv)) return this.hostedLoginHealth(type, instanceEnv)
       const hasApiKey =
         !!(
           hostedLogin.apiKeyEnv &&

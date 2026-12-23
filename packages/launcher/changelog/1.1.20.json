@@ -30,6 +30,17 @@
     {
       "type": "improvement",
       "title": {
+        "en": "Cursor is now Grok Build",
+        "zh": "Cursor 已更名为 Grok Build"
+      },
+      "description": {
+        "en": "Installs, signs in and runs through the new grok CLI; existing agents and settings keep working.",
+        "zh": "改用新的 grok 命令行安装、登录和运行，已有智能体和设置不受影响。"
+      }
+    },
+    {
+      "type": "improvement",
+      "title": {
         "en": "Tidier update notices and notifications",
         "zh": "更新提示与通知更简洁"
       }

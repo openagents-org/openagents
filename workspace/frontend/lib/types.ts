@@ -1002,6 +1002,40 @@ export interface AcentaOffer {
 }
 
 /** An agent whose runtime a provider hosts; it joins like any other agent. */
+export type ExternalAgentApp = 'chatgpt' | 'grok' | 'claude' | 'meta' | 'other';
+
+/** An agent that lives in another app and takes part here through the MCP endpoint. */
+export interface ExternalAgent {
+  agentName: string;
+  displayName: string;
+  app: ExternalAgentApp;
+  appLabel: string;
+  ownerEmail: string;
+  /** The signed-in person owns it; the fields below `createdAt` are theirs only. */
+  mine: boolean;
+  linked: boolean;
+  linkedAt: string | null;
+  /** How a mention reaches it: pushed (webhook, events) or read on its next check-in. */
+  delivery: 'webhook' | 'events' | 'check_in';
+  lastSeenAt: string | null;
+  createdAt: string | null;
+  linkedClientName?: string | null;
+  webhookUrl?: string | null;
+  hasWebhookKey?: boolean;
+  lastDeliveryAt?: string | null;
+  lastDeliveryError?: string | null;
+  pending?: number;
+  linkCodePending?: boolean;
+}
+
+/** What the owner needs to connect the other app: shown once, when a link code is issued. */
+export interface ExternalAgentSetup extends ExternalAgent {
+  linkCode: string;
+  linkCodeExpiresAt: string | null;
+  mcpUrl: string;
+  setupMessage: string;
+}
+
 export interface HostedAgent {
   agentName: string;
   displayName: string;
@@ -1046,6 +1080,28 @@ export interface ONMEvent {
   metadata: Record<string, unknown>;
   timestamp: number;
   visibility: string;
+}
+
+/** One thread-list search hit: the newest matching message in a thread. */
+export interface MessageSearchHit {
+  id: string;
+  /** Thread-list id: a channel's name, or `dm:<a>,<b>` for a direct message. */
+  thread: string;
+  target: string;
+  timestamp: number;
+  /** One-line excerpt around the match. */
+  snippet: string;
+}
+
+export interface MessageSearchPage {
+  hits: MessageSearchHit[];
+  /** Pass back to search further back while `has_more` (null = from the newest). */
+  next_cursor: string | null;
+  has_more: boolean;
+  /** Timestamp (ms) the search has covered back to. */
+  scanned_until: number | null;
+  /** The last slice took too long; `next_cursor` retries it. */
+  timed_out: boolean;
 }
 
 export interface EventPollResponse {

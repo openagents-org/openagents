@@ -342,10 +342,10 @@ const LAUNCHER_AUTH_OVERRIDES: Record<
 /**
  * Agents that authenticate through their OWN hosted login flow (a browser /
  * device sign-in built into the CLI), not an API key the launcher collects or
- * can probe. Cursor is the canonical example — `cursor-agent` signs in via
- * Cursor's service, so there is no key endpoint to "Test connection" against and
- * no env for the user to fill in. The launcher cannot capture the token (the CLI
- * stores it locally, e.g. under ~/.cursor); it can only drive the CLI's own
+ * can probe. Grok Build (formerly Cursor) is the canonical example — `grok`
+ * signs in via its own service, so there is no key endpoint to "Test connection"
+ * against and no env for the user to fill in. The launcher cannot capture the
+ * token (the CLI stores it locally, e.g. ~/.grok/auth.json); it can only drive the CLI's own
  * `login` command and read its `status`. For these agents the launcher:
  *   • shows no API-key config (getEnvFields → []), so the post-install wizard
  *     and the Configure dialog skip the "Save & test connection" step that can
@@ -360,10 +360,10 @@ const LAUNCHER_AUTH_OVERRIDES: Record<
  *     showed "Installed".
  *
  * `apiKeyEnv` lets a power user skip the browser login by setting that env var
- * (Cursor accepts CURSOR_API_KEY); when present the agent is ready without a
+ * (Grok Build accepts GROK_BUILD_API_KEY); when present the agent is ready without a
  * `status` probe. `statusArgs` is run against the resolved binary; sign-in is
  * derived from its output (see `loginVerdict`) via either or both of:
- *   • `loggedOutPattern` — match ⇒ signed OUT (for terse CLIs like Cursor whose
+ *   • `loggedOutPattern` — match ⇒ signed OUT (for terse CLIs like Grok Build whose
  *     status is just "Not logged in" vs an account line);
  *   • `loggedInPattern`  — match ⇒ signed IN (for verbose CLIs like Hermes whose
  *     status always lists "not logged in" for every unconfigured provider, so a
@@ -421,8 +421,8 @@ export interface HostedLoginSpec {
   credsGuard?: (creds: unknown, env: Record<string, string>) => boolean
   // Env vars wiped when the user signs in via the browser flow. Hosted-login
   // agents have no env UI (getEnvFields → []), so any saved value is stale
-  // leftover that overrides the login session — e.g. an invalid CURSOR_API_KEY
-  // or CURSOR_MODEL from the old setup wizard, which is what broke the workspace
+  // leftover that overrides the login session — e.g. an invalid GROK_BUILD_API_KEY
+  // (CURSOR_API_KEY before the rename) or model from the old setup wizard, which is what broke the workspace
   // chat ("API key is invalid"). Clearing them lets the CLI use its own login +
   // account defaults.
   loginClearsEnv?: string[]
@@ -529,50 +529,86 @@ export const READY_REASON = {
   LOGIN_REQUIRED: "login_required",
 } as const
 
+/** A provider name as the report's sections spell it: "Z.AI / GLM" = "Z.AI/GLM". */
+const hermesName = (name: string): string => name.toLowerCase().replace(/[\s/]+/g, "")
+
 /**
  * Whether `hermes status` (ANSI and CRs already removed) describes a Hermes
- * that can answer. Its "Provider:" line names the provider Hermes resolved,
- * or "Auto" when none is configured. A custom endpoint keeps its key in
- * config.yaml, which the report does not list; any other provider's key is
- * listed under "◆ API Keys", "✓" when set. A provider with no line there is
- * taken as configured: the report has no way to say otherwise.
+ * that can answer.
+ *
+ * Hermes since 2026-10 prints a summary whose "Providers:" row lists the
+ * providers it holds credentials for; when that row is there it decides, and
+ * OpenAgents' own per-agent entries (openagents-<name>) do not count.
+ *
+ * Older Hermes has no such row and prints every section. Its "Provider:" line
+ * names the provider Hermes resolved, or "Auto" when none is configured, and
+ * naming a provider is not having its credentials: the provider's own
+ * "name  ✓/✗ …" row (under "◆ API Keys", "◆ API-Key Providers" or
+ * "◆ Auth Providers") has to carry the "✓". A custom endpoint keeps its key in
+ * config.yaml, which the report does not list, and a provider the report has
+ * no row for is taken as configured: the report has no way to say otherwise.
  */
 export function hermesReady(out: string): boolean {
   if (/✓\s*logged in/i.test(out)) return true
-  const provider = /^[ \t]*Provider:[ \t]+(.+?)[ \t]*$/m.exec(out)?.[1] ?? ""
-  if (!provider || /^auto$/i.test(provider)) return false
+  const row = /^[ \t]*Providers:[ \t]*(.*)$/m.exec(out)
+  if (row)
+    return row[1]
+      .split(",")
+      .map((p) => p.trim())
+      .some((p) => p && !/^openagents-/i.test(p) && !/^none connected$/i.test(p))
+  const provider = /^[ \t]*Provider:[ \t]+(\S.*?)[ \t]*$/m.exec(out)?.[1] ?? ""
+  if (!provider || /^(?:auto|none)$/i.test(provider)) return false
+  if (/^openagents-/i.test(provider)) return false
   if (/custom/i.test(provider)) return true
-  const keys = out.split("◆ API Keys")[1]?.split("◆")[0] ?? ""
-  const name = provider.toLowerCase()
-  const line = keys.split("\n").find((l) => l.trim().toLowerCase().startsWith(name))
-  return line ? line.includes("✓") : true
+  const name = hermesName(provider)
+  const own = out
+    .split("\n")
+    .map((line) => /^[ \t]*(\S.*?)[ \t]+([✓✗])(.*)$/.exec(line))
+    .filter((m): m is RegExpExecArray => !!m && hermesName(m[1]) === name)
+  if (!own.length) return true
+  // "✗ not logged in (Nous inference key configured)": no login, but a key
+  // Hermes answers with.
+  return own.some((m) => m[2] === "✓" || /key configured/i.test(m[3]))
 }
 
 export const HOSTED_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
+  // Grok Build (formerly Cursor; the type id stays `cursor`). `grok login`
+  // signs in through cursor.com; `whoami` answers "Not logged in" or
+  // "Logged in as …" — and so does the legacy cursor-agent, which has the
+  // same subcommand, so one check covers a device that has either CLI.
   cursor: {
-    loginCommand: "cursor-agent login",
-    statusArgs: ["status"],
+    loginCommand: "grok login",
+    statusArgs: ["whoami"],
     loggedOutPattern: /not logged in|not signed in|not authenticated|unauthenticated|logged out|signed out|login required|partially authenticated/i,
-    apiKeyEnv: "CURSOR_API_KEY",
-    // Only the KEY. CURSOR_MODEL used to be wiped alongside it, from back when
-    // the setup wizard could save a model Cursor no longer served and the CLI
-    // preferred that dead value over its account default. The model now comes
-    // from `cursor-agent --list-models` (the account's own list), so a chosen
+    // Saved as GROK_BUILD_API_KEY (the core reads one saved as CURSOR_API_KEY
+    // under that name too) and handed to grok as CURSOR_API_KEY, the name it
+    // reads (agent-connector env-renames.js, adapters/cursor.js).
+    apiKeyEnv: "GROK_BUILD_API_KEY",
+    // Only the KEY. The model used to be wiped alongside it, from back when
+    // the setup wizard could save a model the service no longer served and the
+    // CLI preferred that dead value over its account default. The model now
+    // comes from `grok --list-models` (the account's own list), so a chosen
     // model is a deliberate setting — clearing it on every sign-in check meant
     // the picker could never stick.
-    loginClearsEnv: ["CURSOR_API_KEY"],
+    loginClearsEnv: ["GROK_BUILD_API_KEY"],
   },
   hermes: {
-    // `hermes setup` is the interactive wizard; `hermes status` prints a rich
-    // report where a configured auth provider reads "✓ logged in" (everything
-    // unconfigured reads "✗ not logged in"), so match the positive marker.
+    // Hermes since 2026-10 prints a one-screen summary by default, whose
+    // "Providers:" row lists the providers it has credentials for ("none
+    // connected" when there are none). OpenAgents' own per-agent entries
+    // (openagents-<name>, written for keyed agents) appear there too and are
+    // not a sign-in. "unknown" (Hermes could not tell) leans to ready.
+    // Older Hermes printed every section: OAuth rows read "✓ logged in"
+    // (everything unconfigured reads "✗ not logged in"), and Anthropic
+    // credentials read "Anthropic ✓ <redacted>" under API Keys, where tool
+    // keys must not count. Same pattern as registry/hermes.json.
     // An API-key provider (DeepSeek, a custom endpoint) is no OAuth sign-in
     // and gets no such line, so a Hermes that answered fine read "not signed
     // in" here while the workspace said it was (agent test HM-3, 2026-12-09):
     // hermesReady reads the rest of the report.
     loginCommand: "hermes setup",
     statusArgs: ["status"],
-    loggedInPattern: /✓\s*logged in/i,
+    loggedInPattern: /✓\s*logged in|(?:^|[\r\n])[ \t]*Anthropic[ \t]+✓(?:[ \t]|$)|(?:^|[\r\n])[ \t]*Providers:(?:[^,\r\n]*,)*[ \t]*(?!openagents-|none connected[ \t]*(?:[\r\n]|$))[^,\s]/i,
     signedIn: hermesReady,
   },
 }
@@ -642,10 +678,17 @@ export const DUAL_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
     // OpenCode as key-only made people type a key into the launcher that
     // OpenCode already had, which is the whole of this entry's reason to exist.
     //
-    // `opencode auth list` is written for people, not parsers, so sign-in is
-    // read off disk like gemini's — and the store has to hold a provider.
+    // Sign-in is read off disk first, like gemini's, and the store has to
+    // hold a provider. OpenCode 2.x keeps its sign-ins in its own database
+    // instead and never writes auth.json (#765), so when the file says
+    // nothing the CLI is asked: `auth list --format json` lists each
+    // integration's stored connections (opencode 2.4.6). `--standalone`
+    // keeps it from starting 2.x's background service, which would otherwise
+    // stay running after the check. A 1.x CLI rejects the flags and exits 1
+    // (yargs strict), which leaves the file's verdict standing.
     loginCommand: "opencode auth login",
-    statusArgs: [],
+    statusArgs: ["auth", "list", "--format", "json", "--standalone"],
+    loggedInPattern: /"connections"\s*:\s*\[\s*\{/i,
     credsFiles: [{ path: OPENCODE_AUTH_FILE }],
     credsGuard: opencodeHasProvider,
   },

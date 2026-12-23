@@ -26,6 +26,7 @@ import { useAgentModelOptions } from './use-agent-model-options';
 import { useMyAcentaAgent } from './use-my-acenta-agent';
 import { WorkdirCard } from './agent-profile-workdir-card';
 import { AccessCard } from './agent-profile-access-card';
+import { externalAppLabel, externalAppOf } from '@/lib/external-agents';
 import { ImportSessionsCard } from './agent-profile-import-card';
 import { useHostedRuntime, useNodeAgentSettings } from './use-node-agent-settings';
 
@@ -127,8 +128,11 @@ export function AgentProfilePanel({ docked = false }: { docked?: boolean } = {})
 
   // Capitalize agent type for display (e.g. "claude" → "Claude", "cloud:openai" → "Cloud: OpenAI")
   const cloudType = (agent.agentType || '').replace('cloud:', '');
+  const externalApp = externalAppOf(agent.agentType);
   const displayType = isCloud
     ? `Cloud: ${cloudType.charAt(0).toUpperCase()}${cloudType.slice(1)}`
+    : externalApp
+      ? externalAppLabel(externalApp) ?? t('connect.externalOtherApp')
     : agent.agentType
       ? agent.agentType.charAt(0).toUpperCase() + agent.agentType.slice(1)
       : t('common.unknown');

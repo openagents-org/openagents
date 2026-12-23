@@ -6,7 +6,7 @@
  * the others keep going. The header's Stop still stops everyone.
  */
 import { useEffect, useState } from 'react';
-import { Check, RotateCw, Square, TriangleAlert } from 'lucide-react';
+import { Check, RefreshCw, RotateCw, Square, TriangleAlert } from 'lucide-react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -15,6 +15,7 @@ import { STOP_CONFIRM_MS, recordStopOutcome, settleStop, stopAgentInThread, useS
 import { agentLabel } from '@/lib/helpers';
 import { useFormatters, useT } from '@/lib/i18n';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
+import { useWorkspace } from '@/lib/workspace-context';
 import { agentRunningInThread } from './use-queued-messages';
 
 const STEP_TYPES = new Set(['status', 'thinking', 'todos']);
@@ -82,7 +83,7 @@ function RunRow({ agent, channel, messages, canStop }: { agent: WorkspaceAgent; 
           </WithTooltip>
         ) : (
           <WithTooltip label={t('runStrip.stopHint', { agent: label })}>
-            <Button variant="ghost" size="xs" className="shrink-0 text-muted-foreground" onClick={() => void stopAgentInThread(channel, agent.agentName)}>
+            <Button variant="ghost" size="xs" className="shrink-0 text-muted-foreground" aria-label={t('runStrip.stopHint', { agent: label })} onClick={() => void stopAgentInThread(channel, agent.agentName)}>
               <Square data-icon="inline-start" className="fill-current" />{t('runStrip.stop')}
             </Button>
           </WithTooltip>
@@ -92,14 +93,47 @@ function RunRow({ agent, channel, messages, canStop }: { agent: WorkspaceAgent; 
   );
 }
 
-export function ThreadRunStrip({ channel, participants, agents, messages, isDM }: {
+/**
+ * Fetch the thread and the agents again, without sending anything — for a
+ * "working" that looks like it should have ended. It shows when it last
+ * succeeded, and says so when it could not reach the server.
+ */
+function RefreshStatus({ channel, onRefresh }: { channel: string; onRefresh: () => Promise<boolean> }) {
+  const t = useT();
+  const { timeAgo } = useFormatters();
+  const [state, setState] = useState<{ channel: string; phase: 'idle' | 'refreshing' | 'failed'; at?: number }>({ channel, phase: 'idle' });
+  // A result belongs to the thread it was asked for; another thread starts clean.
+  const current = state.channel === channel ? state : { channel, phase: 'idle' as const };
+  const refresh = async () => {
+    if (current.phase === 'refreshing') return;
+    setState({ ...current, phase: 'refreshing' });
+    const ok = await onRefresh().catch(() => false);
+    setState((prev) => prev.channel !== channel ? prev : ok ? { channel, phase: 'idle', at: Date.now() } : { ...prev, phase: 'failed' });
+  };
+  return (
+    <WithTooltip label={t('runStrip.refreshHint')}>
+      <Button variant="ghost" size="xs" className={current.phase === 'failed' ? 'text-destructive' : 'text-muted-foreground'}
+        disabled={current.phase === 'refreshing'} onClick={() => void refresh()}>
+        {current.phase === 'refreshing' ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}
+        {current.phase === 'failed' ? t('runStrip.refreshFailed')
+          : current.at ? t('runStrip.refreshedAt', { time: timeAgo(new Date(current.at).toISOString()) })
+          : t('runStrip.refresh')}
+      </Button>
+    </WithTooltip>
+  );
+}
+
+export function ThreadRunStrip({ channel, participants, agents, messages, isDM, onRefresh }: {
   channel: string;
   participants: string[];
   agents: WorkspaceAgent[];
   messages: WorkspaceMessage[];
   /** A DM's stop is addressed differently; the header's Stop handles it. */
   isDM: boolean;
+  /** Re-read the thread and agents; false when the server was unreachable. */
+  onRefresh?: () => Promise<boolean>;
 }) {
+  const { activeSessionIds } = useWorkspace();
   const members = agents.filter((a) => participants.includes(a.agentName));
   // "Updated 2 minutes ago" and the brief "Stopped" move with time, not only with new messages.
   const [, setTick] = useState(0);
@@ -108,11 +142,13 @@ export function ThreadRunStrip({ channel, participants, agents, messages, isDM }
     return () => clearInterval(id);
   }, []);
   if (members.length === 0) return null;
+  const working = activeSessionIds.has(channel) || members.some((a) => agentRunningInThread(a, channel, messages));
   return (
     <ul className="flex flex-col gap-1 px-1 pb-1" aria-live="polite">
       {members.map((agent) => (
         <RunRow key={agent.agentName} agent={agent} channel={channel} messages={messages} canStop={!isDM} />
       ))}
+      {working && onRefresh && <li className="flex justify-end"><RefreshStatus channel={channel} onRefresh={onRefresh} /></li>}
     </ul>
   );
 }

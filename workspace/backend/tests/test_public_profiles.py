@@ -22,13 +22,13 @@ def test_every_account_has_a_page_shown_unless_hidden_and_the_response_is_allowl
     public_id = own.pop("publicId")
     assert len(public_id) == 10 and public_id.isalnum()
     assert own == {
-        "hidden": False, "promptHandle": True, "handle": None, "bio": "", "isPublic": True,
+        "hidden": False, "promptHandle": True, "handle": None, "bio": "", "about": "", "links": {}, "isPublic": True,
         "suggestedHandle": "maya-chen", "canChangeHandle": False, "handleChangeDeadline": None,
     }
     # The random address works before any handle is claimed: name only, nothing private.
     page = client.get(f"/v1/profiles/~{public_id}")
     assert page.headers["cache-control"] == "no-store"
-    assert page.json()["data"] == {"publicId": public_id, "handle": None, "displayName": "Maya Chen", "bio": "", "avatarUrl": None}
+    assert page.json()["data"] == {"publicId": public_id, "handle": None, "displayName": "Maya Chen", "bio": "", "about": "", "links": {}, "avatarUrl": None}
     assert client.get(f"/v1/profiles/~{public_id.upper()}").status_code == 200
     assert client.get("/v1/profiles/~abcdefghjk").status_code == 404
 
@@ -38,7 +38,7 @@ def test_every_account_has_a_page_shown_unless_hidden_and_the_response_is_allowl
     claimed = client.put(SETTINGS, headers=headers, json=body).json()["data"]
     assert claimed["publicId"] == public_id and claimed["canChangeHandle"] is True
     expected = {"publicId": public_id, "handle": "maya-chen", "displayName": "Maya Chen",
-                "bio": "Designs developer tools", "avatarUrl": None}
+                "bio": "Designs developer tools", "about": "", "links": {}, "avatarUrl": None}
     assert client.get("/v1/profiles/MAYA-CHEN").json()["data"] == expected
     assert client.get(f"/v1/profiles/~{public_id}").json()["data"] == expected
 
@@ -184,3 +184,68 @@ def test_handle_prompt_shows_until_claimed_or_not_now(client, db, monkeypatch):
     assert prompt(skipper_auth) is False
     # The handle can still be claimed later from settings.
     assert client.put(SETTINGS, headers=skipper_auth, json={"handle": "skipper"}).status_code == 200
+
+
+def test_description_and_links_need_no_handle_and_are_stored_as_canonical_addresses(client, db, monkeypatch):
+    user = User(email="lena@example.test", display_name="Lena Ortiz")
+    db.add(user)
+    db.commit()
+    _as(monkeypatch, {"Bearer lena": user.id})
+    headers = {"Authorization": "Bearer lena"}
+    public_id = client.get(SETTINGS, headers=headers).json()["data"]["publicId"]
+    body = {
+        "about": "  I build agents for data teams.\n\nAsk me about evals.  ",
+        "links": {
+            "website": "lena.example.com/work",
+            "github": "@lena-ortiz",
+            "x": "https://twitter.com/lena_o?lang=en",
+            "linkedin": "https://www.linkedin.com/in/lena-ortiz/",
+            "youtube": "youtube.com/@lenabuilds",
+        },
+    }
+    saved = client.put(SETTINGS, headers=headers, json=body).json()["data"]
+    links = {
+        "website": "https://lena.example.com/work",
+        "github": "https://github.com/lena-ortiz",
+        "x": "https://x.com/lena_o",
+        "linkedin": "https://www.linkedin.com/in/lena-ortiz",
+        "youtube": "https://www.youtube.com/@lenabuilds",
+    }
+    assert saved["about"] == "I build agents for data teams.\n\nAsk me about evals." and saved["links"] == links
+    page = client.get(f"/v1/profiles/~{public_id}").json()["data"]
+    assert page["about"] == saved["about"] and page["links"] == links and page["handle"] is None
+
+    # Other fields leave them alone; an empty link removes that one, an empty description removes it.
+    assert client.put(SETTINGS, headers=headers, json={"hidden": False}).json()["data"]["links"] == links
+    cleared = client.put(SETTINGS, headers=headers, json={"about": "", "links": {"github": "lena-ortiz", "x": ""}}).json()["data"]
+    assert cleared["about"] == "" and cleared["links"] == {"github": "https://github.com/lena-ortiz"}
+    # Claiming a handle keeps them.
+    claimed = client.put(SETTINGS, headers=headers, json={"handle": "lena", "links": {"github": "lena-ortiz", "youtube": "lenabuilds"}}).json()["data"]
+    assert claimed["links"] == {"github": "https://github.com/lena-ortiz", "youtube": "https://www.youtube.com/@lenabuilds"}
+    assert client.get("/v1/profiles/lena").json()["data"]["links"] == claimed["links"]
+
+
+def test_links_to_other_sites_scripts_and_unknown_networks_are_refused(client, db, monkeypatch):
+    user = User(email="sam@example.test", display_name="Sam")
+    db.add(user)
+    db.commit()
+    _as(monkeypatch, {"Bearer sam": user.id})
+    headers = {"Authorization": "Bearer sam"}
+    refused = [
+        {"github": "https://evil.example/sam"},
+        {"github": "https://github.com.evil.example/sam"},
+        {"x": "https://user@x.com/sam"},
+        {"x": "a-name-far-too-long-for-x"},
+        {"website": "javascript:alert(1)"},
+        {"website": "https://user:pw@example.com"},
+        {"website": "localhost"},
+        {"website": "https://example.com/<script>"},
+        {"linkedin": "https://linkedin.com/"},
+        {"youtube": "https://youtu.be/abc"},
+        {"mastodon": "https://example.social/@sam"},
+        {"github": "x" * 201},
+    ]
+    for links in refused:
+        assert client.put(SETTINGS, headers=headers, json={"links": links}).status_code == 400, links
+    assert client.put(SETTINGS, headers=headers, json={"about": "x" * 1001}).status_code == 422
+    assert client.get(SETTINGS, headers=headers).json()["data"]["links"] == {}

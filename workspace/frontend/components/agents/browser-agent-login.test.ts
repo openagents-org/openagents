@@ -110,6 +110,11 @@ it('accepts only each agent\'s own sign-in page, per account for OpenCode', () =
   expect(safeLoginUrl('cursor', 'https://cursor.com/loginDeepControl?challenge=a&uuid=b')).toBe('https://cursor.com/loginDeepControl?challenge=a&uuid=b');
   expect(safeLoginUrl('cursor', 'https://cursor.com.evil.example/loginDeepControl')).toBeUndefined();
   expect(safeLoginUrl('cursor', 'https://cursor.com/settings')).toBeUndefined();
+  // Grok Build (grok 2.0.21) reaches the same page through the sign-in route.
+  const grok = 'https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Da&force_authkit=1';
+  expect(safeLoginUrl('cursor', grok)).toBe(grok);
+  expect(safeLoginUrl('cursor', 'https://cursor.com/api/auth/login?redirect_uri=https%3A%2F%2Fevil.example%2F')).toBeUndefined();
+  expect(safeLoginUrl('cursor', 'https://cursor.com/api/auth/login')).toBeUndefined();
   expect(safeLoginUrl('opencode', 'https://auth.openai.com/codex/device', 'chatgpt')).toBe('https://auth.openai.com/codex/device');
   expect(safeLoginUrl('opencode', 'https://github.com/login/device', 'copilot')).toBe('https://github.com/login/device');
   expect(safeLoginUrl('opencode', 'https://github.com/login/device', 'chatgpt')).toBeUndefined();

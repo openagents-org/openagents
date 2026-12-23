@@ -174,7 +174,7 @@ describe('Amp — a failed run says why', () => {
     a._ampBin = '/nonexistent/amp';
     a._reportStatus = () => {};
     a.getBrowserEnabled = async () => false;
-    a._buildSystemContext = () => 'ctx';
+    a._buildSystemContext = () => 'ctx'; a._buildWorkspaceReference = () => 'ctx';
     script = [{ stderr: 'Error: 429 Too Many Requests — rate limit exceeded\n', code: 1 }];
 
     await a._handleMessage(MSG);
@@ -196,7 +196,7 @@ describe('Amp — a failed run says why', () => {
     a._ampBin = '/nonexistent/amp';
     a._reportStatus = () => {};
     a.getBrowserEnabled = async () => false;
-    a._buildSystemContext = () => 'ctx';
+    a._buildSystemContext = () => 'ctx'; a._buildWorkspaceReference = () => 'ctx';
     script = [{ stderr: `Error: credential ${RELAY_KEY} was refused\n`, code: 1 }];
 
     await a._handleMessage(MSG);

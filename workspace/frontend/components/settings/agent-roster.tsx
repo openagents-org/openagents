@@ -36,6 +36,7 @@ import {
   type AgentAvailability,
 } from '@/lib/collab';
 import { useT } from '@/lib/i18n';
+import { externalAppLabel, externalAppOf } from '@/lib/external-agents';
 import { useAgentHealth } from '@/lib/agent-health-store';
 
 const NO_OWNER = '__none__';
@@ -135,7 +136,7 @@ export function AgentRoster({ me, members }: { me: WorkspaceMe; members: TeamMem
                     <Badge variant="outline">{t('collab.kindAgent')}</Badge>
                   </ItemTitle>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    {agent.agentType && <span className="capitalize">{agent.agentType.replace('cloud:', '')}</span>}
+                    {agent.agentType && <span className="capitalize">{externalAppOf(agent.agentType) ? (externalAppLabel(externalAppOf(agent.agentType)!) ?? t('connect.externalOtherApp')) : agent.agentType.replace('cloud:', '')}</span>}
                     <Badge variant={AVAILABILITY_BADGE[availability]}>
                       {availabilityLabel(t, availability, agent.queueDepth ?? 0)}
                     </Badge>

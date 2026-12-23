@@ -76,7 +76,7 @@ export function useMessagePolling({ sessionId, enabled = true, initialMessages }
   // agent is mid-work. Drives fast polling in the fallback path so the final
   // answer lands quickly even when the user is idle (common while waiting).
   const agentWorkingRef = useRef(false);
-  const pollInFlightRef = useRef<{ sessionId: string } | null>(null);
+  const pollInFlightRef = useRef<{ sessionId: string; done: Promise<boolean> } | null>(null);
 
   // Switch the displayed data before the browser paints the newly selected
   // thread. A passive effect leaves one frame of the previous/empty thread,
@@ -201,54 +201,61 @@ export function useMessagePolling({ sessionId, enabled = true, initialMessages }
   }, [sessionId, dmPair, bumpNewest]);
 
   // Forward poll: fetch new messages since the newest known
-  const poll = useCallback(async () => {
+  // Resolves false when the server could not be reached; a poll already
+  // running for this thread is shared rather than doubled.
+  const poll = useCallback((): Promise<boolean> => {
     const isVisible = () => document.visibilityState !== 'hidden';
-    if (!sessionId || !historyLoadedRef.current || !isVisible()) return;
-    if (pollInFlightRef.current?.sessionId === sessionId) return;
-    const flight = { sessionId };
+    // Nothing could be read yet: report it, so "Refresh status" never claims a refresh that did not happen.
+    if (!sessionId || !historyLoadedRef.current || !isVisible()) return Promise.resolve(false);
+    if (pollInFlightRef.current?.sessionId === sessionId) return pollInFlightRef.current.done;
+    const flight = { sessionId, done: Promise.resolve(true) };
     pollInFlightRef.current = flight;
+    flight.done = (async () => {
+      try {
+        // Keep fetching while there are more events (handles bursts of status
+        // messages). Pagination advances a local cursor — the shared
+        // newestIdRef may concurrently jump ahead via SSE, which would skip
+        // the batches this loop is still backfilling.
+        let cursor = newestIdRef.current;
+        let hasMore = true;
+        while (hasMore && isVisible()) {
+          const result = dmPair
+            ? await (async () => {
+                const r = await workspaceApi.pollConversation(dmPair[0], dmPair[1], {
+                  after: cursor ?? undefined,
+                });
+                return {
+                  messages: eventsToScopedMessages(r.events, sessionId, dmPair),
+                  hasMore: r.has_more,
+                };
+              })()
+            : await workspaceApi.pollMessages(
+                sessionId,
+                cursor ?? undefined,
+              );
 
-    try {
-      // Keep fetching while there are more events (handles bursts of status
-      // messages). Pagination advances a local cursor — the shared
-      // newestIdRef may concurrently jump ahead via SSE, which would skip
-      // the batches this loop is still backfilling.
-      let cursor = newestIdRef.current;
-      let hasMore = true;
-      while (hasMore && isVisible()) {
-        const result = dmPair
-          ? await (async () => {
-              const r = await workspaceApi.pollConversation(dmPair[0], dmPair[1], {
-                after: cursor ?? undefined,
-              });
-              return {
-                messages: eventsToScopedMessages(r.events, sessionId, dmPair),
-                hasMore: r.has_more,
-              };
-            })()
-          : await workspaceApi.pollMessages(
-              sessionId,
-              cursor ?? undefined,
-            );
+          // Discard response if session changed while request was in flight
+          if (sessionId !== currentSessionRef.current) return true;
 
-        // Discard response if session changed while request was in flight
-        if (sessionId !== currentSessionRef.current) return;
+          const newMessages = scopeMessagesToSession(result.messages, sessionId, dmPair);
+          hasMore = result.hasMore && newMessages.length > 0;
 
-        const newMessages = scopeMessagesToSession(result.messages, sessionId, dmPair);
-        hasMore = result.hasMore && newMessages.length > 0;
-
-        if (newMessages.length > 0) {
-          const lastMsg = newMessages[newMessages.length - 1];
-          cursor = lastMsg.messageId;
-          bumpNewest(lastMsg);
-          setMessages((prev) => mergeMessages(prev, newMessages));
+          if (newMessages.length > 0) {
+            const lastMsg = newMessages[newMessages.length - 1];
+            cursor = lastMsg.messageId;
+            bumpNewest(lastMsg);
+            setMessages((prev) => mergeMessages(prev, newMessages));
+          }
         }
+        return true;
+      } catch {
+        // Polling error — will retry on next interval
+        return false;
+      } finally {
+        if (pollInFlightRef.current === flight) pollInFlightRef.current = null;
       }
-    } catch {
-      // Polling error — will retry on next interval
-    } finally {
-      if (pollInFlightRef.current === flight) pollInFlightRef.current = null;
-    }
+    })();
+    return flight.done;
   }, [sessionId, dmPair, bumpNewest]);
 
   // Load older messages (infinite scroll upward)
@@ -486,7 +493,7 @@ export function useMessagePolling({ sessionId, enabled = true, initialMessages }
   // Force immediate poll (after sending a message)
   const forceRefresh = useCallback(() => {
     lastActivityRef.current = Date.now();
-    poll();
+    return poll();
   }, [poll]);
 
   return { messages, loading, forceRefresh, generation, loadOlder, hasOlder, loadingOlder };

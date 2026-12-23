@@ -1,10 +1,12 @@
 /**
  * The name a new agent of `type` starts from. Usually the type itself; a type
  * whose CLI name is not the product people know gets the product name instead
- * (`codebuddy` runs Tencent's WorkBuddy engine, and users look for WorkBuddy).
+ * (`codebuddy` runs Tencent's WorkBuddy engine, and users look for WorkBuddy;
+ * `cursor` is Grok Build since Cursor's rename).
  */
 const DEFAULT_NAME_BASE: Record<string, string> = {
   codebuddy: 'workbuddy',
+  cursor: 'grok-build',
 };
 
 export function defaultAgentNameBase(type: string): string {

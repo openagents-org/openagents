@@ -74,7 +74,10 @@ def member_availability(db: Session, member: WorkspaceMember, now: Optional[date
     is_cloud = (member.agent_type or "").startswith("cloud:")
 
     status = member.status or "offline"
-    if not is_cloud and status == "online":
+    # An agent from another app has no heartbeat loop either: once linked it
+    # is reachable, and answers when it is woken or next checks in.
+    is_external = (member.agent_type or "").startswith("external:")
+    if not is_cloud and not is_external and status == "online":
         hb = _aware(member.last_heartbeat)
         if hb is None or (now - hb) > AGENT_TIMEOUT:
             status = "offline"

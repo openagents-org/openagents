@@ -19,7 +19,7 @@ const { rememberWorkspaceSessions } = require('../session-origins');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execSync, spawnSync } = require('child_process');
+const { exec, execSync, spawnSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
@@ -30,6 +30,7 @@ const BaseAdapter = require('./base');
 const { pendingImport } = require('../session-imports');
 const { formatAttachmentsForPrompt, redactSecrets, stripAnsi, CREDIT_EXHAUSTED } = require('./utils');
 const { buildOpenCodeSkillMd, buildOpenCodeSystemPrompt, workspaceSkillName } = require('./workspace-prompt');
+const { excludeDirFromGit } = require('./git-exclude');
 const { whichBinary, whereBinary, getEnhancedEnv } = require('../paths');
 const { isPostinstallStub, isPostinstallStubOutput } = require('../postinstall-stub');
 const EventEmitter = require('events');
@@ -46,6 +47,11 @@ const SESSION_MISSING_RE = /^\s*(?:Error:\s*)?Session not found\.?\s*$/im;
 // Any event but an error on stdout: the turn had started, so a "Session not
 // found" after it is not the resume being refused.
 const TURN_STARTED_RE = /"type"\s*:\s*"(?!error")[^"]+"/;
+// `opencode run` read no message: the prompt goes in on stdin, and stdin came
+// up empty. Five agents on one Mac failed this way at once, twice in an hour,
+// and the next message worked (daily errors dashboard, 2026-12-14). It fails
+// before any model call, so the turn is run once more.
+const PROMPT_NOT_RECEIVED_RE = /^\s*(?:Error:\s*)?You must provide a message or a command\.?\s*$/im;
 
 // The launcher's own CLI, whose `mcp-server` command serves the workspace tools.
 const WORKSPACE_MCP_BIN = path.resolve(__dirname, '..', '..', 'bin', 'agent-connector.js');
@@ -211,6 +217,7 @@ const FAILURE_MESSAGES = {
   malformed_tool_call: "The model sent back a tool call OpenCode could not read (it named no tool), so the run stopped. This comes from the model or the endpoint serving it, not from this agent's settings: retry, and if it keeps happening, switch this agent to another model or provider.",
   config_invalid: 'OpenCode would not start because one of its config files is invalid — the file and what is wrong with it are below. OpenCode reads it on every run, so every message fails until it is fixed: correct or remove that entry, then retry.',
   session_missing: "OpenCode no longer has this conversation's session. Send the message again to start a new one; if it keeps happening, open diagnostics.",
+  prompt_not_received: 'OpenCode started but received an empty message, twice: the message is passed to it on standard input, and nothing arrived. Send the message again; if it keeps happening, restart the agent and open diagnostics.',
   disk_full: DISK_FULL_GUIDANCE,
   unknown_error: 'OpenCode failed for an undetermined reason. Open diagnostics or retry.',
 };
@@ -618,6 +625,19 @@ class OpenCodeAdapter extends BaseAdapter {
     const binary = this._guestCli();
     if (!binary) throw new Error('no OpenCode CLI on this device can run a guest turn read-only');
     const cwd = this._resolveCwd();
+    // The guest's tools read this folder, and the workspace skill in it holds
+    // the owner's workspace token: it is taken away for as long as a guest's
+    // turn runs, and the owner's next turn writes it again.
+    this._guestTurnsActive = (this._guestTurnsActive || 0) + 1;
+    try {
+      this._removeWorkspaceSkill();
+      return await this._runGuestCli(binary, cwd, content, channel);
+    } finally {
+      this._guestTurnsActive -= 1;
+    }
+  }
+
+  async _runGuestCli(binary, cwd, content, channel) {
     try { this._ensureCustomProviderConfig(cwd); } catch (e) { this._log(`Gateway provider config failed (continuing): ${e.message}`); }
     const model = this._resolveModel();
     if (!model) throw new Error('no model is configured');
@@ -672,8 +692,9 @@ class OpenCodeAdapter extends BaseAdapter {
    * context ahead of the message; a resumed one already holds it.
    */
   _composePrompt(content, msgChannel, sessionId) {
-    if (sessionId) return content;
+    // Every turn, not only a new session's: a guest's turn takes the file away.
     this._ensureWorkspaceSkill(msgChannel);
+    if (sessionId) return content;
     const context = this._buildSystemContext(msgChannel);
     const seed = this._seedTranscript(msgChannel);
     return seed
@@ -977,16 +998,21 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   /**
-   * Write workspace skill to OpenCode's skill directory for auto-discovery.
+   * Write the workspace skill where OpenCode finds it: OpenCode lists
+   * `<run folder>/.opencode/skills/<name>/SKILL.md`. It used to be written as
+   * `<agent home>/.opencode/skills/<name>.md`, a folder OpenCode never runs in
+   * and a layout it does not read, so `skill <name>` answered "not found" and
+   * the fallback the prompt names did not exist (benchmark, 2026-12-20).
+   *
+   * Not while a guest's turn runs: its tools can read the run folder, and the
+   * file holds the workspace token (see _runGuestTurn).
    */
   _ensureWorkspaceSkill(channelName) {
-    const skillDir = path.join(this.agentHome, '.opencode', 'skills');
-    // Filename matches the per-agent frontmatter name; remove the legacy
-    // shared-name file so a stale duplicate skill is never auto-discovered.
-    const skillFile = path.join(skillDir, `${workspaceSkillName(this.agentName)}.md`);
-    try {
-      fs.unlinkSync(path.join(skillDir, 'openagents-workspace.md'));
-    } catch {}
+    const name = workspaceSkillName(this.agentName);
+    this._removeLegacyWorkspaceSkill(name);
+    if (this._guestTurnsActive > 0) return;
+    const skillDir = this._workspaceSkillDir(name);
+    const skillFile = path.join(skillDir, 'SKILL.md');
     try {
       const content = buildOpenCodeSkillMd({
         endpoint: this.endpoint,
@@ -996,9 +1022,36 @@ class OpenCodeAdapter extends BaseAdapter {
         channelName,
         disabledModules: this.disabledModules,
       });
-      fs.mkdirSync(skillDir, { recursive: true });
-      fs.writeFileSync(skillFile, content, 'utf-8');
+      let current = null;
+      try { current = fs.readFileSync(skillFile, 'utf-8'); } catch {}
+      if (current !== content) {
+        fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+        // The file holds the workspace token: owner-only.
+        fs.writeFileSync(skillFile, content, { encoding: 'utf-8', mode: 0o600 });
+        try { fs.chmodSync(skillFile, 0o600); } catch {}
+      }
+      // ...and not staged by a `git add -A` in the user's project.
+      excludeDirFromGit(skillDir, { log: (m) => this._log(m) });
     } catch {}
+  }
+
+  _workspaceSkillDir(name = workspaceSkillName(this.agentName)) {
+    return path.join(this._resolveCwd(), '.opencode', 'skills', name);
+  }
+
+  _removeLegacyWorkspaceSkill(name = workspaceSkillName(this.agentName)) {
+    const legacyDir = path.join(this.agentHome, '.opencode', 'skills');
+    for (const stale of ['openagents-workspace.md', `${name}.md`]) {
+      try { fs.unlinkSync(path.join(legacyDir, stale)); } catch {}
+    }
+  }
+
+  /** Take the workspace skill (and the token in it) out of the run folder. */
+  _removeWorkspaceSkill() {
+    this._removeLegacyWorkspaceSkill();
+    const skillDir = this._workspaceSkillDir();
+    fs.rmSync(skillDir, { recursive: true, force: true });
+    if (fs.existsSync(skillDir)) throw new Error('the workspace skill file could not be removed before a guest turn');
   }
 
   _buildSystemContext(channelName) {
@@ -1063,6 +1116,11 @@ class OpenCodeAdapter extends BaseAdapter {
     return this._acp;
   }
 
+  /** The OpenCode CLI this adapter runs, or null — what the installer's verifyCli() starts. */
+  static findBinary() {
+    return findOpencodeBinary();
+  }
+
   // ------------------------------------------------------------------
   // Message handler
   // ------------------------------------------------------------------
@@ -1113,6 +1171,7 @@ class OpenCodeAdapter extends BaseAdapter {
       // — one event can cause both.
       let sessionRetried = false;
       let movedDatabase = false;
+      let promptRetried = false;
       for (;;) {
         try {
           responseText = await this._runOpencode(content, msgChannel);
@@ -1130,8 +1189,16 @@ class OpenCodeAdapter extends BaseAdapter {
               + 'new one. Earlier context in this thread is not carried over.');
             continue;
           }
+          if (e && e.category === 'prompt_not_received' && !promptRetried) {
+            promptRetried = true;
+            this._log(`OpenCode read an empty message in ${msgChannel} — running the turn again`, 'warn');
+            // The failed run used up the routine's "start fresh"; the rerun must not resume the last fire's session.
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
+            continue;
+          }
           if (e && e.category === 'shared_db_migrated' && !movedDatabase && this._moveToOwnDatabase(ownBefore)) {
             movedDatabase = true;
+            if (sender === 'system:routine') this._freshChannels.add(msgChannel);
             await this.sendStatus(msgChannel, "OpenCode's shared database was converted by a newer OpenCode on this "
               + 'device, so this agent now uses one of its own. Earlier context in this thread is not carried over.');
             continue;
@@ -1518,7 +1585,9 @@ class OpenCodeAdapter extends BaseAdapter {
   _resolveModel() {
     const env = this.agentEnv || process.env;
     const model = (env.OPENCODE_MODEL || env.LLM_MODEL || '').trim();
-    if (!model) return '';
+    // None set for the agent: the one the person's own OpenCode config names
+    // (or they picked last), so the agent runs on what OpenCode would use.
+    if (!model) return this._ownModel();
     // Already provider-qualified (e.g. "openai/gpt-4o", "anthropic/claude-…").
     if (model.includes('/')) return model;
     // A custom gateway's models aren't in opencode's openai catalog — route
@@ -1533,6 +1602,22 @@ class OpenCodeAdapter extends BaseAdapter {
       ? 'anthropic'
       : 'openai';
     return `${provider}/${model}`;
+  }
+
+  /** OpenCode's own model for this agent's folder (see opencodeOwnModel), '' when none. Read once a minute at most. */
+  _ownModel() {
+    if (this._cliLabel() !== 'OpenCode') return '';
+    // What `agn create` found in the person's OpenCode when the agent was made.
+    const kept = String((this.agentEnv || {}).OPENCODE_DEFAULT_MODEL || '').trim();
+    if (kept.includes('/')) return kept;
+    const now = Date.now();
+    if (this._ownModelRead && now - this._ownModelRead.at < 60000) return this._ownModelRead.model;
+    let model = '';
+    try {
+      model = require('../host-agent').opencodeOwnModel({ ...process.env, ...(this.agentEnv || {}) }, this._resolveCwd()) || '';
+    } catch {}
+    this._ownModelRead = { at: now, model };
+    return model;
   }
 
   /**
@@ -2104,12 +2189,18 @@ class OpenCodeAdapter extends BaseAdapter {
    */
   _detectCliVersion(binary) {
     const now = Date.now();
-    if (this._versionProbe && (now - this._versionProbe.ts) < VERSION_PROBE_TTL_MS) {
-      return this._versionProbe;
+    const cached = this._versionProbe;
+    if (cached && (now - cached.ts) < VERSION_PROBE_TTL_MS) return cached;
+    // A CLI that answered before is used again at once, and asked again in the
+    // background. Run in the message path, `--version` held every turn that
+    // came more than a minute after the last one: about 2 s through the npm
+    // shim on Windows (benchmark, 2026-12-20). A CLI that was removed or
+    // replaced in between is noticed one message later.
+    if (cached && cached.executable && cached.version && !cached.stub && cached.binary === binary) {
+      this._refreshCliVersion(binary);
+      return cached;
     }
-    let version = null;
-    let executable = false;
-    let stub = false;
+    let probe;
     try {
       const raw = execSync(`"${binary}" --version`, {
         encoding: 'utf-8',
@@ -2117,27 +2208,60 @@ class OpenCodeAdapter extends BaseAdapter {
         windowsHide: true,
         env: getEnhancedEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
-      }).trim();
-      executable = true;
-      const m = raw.match(/(\d+\.\d+\.\d+)/);
-      version = m ? m[1] : (raw.split('\n')[0] || null);
+      });
+      probe = this._versionProbeFrom(null, raw, '');
     } catch (e) {
-      const code = e && e.code;
-      if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
-        executable = false; // never spawned
-      } else {
-        executable = true; // spawned but --version misbehaved
-        const out = String((e && (e.stdout || e.stderr)) || '');
-        const m = out.match(/(\d+\.\d+\.\d+)/);
-        version = m ? m[1] : null;
-        stub = isPostinstallStubOutput(`${(e && e.stdout) || ''}\n${(e && e.stderr) || ''}`);
-      }
+      probe = this._versionProbeFrom(e, e && e.stdout, e && e.stderr);
     }
+    probe = { ...probe, binary, ts: now };
     // A placeholder is not cached: the fix is a reinstall, and the message
     // right after it must not still be answered from the broken copy.
-    if (stub) return { version, executable, stub, ts: now };
-    this._versionProbe = { version, executable, stub, ts: now };
+    if (probe.stub) return probe;
+    this._versionProbe = probe;
     return this._versionProbe;
+  }
+
+  /** What a `--version` run says about the CLI: { version, executable, stub }. */
+  _versionProbeFrom(err, stdout, stderr) {
+    if (!err) {
+      const raw = String(stdout || '').trim();
+      const m = raw.match(/(\d+\.\d+\.\d+)/);
+      return { version: m ? m[1] : (raw.split('\n')[0] || null), executable: true, stub: false };
+    }
+    const code = err.code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
+      return { version: null, executable: false, stub: false }; // never spawned
+    }
+    // spawned but --version misbehaved
+    const out = String(stdout || stderr || '');
+    const m = out.match(/(\d+\.\d+\.\d+)/);
+    return {
+      version: m ? m[1] : null,
+      executable: true,
+      stub: isPostinstallStubOutput(`${stdout || ''}\n${stderr || ''}`),
+    };
+  }
+
+  /** Repeat the version check without holding a message. One at a time. */
+  _refreshCliVersion(binary) {
+    if (this._versionRefreshing) return;
+    this._versionRefreshing = true;
+    const done = (err, stdout, stderr) => {
+      this._versionRefreshing = false;
+      const probe = this._versionProbeFrom(err, stdout, stderr);
+      // Anything but a clean answer is dropped, so the next message checks in
+      // its own path and reports what it finds.
+      this._versionProbe = (probe.executable && probe.version && !probe.stub)
+        ? { ...probe, binary, ts: Date.now() }
+        : null;
+    };
+    try {
+      exec(`"${binary}" --version`, {
+        encoding: 'utf-8', timeout: 5000, windowsHide: true, env: getEnhancedEnv(),
+      }, done);
+    } catch (e) {
+      done(e, '', '');
+    }
   }
 
   /**
@@ -2174,7 +2298,8 @@ class OpenCodeAdapter extends BaseAdapter {
     // OpenCode Zen's `opencode/…` free models need no sign-in at all, and any
     // provider id other than openai/anthropic comes from OpenCode's own config.
     // Blocking those would refuse a run the CLI can make.
-    const model = val('OPENCODE_MODEL') || val('LLM_MODEL');
+    let model = val('OPENCODE_MODEL') || val('LLM_MODEL');
+    if (!model) { try { model = this._ownModel(); } catch {} }
     const provider = model.includes('/') ? model.split('/')[0].toLowerCase() : '';
     if (provider && provider !== 'openai' && provider !== 'anthropic') return 'unknown';
 
@@ -2392,6 +2517,8 @@ class OpenCodeAdapter extends BaseAdapter {
       // agent moved machines. _handleMessage drops the binding and runs the
       // turn once more in a new session (daily errors dashboard, 2026-12-09).
       category = 'session_missing';
+    } else if (PROMPT_NOT_RECEIVED_RE.test(`${msg}\n${stderr || ''}`) && !TURN_STARTED_RE.test(stdout || '')) {
+      category = 'prompt_not_received';
     } else if (has(/or newer is required to use the free tier/)) {
       // OpenCode's service turning an old CLI away from its free models
       // (daily errors dashboard, 2026-12-07). Read before the provider

@@ -39,6 +39,7 @@ import {
 } from "./agents/auth-specs"
 import { codebuddyLoginEnv } from "./agents/codebuddy-signin"
 import { listedAgentModel } from "../shared/agent-model"
+import { readHermesModel } from "./agents/hermes-model"
 import {
   normalizeEnvForSave,
   normalizeWorkspaceEndpoint,
@@ -66,6 +67,7 @@ import {
 } from "./agents/daemon-logs"
 import {
   appendDaemonLog,
+  daemonRuntime,
   getLiveDaemonPid,
   readDaemonState,
   startDaemon,
@@ -73,6 +75,7 @@ import {
 import { HealthResolver, type HealthResolverDeps } from "./agents/health"
 import {
   InstallService,
+  type CliCheck,
   type InstalledAgentRecord,
   type UpdateTarget,
 } from "./agents/install-service"
@@ -311,10 +314,18 @@ export class AgentManager extends EventEmitter {
     const workspaceEndpoint = normalizeWorkspaceEndpoint(
       this._store.get("workspaceEndpoint"),
     )
-    return new AgentConnector({
+    const connector = new AgentConnector({
       configDir: CONFIG_DIR,
       ...(workspaceEndpoint ? { workspaceEndpoint } : {}),
     })
+    // The core checks that an agent's CLI starts (verifyCli) in a child run
+    // as the daemon is — its Node and environment — so the CLI is found and
+    // started as the agent will. An older core ignores it.
+    const installer = connector.installer as
+      | { cliRuntime?: () => { node: string; env: NodeJS.ProcessEnv } }
+      | undefined
+    if (installer) installer.cliRuntime = () => daemonRuntime(this.extraBinDirs())
+    return connector
   }
 
   private configuredWorkspaceEndpoint(): string | undefined {
@@ -430,6 +441,8 @@ export class AgentManager extends EventEmitter {
         : null
       const statusEntry = status[a.name as string]
       const statusError = statusEntry?.last_error || null
+      const instanceEnv = (a.instanceEnv ?? a.env) as Record<string, string> | undefined
+      const binary = this.resolveBinary(type)
       return {
         ...a,
         state: statusEntry?.state || "stopped",
@@ -437,7 +450,7 @@ export class AgentManager extends EventEmitter {
         lastError: statusError || runtimeMessage,
         health: this._health.reconcileAgentHealth(
           type,
-          a.env as Record<string, string> | undefined,
+          instanceEnv,
           this._healthByType.get(type) || null,
         ),
         runtimeMismatch,
@@ -448,12 +461,21 @@ export class AgentManager extends EventEmitter {
         // list showed "—" for an agent that was configured correctly, and a
         // user with no way to check what it was running had to take the
         // agent's word for it (it guessed, and guessed wrong).
-        model: listedAgentModel(typeEnv(type), a as { env?: Record<string, string>; instanceEnv?: Record<string, string> }),
+        // Hermes passes the agent's selection to chat --model; only an agent
+        // without a selection falls back to its native profile config.
+        model: type === "hermes"
+          ? readHermesModel({
+              agentName: a.name as string,
+              binary,
+              typeEnv: typeEnv(type),
+              instanceEnv,
+            })
+          : listedAgentModel(typeEnv(type), a as { env?: Record<string, string>; instanceEnv?: Record<string, string> }),
         // Whether this agent type has an interactive CLI binary we can open a
         // terminal session against. API-only types (kimi, openclaw — run via the
         // core's generic LLM runner) resolve to no binary, so the renderer hides
         // the "Chat" action for them.
-        hasCli: !!this.resolveBinary(type),
+        hasCli: !!binary,
       }
     })
     this._agentsCache = { value, at: now, status }
@@ -806,7 +828,7 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
-   * Clear a hosted-login agent's stale env (e.g. CURSOR_API_KEY, CURSOR_MODEL)
+   * Clear a hosted-login agent's stale env (e.g. GROK_BUILD_API_KEY, GROK_BUILD_MODEL)
    * from both the type-level and instance env. Cursor's CLI prefers an explicit
    * key/model over its own browser-login session and account defaults, so values
    * left over from the old setup wizard (an invalid key, a bogus model like
@@ -1217,7 +1239,7 @@ export class AgentManager extends EventEmitter {
    *
    * These agents (Cursor) sign in through their own service, and the registry
    * declares their key as an OPTIONAL alternative — Cursor's own env_config
-   * marks CURSOR_API_KEY `required: false`. The launcher used to return [] here
+   * marks GROK_BUILD_API_KEY `required: false`. The launcher used to return [] here
    * instead, on the reasoning that there was nothing to collect and nothing to
    * test. But the key path is real and the launcher already honors it
    * everywhere else: HOSTED_LOGIN_AGENTS.apiKeyEnv names it, readiness treats a
@@ -1469,7 +1491,7 @@ export class AgentManager extends EventEmitter {
    * signed-in OpenCode whose list didn't arrive in time was told to sign in,
    * and nothing on disk said why.
    *
-   * `extra` carries the credentials being configured (e.g. the CURSOR_API_KEY
+   * `extra` carries the credentials being configured (e.g. the GROK_BUILD_API_KEY
    * typed into the key form) so the CLI answers for THEM rather than for the
    * sign-in this machine happens to hold. It goes in the child's env, never on
    * the command line, where it would show up in the process list.
@@ -2604,6 +2626,17 @@ export class AgentManager extends EventEmitter {
     return this._install.installAgentTypeStreaming(agentType, onData)
   }
 
+  verifyAgentCli(agentType: string): Promise<CliCheck | null> {
+    return this._install.verifyAgentCli(agentType)
+  }
+
+  repairAgentTypeStreaming(
+    agentType: string,
+    onData: (data: string) => void,
+  ): Promise<{ success: boolean; version: string | null; error?: string }> {
+    return this._install.repairAgentTypeStreaming(agentType, onData)
+  }
+
   async uninstallAgentType(agentType: string): Promise<unknown> {
     return this._install.uninstallAgentType(agentType)
   }
@@ -2621,6 +2654,11 @@ export class AgentManager extends EventEmitter {
 
   getUpdateTarget(agentType: string): UpdateTarget {
     return this._install.updateTarget(agentType)
+  }
+
+  /** getUpdateTarget(), corrected for a copy that does not start. */
+  getCheckedUpdateTarget(agentType: string): Promise<UpdateTarget> {
+    return this._install.checkedUpdateTarget(agentType)
   }
 
   private _getRegistryEntry(agentType: string): Record<string, unknown> | null {

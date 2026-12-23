@@ -258,10 +258,12 @@ class ClineAdapter extends BaseAdapter {
       try {
         const cmdDir = path.dirname(path.resolve(binPath));
         const content = fs.readFileSync(binPath, 'utf-8');
-        const jsMatch = content.match(/%dp0%\\([^\s"*?]+\.m?js)/i);
-        if (jsMatch) return [nodeBin, path.resolve(cmdDir, jsMatch[1])];
-        const exeMatch = content.match(/%dp0%\\([^\s"*?]+\.exe)/i);
-        if (exeMatch) return [path.resolve(cmdDir, exeMatch[1])];
+        const target = this._shimTarget(content);
+        if (target) {
+          const file = path.resolve(cmdDir, target);
+          if (/\.exe$/i.test(target)) return [file];
+          if (/\.[cm]?js$/i.test(target) || this._isNodeShebangScript(file)) return [nodeBin, file];
+        }
       } catch {}
     } else {
       try {
@@ -278,6 +280,22 @@ class ClineAdapter extends BaseAdapter {
       } catch {}
     }
     return null;
+  }
+
+  /**
+   * The program an npm `.cmd` shim runs, relative to the shim's folder, or null.
+   *
+   * Cline's entry is `node_modules\cline\bin\cline`, with no extension. Looking
+   * for a `.js` and then for any `.exe` found the shim's own
+   * `IF EXIST "%dp0%\node.exe"` line instead, so every message to a Cline
+   * installed with `npm i -g` failed with "spawn …\npm\node.exe ENOENT" (daily
+   * errors dashboard, 2026-12-21). What the shim runs is what `%*` follows.
+   */
+  _shimTarget(content) {
+    const text = String(content || '');
+    const m = /"%~?dp0%?\\?([^"\r\n]+)"[ \t]+%\*/i.exec(text)
+      || /%~?dp0%?\\?([^\s"*?]+\.[cm]?js)/i.exec(text);
+    return m && !/^node\.exe$/i.test(m[1]) ? m[1] : null;
   }
 
   /**

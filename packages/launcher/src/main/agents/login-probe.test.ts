@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
-import { credsVerdict, loginVerdict } from "./login-probe"
+import { LoginProbe, credsVerdict, loginVerdict } from "./login-probe"
 import { DUAL_LOGIN_AGENTS, HOSTED_LOGIN_AGENTS } from "./auth-specs"
 
 /**
@@ -19,6 +19,58 @@ describe("loginVerdict", () => {
   const codex = DUAL_LOGIN_AGENTS.codex
   const claude = DUAL_LOGIN_AGENTS.claude
   const cursor = HOSTED_LOGIN_AGENTS.cursor
+
+  it("recognises Hermes OAuth with ANSI colors between the check mark and login text", () => {
+    const out = "Nous Portal  ✗ not logged in\nOpenAI Codex  \x1b[32m✓\x1b[0m logged in\n"
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, out, 0)).toBe(true)
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, "OpenAI Codex  \x1b[31m✗\x1b[0m not logged in", 0)).toBe(false)
+  })
+
+  it("recognises Hermes Anthropic credentials without requiring another provider login", () => {
+    const out = "  Provider:     Anthropic\n  Anthropic     \x1b[32m✓\x1b[0m sk-ant-...test\n  Nous Portal   ✗ not logged in\n  OpenAI Codex  ✗ not logged in\n"
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, out, 0)).toBe(true)
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, "  Anthropic     ✗ (not set)\n  Nous Portal   ✗ not logged in", 0)).toBe(false)
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, "  GitHub        ✓ ghp-...test\n  Anthropic     ✗ (not set)", 0)).toBe(false)
+  })
+
+  // `hermes status` since Hermes 2026-10 (upstream a3149156e): a summary only,
+  // the sections above need --full. Layout from hermes_cli/status.py.
+  const hermesSummary = (providers: string, eol = "\n"): string => [
+    "",
+    "  Model:        claude-sonnet-4-6",
+    "  Provider:     Anthropic",
+    `  Providers:    ${providers}`,
+    "  Gateway:      stopped",
+    "  Platforms:    none configured",
+    "  Jobs:         none",
+    "  Run 'hermes status --full' for every section",
+    "",
+  ].join(eol)
+
+  it("recognises a sign-in in Hermes's default summary", () => {
+    const hermes = HOSTED_LOGIN_AGENTS.hermes
+    expect(loginVerdict(hermes, hermesSummary("Anthropic, OpenAI Codex"), 0)).toBe(true)
+    expect(loginVerdict(hermes, hermesSummary("Nous Portal", "\r\n"), 0)).toBe(true)
+    expect(loginVerdict(hermes, hermesSummary("none connected"), 0)).toBe(false)
+    expect(loginVerdict(hermes, hermesSummary("none connected", "\r\n"), 0)).toBe(false)
+  })
+
+  it("does not take OpenAgents' own per-agent Hermes providers for a sign-in", () => {
+    const hermes = HOSTED_LOGIN_AGENTS.hermes
+    expect(loginVerdict(hermes, hermesSummary("openagents-hermes1"), 0)).toBe(false)
+    expect(loginVerdict(hermes, hermesSummary("openagents-a, openagents-hermes-1-1a2b3c"), 0)).toBe(false)
+    expect(loginVerdict(hermes, hermesSummary("openagents-a, Nous Portal"), 0)).toBe(true)
+    expect(loginVerdict(hermes, hermesSummary("Nous Portal, openagents-a"), 0)).toBe(true)
+  })
+
+  it("leans to ready when Hermes's summary could not list its providers", () => {
+    expect(loginVerdict(HOSTED_LOGIN_AGENTS.hermes, hermesSummary("unknown"), 0)).toBe(true)
+  })
+
+  it("matches the core's Hermes pattern in the registry", () => {
+    const registry = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../../../registry/hermes.json"), "utf-8"))
+    expect(HOSTED_LOGIN_AGENTS.hermes.loggedInPattern?.source).toBe(registry.check_ready.logged_in_pattern)
+  })
 
   it("reads codex as SIGNED OUT despite its non-zero exit", () => {
     // The regression: this used to be null, and health.ts treats null
@@ -169,6 +221,53 @@ describe("credsVerdict — OpenCode's sign-in store", () => {
     expect(credsVerdict(opencode, home)).toBe(false)
     fs.rmSync(path.join(home, ".local"), { recursive: true })
     expect(credsVerdict(opencode, home)).toBe(false)
+  })
+})
+
+describe("LoginProbe — OpenCode 2.x, signed in outside auth.json", () => {
+  // OpenCode 2.x keeps sign-ins in its own database and never writes
+  // auth.json (#765). With no provider in the file, the probe asks
+  // `opencode auth list --format json --standalone`; only a stored connection
+  // overrides the file's "not signed in".
+  let home: string
+  let savedHome: string | undefined
+
+  const probeWith = (stdout: string, code = 0): Promise<boolean | null> => {
+    const bin = path.join(home, "opencode")
+    fs.writeFileSync(bin, `#!/bin/sh\ncat <<'EOF'\n${stdout}\nEOF\nexit ${code}\n`)
+    fs.chmodSync(bin, 0o755)
+    const probe = new LoginProbe({
+      resolveBinary: () => bin,
+      getSavedTypeEnv: () => ({}),
+      getCore: () => null,
+      onSettled: () => {},
+    })
+    return probe.refresh("opencode", true)
+  }
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-probe-"))
+    savedHome = process.env.HOME
+    process.env.HOME = home
+  })
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  it("asks the CLI without starting its background service", () => {
+    expect(DUAL_LOGIN_AGENTS.opencode.statusArgs).toEqual(["auth", "list", "--format", "json", "--standalone"])
+  })
+
+  it.skipIf(process.platform === "win32")("a stored connection reads as signed in", async () => {
+    const out = JSON.stringify([{ id: "opencode-go", name: "OpenCode Go", connections: [{ type: "oauth", id: "c1" }] }])
+    expect(await probeWith(out)).toBe(true)
+  })
+
+  it.skipIf(process.platform === "win32")("no connections, or a 1.x CLI that rejects the flags, keeps 'not signed in'", async () => {
+    expect(await probeWith(JSON.stringify([{ id: "opencode-go", connections: [] }]))).toBe(false)
+    expect(await probeWith("Unknown arguments: format, standalone", 1)).toBe(false)
   })
 })
 

@@ -3,8 +3,11 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
-  listCliModels, supportsCliModels, cliModelsWithKey, parseCodexModels, parseClaudeModels, parseQoderModels, parsePiModels,
+  listCliModels, supportsCliModels, cliModelsWithKey, parseCodexModels, parseClaudeModels, parseQoderModels, parsePiModels, parseKiroModels,
 } = require('../src/cli-models');
 
 /** What `codex debug models` prints, cut down to the fields that are read. */
@@ -218,7 +221,158 @@ describe('parsePiModels', () => {
   });
 });
 
+describe('parseKiroModels', () => {
+  it('reads model IDs and descriptions from the CLI table, including the default', () => {
+    assert.deepEqual(parseKiroModels([
+      'Available models (* = default):', '',
+      '* auto 1.00x credits Models chosen by task',
+      '  model-a 0.05x credits Model A with context',
+      '  model-b 2x credits Model B',
+    ].join('\r\n')), [
+      { id: 'auto', label: 'Models chosen by task' },
+      { id: 'model-a', label: 'Model A with context' },
+      { id: 'model-b', label: 'Model B' },
+    ]);
+  });
+
+  it('strips ANSI escapes, deduplicates IDs and ignores unrelated output', () => {
+    assert.deepEqual(parseKiroModels([
+      '\x1b[32m* model-a 1.00x credits Model A\x1b[0m',
+      '  model-a 1.00x credits Duplicate',
+      'Not logged in. Run kiro-cli login.',
+      '  bad$id 1.00x credits Invalid ID',
+    ].join('\n')), [{ id: 'model-a', label: 'Model A' }]);
+    assert.deepEqual(parseKiroModels('Not logged in.'), []);
+    assert.deepEqual(parseKiroModels(''), []);
+  });
+
+  it('limits labels and model counts like the other CLI parsers', () => {
+    const rows = Array.from({ length: 110 }, (_, i) => `model-${i} 1x credits ${'x'.repeat(100)}`);
+    const models = parseKiroModels(rows.join('\n'));
+    assert.equal(models.length, 100);
+    assert.equal(models[0].label.length, 80);
+  });
+});
+
 describe('listCliModels', () => {
+  it('lists Hermes active-provider models through its own Python without starting a chat', async () => {
+    // The real path: the lookup resolves the binary first, and on macOS the
+    // temp dir (/var/folders/...) is a symlink to /private/var/folders/...
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'hermes-models-'));
+    try {
+      const python = path.join(dir, process.platform === 'win32' ? 'python.exe' : 'python');
+      fs.writeFileSync(python, '');
+      const binary = path.join(dir, process.platform === 'win32' ? 'hermes.exe' : 'hermes');
+      fs.writeFileSync(binary, '');
+      const fake = fakeSpawn(answers(JSON.stringify({ provider: 'openai-codex', models: ['gpt-6-astra', 'gpt-5.5', 'gpt-6-astra', 'bad;command'] })));
+      const result = await listCliModels(connector({ binary }), 'hermes', { spawnImpl: fake.spawnImpl });
+      assert.deepEqual(result.models, [
+        { id: 'gpt-6-astra', label: 'gpt-6-astra (openai-codex)' },
+        { id: 'gpt-5.5', label: 'gpt-5.5 (openai-codex)' },
+      ]);
+      assert.equal(result.ok, true);
+      assert.equal(fake.calls[0].binary, python);
+      assert.match(fake.calls[0].args[0], /hermes-models\.py$/);
+      assert.equal(fake.calls[0].options.shell, false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not start an interactive Hermes command when its Python cannot be located', async () => {
+    const fake = fakeSpawn(answers(''));
+    const result = await listCliModels(connector({ binary: '/missing/hermes' }), 'hermes', { spawnImpl: fake.spawnImpl });
+    assert.equal(result.ok, false);
+    assert.equal(fake.calls.length, 0);
+  });
+
+  it('finds the Python used by the official Hermes managed-bin install', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-install-'));
+    try {
+      const scriptDir = process.platform === 'win32' ? 'Scripts' : 'bin';
+      const python = path.join(dir, 'hermes-agent', 'venv', scriptDir, process.platform === 'win32' ? 'python.exe' : 'python');
+      fs.mkdirSync(path.dirname(python), { recursive: true });
+      fs.writeFileSync(python, '');
+      const fake = fakeSpawn(answers('{"provider":"openai-codex","models":["gpt-6-astra"]}'));
+      const result = await listCliModels(connector({ binary: path.join(dir, 'bin', 'hermes.exe') }), 'hermes', { spawnImpl: fake.spawnImpl });
+      assert.equal(result.ok, true);
+      assert.equal(fake.calls[0].binary, python);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses a Unix installer shim literal interpreter instead of a different Python', { skip: process.platform === 'win32' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-shim-'));
+    try {
+      const python = path.join(dir, 'install', 'venv', 'bin', 'python');
+      fs.mkdirSync(path.dirname(python), { recursive: true });
+      fs.writeFileSync(python, '');
+      const binary = path.join(dir, 'hermes');
+      fs.writeFileSync(binary, `#!/usr/bin/env bash\nexec "${python}" "/install/hermes" "$@"\n`);
+      const fake = fakeSpawn(answers('{"provider":"openai-codex","models":["gpt-6-astra"]}'));
+      assert.equal((await listCliModels(connector({ binary }), 'hermes', { spawnImpl: fake.spawnImpl })).ok, true);
+      assert.equal(fake.calls[0].binary, python);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the interpreter a pip-installed Hermes script names on its first line', { skip: process.platform === 'win32' }, async () => {
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'hermes-pip-'));
+    try {
+      const python = path.join(dir, 'pyenv', 'bin', 'python3.12');
+      fs.mkdirSync(path.dirname(python), { recursive: true });
+      fs.writeFileSync(python, '');
+      fs.mkdirSync(path.join(dir, 'bin'));
+      // Another Python beside the script (/usr/local/bin/python) is not Hermes's.
+      fs.writeFileSync(path.join(dir, 'bin', 'python'), '');
+      const binary = path.join(dir, 'bin', 'hermes');
+      const script = (first) => fs.writeFileSync(binary, `${first}\nimport sys\nfrom hermes_cli.main import main\nsys.exit(main())\n`);
+
+      script(`#!${python}`);
+      const fake = fakeSpawn(answers('{"provider":"openai-codex","models":["gpt-6-astra"]}'));
+      const result = await listCliModels(connector({ binary }), 'hermes', { spawnImpl: fake.spawnImpl });
+      assert.equal(result.ok, true);
+      assert.equal(fake.calls.length, 1);
+      assert.equal(fake.calls[0].binary, python);
+      assert.match(fake.calls[0].args[0], /hermes-models\.py$/);
+
+      // `env python3` is whichever Python comes first on PATH: not taken from
+      // the line, and the script itself is never started.
+      fs.rmSync(path.join(dir, 'bin', 'python'));
+      for (const first of ['#!/usr/bin/env python3', `#!/usr/bin/env ${python}`, '#!/bin/sh']) {
+        script(first);
+        const none = fakeSpawn(answers(''));
+        const failed = await listCliModels(connector({ binary }), 'hermes', { spawnImpl: none.spawnImpl });
+        assert.equal(failed.ok, false);
+        assert.deepEqual(failed.models, []);
+        assert.equal(none.calls.length, 0);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('asks Kiro for its signed-in model table without starting a model turn', async () => {
+    assert.equal(supportsCliModels('kiro'), true);
+    assert.equal(cliModelsWithKey('kiro'), false);
+    const { calls, spawnImpl } = fakeSpawn(answers('* model-a 0.05x credits Model A\n'));
+    const res = await listCliModels(connector({ binary: '/opt/kiro-cli' }), 'kiro', { spawnImpl });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.models, [{ id: 'model-a', label: 'Model A' }]);
+    assert.equal(calls[0].binary, '/opt/kiro-cli');
+    assert.deepEqual(calls[0].args, ['chat', '--list-models']);
+    assert.equal(calls[0].options.env.NO_COLOR, '1');
+    assert.equal(calls[0].input, null);
+  });
+
+  it('reports an empty Kiro response as a failed list rather than inventing models', async () => {
+    const { spawnImpl } = fakeSpawn(answers('Not logged in.'));
+    const res = await listCliModels(connector(), 'kiro', { spawnImpl });
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.models, []);
+  });
   it('knows which CLIs can be asked', () => {
     assert.equal(supportsCliModels('codex'), true);
     assert.equal(supportsCliModels('claude'), true);

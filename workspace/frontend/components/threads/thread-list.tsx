@@ -3,7 +3,8 @@
 import { toast } from 'sonner';
 import { useState, useMemo } from 'react';
 import { Plus } from 'lucide-react';
-import { channelSessions, isIssueWorkSession, isRoutineSession, mergeConversationRows, sessionActivityTime, type ConversationRow } from '@/lib/conversation-list';
+import { mergeConversationRows, rowsInProject, type ConversationRow } from '@/lib/conversation-list';
+import { useThreadListSessions } from './use-thread-list-sessions';
 import { agentLabel } from '@/lib/helpers';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useLayout } from '@/components/layout/layout-context';
@@ -18,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { DmRow } from './dm-row';
 import { NewDmMenu } from './new-dm-menu';
-import { ThreadListEmpty } from './thread-list-empty';
+import { ThreadListEmpty, ThreadSearchFooter, type ThreadSearchState } from './thread-list-empty';
 import { ThreadConversationFilter, ThreadListHeader, ThreadSearch } from './thread-list-header';
 import { buildThreadPreview } from './thread-preview';
 import { ThreadRow } from './thread-row';
@@ -34,7 +35,7 @@ export function ThreadList() {
   const {
     workspace, sessions, currentSessionId, setCurrentSessionId, agents, lastMessageBySession,
     activeSessionIds, completedSessionIds, dmConversations,
-    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers,
+    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers, setMonitorMode,
   } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -43,37 +44,14 @@ export function ThreadList() {
   const { timeAgo } = useFormatters();
 
   const [sortOrder, setSortOrder] = useState<SortOrder>('recent');
-  const { searchQuery, setSearchQuery, searching, hitsByChannel, isSearching } = useThreadSearch();
+  const {
+    inputValue, searchQuery, setSearchQuery, onInputChange, onCompositionStart, onCompositionEnd,
+    searching, hitsByChannel, isSearching, hasMore, scannedUntil, error: searchError, searchMore,
+  } = useThreadSearch();
+  const searchState: ThreadSearchState = { searching, error: searchError, hasMore, scannedUntil, onMore: searchMore };
 
-  // Sort by backend last_event_at so rows don't jump around client-side
-  const sortedSessions = useMemo(() => {
-    return [...sessions]
-      .filter((s) =>
-        s.status !== 'deleted' && !isIssueWorkSession(s) &&
-        // Task working threads live on the Kanban board, not the thread list.
-        !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:') &&
-        !isRoutineSession(s))
-      .sort((a, b) => {
-        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-        if (sortOrder === 'title') return (a.title || '').localeCompare(b.title || '');
-        if (sortOrder === 'oldest') return sessionActivityTime(a) - sessionActivityTime(b);
-        return sessionActivityTime(b) - sessionActivityTime(a);
-      });
-  }, [sessions, currentSessionId, sortOrder]);
-
-  const { projectModel, projectCounts, createProject, renameProject, removeProject } = useThreadProjectActions({
-    workspaceId: workspace?.workspaceId || '',
-    userId: currentUser.id,
-    sessions: sortedSessions,
-    setFilter,
-    setSearchQuery,
-  });
-  const grouped = projectModel.grouped && !isSearching && filter !== 'dms';
-
-  const activeSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'active'), [sortedSessions]);
-  const channels = useMemo(() => channelSessions(sortedSessions), [sortedSessions]);
-  const starredSessions = useMemo(() => activeSessions.filter((s) => s.starred), [activeSessions]);
-  const archivedSessions = useMemo(() => sortedSessions.filter((s) => s.status === 'archived'), [sortedSessions]);
+  const { sortedSessions, shownSessions, hiddenSessions, activeSessions, channels, starredSessions, archivedSessions } =
+    useThreadListSessions(sessions, sortOrder, workspace?.workspaceId || '', currentUser.id);
 
   // Keep the viewer's DM history even when the counterpart is offline.
   const visibleDMs = useMemo(() => {
@@ -89,15 +67,30 @@ export function ThreadList() {
     });
   }, [dmConversations, me]);
 
+  const { projectModel, projectCounts, createProject, renameProject, removeProject } = useThreadProjectActions({
+    workspaceId: workspace?.workspaceId || '',
+    userId: currentUser.id,
+    sessions: sortedSessions,
+    dmIds: visibleDMs.map(c => dmRowId(c.agents)),
+    setFilter,
+    setSearchQuery,
+  });
+  const grouped = projectModel.grouped && !isSearching && filter !== 'dms';
+  // Threads and direct messages are filed the same way: in the project they
+  // were moved to, otherwise under Unorganized.
+  const projectOf = (rowId: string) => projectModel.assignments[rowId] || 'unorganized';
+
+
   // While searching, the query spans every thread regardless of the active tab
   const tabSessions = isSearching
-    ? sortedSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
+    ? shownSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
     : filter === 'channels' ? channels
     : filter === 'starred' ? starredSessions
     : filter === 'archived' ? archivedSessions
+    : filter === 'hidden' ? hiddenSessions
     : activeSessions;
   const visibleSessions = isSearching || projectModel.selected === 'all' ? tabSessions
-    : tabSessions.filter(s => (projectModel.assignments[s.sessionId] || 'unorganized') === projectModel.selected);
+    : tabSessions.filter(s => projectOf(s.sessionId) === projectModel.selected);
 
   const dmTitle = (convo: DMConversation) => {
     const counterpart = dmCounterpart(convo.agents, me);
@@ -107,18 +100,20 @@ export function ThreadList() {
     const agent = agents.find(a => a.agentName === name);
     return agent ? agentLabel(agent) : humanNames[name.toLowerCase()] || name;
   };
-  const matchingDMs = !isSearching && projectModel.selected !== 'all' ? [] : isSearching ? visibleDMs.filter(c =>
+  const dmInProject = (c: DMConversation) => projectModel.selected === 'all' || projectOf(dmRowId(c.agents)) === projectModel.selected;
+  // The Direct messages tab lists every DM; a chosen project narrows the rest.
+  const matchingDMs = isSearching ? visibleDMs.filter(c =>
     `${dmTitle(c)} ${c.agents.join(' ')} ${c.lastMessage.content}`.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    hitsByChannel.has(dmRowId(c.agents))) : visibleDMs;
+    hitsByChannel.has(dmRowId(c.agents))) : filter === 'dms' ? visibleDMs : visibleDMs.filter(dmInProject);
   const allRows = mergeConversationRows(visibleSessions, matchingDMs, sortOrder, dmTitle);
   const sortedDMRows = mergeConversationRows([], matchingDMs, sortOrder, dmTitle);
   const starredRows = mergeConversationRows(visibleSessions, matchingDMs.filter(dm => dm.starred), sortOrder, dmTitle);
   const shortcutIds = isSearching || grouped ? [] : filter === 'all' ? allRows.map(r => r.id)
     : filter === 'dms' ? sortedDMRows.map(r => r.id) : filter === 'starred' ? starredRows.map(r => r.id) : visibleSessions.map(s => s.sessionId);
 
-  const inProject = (s: WorkspaceSession) => projectModel.selected === 'all' || (projectModel.assignments[s.sessionId] || 'unorganized') === projectModel.selected;
+  const inProject = (s: WorkspaceSession) => projectModel.selected === 'all' || projectOf(s.sessionId) === projectModel.selected;
   const unreadThreadCount = activeSessions.filter((s) => inProject(s) && unreadSessionIds.has(s.sessionId)).length;
-  const unreadDmCount = (projectModel.selected === 'all' ? visibleDMs : []).filter((c) => unreadDmSessionIds.has(dmRowId(c.agents))).length;
+  const unreadDmCount = visibleDMs.filter((c) => dmInProject(c) && unreadDmSessionIds.has(dmRowId(c.agents))).length;
   const unreadCount = unreadThreadCount + unreadDmCount;
 
   // All and DMs count what's unread (Slack-style), hidden at zero; Starred and
@@ -129,6 +124,7 @@ export function ThreadList() {
     starred: starredSessions.filter(inProject).length + (projectModel.selected === 'all' ? visibleDMs : []).filter(dm => dm.starred).length,
     archived: archivedSessions.filter(inProject).length,
     dms: unreadDmCount,
+    hidden: hiddenSessions.filter(inProject).length,
   };
 
   const selectSession = (sessionId: string) => {
@@ -198,15 +194,17 @@ export function ThreadList() {
 
   const renderDMRows = (rows: DMConversation[], offset = 0) =>
     rows.map((convo, idx) => (
+      <div key={dmRowId(convo.agents)} draggable onDragStart={event => startThreadDrag(event, dmRowId(convo.agents))}>
       <DmRow
-        key={dmRowId(convo.agents)}
         convo={convo}
         shortcutKey={!isSearching && !grouped && idx + offset < 9 ? idx + offset + 1 : null}
         onlinePeople={onlinePeople}
         pendingDm={pendingDm}
         onSelect={selectSession}
         onPreference={(id, update) => void changeDMPreference(id, update)}
+        projectActions={<MoveToProjectMenu model={projectModel} threadId={dmRowId(convo.agents)} onCreate={() => void createProject(dmRowId(convo.agents))} />}
       />
+      </div>
     ));
 
   const renderConversations = (rows: ConversationRow[], muted = false) => {
@@ -214,12 +212,12 @@ export function ThreadList() {
     const groups = [...projectModel.projects, { id: 'unorganized', name: t('threadProjects.unorganized'), color: 4 }].filter(p => projectModel.selected === 'all' || p.id === projectModel.selected);
     return <>
       {groups.map(project => {
-        const threads = rows.filter((row): row is Extract<ConversationRow, { kind: 'thread' }> => row.kind === 'thread' && (projectModel.assignments[row.id] || 'unorganized') === project.id).map(row => row.thread);
-        if (project.id === 'unorganized' && !threads.length && projectModel.selected !== 'unorganized') return null;
+        // Direct messages sit beside the threads of their group, in the same order.
+        const members = rowsInProject(rows, projectModel.assignments, project.id);
+        if (project.id === 'unorganized' && !members.length && projectModel.selected !== 'unorganized') return null;
         const projectIndex = projectModel.projects.findIndex(p => p.id === project.id);
-        return <ThreadProjectGroup onReorder={projectIndex < 0 ? undefined : (id, placement) => projectModel.reorder(id, project.id, placement)} onMoveUp={projectIndex > 0 ? () => projectModel.moveOrder(project.id, -1) : undefined} onMoveDown={projectIndex >= 0 && projectIndex < projectModel.projects.length - 1 ? () => projectModel.moveOrder(project.id, 1) : undefined} key={project.id} project={project} count={threads.length} unread={threads.filter(s => unreadSessionIds.has(s.sessionId)).length} collapsed={projectModel.collapsed.includes(project.id)} onToggle={() => projectModel.toggle(project.id)} onDrop={id => { if (sortedSessions.some(s => s.sessionId === id)) projectModel.move(id, project.id === 'unorganized' ? null : project.id); }} onRename={project.id === 'unorganized' ? undefined : () => void renameProject(project)} onRemove={() => void removeProject(project)}>{renderSessionRows(threads, muted)}</ThreadProjectGroup>;
+        return <ThreadProjectGroup onReorder={projectIndex < 0 ? undefined : (id, placement) => projectModel.reorder(id, project.id, placement)} onMoveUp={projectIndex > 0 ? () => projectModel.moveOrder(project.id, -1) : undefined} onMoveDown={projectIndex >= 0 && projectIndex < projectModel.projects.length - 1 ? () => projectModel.moveOrder(project.id, 1) : undefined} key={project.id} project={project} count={members.length} unread={members.filter(row => (row.kind === 'thread' ? unreadSessionIds : unreadDmSessionIds).has(row.id)).length} collapsed={projectModel.collapsed.includes(project.id)} onToggle={() => projectModel.toggle(project.id)} onDrop={id => { if (sortedSessions.some(s => s.sessionId === id) || visibleDMs.some(c => dmRowId(c.agents) === id)) projectModel.move(id, project.id === 'unorganized' ? null : project.id); }} onRename={project.id === 'unorganized' ? undefined : () => void renameProject(project)} onRemove={() => void removeProject(project)}>{members.map(row => row.kind === 'thread' ? renderSessionRows([row.thread], muted) : renderDMRows([row.dm]))}</ThreadProjectGroup>;
       })}
-      {rows.some(row => row.kind === 'dm') && <div className="mb-2"><p className="px-3 py-3 text-xs font-semibold text-muted-foreground">{t('threads.tabDms')}</p>{rows.flatMap(row => row.kind === 'dm' ? renderDMRows([row.dm]) : [])}</div>}
     </>;
   };
 
@@ -227,6 +225,7 @@ export function ThreadList() {
     <ThreadListEmpty
       tab={tab}
       isSearching={isSearching}
+      search={searchState}
       onClearSearch={() => setSearchQuery('')}
       onNewThread={openNewThread}
       onNewChannel={openNewChannel}
@@ -237,13 +236,18 @@ export function ThreadList() {
     <div className="flex h-full flex-col bg-background">
       <ThreadListHeader
         onNewThread={openNewThread}
+        // The monitor grid is a desktop view; the phone layout has no place for it.
+        onMonitor={isMobile ? undefined : () => setMonitorMode(true)}
         onRefresh={() => { refreshAgents(); refreshDMConversations(); }}
         onSort={setSortOrder}
         sortOrder={sortOrder}
       />
 
       <div className="flex shrink-0 items-center gap-1 px-3 pt-2 pb-1">
-        <ThreadSearch inline value={searchQuery} searching={searching} onChange={setSearchQuery} />
+        <ThreadSearch
+          inline value={inputValue} searching={searching} onChange={onInputChange}
+          onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} onClear={() => setSearchQuery('')}
+        />
         <ThreadConversationFilter value={isSearching ? 'all' : filter} counts={tabCount} disabled={isSearching} onChange={value => { setFilter(value); if (value === 'dms') projectModel.select('all'); }} />
       </div>
 
@@ -261,7 +265,10 @@ export function ThreadList() {
                 collided with the scrollbar. */}
             <ScrollArea className="h-full" viewportClassName="px-2 [&>div]:flex! [&>div]:min-h-full [&>div]:flex-col">
               {tab.id === 'all' ? (
-                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : renderConversations(allRows)
+                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : <>
+                  {renderConversations(allRows)}
+                  {isSearching && <ThreadSearchFooter search={searchState} />}
+                </>
               ) : tab.id === 'dms' ? (
                 <>
                   {!isSearching && <NewDmMenu agents={agents} people={me === LEGACY_HUMAN ? [] : dmPeople} onStart={startDM} />}
@@ -282,7 +289,7 @@ export function ThreadList() {
               ) : visibleSessions.length === 0 ? (
                 emptyState(tab.id)
               ) : (
-                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), tab.id === 'archived' && !isSearching)
+                renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle), (tab.id === 'archived' || tab.id === 'hidden') && !isSearching)
               )}
             </ScrollArea>
           </div>

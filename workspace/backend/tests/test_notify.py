@@ -314,6 +314,44 @@ class TestNotificationEndpoints:
         assert one.json()["data"]["action_ref"] == approval["id"]
 
 
+class TestOnlyTheOuterCommitSends:
+    """WeJot Windows retest (12-22): releasing a savepoint fires
+    `after_commit` too. The push went out then, before the caller committed,
+    and the send thread's fresh session could not see the row yet."""
+
+    def test_a_released_savepoint_does_not_send(self, db, workspace, captured_push):
+        from app.services.notify import notify
+
+        notify(db, workspace["id"], source="system:test", title="t", message="m")
+        with db.begin_nested():
+            pass
+        assert captured_push == []
+
+        db.commit()
+        assert len(captured_push) == 1
+        db.commit()  # sent once, not on every later commit
+        assert len(captured_push) == 1
+
+    def test_one_filed_inside_a_savepoint_waits_for_the_outer_commit(self, db, workspace, captured_push):
+        from app.services.notify import notify
+
+        with db.begin_nested():
+            notify(db, workspace["id"], source="system:test", title="t", message="m")
+        assert captured_push == []
+        db.commit()
+        assert [p["title"] for p in captured_push] == ["t"]
+
+    def test_an_outer_rollback_drops_it(self, db, workspace, captured_push):
+        from app.services.notify import notify
+
+        notify(db, workspace["id"], source="system:test", title="t", message="m")
+        with db.begin_nested():
+            pass
+        db.rollback()
+        db.commit()
+        assert captured_push == []
+
+
 class TestSendFollowsTheRecord:
     """The push must track the committed row, not the armed listener.
 

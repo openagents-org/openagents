@@ -24,7 +24,10 @@ const HOSTS = [
   { type: 'codebuddy', label: 'CodeBuddy', match: (e) => has(e.CODEBUDDY_SESSION_ID), session: 'CODEBUDDY_SESSION_ID', exe: /^codebuddy$/i },
   { type: 'gemini', label: 'Gemini CLI', match: (e) => has(e.GEMINI_CLI), session: 'GEMINI_CLI_SESSION_ID', exe: /^gemini$/i },
   { type: 'opencode', label: 'OpenCode', match: (e) => has(e.OPENCODE) || has(e.OPENCODE_SESSION_ID), session: 'OPENCODE_SESSION_ID', exe: /^opencode(?:-cli)?$/i },
-  { type: 'cursor', label: 'Cursor', match: (e) => has(e.CURSOR_AGENT), session: null, exe: /^cursor-agent$/i },
+  // Grok Build (formerly Cursor): grok sets both CURSOR_AGENT and GROK_AGENT
+  // for its commands; its process is grok (agent-host underneath), or the
+  // legacy cursor-agent.
+  { type: 'cursor', label: 'Grok Build', match: (e) => has(e.GROK_AGENT) || has(e.CURSOR_AGENT), session: null, exe: /^(?:grok|agent-host|cursor-agent)$/i },
   // Hermes sets nothing its commands could be told apart by in every mode,
   // so it is only ever recognised by its process (`processOnly`).
   { type: 'hermes', label: 'Hermes Agent', match: () => false, session: null, exe: /^hermes(?:_cli)?$/i, processOnly: true },
@@ -139,7 +142,7 @@ const HOST_SESSION_KEYS = new Set([
   'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_VERSION',
   'CODEBUDDY_SESSION_ID', 'CODEBUDDY_TOOL_CALL_ID', 'CODEBUDDY_CONVERSATION_REQUEST_ID',
   'CODEBUDDY_SESSION_KIND', 'CODEBUDDY_SESSION_NAME', 'CODEBUDDY_SESSION_LOG',
-  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID',
+  'GEMINI_CLI', 'GEMINI_CLI_SESSION_ID', 'OPENCODE_SESSION_ID', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'GROK_AGENT',
 ]);
 // CLAUDE_CODE_* is mostly the host session's own wiring; these say how it signs in.
 const KEPT_CLAUDE_CODE_KEYS = new Set(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']);
@@ -174,7 +177,8 @@ const AUTH_SETTINGS = {
     'GOOGLE_CLOUD_PROJECT', 'VERTEX_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS',
     'AWS_REGION', 'AWS_PROFILE',
   ],
-  cursor: ['CURSOR_API_KEY'],
+  // CURSOR_API_KEY is what grok reads; saved, it becomes GROK_BUILD_API_KEY (env-renames.js).
+  cursor: ['GROK_BUILD_API_KEY', 'CURSOR_API_KEY', 'XAI_API_KEY'],
 };
 const SECRET_RE = /(KEY|TOKEN|SECRET)$/;
 
@@ -489,6 +493,46 @@ function opencodeSessionModel(exported) {
   return null;
 }
 
+/**
+ * The model OpenCode itself would use here, as `provider/model`, or null: the
+ * `model` in the person's OpenCode config (the project's files from `cwd` up,
+ * then the global ones), else the model they picked last in OpenCode. For an
+ * agent whose chat could not be found when it joined, so no model came with it.
+ */
+function opencodeOwnModel(env = process.env, cwd = null) {
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const read = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; } };
+  const qualified = (m) => (typeof m === 'string' && /^[^\s/]+\/\S+$/.test(m.trim()) ? m.trim() : null);
+  const fromConfig = (text) => {
+    if (!text) return null;
+    try { return qualified(JSON.parse(text).model); } catch {}
+    // .jsonc, or a file with a trailing comma: the first "model" line is the top-level one.
+    const m = /^\s*"model"\s*:\s*"([^"]+)"/m.exec(text);
+    return m ? qualified(m[1]) : null;
+  };
+  const names = ['opencode.json', 'opencode.jsonc'];
+  const files = [];
+  for (let dir = cwd ? path.resolve(cwd) : ''; dir; ) {
+    files.push(...names.map((f) => path.join(dir, f)), ...names.map((f) => path.join(dir, '.opencode', f)));
+    const up = path.dirname(dir);
+    dir = up === dir ? '' : up;
+  }
+  if (env.OPENCODE_CONFIG) files.push(env.OPENCODE_CONFIG);
+  if (env.OPENCODE_CONFIG_DIR) files.push(...names.map((f) => path.join(env.OPENCODE_CONFIG_DIR, f)));
+  const globalDir = path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
+  files.push(...[...names, 'config.json'].map((f) => path.join(globalDir, f)));
+  for (const file of files) {
+    const model = fromConfig(read(file));
+    if (model) return model;
+  }
+  try {
+    const state = JSON.parse(read(path.join(env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'opencode', 'model.json')));
+    const last = Array.isArray(state.recent) ? state.recent[0] : null;
+    if (last && last.providerID && last.modelID) return `${last.providerID}/${last.modelID}`;
+  } catch {}
+  return null;
+}
+
 /** The text of a 2.x tool result: a list of content parts, or a plain string. */
 function opencodeToolOutput(state) {
   if (typeof state.output === 'string') return state.output.trim();
@@ -579,7 +623,7 @@ function opencodeProviderReachable(model, env = process.env) {
 module.exports = {
   detectHostAgent, ancestorCommands, programNames, sandboxedHost, hostFreeEnv, hostAuthEnv,
   claudeConfigDir, claudeProjectDir, claudeTranscripts, findClaudeTranscript, snapshotTranscript, stageTranscript,
-  pickOpencodeSession, opencodeSessionModel, opencodeTranscript,
+  pickOpencodeSession, opencodeSessionModel, opencodeOwnModel, opencodeTranscript,
   opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
   HOST_SESSION_KEYS,
 };

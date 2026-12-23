@@ -35,7 +35,10 @@ export function safeLoginUrl(type: string, value?: string, method?: string): str
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return;
     if (type === 'codex' && OPENAI_DEVICE(url)) return value;
     if (type === 'claude' && ['claude.ai', 'claude.com'].includes(url.hostname) && url.pathname.endsWith('/oauth/authorize')) return value;
-    if (type === 'cursor' && ['cursor.com', 'www.cursor.com'].includes(url.hostname) && url.pathname === '/loginDeepControl') return value;
+    // Grok Build (formerly Cursor): `grok login` links /api/auth/login?redirect_uri=/loginDeepControl…,
+    // the legacy `cursor-agent login` /loginDeepControl itself.
+    if (type === 'cursor' && ['cursor.com', 'www.cursor.com'].includes(url.hostname) && (url.pathname === '/loginDeepControl'
+      || (url.pathname === '/api/auth/login' && (url.searchParams.get('redirect_uri') || '').startsWith('/loginDeepControl')))) return value;
     if (type === 'opencode' && (method === 'copilot' ? GITHUB_DEVICE(url) : method === 'chatgpt' && OPENAI_DEVICE(url))) return value;
   } catch { /* A malformed device response must never become a sign-in link. */ }
 }

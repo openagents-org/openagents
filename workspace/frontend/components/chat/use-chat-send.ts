@@ -20,6 +20,14 @@ import type { SessionPendingEntry } from './use-pending-queue';
 export type ReplyTargets = Record<string, WorkspaceMessage | undefined>;
 
 /** Sends from the composer: optimistic echo, upload, routing and failure recovery. */
+/** A file in the message could not be uploaded; the message itself was never sent. */
+class UploadStageError extends Error {
+  constructor(readonly filename: string, readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'UploadStageError';
+  }
+}
+
 export function useChatSend({ currentSessionId, currentSession, currentUser, agents, displayMessages, dm, replyTarget, setReplyTargets, setOptimisticMessages, setPendingQueue, setScrollKey, setCurrentSessionId, markSessionUnarchived, forceRefresh, prevSessionIdRef, setCurrentDraft }: {
   currentSessionId: string | null;
   currentSession: WorkspaceSession | undefined;
@@ -136,10 +144,29 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
       const sessionId = currentSessionId;
 
       const deliver = async () => {
+        // Upload files first, then send message with attachment metadata. A
+        // DM's files are filed under its canonical `dm:<a>,<b>` name (a legacy
+        // `human:user` session would name the wrong person), which keeps them
+        // visible to the two parties only.
+        if (files.length > 0 && !attachments) {
+          const uploadChannel = isDM && dmCounterpart ? dmSessionId(myAddr, dmCounterpart) : sessionId;
+          await Promise.all(files.map(async (pf, i) => {
+            if (uploads[i]) return;
+            try {
+              const f = await workspaceApi.uploadFile(pf.file, uploadChannel);
+              uploads[i] = { fileId: f.id, filename: f.filename, contentType: f.contentType, url: workspaceApi.getFileUrl(f.id) };
+            } catch (cause) {
+              throw new UploadStageError(pf.file.name, cause);
+            }
+          }));
+          attachments = uploads.filter((a): a is Attachment => !!a);
+        }
+        const body = content || (attachments ? attachments.map((a) => a.filename).join(', ') : '');
+
         if (isDM && dmCounterpart) {
           // Direct message — targeted at the counterpart address, not a
-          // channel. Attachments/mentions aren't supported in DMs yet.
-          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, content, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, options.metadata, idempotencyKey);
+          // channel. Mentions aren't supported in DMs.
+          const sent = await workspaceApi.sendDirectMessage(dmCounterpart, body, currentUser.name, currentUser.id, myAddr, replyingTo?.messageId, options.metadata, attachments, idempotencyKey);
           setOptimisticMessages(prev => acknowledgeMessage(prev, userOptimisticMsg.messageId, loadingOptimisticMsg.messageId, sent, loadingOptimisticMsg));
           // A legacy `human:user` conversation: the new message is stored under
           // the viewer's own address, so follow it to the canonical session.
@@ -155,16 +182,6 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
           return;
         }
 
-        // Upload files first, then send message with attachment metadata
-        if (files.length > 0 && !attachments) {
-          await Promise.all(files.map(async (pf, i) => {
-            if (uploads[i]) return;
-            const f = await workspaceApi.uploadFile(pf.file, sessionId);
-            uploads[i] = { fileId: f.id, filename: f.filename, contentType: f.contentType, url: workspaceApi.getFileUrl(f.id) };
-          }));
-          attachments = uploads.filter((a): a is Attachment => !!a);
-        }
-
         // Uploading is separate from classification. Start routing feedback
         // only when the message is ready to reach the router.
         if (routingPending && files.length) setOptimisticMessages(previous => previous.map(message =>
@@ -172,7 +189,7 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
             ? { ...message, metadata: { ...message.metadata, _routingPending: true } } : message));
         const sent = await workspaceApi.sendMessage(
           sessionId,
-          content || (attachments ? attachments.map((a) => a.filename).join(', ') : ''),
+          body,
           currentUser.name,
           mentions.length > 0 ? mentions : undefined,
           attachments,
@@ -192,17 +209,26 @@ export function useChatSend({ currentSessionId, currentSession, currentUser, age
         forceRefresh();
       };
 
-      const markFailed = (err: unknown) => {
+      const markFailed = (failure: unknown) => {
         setPendingQueue((prev) => prev.filter((p) => p.id !== pendingId));
         // The message stays where it was, marked as not sent, with Retry on it:
         // dropping it made a failed send look like one that went through and
         // then vanished. Only the "…" waiting bubble goes.
-        const detail = err instanceof ApiError && err.status === 401
+        const err = failure instanceof UploadStageError ? failure.cause : failure;
+        const reason = err instanceof ApiError && err.status === 401
           // Already retried with a refreshed sign-in (see WorkspaceApi.request):
           // this account may not post here, or its sign-in can't be renewed.
           ? t('chat.sendForbidden')
           : err instanceof ApiError && err.serverMessage ? err.serverMessage
           : err instanceof Error && err.message ? err.message : '';
+        // Which step failed, and what Retry will do about it.
+        const why = reason || t('delivery.noReason');
+        const detail = failure instanceof UploadStageError ? t('delivery.uploadStageFailed', { name: failure.filename, reason: why })
+          // No answer at all: the message may have been stored. Retry reuses
+          // the same idempotency key, so it is never stored twice.
+          : !(err instanceof ApiError) ? t('delivery.sendUncertain', { reason: why })
+          : files.length > 0 ? t('delivery.submitStageFailed', { reason: why })
+          : reason;
         setOptimisticMessages((prev) => prev.flatMap((m) => {
           if (m.messageId === loadingOptimisticMsg.messageId) return [];
           if (m.messageId !== userOptimisticMsg.messageId) return [m];

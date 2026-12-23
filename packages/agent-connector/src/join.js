@@ -23,7 +23,7 @@ const { AUTH_MODE_KEY, CLI_LOGIN } = require('./env');
 const { defaultAgentWorkdir } = require('./paths');
 const {
   detectHostAgent, sandboxedHost, hostFreeEnv, hostAuthEnv,
-  claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel,
+  claudeConfigDir, findClaudeTranscript, pickOpencodeSession, opencodeSessionModel, opencodeOwnModel,
   opencodeTranscript, opencodeDesktopCli, isOpencodeV2Export, opencodeProviderReachable,
 } = require('./host-agent');
 const { findOpencodeV2Cli, opencodeRuntimePreference } = require('./opencode-v2');
@@ -58,9 +58,9 @@ function findOpencodeChat({ env, cwd, run, binaries }) {
     const session = pickOpencodeSession(json(bin, ['session', 'list', '--format', 'json']), cwd);
     if (session && (!best || (Number(session.updated) || 0) > (Number(best.session.updated) || 0))) best = { bin, session };
   }
+  const isExport = (e) => !!e && typeof e === 'object' && Array.isArray(e.messages);
   if (!best) return null;
   const { bin, session } = best;
-  const isExport = (e) => !!e && typeof e === 'object' && Array.isArray(e.messages);
   // `export <id>` in 1.x; 2.x moved it to `session export <id>`.
   let exported = json(bin, ['export', session.id]);
   if (!isExport(exported)) exported = json(bin, ['session', 'export', session.id]);
@@ -71,6 +71,50 @@ function findOpencodeChat({ env, cwd, run, binaries }) {
     model: exported ? opencodeSessionModel(exported) : null,
     exported,
   };
+}
+
+/**
+ * The model for an OpenCode agent whose own chat gave none (the command ran
+ * in another folder than the chat, or the chat could not be read): what the
+ * person's OpenCode config names, else the model of their newest OpenCode
+ * chat in any folder. `provider/model`, or null.
+ */
+function opencodeFallbackModel({ env, cwd, run, binaries }) {
+  const own = opencodeOwnModel(env, cwd);
+  if (own) return own;
+  const json = (bin, args) => {
+    const r = run(args, { env, cwd, bin });
+    if (!r || r.status !== 0 || !r.stdout) return null;
+    const out = String(r.stdout);
+    const start = out.search(/[[{]/);
+    if (start < 0) return null;
+    try { return JSON.parse(out.slice(start)); } catch { return null; }
+  };
+  let best = null;
+  for (const bin of binaries) {
+    const sessions = json(bin, ['session', 'list', '--format', 'json']);
+    for (const session of Array.isArray(sessions) ? sessions : []) {
+      if (!session || !session.id) continue;
+      if (!best || (Number(session.updated) || 0) > (Number(best.session.updated) || 0)) best = { bin, session };
+    }
+  }
+  if (!best) return null;
+  const exported = json(best.bin, ['export', best.session.id]) || json(best.bin, ['session', 'export', best.session.id]);
+  return exported ? opencodeSessionModel(exported) : null;
+}
+
+/**
+ * The model a new OpenCode agent starts with when nothing sets one: the model
+ * of the OpenCode chat in this folder (the one running the command), else
+ * what opencodeFallbackModel finds. `provider/model`, or null.
+ */
+function opencodeModelForNewAgent({ env = process.env, cwd = process.cwd(), run = runOpencodeCli, binaries } = {}) {
+  const bins = binaries || opencodeHostBinaries(env);
+  try {
+    const chat = findOpencodeChat({ env, cwd, run, binaries: bins });
+    if (chat && chat.model) return chat.model;
+  } catch {}
+  try { return opencodeFallbackModel({ env, cwd, run, binaries: bins }); } catch { return null; }
 }
 
 function runOpencodeCli(args, { env, cwd, bin }) {
@@ -204,7 +248,7 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   const detected = detectHostAgent(env);
   const type = flags.type || (detected && detected.type);
   if (!type) {
-    print("Could not tell which agent this is running in: no Claude Code, Codex, CodeBuddy, Gemini CLI, OpenCode, Cursor or Hermes Agent session was found.");
+    print("Could not tell which agent this is running in: no Claude Code, Codex, CodeBuddy, Gemini CLI, OpenCode, Grok Build or Hermes Agent session was found.");
     print('Run this from inside that agent, or name its type: agn join <code> --type <type>');
     print('To connect this machine without an agent, use: agn device connect <code>');
     return 1;
@@ -297,6 +341,13 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
         }
       }
     }
+    if (!agentEnv.OPENCODE_MODEL) {
+      const model = opencodeFallbackModel({
+        env, cwd: deps.cwd || process.cwd(), run: deps.runOpencode || runOpencodeCli,
+        binaries: deps.opencodeBinaries || opencodeHostBinaries(env),
+      });
+      if (model) agentEnv.OPENCODE_MODEL = model;
+    }
   }
   const workDir = typeof flags.path === 'string' ? path.resolve(flags.path) : (defaultDir || defaultAgentWorkdir(name));
 
@@ -327,7 +378,15 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   // A login service may have started the daemon already; start it if not.
   for (let i = 0; i < 15 && !connector.getDaemonPid(); i++) await sleep(200);
   if (!connector.getDaemonPid()) {
-    connector.startDaemon(durable ? [durable.cliPath, 'up', '--foreground'] : undefined);
+    // Run from inside an app's sandbox, the daemon on this computer can't be
+    // seen from here. It already has the agent from the config; a restart of
+    // that one agent makes it join with everything written above.
+    const { Daemon } = require('./daemon');
+    if (Daemon.foreignDaemonPidSync(connector._configDir)) {
+      try { connector.sendDaemonCommand(`restart:${name}`); } catch {}
+    } else {
+      connector.startDaemon(durable ? [durable.cliPath, 'up', '--foreground'] : undefined);
+    }
   }
 
   // 6. What happened, for the host agent to pass on.
@@ -367,4 +426,4 @@ async function join({ code, flags = {}, connector, env = process.env, print, dep
   return 0;
 }
 
-module.exports = { join, pairDevice, workspaceWebUrl, defaultAgentName };
+module.exports = { join, pairDevice, workspaceWebUrl, defaultAgentName, opencodeModelForNewAgent };

@@ -58,9 +58,23 @@ export function ComposerMentionMenu({ offerAll, people, agents, knowledge, sessi
   const peopleStart = offerAll ? 1 : 0;
   const agentsStart = peopleStart + people.length;
   const knowledgeStart = agentsStart + agents.length;
+  const listRef = React.useRef<HTMLDivElement>(null);
+
+  // Arrow keys move the highlight; keep it in view by scrolling this list
+  // only (scrollIntoView would also move the thread behind it).
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!list || !row) return;
+    if (activeIndex === 0) { list.scrollTop = 0; return; }
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [activeIndex, people.length, agents.length, knowledge.length]);
 
   return (
-    <div className="absolute inset-x-0 bottom-full z-50 mb-2 flex max-h-70 flex-col gap-0.5 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
+    <div ref={listRef} className="absolute inset-x-0 bottom-full z-50 mb-2 flex max-h-70 flex-col gap-0.5 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
       {offerAll && (
         <MentionRow active={activeIndex === 0} onPick={() => onPick({ type: 'all' })}>
           <ItemMedia><Users className="size-6" /></ItemMedia>
