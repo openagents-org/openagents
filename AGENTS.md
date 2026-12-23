@@ -37,7 +37,7 @@ Self-hosters build the frontend from source with `workspace/docker-compose.prod.
 ## Other release tracks
 
 - Agent connector (`@openagents-org/agent-launcher` on npm): version bump merged to `develop` → `agent-connector.yml`.
-- Launcher installers: built and signed in the hosted repository (tag `launcher-v*` there). That build uploads the files to the download storage and pushes the same tag here, on the `develop` commit it contains; `installer-release.yml` then publishes them as the GitHub Release. Don't push a `launcher-v*` / `desktop-v*` tag here by hand. `desktop-build.yml` is manual-only and builds this repository's own installers as artifacts, without publishing.
+- Launcher installers: tag `launcher-v*` / `desktop-v*` on `develop` → `desktop-build.yml` builds, signs and publishes them here. A tagged build packs the **hosted** Workspace front end, not this repository's: it takes the build the hosted repository last published to the bundle feed (`packages/launcher/scripts/fetch-hosted-bundle.mjs`, signature-checked). So release the hosted front end first, then tag. A manual run builds the open-source front end unless `hosted_frontend` is ticked, and publishes nothing.
 
 ## Repo conventions
 
