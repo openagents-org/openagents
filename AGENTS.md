@@ -36,7 +36,7 @@ Self-hosters build the frontend from source with `workspace/docker-compose.prod.
 ## Other release tracks
 
 - Agent connector (`@openagents-org/agent-launcher` on npm): version bump merged to `develop` → `agent-connector.yml`.
-- Launcher installers: tag `launcher-v*` / `desktop-v*` → `desktop-build.yml`. The openagents.org installer is being moved to the hosted repository; ask before tagging one here.
+- Launcher installers: built and signed in the hosted repository (tag `launcher-v*` there). That build uploads the files to the download storage and pushes the same tag here, on the `develop` commit it contains; `installer-release.yml` then publishes them as the GitHub Release. Don't push a `launcher-v*` / `desktop-v*` tag here by hand. `desktop-build.yml` is manual-only and builds this repository's own installers as artifacts, without publishing.
 
 ## Repo conventions
 
