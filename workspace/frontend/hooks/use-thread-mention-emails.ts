@@ -1,46 +1,43 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { workspaceApi } from '@/lib/api';
+import { loadChannelParticipants, useChannelParticipants } from '@/lib/channel-participants-store';
 import { dmPair } from '@/lib/dm';
-import { THREAD_PARTICIPANTS_CHANGED } from '@/lib/thread-participants';
-import { useWorkspace } from '@/lib/workspace-context';
 
-/** Suggestions follow actual membership, not everyone who can view a public thread. */
-export function useThreadMentionParticipants(channel: string | null, pickerOpen: boolean): { emails: string[]; agents: string[] } {
-  const { workspace, currentUser } = useWorkspace();
-  const key = JSON.stringify([workspace?.workspaceId, currentUser.id, channel]);
-  const isDM = channel?.startsWith('dm:');
-  const [state, setState] = useState<{ key: string; emails: string[]; agents: string[] } | null>(null);
+type MentionParticipants = { emails: string[]; agents: string[] };
+const NONE: MentionParticipants = { emails: [], agents: [] };
 
+/**
+ * Suggestions follow actual membership, not everyone who can view a public
+ * thread. They read the roster the thread header already keeps (shared, and
+ * prefetched for recent threads), so the @ picker lists the thread's agents as
+ * soon as it opens instead of waiting on a request of its own.
+ */
+export function useThreadMentionParticipants(channel: string | null, pickerOpen: boolean): MentionParticipants {
+  const isDM = !!channel?.startsWith('dm:');
+  const roster = useChannelParticipants(channel, !isDM);
+
+  // Opening the picker re-reads a roster older than the store's freshness
+  // window; the last known one stays on screen until the answer arrives.
   useEffect(() => {
-    if (!channel || isDM) return;
-    let active = true;
-    let request = 0;
-    const refresh = async () => {
-      const version = ++request;
-      try {
-        const data = await workspaceApi.getChannelParticipants(channel);
-        if (active && version === request) setState({ key, emails: data.humans.map(p => p.email.toLowerCase()), agents: data.agents.filter(a => a.request_access === 'yes' || a.request_access === 'approval').map(a => a.agent_name) });
-      } catch {
-        if (active && version === request) setState(null);
-      }
-    };
-    const changed = (event: Event) => {
-      if ((event as CustomEvent<string>).detail === channel) void refresh();
-    };
-    void refresh();
-    window.addEventListener(THREAD_PARTICIPANTS_CHANGED, changed);
-    window.addEventListener('focus', refresh);
-    return () => {
-      active = false;
-      window.removeEventListener(THREAD_PARTICIPANTS_CHANGED, changed);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [channel, isDM, key, pickerOpen]);
+    if (pickerOpen && channel && !isDM && workspaceApi.isConfigured()) loadChannelParticipants(channel).catch(() => {});
+  }, [pickerOpen, channel, isDM]);
 
-  if (isDM) return { emails: dmPair(channel).filter(p => p.startsWith('human:')).map(p => p.slice(6).toLowerCase()), agents: dmPair(channel).filter(p => p.startsWith('openagents:')).map(p => p.slice(11)) };
-  return state?.key === key ? state : { emails: [], agents: [] };
+  return useMemo(() => {
+    if (channel && isDM) {
+      const pair = dmPair(channel);
+      return {
+        emails: pair.filter(p => p.startsWith('human:')).map(p => p.slice(6).toLowerCase()),
+        agents: pair.filter(p => p.startsWith('openagents:')).map(p => p.slice(11)),
+      };
+    }
+    if (!roster) return NONE;
+    return {
+      emails: roster.humans.map(p => p.email.toLowerCase()),
+      agents: roster.agents.filter(a => a.request_access === 'yes' || a.request_access === 'approval').map(a => a.agent_name),
+    };
+  }, [channel, isDM, roster]);
 }
 
 export function useThreadMentionEmails(channel: string | null, pickerOpen: boolean): string[] {

@@ -302,6 +302,7 @@
     "confirmTitle": "{{verb}} {{name}}？",
     "willRunCommand": "这将在你的系统上运行以下命令：",
     "willInstall": "这将在你的系统上{{verb}} <1>{{name}}</1>。",
+    "willRepair": "你自行安装的 {{name}} 无法启动：它要运行的程序不见了。这将在 $t(common.appName) 目录（~/.openagents）中另装一份新的供工作区使用，你自己的安装保持不变。",
     "cancel": "取消"
   },
   "envFields": {
@@ -343,6 +344,7 @@
     "title": "自行安装的版本",
     "originalBody": "这份 {{name}} 由你自行安装，不在 $t(common.appName) 目录（~/.openagents）下。更新将按原安装路径进行，不会另装一份。",
     "managedBody": "这份 {{name}} 由你自行安装（例如通过 Homebrew 或官方安装脚本），$t(common.appName) 无法按原安装路径更新。点击更新会在 $t(common.appName) 目录（~/.openagents）中另装一份新版本供工作区使用，原安装保持不变。",
+    "brokenBody": "这份 {{name}} 由你自行安装，但无法启动：它要运行的程序不见了。点击更新会在 $t(common.appName) 目录（~/.openagents）中另装一份新的供工作区使用，原安装保持不变。",
     "installPath": "安装路径：",
     "adminPrompt": "该路径需要管理员权限，更新时系统会请求授权。",
     "adminManual": "该路径需要管理员权限，无法在此直接更新。请以管理员身份打开终端并执行："

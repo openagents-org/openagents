@@ -1,9 +1,12 @@
 import { normalizePolicyRequirements } from './approvals';
+import { parseUsageSummary, type UsageRange, type UsageScope, type UsageSummary } from '@/lib/token-usage';
+import { FileFetchError } from './file-load-failure';
 import { currentCatalogEntry } from './agent-catalog-renames';
 import { getApiBaseUrl, getProjectPreviewUrl } from '@/lib/api-base';
 import type { ProjectPreview, ProjectUpload } from './web-projects';
 import type { LivePreview, LivePreviewStatus } from './live-previews';
 import type { ArtifactReference, ThreadArtifactSetting } from './thread-artifacts';
+import type { VoiceResult, VoiceScreen } from './voice/types';
 import type {
   AgentCatalogDetail,
   PublicShareKind,
@@ -89,6 +92,7 @@ import type {
   GroupMember,
   GroupPrincipalKind,
   GranteeKind,
+  MessageSearchPage,
   PrivateThreadMeta,
   ResourceGrant,
   ResourceKind,
@@ -241,6 +245,19 @@ function toRoutineItem(raw: Record<string, unknown>): RoutineItem {
     status: (raw.status || 'active') as RoutineItem['status'],
     createdBy: (raw.created_by || '') as string,
     channelName: (raw.channel_name || '') as string,
+    createdAt: (raw.created_at || null) as string | null,
+  };
+}
+
+function toShareSummary(raw: Record<string, unknown>): ShareSummary {
+  return {
+    id: raw.id as string,
+    workspaceId: (raw.workspace_id || '') as string,
+    channelName: (raw.channel_name || '') as string,
+    title: (raw.title || null) as string | null,
+    shareToken: raw.share_token as string,
+    messageCount: (raw.message_count || 0) as number,
+    status: (raw.status || 'active') as string,
     createdAt: (raw.created_at || null) as string | null,
   };
 }
@@ -913,6 +930,28 @@ class WorkspaceApi {
   }
 
   // ---------------------------------------------------------------------------
+  // Dictation — optional; off unless the server has a speech server set up
+  // ---------------------------------------------------------------------------
+
+  async getVoiceConfig(): Promise<{ enabled: boolean }> {
+    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
+  async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
+    const form = new FormData();
+    form.append('file', audio, 'command.wav');
+    form.append('context', JSON.stringify(context));
+    form.append('network', this.requireWorkspace());
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    const res = await fetch(`${API_URL}/v1/voice/command`, { method: 'POST', body: form, headers, cache: 'no-store', signal });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (await res.json()).data as VoiceResult;
+  }
+
+  // ---------------------------------------------------------------------------
   // Messages — via ONM events
   // ---------------------------------------------------------------------------
 
@@ -1179,7 +1218,7 @@ class WorkspaceApi {
     if (this.token) headers['X-Workspace-Token'] = this.token;
     if (this.bearerToken) headers.Authorization = `Bearer ${this.bearerToken}`;
     const response = await fetch(`${API_URL}/v1/files/${encodeURIComponent(fileId)}`, { headers, signal, cache: 'no-store' });
-    if (!response.ok) throw new Error(`File download failed (${response.status})`);
+    if (!response.ok) throw new FileFetchError(response.status);
     return response;
   }
 
@@ -2010,18 +2049,15 @@ class WorkspaceApi {
     });
   }
 
-  /** Search messages across all channels. Returns events grouped by channel. */
-  async searchMessages(query: string): Promise<{ channelName: string; snippet: string; messageId: string }[]> {
-    const result = await this.pollEvents({
-      type: 'workspace.message',
-      search: query,
-      limit: 50,
-    });
-    return result.events.map((e) => ({
-      channelName: e.target.replace(/^channel\//, ''),
-      snippet: (e.payload as Record<string, string>)?.content || '',
-      messageId: e.id,
-    }));
+  /**
+   * Thread-list message search: the newest matching message per thread,
+   * newest first. Each call searches a bounded slice of history; while
+   * `has_more`, pass `next_cursor` back to search further back.
+   */
+  async searchMessages(query: string, opts: { cursor?: string | null; signal?: AbortSignal } = {}): Promise<MessageSearchPage> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), q: query });
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    return this.request<MessageSearchPage>(`/v1/events/search?${params}`, { signal: opts.signal });
   }
 
   // ---------------------------------------------------------------------------
@@ -2655,18 +2691,17 @@ class WorkspaceApi {
         created_by: createdBy || 'human:user',
       }),
     });
-    return {
-      id: raw.id as string,
-      workspaceId: (raw.workspace_id || '') as string,
-      channelName: (raw.channel_name || '') as string,
-      title: (raw.title || null) as string | null,
-      shareToken: raw.share_token as string,
-      messageCount: (raw.message_count || 0) as number,
-      status: (raw.status || 'active') as string,
-      createdAt: (raw.created_at || null) as string | null,
-    };
+    return toShareSummary(raw);
   }
 
+  /** The thread's snapshots that are still public, newest first. */
+  async listShares(channelName: string): Promise<ShareSummary[]> {
+    const params = new URLSearchParams({ network: this.workspaceId, channel: channelName });
+    const raw = await this.request<Record<string, unknown>[]>(`/v1/shares?${params}`);
+    return (raw || []).map(toShareSummary);
+  }
+
+  /** Stop sharing a snapshot: its public link stops working. */
   async deleteShare(shareId: string): Promise<void> {
     await this.request<unknown>(`/v1/shares/${shareId}?network=${this.workspaceId}`, {
       method: 'DELETE',
@@ -2951,6 +2986,14 @@ class WorkspaceApi {
     });
     const raw = await this.request<GrantPreview>(`/v1/grants/preview?${params}`);
     return { items: raw?.items || [] };
+  }
+
+  /** Tokens agents reported for their replies, summed for the usage page. */
+  async getTokenUsage(days: UsageRange, scope?: UsageScope, agent?: string | null): Promise<UsageSummary> {
+    const params = new URLSearchParams({ network: this.requireWorkspace(), days: String(days) });
+    if (scope) params.set('scope', scope);
+    if (agent) params.set('agent', agent);
+    return parseUsageSummary(await this.request<Record<string, unknown>>(`/v1/usage?${params}`));
   }
 
   /** What the workspace recorded of an agent's work (replies, threads) over the last 7 and 30 days. */

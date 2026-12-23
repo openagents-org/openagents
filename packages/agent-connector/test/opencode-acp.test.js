@@ -361,6 +361,18 @@ describe('OpenCodeAdapter on OpenCode 2.x', () => {
     assert.ok(fs.existsSync(path.join(agentHome(), fs.readdirSync(agentHome()).find((f) => f.startsWith('sessions-v2')))));
   });
 
+  it('writes the workspace skill again on a resumed session, after a guest turn took it away', async () => {
+    const a = makeAdapter({ agentEnv: { OPENCODE_MODEL: 'openai/gpt-6.1-terra' } });
+    await send(a);
+    const skillDir = a._workspaceSkillDir();
+    assert.ok(fs.existsSync(path.join(skillDir, 'SKILL.md')));
+    a._removeWorkspaceSkill();
+    assert.ok(!fs.existsSync(skillDir));
+    await send(a, 'and now?');
+    assert.equal(requests('session/resume').length, 1);
+    assert.ok(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf-8').includes('ws-token-abcdef123456'));
+  });
+
   it('falls back to session/load without passing the replayed history on', async () => {
     const a = makeAdapter({ scenario: 'load_only' });
     await send(a);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TranslateFn } from '@/lib/i18n/i18n-context';
-import { FORK_HISTORY_ALL, forkHistoryOptions, readForkHistoryChoice, saveForkHistoryChoice } from './fork-history';
+import { FORK_HISTORY_ALL, FORK_HISTORY_DEFAULT, forkHistoryOptions, readForkHistoryChoice, saveForkHistoryChoice } from './fork-history';
 
 function stubStorage(initial: Record<string, string> = {}) {
   const store = new Map(Object.entries(initial));
@@ -28,23 +28,31 @@ describe('fork history choice', () => {
     ]);
   });
 
-  it('starts from all messages and remembers the last choice', () => {
+  it('starts from the last 100 messages and remembers the last choice', () => {
     stubStorage();
-    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_ALL);
+    expect(FORK_HISTORY_DEFAULT).toBe('100');
+    expect(readForkHistoryChoice()).toBe('100');
     saveForkHistoryChoice('50');
     expect(readForkHistoryChoice()).toBe('50');
+    saveForkHistoryChoice(FORK_HISTORY_ALL);
+    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_ALL);
+  });
+
+  it('does not carry over "all" saved under the old default', () => {
+    stubStorage({ 'oa.forkHistory': 'all' });
+    expect(readForkHistoryChoice()).toBe('100');
   });
 
   it('ignores a saved value that is no longer offered', () => {
-    const store = stubStorage({ 'oa.forkHistory': '7' });
-    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_ALL);
+    const store = stubStorage({ 'oa.forkHistory.v2': '7' });
+    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_DEFAULT);
     saveForkHistoryChoice('banana');
-    expect(store.get('oa.forkHistory')).toBe('7');
+    expect(store.get('oa.forkHistory.v2')).toBe('7');
   });
 
-  it('falls back to all messages when storage is unavailable', () => {
+  it('falls back to the default when storage is unavailable', () => {
     vi.stubGlobal('window', { get localStorage(): Storage { throw new Error('blocked'); } });
-    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_ALL);
+    expect(readForkHistoryChoice()).toBe(FORK_HISTORY_DEFAULT);
     expect(() => saveForkHistoryChoice('20')).not.toThrow();
   });
 });

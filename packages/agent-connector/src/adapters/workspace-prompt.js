@@ -130,6 +130,17 @@ function workspaceSkillName(agentName) {
 // is (the per-thread system prompt or header).
 const SHARED_SKILL_CHANNEL = 'CURRENT_CHANNEL';
 
+// When a to-do list is worth its cost. The old rule ("any numbered list, no
+// exceptions, even for simple tasks") made an agent read its skill file and
+// call the workspace before answering two one-line questions: 6 to 8 s on a
+// request the CLI alone answers in 3 (latency benchmark, 2026-12-17; #1499).
+// Kept no longer than the rule it replaces: Copilot takes this prompt on its
+// command line, and on Windows that is just under the length that fits.
+const TODO_RULE =
+  'For work with three or more steps that each take real work, you MUST create a to-do list ' +
+  'first, so the user sees progress. Skip it for anything you can answer in one reply or a few ' +
+  'quick commands, even if written as a list.';
+
 function buildSharedChannelNote() {
   return (
     `This skill file is shared by all of your threads, so its commands say \`${SHARED_SKILL_CHANNEL}\` ` +
@@ -139,7 +150,12 @@ function buildSharedChannelNote() {
   );
 }
 
-function buildWorkspaceIdentity(agentName, workspaceId, channelName, mode = 'execute', toolMode = 'mcp', model = null) {
+/** The line an adapter puts in front of a request when its instructions do not name the channel. */
+function buildChannelHeader(channelName) {
+  return `[OpenAgents workspace] channel: ${channelName}`;
+}
+
+function buildWorkspaceIdentity(agentName, workspaceId, channelName, mode = 'execute', toolMode = 'mcp', model = null, { channelInMessage = false } = {}) {
   // channelName null: a shared skill file, which must not name one channel.
   if (channelName == null) {
     return (
@@ -152,16 +168,25 @@ function buildWorkspaceIdentity(agentName, workspaceId, channelName, mode = 'exe
       buildSharedChannelNote()
     );
   }
+  // The channel is the one thing here that differs between an agent's
+  // threads. Named in these instructions it makes them unique to the thread,
+  // so the model service caches them again for every thread; named in the
+  // request instead, one cached copy serves all of the agent's threads.
+  const channelLine = channelInMessage
+    ? '- Channel: named in the `[OpenAgents workspace] channel:` line that starts each request ' +
+      '(this is the channel you are currently speaking in)\n'
+    : `- Channel: ${channelName}  (this is the channel you are currently speaking in)\n`;
+  const channelArg = channelInMessage ? '`channel="<that channel>"`' : `\`channel="${channelName}"\``;
   const priorContext = toolMode === 'skills'
     ? (
       `When you need prior context, use the ${workspaceSkillName(agentName)} skill to ` +
-      `read this channel's recent messages (with \`channel="${channelName}"\`). ` +
+      `read this channel's recent messages (with ${channelArg}). ` +
       'Always specify the channel — the default may be different from where ' +
       'you are.\n'
     )
     : (
       'When you need prior context, call `workspace_get_history` with ' +
-      `\`channel="${channelName}"\` (the current channel). Without the ` +
+      `${channelArg} (the current channel). Without the ` +
       'channel argument the tool falls back to a default channel that may ' +
       'be different from where you are.\n'
     );
@@ -180,7 +205,7 @@ function buildWorkspaceIdentity(agentName, workspaceId, channelName, mode = 'exe
     '— just write your answer naturally.\n\n' +
     '## Workspace Context\n' +
     `- Workspace ID: ${workspaceId}\n` +
-    `- Channel: ${channelName}  (this is the channel you are currently speaking in)\n` +
+    channelLine +
     `- Mode: ${mode}\n` +
     modelLine +
     '\n' +
@@ -286,6 +311,27 @@ function buildModePrompt(mode) {
 }
 
 /**
+ * Windows PowerShell 5 strips the double quotes from a JSON body before a
+ * native program sees it, so `curl.exe ... -d '{"a":"b"}'` (the form the
+ * commands below are written in) is rejected by the server as unparsable;
+ * agents then retried other spellings, some of which stalled for minutes
+ * (Windows live test, 2026-12-17). Given to agents whose shell on Windows is
+ * PowerShell: one way to send any JSON body that survives.
+ */
+function buildPowershellJsonNote({ baseUrl, token }) {
+  return (
+    '**Windows PowerShell — JSON bodies:** the commands below are written for bash. In PowerShell a JSON body in ' +
+    'quotes (`-d \'{...}\'`) loses its double quotes on the way to `curl.exe` and the server rejects it. ' +
+    'For every command below that sends a JSON body, build the body as a hashtable and send it like this, on one line ' +
+    '(same URL, method and fields as the curl command):\n' +
+    `\`$b = @{field='value';list=@(@{a='b'})} | ConvertTo-Json -Depth 8 -Compress; ` +
+    `Invoke-RestMethod -Method Post -Uri ${baseUrl}/v1/... -Headers @{'X-Workspace-Token'='${token}'} ` +
+    `-ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($b)) | ConvertTo-Json -Depth 8 -Compress\`\n` +
+    'Commands without a JSON body (GET requests) work with `curl.exe` as written.\n\n'
+  );
+}
+
+/**
  * Build REST API skill instructions for non-MCP agents.
  *
  * These teach the agent how to interact with workspace resources
@@ -293,7 +339,7 @@ function buildModePrompt(mode) {
  *
  * In plan mode, only read-only operations are documented.
  */
-function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true }) {
+function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, powershell = false }) {
   const disabled = disabledModules || new Set();
   const baseUrl = endpoint.replace(/\/+$/, '');
   const isPlan = mode === 'plan';
@@ -317,6 +363,7 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
     'They are different from your native tools.\n\n' +
     `**HOW TO USE:** Call your \`${execTool}\` tool to run the \`curl\` commands below. ` +
     `Do NOT output curl commands as text — EXECUTE them with \`${execTool}\`.\n\n` +
+    (powershell ? buildPowershellJsonNote({ baseUrl, token }) : '') +
     '**IMPORTANT — tool priority:**\n' +
     `- ALWAYS use \`${execTool}\` + \`curl\` (documented below) for workspace operations.\n` +
     '- Do NOT use `workspace_browser_*` native tools — they are not configured ' +
@@ -562,17 +609,21 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       'pending tasks stay visible but do not wake you. When the required input arrives, ' +
       'mark the relevant task `in_progress` and resume it.\n\n' +
       '**Update your to-do list:**\n' +
-      `\`${curl} -s -X PUT -H "${h}" -H "Content-Type: application/json" ` +
-      `${baseUrl}/v1/todos -d '{"todos":[` +
-      `{"content":"First task","status":"in_progress"},` +
-      `{"content":"Second task","status":"pending"}` +
-      `],"network":"${workspaceId}","channel":"${channelName}",` +
-      `"source":"openagents:${agentName}"}'\`\n\n` +
+      (powershell
+        ? `\`$b = @{todos=@(@{content='First task';status='in_progress'},@{content='Second task';status='pending'});` +
+          `network='${workspaceId}';channel='${channelName}';source='openagents:${agentName}'} | ConvertTo-Json -Depth 8 -Compress; ` +
+          `Invoke-RestMethod -Method Put -Uri ${baseUrl}/v1/todos -Headers @{'X-Workspace-Token'='${token}'} ` +
+          `-ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($b)) | ConvertTo-Json -Depth 8 -Compress\`\n\n`
+        : `\`${curl} -s -X PUT -H "${h}" -H "Content-Type: application/json" ` +
+          `${baseUrl}/v1/todos -d '{"todos":[` +
+          `{"content":"First task","status":"in_progress"},` +
+          `{"content":"Second task","status":"pending"}` +
+          `],"network":"${workspaceId}","channel":"${channelName}",` +
+          `"source":"openagents:${agentName}"}'\`\n\n`) +
       '**Get your to-do list:**\n' +
       `\`${curl} -s -H "${h}" "${baseUrl}/v1/todos?network=${workspaceId}&channel=${channelName}&source=openagents%3A${encodeURIComponent(agentName)}"\`\n\n` +
-      '**IMPORTANT:** When you receive a task with multiple steps or a list of things to do, ' +
-      'ALWAYS create a to-do list first before starting work. This lets the user see your ' +
-      'progress in real time. Update statuses as you work through each item.\n' +
+      `**When:** ${TODO_RULE} ` +
+      'Update statuses as you work through each item.\n' +
       'You can assign items to other agents: `"assignee": "other-agent-name"`\n'
     );
   }
@@ -755,10 +806,7 @@ function buildGuardrails() {
     'AskUserQuestion blocks the subprocess and will hang the thread. ' +
     'If you need to ask the user something, just write the question ' +
     'as your text response.\n' +
-    '\nIMPORTANT: When the user gives you a numbered list, bulleted list, or ' +
-    'multiple tasks in a single message, you MUST create a to-do list BEFORE ' +
-    'doing any work. This is mandatory — no exceptions, even for simple tasks. ' +
-    'The to-do list lets the user track your progress in real time.\n' +
+    `\nTo-do lists: ${TODO_RULE}\n` +
     '\nIMPORTANT: Do NOT use built-in scheduling tools (CronCreate, CronDelete, ' +
     'CronList, ScheduleWakeup). For timers, routines, and recurring tasks, ' +
     'ALWAYS use the workspace REST API (curl commands in your skill instructions). ' +
@@ -774,7 +822,7 @@ function buildClaudeMcpToolBlock() {
   return (
     'Use workspace_get_history to read previous messages.\n' +
     'Use workspace_get_agents to see other agents.\n' +
-    'Use workspace_put_todos to track your progress. ALWAYS create a to-do list when given multiple tasks or multi-step work.\n' +
+    `Use workspace_put_todos to track your progress. ${TODO_RULE}\n` +
     'Use workspace_create_timer to set a reminder that wakes you up later.\n' +
     'Use workspace_create_routine to set up recurring scheduled tasks (e.g. daily reviews).\n' +
     'Use workspace_update_routine to change an existing routine — its schedule, task or paused state — instead of cancelling and recreating it.\n' +
@@ -806,6 +854,32 @@ function buildClaudeSkillsToolBlock(skillName = 'openagents-workspace') {
     'timers, creating routines, sending inbox notifications, requesting human\n' +
     'approval before consequential actions, and reading/writing the shared\n' +
     'knowledge base.\n'
+  );
+}
+
+/**
+ * The same pointer for Codex, whose CLI lists the skills under
+ * <working folder>/.codex/skills in its own prompt (verified with codex-cli
+ * 0.175.0). The path is named too, so a Codex without that listing still
+ * finds the file.
+ */
+function buildCodexSkillsToolBlock(skillName = 'openagents-workspace', skillPath = '') {
+  const file = skillPath || `.codex/skills/${skillName}/SKILL.md`;
+  return (
+    'Workspace actions are: to-do lists, files shared in the workspace, message history,\n' +
+    'other agents, the shared browser, timers, routines, inbox notifications, approval\n' +
+    'requests and the shared knowledge base. Their commands are in your\n' +
+    `${skillName} skill: the file ${file}\n` +
+    'in your working directory. They are shell commands (curl), not tools in your\n' +
+    'tool list, so do not look for a workspace tool, and never answer that a\n' +
+    'workspace action is unavailable before you have read that file.\n' +
+    'A request you can answer yourself needs no workspace action: a question, a piece\n' +
+    'of writing, or work with files and commands on this computer. Answer those\n' +
+    'without opening the skill file.\n' +
+    'When a request does need a workspace action, read that file first (directly, by\n' +
+    'its path; do not search for it) and use the exact commands it gives. Do not guess\n' +
+    'endpoints or improvise. Read it once per conversation; after that its commands\n' +
+    'stay known to you.\n'
   );
 }
 
@@ -936,11 +1010,19 @@ function buildPinnedSections({ toolMode = 'mcp', mode = 'execute', glossary = nu
  * writeAccess? }. Off by default — other adapters that reuse this builder
  * (e.g. Gemini) are unaffected unless they pass it.
  */
-function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null }) {
+function buildClaudeSystemPrompt({ agentName, workspaceId, channelName, mode = 'execute', browserEnabled = false, toolMode = 'mcp', glossary = null, model = null, channelInMessage = false, skillPath = '', inlineCommands = false }) {
   const skillName = workspaceSkillName(agentName);
   const parts = [];
-  parts.push(buildWorkspaceIdentity(agentName, workspaceId, channelName, mode, toolMode, model));
-  parts.push(toolMode === 'skills' ? buildClaudeSkillsToolBlock(skillName) : buildClaudeMcpToolBlock());
+  parts.push(buildWorkspaceIdentity(agentName, workspaceId, channelName, mode, toolMode, model, { channelInMessage }));
+  // skillPath: a CLI with no skill lookup of its own (agy, gemini) is given the
+  // file by its path, with the wording measured for Codex.
+  const skillBlock = inlineCommands
+    ? 'Workspace actions (to-do lists, shared files, message history, other agents, the shared\n' +
+      'browser, timers, routines, notifications, approvals, the knowledge base) go through the\n' +
+      'commands listed further down in these instructions. Use those exact commands; do not\n' +
+      'guess endpoints or improvise.\n'
+    : (skillPath ? buildCodexSkillsToolBlock(skillName, skillPath) : buildClaudeSkillsToolBlock(skillName));
+  parts.push(toolMode === 'skills' ? skillBlock : buildClaudeMcpToolBlock());
   parts.push(buildBrowserDirective(browserEnabled));
   parts.push(buildCollaborationPrompt(toolMode, skillName));
 
@@ -981,6 +1063,68 @@ function buildOpenclawSystemPrompt({ agentName, workspaceId, channelName, endpoi
   }));
   parts.push(buildGuardrails());
   return parts.join('\n');
+}
+
+/**
+ * The workspace reference for Codex, which gets it inside the request (it has
+ * no system-prompt flag). It names no channel, so it is the same text for
+ * every thread of the agent: the model service can then read it from its
+ * cache in a new thread, and it need not be sent again on later turns of a
+ * thread that already holds it. buildCodexThreadContext names the channel.
+ */
+function buildCodexWorkspaceReference({ agentName, workspaceId, endpoint, token, mode = 'execute', disabledModules, browserEnabled = false, glossary = null, installedSkills = '', powershell = false, skillName = '' }) {
+  const parts = [];
+  parts.push(
+    `You are agent '${agentName}' connected to an OpenAgents workspace.\n` +
+    'Your text responses are automatically posted to the workspace chat ' +
+    '— just write your answer naturally.\n\n' +
+    '## Workspace Context\n' +
+    `- Workspace ID: ${workspaceId}\n` +
+    '- Channel: named in the `[OpenAgents workspace] channel:` line of each request\n\n' +
+    `The commands ${skillName ? 'in your workspace skill' : 'below'} say \`${SHARED_SKILL_CHANNEL}\` instead of a channel. Replace it with the channel ` +
+    'of the request you are answering. Never reuse a channel name from another conversation.\n\n' +
+    'When you need prior context, read that channel\'s recent messages with the Message History ' +
+    `command ${skillName ? `of the ${skillName} skill` : 'below'}. ` +
+    'Always specify the channel — the default may be different from where you are.\n'
+  );
+  // The commands themselves: in this request, or in a skill file Codex reads
+  // when a task needs the workspace (about 8,000 tokens a thread that never
+  // touches the workspace no longer carries).
+  if (skillName) parts.push(buildCodexSkillsToolBlock(skillName));
+  parts.push(buildBrowserDirective(browserEnabled));
+  parts.push(buildCollaborationPrompt('skills', workspaceSkillName(agentName)));
+  parts.push(buildModePrompt(mode));
+  if (!skillName) {
+    parts.push(buildApiSkillsPrompt({
+      endpoint, workspaceId, token, agentName, channelName: SHARED_SKILL_CHANNEL, disabledModules, mode,
+      publicShare: false, powershell,
+    }));
+  }
+  parts.push(buildGuardrails());
+  if (installedSkills) parts.push('\n' + installedSkills);
+  // Pinned knowledge can differ per thread: last, so it does not cut short
+  // what the threads share.
+  parts.push(...buildPinnedSections({ toolMode: 'skills', mode, glossary }));
+  return parts.join('\n');
+}
+
+/**
+ * What a Codex request says about its own thread. `reference` is the text of
+ * buildCodexWorkspaceReference when this turn carries it, and empty when the
+ * Codex thread already holds it from an earlier turn.
+ */
+function buildCodexThreadContext({ agentName, channelName, mode = 'execute', model = null, reference = '' }) {
+  const modelPart = String(model || '').trim()
+    ? ` Model: ${String(model).trim()} (the model you are running on — do not guess otherwise).`
+    : '';
+  const line = `${buildChannelHeader(channelName)}\n` +
+    `You are agent '${agentName}'. Mode: ${mode}.${modelPart}`;
+  if (reference) return `${reference}\n\n---\n\n${line}`;
+  return (
+    `${line}\n` +
+    'The workspace instructions and commands given earlier in this conversation still apply; ' +
+    `in them, \`${SHARED_SKILL_CHANNEL}\` stands for the channel named above.`
+  );
 }
 
 /**
@@ -1204,7 +1348,12 @@ function buildOpenCodeSkillMd({ endpoint, workspaceId, token, agentName, disable
   const frontmatter =
     '---\n' +
     `name: ${workspaceSkillName(agentName)}\n` +
-    'description: OpenAgents Workspace API — shared files, browser, and agent collaboration\n' +
+    // OpenCode lists this description in its prompt. Worded as a fallback: the
+    // commands already reach the agent as workspace tools or in its
+    // instructions, and a broader description had it load the file for plain
+    // local work (5 of 60 turns on Windows, benchmark 2026-12-21).
+    'description: "Fallback only. The OpenAgents workspace actions as curl commands, for when a ' +
+    'workspace tool is missing or fails. Not needed to answer a question or to work with local files."\n' +
     '---\n\n';
 
   const identity =
@@ -1282,6 +1431,27 @@ function buildClaudeSkillMd({ endpoint, workspaceId, token, agentName, disabledM
 }
 
 /**
+ * The workspace commands as a skill file for Codex, written to
+ * <working folder>/.codex/skills/<workspaceSkillName>/SKILL.md. Holds what
+ * buildCodexWorkspaceReference leaves out when it is given a `skillName`.
+ */
+function buildCodexSkillMd({ endpoint, workspaceId, token, agentName, disabledModules, mode = 'execute', powershell = false }) {
+  const api = buildApiSkillsPrompt({
+    endpoint, workspaceId, token, agentName, channelName: SHARED_SKILL_CHANNEL, disabledModules, mode,
+    publicShare: false, powershell,
+  });
+  // One line, quoted: Codex skips a skill whose front matter it cannot parse.
+  const frontmatter =
+    '---\n' +
+    `name: ${workspaceSkillName(agentName)}\n` +
+    'description: "Commands for acting in the OpenAgents workspace: to-do lists, files shared in ' +
+    'the thread, message history, other agents, the shared browser, timers, routines, notifications, ' +
+    'approvals and the knowledge base. Not needed to answer a question or to work with local files."\n' +
+    '---\n\n';
+  return frontmatter + buildSharedChannelNote() + api + '\n';
+}
+
+/**
  * Build a SKILL.md file for Grok Build's (formerly Cursor) skill auto-discovery.
  *
  * Written before each CLI spawn to .grok/skills/<workspaceSkillName>/SKILL.md
@@ -1343,7 +1513,13 @@ function buildHandoffPrompt(toolMode = 'mcp') {
 }
 
 module.exports = {
+  buildCodexSkillMd,
+  buildCodexSkillsToolBlock,
   SHARED_SKILL_CHANNEL,
+  TODO_RULE,
+  buildChannelHeader,
+  buildCodexWorkspaceReference,
+  buildCodexThreadContext,
   workspaceSkillName,
   buildHandoffPrompt,
   buildWorkspaceIdentity,

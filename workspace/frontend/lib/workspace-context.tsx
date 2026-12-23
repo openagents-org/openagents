@@ -1,5 +1,6 @@
 'use client';
 
+import { useHiddenThreads } from './hidden-threads';
 import { isRoutineSession, isIssueWorkSession } from '@/lib/conversation-list';
 
 import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -181,6 +182,8 @@ interface WorkspaceContextValue {
   stoppingSessionIds: Set<string>;
   completedSessionIds: Set<string>;
   monitorMode: boolean;
+  /** Switch the threads view between the thread list and the monitor grid (kept per browser). */
+  setMonitorMode: (on: boolean) => void;
   acknowledgeCompletion: (sessionId: string) => void;
   agentModes: Record<string, string>;
   updateLastMessage: (sessionId: string, senderName: string, content: string, isStatus?: boolean, isAgent?: boolean, at?: number) => void;
@@ -344,6 +347,9 @@ interface WorkspaceContextValue {
  */
 const STOP_ACK_TIMEOUT_MS = 12_000;
 
+/** localStorage key (per workspace) for the monitor view choice. */
+const MONITOR_MODE_KEY = 'oa.monitorMode';
+
 /** localStorage key for the DM / mention sound (next to `oa_notification_sound`). */
 export const SIGNAL_SOUND_KEY = 'oa_signal_sound';
 
@@ -388,6 +394,11 @@ export function WorkspaceProvider({
     return { ...identityUser, name: rosterName };
   }, [identityUser, me?.displayName]);
   const currentUserRef = useRef(currentUser);
+  // Threads this person hid on this device: off the list, so off its unread counts too.
+  const { hidden: hiddenThreads } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
+  const listedThread = useCallback((s: WorkspaceSession) => s.status === 'active' && !isRoutineSession(s)
+    && !isIssueWorkSession(s) && !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:')
+    && !hiddenThreads.has(s.sessionId), [hiddenThreads]);
   currentUserRef.current = currentUser;
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [sessions, setSessions] = useState<WorkspaceSession[]>([]);
@@ -953,11 +964,17 @@ export function WorkspaceProvider({
 
   // Declared before refreshDiscovery (which polls it) and filled in below.
   const refreshSignalsRef = useRef<() => Promise<void>>(async () => {});
+  const discoverySeqRef = useRef({ started: 0, applied: 0 });
 
   /** Refresh agents and channels from the discover endpoint. */
   const refreshDiscovery = useCallback(async (opts?: { panels?: boolean }) => {
+    const seq = ++discoverySeqRef.current.started;
     try {
       const discovery = await workspaceApi.discover(lastReadRef.current);
+      // A newer read already landed: this older answer would undo it, e.g.
+      // bring back an agent just removed from a thread.
+      if (seq < discoverySeqRef.current.applied) return;
+      discoverySeqRef.current.applied = seq;
       const nextAgents = discovery.agents.map(networkAgentToWorkspaceAgent);
       setAgents(prev => keepIfSame(prev, nextAgents));
 
@@ -1906,20 +1923,15 @@ export function WorkspaceProvider({
   // Only threads the list actually shows may light the nav: counting archived,
   // routine or task sessions would leave the dot stuck on with nothing visible.
   const hasUnreadInThreads = useMemo(
-    () => unreadDmSessionIds.size > 0 || sessions.some((s) =>
-      s.status === 'active' &&
-      !isRoutineSession(s) &&
-      !s.sessionId.startsWith('task:') &&
-      !isIssueWorkSession(s) &&
-      unreadSessionIds.has(s.sessionId)),
-    [sessions, unreadSessionIds, unreadDmSessionIds],
+    () => unreadDmSessionIds.size > 0 || sessions.some((s) => listedThread(s) && unreadSessionIds.has(s.sessionId)),
+    [sessions, unreadSessionIds, unreadDmSessionIds, listedThread],
   );
 
   const unreadThreadsTotal = useMemo(() =>
-    sessions.filter(s => s.status === 'active' && !isRoutineSession(s) && !isIssueWorkSession(s) && !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:'))
+    sessions.filter(listedThread)
       .reduce((sum, s) => sum + (unreadThreadCounts[s.sessionId] || (unreadSessionIds.has(s.sessionId) ? 1 : 0)), 0)
       + Array.from(unreadDmSessionIds).reduce((sum, id) => sum + (unreadDmCounts[id] || 1), 0),
-    [sessions, unreadThreadCounts, unreadSessionIds, unreadDmCounts, unreadDmSessionIds]);
+    [sessions, unreadThreadCounts, unreadSessionIds, unreadDmCounts, unreadDmSessionIds, listedThread]);
 
   // Baseline DMs first seen in this browser at their last message, and keep the
   // open DM read as messages arrive (server time can run ahead of ours).
@@ -2214,20 +2226,28 @@ export function WorkspaceProvider({
   }, []);
 
   const updateSession = useCallback(async (sessionId: string, updates: { starred?: boolean; pinned?: boolean; isChannel?: boolean; status?: string }) => {
+    // Archive and delete need the thread owner's rights. Applying them before
+    // the server agreed showed the thread gone, then brought it back with no
+    // word when the request was refused; wait for the answer instead.
+    if (updates.status !== undefined) {
+      await workspaceApi.updateChannel(sessionId, updates);
+      // A discovery read already out predates this change; don't let it undo it.
+      discoverySeqRef.current.applied = discoverySeqRef.current.started + 1;
+      setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? { ...s, ...updates } : s)));
+      // Leave it only if it is still the open thread once the server answers.
+      if ((updates.status === 'deleted' || updates.status === 'archived') && currentSessionIdRef.current === sessionId) {
+        // Next is a thread the list shows, never one hidden here or a task/routine session.
+        const next = sessions.find((s) => s.sessionId !== sessionId && listedThread(s));
+        setCurrentSessionId(next ? next.sessionId : null);
+      }
+      return;
+    }
     // Capture previous state for rollback
     const previousSession = sessions.find((s) => s.sessionId === sessionId);
     // Optimistic update
     setSessions((prev) =>
       prev.map((s) => (s.sessionId === sessionId ? { ...s, ...updates } : s))
     );
-    // If deleting the current session, switch away
-    const previousSessionId = currentSessionId;
-    if (updates.status === 'deleted' || updates.status === 'archived') {
-      if (currentSessionId === sessionId) {
-        const remaining = sessions.filter((s) => s.sessionId !== sessionId && s.status === 'active');
-        setCurrentSessionId(remaining.length > 0 ? remaining[0].sessionId : null);
-      }
-    }
     try {
       await workspaceApi.updateChannel(sessionId, updates);
     } catch (error) {
@@ -2236,13 +2256,10 @@ export function WorkspaceProvider({
         setSessions((prev) =>
           prev.map((s) => (s.sessionId === sessionId ? previousSession : s))
         );
-        if (previousSessionId !== currentSessionId) {
-          setCurrentSessionId(previousSessionId);
-        }
       }
-      if (updates.pinned !== undefined || updates.isChannel !== undefined) throw error;
+      throw error;
     }
-  }, [currentSessionId, sessions]);
+  }, [sessions, listedThread]);
 
   const addParticipant = useCallback(async (sessionId: string, agentName: string) => {
     // Optimistic update
@@ -2290,7 +2307,24 @@ export function WorkspaceProvider({
     }
   }, []);
 
-  const monitorMode = !!(workspace?.settings?.monitorMode);
+  // Monitor view is each person's own choice of how to look at their threads,
+  // kept in this browser. It used to be a workspace setting only an admin
+  // could change (under Experimental); that setting is still the starting
+  // point for someone who has not chosen yet.
+  const monitorKey = workspace?.workspaceId ? `${MONITOR_MODE_KEY}:${workspace.workspaceId}` : null;
+  const [monitorChoice, setMonitorChoice] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!monitorKey) { setMonitorChoice(null); return; }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(monitorKey); } catch { /* storage unavailable */ }
+    setMonitorChoice(stored === null ? null : stored === '1');
+  }, [monitorKey]);
+  const monitorMode = monitorChoice ?? !!(workspace?.settings?.monitorMode);
+  const setMonitorMode = useCallback((on: boolean) => {
+    setMonitorChoice(on);
+    if (!monitorKey) return;
+    try { localStorage.setItem(monitorKey, on ? '1' : '0'); } catch { /* storage unavailable */ }
+  }, [monitorKey]);
 
   const acknowledgeCompletion = useCallback((sessionId: string) => {
     markSessionRead(sessionId);
@@ -2356,6 +2390,7 @@ export function WorkspaceProvider({
         stoppingSessionIds,
         completedSessionIds,
         monitorMode,
+        setMonitorMode,
         acknowledgeCompletion,
         agentModes,
         updateLastMessage,

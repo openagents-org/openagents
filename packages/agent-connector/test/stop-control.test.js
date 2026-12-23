@@ -1195,7 +1195,7 @@ const START_RUN = {
       a._ensureCustomProviderConfig = () => {};
       a._resolveModel = () => 'openai/gpt-4o';
       a._ensureWorkspaceSkill = () => {};
-      a._buildSystemContext = () => '';
+      a._buildSystemContext = () => ''; a._buildWorkspaceReference = () => '';
       return a._runOpencode('p', ch);
     },
     stopped: '',

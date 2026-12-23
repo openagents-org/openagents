@@ -600,7 +600,7 @@ describe('shared issues', () => {
 
 it('adds people and agents without starting work, and omits the issue Tasks section', async () => {
   mocks.api.getTeam.mockResolvedValue([{ email: 'bob@example.com', displayName: 'Bob', role: 'member' }]);
-  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
+  mocks.api.discover.mockResolvedValue({ agents: [{ address: 'openagents:new-agent', display_name: 'New agent', status: 'online' }, { address: 'openagents:research-agent', display_name: 'Research agent', status: 'online' }, { address: 'openagents:offline-agent', status: 'offline' }] });
   await openIssue();
   expect(host.textContent).not.toContain('Break out a task');
   const header = host.querySelector('main > header')!;
@@ -609,6 +609,10 @@ it('adds people and agents without starting work, and omits the issue Tasks sect
   expect(participants.textContent).toContain('Research agent');
   await click([...participants.querySelectorAll('button')].find(button => button.textContent === 'Add people or agents')!);
   const dialog = host.querySelector('[role=dialog]')!;
+  // An agent already on the issue stays listed, greyed out, instead of vanishing.
+  const existing = Array.from(dialog.querySelectorAll('label')).find((label) => label.textContent?.includes('Research agent'))!;
+  expect(existing.textContent).toContain('Already on this issue');
+  expect(existing.querySelector<HTMLButtonElement>('[role=checkbox]')!.disabled).toBe(true);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('Bob'))!);
   await click(Array.from(dialog.querySelectorAll<HTMLElement>('[role=checkbox]')).find((b) => b.closest('label')?.textContent?.includes('New agent'))!);
   mocks.api.getIssue.mockResolvedValue({ ...issue, participants: [...issue.participants,
@@ -796,13 +800,15 @@ it('creates a human-assigned issue and waits for attachments to upload', async (
   expect(mocks.ws.runTask).not.toHaveBeenCalled();
 });
 
-it('shows saved attachments and knowledge as links on the issue', async () => {
+it('opens saved attachments in the issue and links knowledge', async () => {
   mocks.api.getIssue.mockResolvedValue({ ...issue,
     attachments: [{ file_id: 'file-1', filename: 'evidence.txt', content_type: 'text/plain', size: 8 }],
     knowledge: [{ id: 'guide-1', title: 'Support guide' }],
   });
   await openIssue();
-  expect(host.querySelector('a[href="/workspace-1/files/file-1"]')?.getAttribute('aria-label')).toBe('evidence.txt');
+  // Not a link to the Files route: that failed for files outside the viewer's own list.
+  expect(host.querySelector('button[aria-label="evidence.txt"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/workspace-1/files/file-1"]')).toBeNull();
   expect(host.querySelector('a[href="/workspace-1/knowledge/guide-1"]')?.textContent).toBe('Support guide');
 });
 

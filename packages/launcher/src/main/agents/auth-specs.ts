@@ -529,23 +529,46 @@ export const READY_REASON = {
   LOGIN_REQUIRED: "login_required",
 } as const
 
+/** A provider name as the report's sections spell it: "Z.AI / GLM" = "Z.AI/GLM". */
+const hermesName = (name: string): string => name.toLowerCase().replace(/[\s/]+/g, "")
+
 /**
  * Whether `hermes status` (ANSI and CRs already removed) describes a Hermes
- * that can answer. Its "Provider:" line names the provider Hermes resolved,
- * or "Auto" when none is configured. A custom endpoint keeps its key in
- * config.yaml, which the report does not list; any other provider's key is
- * listed under "◆ API Keys", "✓" when set. A provider with no line there is
- * taken as configured: the report has no way to say otherwise.
+ * that can answer.
+ *
+ * Hermes since 2026-10 prints a summary whose "Providers:" row lists the
+ * providers it holds credentials for; when that row is there it decides, and
+ * OpenAgents' own per-agent entries (openagents-<name>) do not count.
+ *
+ * Older Hermes has no such row and prints every section. Its "Provider:" line
+ * names the provider Hermes resolved, or "Auto" when none is configured, and
+ * naming a provider is not having its credentials: the provider's own
+ * "name  ✓/✗ …" row (under "◆ API Keys", "◆ API-Key Providers" or
+ * "◆ Auth Providers") has to carry the "✓". A custom endpoint keeps its key in
+ * config.yaml, which the report does not list, and a provider the report has
+ * no row for is taken as configured: the report has no way to say otherwise.
  */
 export function hermesReady(out: string): boolean {
   if (/✓\s*logged in/i.test(out)) return true
-  const provider = /^[ \t]*Provider:[ \t]+(.+?)[ \t]*$/m.exec(out)?.[1] ?? ""
-  if (!provider || /^auto$/i.test(provider)) return false
+  const row = /^[ \t]*Providers:[ \t]*(.*)$/m.exec(out)
+  if (row)
+    return row[1]
+      .split(",")
+      .map((p) => p.trim())
+      .some((p) => p && !/^openagents-/i.test(p) && !/^none connected$/i.test(p))
+  const provider = /^[ \t]*Provider:[ \t]+(\S.*?)[ \t]*$/m.exec(out)?.[1] ?? ""
+  if (!provider || /^(?:auto|none)$/i.test(provider)) return false
+  if (/^openagents-/i.test(provider)) return false
   if (/custom/i.test(provider)) return true
-  const keys = out.split("◆ API Keys")[1]?.split("◆")[0] ?? ""
-  const name = provider.toLowerCase()
-  const line = keys.split("\n").find((l) => l.trim().toLowerCase().startsWith(name))
-  return line ? line.includes("✓") : true
+  const name = hermesName(provider)
+  const own = out
+    .split("\n")
+    .map((line) => /^[ \t]*(\S.*?)[ \t]+([✓✗])(.*)$/.exec(line))
+    .filter((m): m is RegExpExecArray => !!m && hermesName(m[1]) === name)
+  if (!own.length) return true
+  // "✗ not logged in (Nous inference key configured)": no login, but a key
+  // Hermes answers with.
+  return own.some((m) => m[2] === "✓" || /key configured/i.test(m[3]))
 }
 
 export const HOSTED_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
@@ -570,16 +593,22 @@ export const HOSTED_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
     loginClearsEnv: ["GROK_BUILD_API_KEY"],
   },
   hermes: {
-    // `hermes setup` is the interactive wizard; `hermes status` prints a rich
-    // report where a configured auth provider reads "✓ logged in" (everything
-    // unconfigured reads "✗ not logged in"), so match the positive marker.
+    // Hermes since 2026-10 prints a one-screen summary by default, whose
+    // "Providers:" row lists the providers it has credentials for ("none
+    // connected" when there are none). OpenAgents' own per-agent entries
+    // (openagents-<name>, written for keyed agents) appear there too and are
+    // not a sign-in. "unknown" (Hermes could not tell) leans to ready.
+    // Older Hermes printed every section: OAuth rows read "✓ logged in"
+    // (everything unconfigured reads "✗ not logged in"), and Anthropic
+    // credentials read "Anthropic ✓ <redacted>" under API Keys, where tool
+    // keys must not count. Same pattern as registry/hermes.json.
     // An API-key provider (DeepSeek, a custom endpoint) is no OAuth sign-in
     // and gets no such line, so a Hermes that answered fine read "not signed
     // in" here while the workspace said it was (agent test HM-3, 2026-12-09):
     // hermesReady reads the rest of the report.
     loginCommand: "hermes setup",
     statusArgs: ["status"],
-    loggedInPattern: /✓\s*logged in/i,
+    loggedInPattern: /✓\s*logged in|(?:^|[\r\n])[ \t]*Anthropic[ \t]+✓(?:[ \t]|$)|(?:^|[\r\n])[ \t]*Providers:(?:[^,\r\n]*,)*[ \t]*(?!openagents-|none connected[ \t]*(?:[\r\n]|$))[^,\s]/i,
     signedIn: hermesReady,
   },
 }
@@ -649,10 +678,17 @@ export const DUAL_LOGIN_AGENTS: Record<string, HostedLoginSpec> = {
     // OpenCode as key-only made people type a key into the launcher that
     // OpenCode already had, which is the whole of this entry's reason to exist.
     //
-    // `opencode auth list` is written for people, not parsers, so sign-in is
-    // read off disk like gemini's — and the store has to hold a provider.
+    // Sign-in is read off disk first, like gemini's, and the store has to
+    // hold a provider. OpenCode 2.x keeps its sign-ins in its own database
+    // instead and never writes auth.json (#765), so when the file says
+    // nothing the CLI is asked: `auth list --format json` lists each
+    // integration's stored connections (opencode 2.4.6). `--standalone`
+    // keeps it from starting 2.x's background service, which would otherwise
+    // stay running after the check. A 1.x CLI rejects the flags and exits 1
+    // (yargs strict), which leaves the file's verdict standing.
     loginCommand: "opencode auth login",
-    statusArgs: [],
+    statusArgs: ["auth", "list", "--format", "json", "--standalone"],
+    loggedInPattern: /"connections"\s*:\s*\[\s*\{/i,
     credsFiles: [{ path: OPENCODE_AUTH_FILE }],
     credsGuard: opencodeHasProvider,
   },

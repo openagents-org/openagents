@@ -1,0 +1,209 @@
+name: Publish installer release
+
+# Release installers of the hosted product are built and signed in the hosted
+# repository, which uploads them to the download storage
+# (dl.openagents.org/launcher/<tag>/) and then pushes the tag here, on the
+# develop commit that build contains. This job turns those files into the
+# GitHub Release of that tag: the website's download button reads the newest
+# release from this page, and the app links here as a fallback.
+#
+# Nothing is built here. Every file is checked against the list the build
+# uploaded (size + sha256) before the release is created, and the published
+# assets are read back and checked against latest*.yml afterwards.
+
+on:
+  push:
+    tags:
+      - 'launcher-v*'
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to (re)publish, e.g. launcher-v1.2.0. Its files must be in the download storage."
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: installer-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TAG: ${{ inputs.tag || github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the release files
+        env:
+          BASE: https://dl.openagents.org/launcher
+          BUST: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          case "$GH_TAG" in launcher-v*|desktop-v*) ;; *) echo "::error::Not an installer tag: $GH_TAG"; exit 1 ;; esac
+          python3 - <<'PY'
+          import hashlib, json, os, re, sys, time, urllib.request
+          tag, base, bust = os.environ["GH_TAG"], os.environ["BASE"], os.environ["BUST"]
+          def fetch(url, tries=5):
+              for attempt in range(tries):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "installer-release"})
+                      with urllib.request.urlopen(req, timeout=600) as r:
+                          return r.read()
+                  except Exception as e:  # noqa: BLE001
+                      if attempt == tries - 1:
+                          raise
+                      print(f"retry {url}: {e}")
+                      time.sleep(10 * (attempt + 1))
+          listing = json.loads(fetch(f"{base}/{tag}/release-files.json?run={bust}"))
+          if listing.get("tag") != tag:
+              sys.exit(f"::error::release-files.json is for {listing.get('tag')!r}, not {tag!r}")
+          files = listing.get("files") or []
+          if not files:
+              sys.exit("::error::release-files.json lists no files")
+          os.makedirs("artifacts", exist_ok=True)
+          for f in files:
+              name = f["name"]
+              if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+                  sys.exit(f"::error::Refusing file name {name!r}")
+              data = fetch(f"{base}/{tag}/{name}?run={bust}")
+              if len(data) != f["size"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
+                  sys.exit(f"::error::{name}: downloaded bytes do not match release-files.json")
+              open(os.path.join("artifacts", name), "wb").write(data)
+              print(f"ok {name} ({len(data)} bytes)")
+          if not any(n["name"].startswith("latest") and n["name"].endswith(".yml") for n in files):
+              sys.exit("::error::No latest*.yml among the files; the updater metadata is missing")
+          PY
+          ls -la artifacts/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.GH_TAG }}
+          name: "OpenAgents ${{ env.GH_TAG }}"
+          draft: false
+          prerelease: false
+          files: artifacts/*
+          generate_release_notes: true
+
+      - name: Verify published release assets match update metadata (post-upload)
+        # The actual bug behind "sha512 checksum mismatch" we hit on win-x64
+        # v0.8.8: the .exe upload to the Release was TRUNCATED (114046048 bytes
+        # on GitHub vs 114509934 in latest.yml), so every client's hash check
+        # failed. A pre-upload check can't see that — verify the PUBLISHED bytes
+        # by downloading each file referenced by latest*.yml back from the
+        # Release and asserting size + sha512. Fails the job loudly (the release
+        # is already public, so re-run / re-publish to fix) on any mismatch.
+        run: |
+          set -euo pipefail
+          pip install --quiet pyyaml
+          python3 - <<'PY'
+          import base64, glob, gzip, hashlib, json, os, sys, time, urllib.request, yaml, zlib
+          tag, repo = os.environ["GH_TAG"], os.environ["GH_REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          def fetch(url):
+              last = None
+              for attempt in range(4):
+                  try:
+                      with urllib.request.urlopen(url, timeout=120) as r:
+                          return r.read()
+                  except Exception as e:  # noqa: BLE001
+                      last = e
+                      time.sleep(5 * (attempt + 1))
+              raise last
+          errors, checked, maps = [], 0, 0
+          # Two shapes of blockmap, as in the pre-upload check: a sidecar
+          # .blockmap file for the mac zips and the NSIS installer, and one
+          # appended to the AppImage itself, located through blockMapSize.
+          def chunks_error(entry, data, end):
+              """None when entry's chunks index exactly data[:end]."""
+              try:
+                  sizes, sums, off = entry["sizes"], entry["checksums"], entry["offset"]
+              except Exception as e:  # noqa: BLE001
+                  return f"unreadable ({e})"
+              if len(sizes) != len(sums):
+                  return f"{len(sizes)} chunk sizes but {len(sums)} checksums"
+              for size, want in zip(sizes, sums):
+                  # blake2b-18, as written by app-builder-lib's chunker.
+                  got = hashlib.blake2b(data[off:off + size], digest_size=18).digest()
+                  if base64.b64encode(got).decode() != want:
+                      return f"chunk at byte {off} differs — indexes a different build"
+                  off += size
+              if off != end:
+                  return f"indexes {off} bytes, should index {end}"
+              return None
+          def sidecar_error(raw, data):
+              """None when a .blockmap file indexes exactly these bytes."""
+              try:
+                  entry = json.loads(gzip.decompress(raw))["files"][0]
+              except Exception as e:  # noqa: BLE001
+                  return f"unreadable ({e})"
+              return chunks_error(entry, data, len(data))
+          def embedded_error(data, size):
+              """None when the blockmap appended to the artifact indexes the bytes before it.
+
+              app-builder-lib appends the deflate-raw blockmap followed by its length
+              as four big-endian bytes; the client range-requests that tail using
+              blockMapSize from the yml, so the two lengths have to agree.
+              """
+              if not size:
+                  return "no blockMapSize in latest*.yml — every update would be a full download"
+              if len(data) < size + 4:
+                  return f"file is {len(data)} bytes, too short to hold a {size}-byte blockmap"
+              trailer = int.from_bytes(data[-4:], "big")
+              if trailer != size:
+                  return f"trailer says {trailer} bytes, yml blockMapSize says {size}"
+              try:
+                  entry = json.loads(zlib.decompress(data[-(size + 4):-4], -zlib.MAX_WBITS))["files"][0]
+              except Exception as e:  # noqa: BLE001
+                  return f"unreadable ({e})"
+              return chunks_error(entry, data, len(data) - size - 4)
+          for y in sorted(glob.glob("artifacts/latest*.yml")):
+              doc = yaml.safe_load(open(y))
+              for f in doc.get("files", []):
+                  url = f.get("url")
+                  if not url:
+                      continue
+                  data = fetch(f"{base}/{url}")
+                  got_size, got_sha = len(data), base64.b64encode(hashlib.sha512(data).digest()).decode()
+                  checked += 1
+                  if f.get("size") is not None and got_size != f["size"]:
+                      errors.append(f"{os.path.basename(y)} :: {url}: published size {got_size} != yml {f['size']}")
+                  if f.get("sha512") and got_sha != f["sha512"]:
+                      errors.append(f"{os.path.basename(y)} :: {url}: published sha512 mismatch (asset != yml)")
+                  # An embedded blockmap travels inside the asset just checked,
+                  # so it needs no second download — only the tail of the bytes
+                  # already in hand.
+                  if url.endswith(".AppImage"):
+                      bad = embedded_error(data, f.get("blockMapSize"))
+                      if bad:
+                          errors.append(f"{os.path.basename(y)} :: {url}: embedded blockmap: {bad}")
+                      else:
+                          maps += 1
+                      continue
+                  # Sidecar blockmaps are published alongside, but not described
+                  # by, latest*.yml — so check the bytes clients will
+                  # range-request against. The pre-upload step already proved one
+                  # exists for every file that needs one.
+                  if not os.path.exists(os.path.join("artifacts", url + ".blockmap")):
+                      continue
+                  try:
+                      raw = fetch(f"{base}/{url}.blockmap")
+                  except Exception as e:  # noqa: BLE001
+                      errors.append(f"{os.path.basename(y)} :: {url}.blockmap: not published ({e})")
+                      continue
+                  bad = sidecar_error(raw, data)
+                  if bad:
+                      errors.append(f"{os.path.basename(y)} :: {url}.blockmap: {bad}")
+                  else:
+                      maps += 1
+          if errors:
+              print("::error::Published asset/metadata mismatch — clients will get 'sha512 checksum mismatch'. Re-publish this release:")
+              for e in errors:
+                  print("::error::  " + e)
+              sys.exit(1)
+          print(f"OK: {checked} published asset(s) match their latest*.yml sha512/size, {maps} blockmap(s) match their asset.")
+          PY

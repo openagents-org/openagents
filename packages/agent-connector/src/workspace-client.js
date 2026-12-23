@@ -839,6 +839,8 @@ class WorkspaceClient {
       enabledSkills: a.enabled_skills || null,
       model: a.model || null,
       reasoningEffort: a.reasoning_effort || null,
+      agentType: a.agent_type || null,
+      description: a.description || null,
     }));
   }
 

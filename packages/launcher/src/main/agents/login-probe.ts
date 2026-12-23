@@ -10,7 +10,8 @@
 import path from "path"
 import fs from "fs"
 import os from "os"
-import { spawn } from "child_process"
+import { execFile, spawn } from "child_process"
+import { stripVTControlCharacters } from "node:util"
 import {
   DUAL_LOGIN_AGENTS,
   HOSTED_LOGIN_AGENTS,
@@ -182,7 +183,7 @@ export function loginVerdict(
   raw: string,
   code: number | null,
 ): boolean | null {
-  const out = cleanStatus(raw)
+  const out = cleanStatus(stripVTControlCharacters(raw))
   if (spec.loggedInPattern?.test(out)) return true
   if (spec.signedIn?.(out)) return true
   if (spec.loggedOutPattern?.test(out)) return false
@@ -193,6 +194,25 @@ export function loginVerdict(
   if (spec.loggedInPattern || spec.signedIn) return false
   if (spec.loggedOutPattern) return true
   return null
+}
+
+/**
+ * Whether a report that is still being printed already proves a sign-in.
+ *
+ * Only whole lines are read: a chunk can end inside a row, and
+ * "Providers:    none conn" or "Providers:    openag" is the start of a
+ * signed-out row, not a provider. And only the spec's pattern is asked, never
+ * its `signedIn` reading, which judges the report as a whole: Hermes prints
+ * "Provider:" a line before the "Providers:" row that overrules it. The full
+ * verdict is `loginVerdict`, once the process has ended.
+ */
+export function provesLoginSoFar(
+  spec: Pick<HostedLoginSpec, "loggedInPattern">,
+  raw: string,
+): boolean {
+  const lines = raw.slice(0, raw.lastIndexOf("\n") + 1)
+  if (!lines || !spec.loggedInPattern) return false
+  return spec.loggedInPattern.test(cleanStatus(stripVTControlCharacters(lines)))
 }
 
 export interface LoginProbeDeps {
@@ -335,15 +355,20 @@ export class LoginProbe {
       // Sign-in read off disk, for a CLI with no status command (Gemini,
       // CodeBuddy). The saved env comes along because a session can be valid
       // for one of an agent's configured services and not another.
+      // A spec with a status command as well (OpenCode, whose 2.x keeps its
+      // sign-ins outside the file) asks the CLI when the file does not confirm
+      // one — and only the CLI's "signed in" overrides the file's verdict.
+      let fromDisk: boolean | null | undefined
       if (spec.credsFiles?.length) {
-        settle(
-          credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type)),
-        )
-        return
+        fromDisk = credsVerdict(spec, os.homedir(), this.deps.getSavedTypeEnv(type))
+        if (fromDisk === true || !spec.statusArgs.length) {
+          settle(fromDisk)
+          return
+        }
       }
 
       if (!bin) {
-        settle(null)
+        settle(fromDisk ?? null)
         return
       }
       try {
@@ -353,7 +378,12 @@ export class LoginProbe {
         const child = this.spawnAgentCli(
           bin,
           spec.statusArgs,
-          this.deps.getSavedTypeEnv(type),
+          {
+            ...this.deps.getSavedTypeEnv(type),
+            // Hermes prints login rows before running slow terminal/plugin
+            // diagnostics. Python otherwise buffers those rows in a pipe.
+            ...(type === "hermes" ? { PYTHONUNBUFFERED: "1" } : {}),
+          },
         )
         let out = ""
         let settled = false
@@ -361,20 +391,40 @@ export class LoginProbe {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          settle(value)
+          settle(fromDisk === undefined || value === true ? value : fromDisk)
+        }
+        const stop = (): void => {
+          try {
+            // Windows .cmd and Python launchers leave their real CLI running
+            // if only the wrapper is killed. Match the login flow's cleanup.
+            if (process.platform === "win32" && child.pid) {
+              execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {})
+            } else {
+              child.kill()
+            }
+          } catch {}
         }
         const timer = setTimeout(() => {
-          try {
-            child.kill()
-          } catch {}
           finish(null)
-        }, 8000)
-        child.stdout?.on("data", (c: Buffer) => (out += c.toString("utf-8")))
-        child.stderr?.on("data", (c: Buffer) => (out += c.toString("utf-8")))
+          stop()
+        }, type === "hermes" ? 30_000 : 8000)
+        const read = (text: string): void => {
+          if (settled) return
+          out += text
+          // Only explicit positive evidence can settle an incomplete Hermes
+          // report: signed-out rows for other providers say nothing yet.
+          if (type === "hermes" && provesLoginSoFar(spec, out)) {
+            finish(true)
+            stop()
+          }
+        }
+        // Decode across chunk boundaries, including a split UTF-8 check mark.
+        child.stdout?.setEncoding("utf-8").on("data", read)
+        child.stderr?.setEncoding("utf-8").on("data", read)
         child.on("error", () => finish(null))
         child.on("close", (code) => finish(loginVerdict(spec, out, code)))
       } catch {
-        settle(null)
+        settle(fromDisk ?? null)
       }
     })
   }

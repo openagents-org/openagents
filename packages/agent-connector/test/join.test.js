@@ -273,7 +273,7 @@ describe('OpenCodeAdapter seed kept as text', () => {
     });
     a._opencodeBinary = path.join(os.tmpdir(), 'no-such-opencode');
     a._ensureWorkspaceSkill = () => {};
-    a._buildSystemContext = () => 'CONTEXT';
+    a._buildSystemContext = () => 'CONTEXT'; a._buildWorkspaceReference = () => 'CONTEXT';
     a._saveSessions = () => {};
     a._channelSessions = {};
     return a;
@@ -307,7 +307,7 @@ describe('OpenCodeAdapter seed conversation', () => {
     });
     a._opencodeBinary = bin;
     a._ensureWorkspaceSkill = () => {};
-    a._buildSystemContext = () => 'CONTEXT';
+    a._buildSystemContext = () => 'CONTEXT'; a._buildWorkspaceReference = () => 'CONTEXT';
     a._saveSessions = () => {};
     a._channelSessions = {};
     return a;

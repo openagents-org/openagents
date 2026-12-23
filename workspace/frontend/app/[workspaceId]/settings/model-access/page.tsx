@@ -11,7 +11,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowRight, KeyRound, MonitorSmartphone, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -24,7 +25,7 @@ import { ListEmpty, ListLoading, SettingsList } from '@/components/settings/sett
 import { ProviderIcon } from '@/components/icons/agent-icons';
 import { AddModelAccessDialog } from '@/components/settings/model-access-dialog';
 import { workspaceApi } from '@/lib/api';
-import type { CloudAgentProvider, ModelAccessEntry } from '@/lib/types';
+import type { CloudAgentProvider, ModelAccessEntry, WorkspaceNode } from '@/lib/types';
 import { useT } from '@/lib/i18n';
 
 export default function ModelAccessSettingsPage() {
@@ -37,6 +38,11 @@ export default function ModelAccessSettingsPage() {
   const [providers, setProviders] = useState<CloudAgentProvider[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
+  // Null until known: say nothing about devices rather than guess.
+  const [nodes, setNodes] = useState<WorkspaceNode[] | null>(null);
+  const myEmail = me?.email?.toLowerCase();
+  // Devices paired before owners were recorded can't be attributed; then say nothing.
+  const lacksDevice = !!nodes && !!myEmail && nodes.every((n) => !!n.ownerEmail && n.ownerEmail.toLowerCase() !== myEmail);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -52,6 +58,7 @@ export default function ModelAccessSettingsPage() {
   useEffect(() => {
     load();
     workspaceApi.getCloudProviders().then(setProviders).catch(() => {});
+    workspaceApi.listNodes().then(setNodes).catch(() => {});
   }, [load]);
 
   const remove = async (entry: ModelAccessEntry) => {
@@ -143,11 +150,27 @@ export default function ModelAccessSettingsPage() {
           </Button>
         )}
       >
-        <ol className="flex list-decimal flex-col gap-2 ps-5 text-sm leading-relaxed marker:text-muted-foreground">
-          <li>{t('admin.modelAccessUseStep1')}</li>
-          <li>{t('admin.modelAccessUseStep2')}</li>
-          <li>{t('admin.modelAccessUseStep3')}</li>
-        </ol>
+        <div className="flex flex-col gap-3">
+          {/* An agent runs on a device. Without one of your own, a saved key
+              has nowhere to run, which is where people got stuck. */}
+          {lacksDevice && (
+            <Alert>
+              <MonitorSmartphone />
+              <AlertDescription>{t('admin.modelAccessNoDevice')}</AlertDescription>
+              <AlertAction>
+                <Button size="sm" variant="outline" asChild>
+                  <Link href={`/${workspaceId}${query ? `${query}&` : '?'}view=connect`}>{t('admin.modelAccessAddDevice')}</Link>
+                </Button>
+              </AlertAction>
+            </Alert>
+          )}
+          <ol className="flex list-decimal flex-col gap-2 ps-5 text-sm leading-relaxed marker:text-muted-foreground">
+            <li>{t('admin.modelAccessUseStep1')}</li>
+            <li>{t('admin.modelAccessUseStep2')}</li>
+            <li>{t('admin.modelAccessUseStep3')}</li>
+          </ol>
+          <p className="text-xs text-muted-foreground">{t('admin.modelAccessSharedNote')}</p>
+        </div>
       </SettingsCard>
 
       {adding && (
