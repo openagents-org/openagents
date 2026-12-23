@@ -39,8 +39,29 @@ class Config {
    * place (empty for that moment) is tried again: read as "no agents", it made
    * a probe started right after a save report "No agent named '<name>' on
    * this device", and that result stood for an hour.
+   *
+   * A file that is missing, empty, unreadable or not a config reads as a
+   * config with no agents. A caller that would act on "this agent is gone"
+   * must use read() instead, which says whether that list is real.
    */
   load() {
+    return this.read().config;
+  }
+
+  /**
+   * load(), saying also whether the file was read and is a config:
+   *   ok        the file exists, has content, and carries an `agents:`
+   *             section. Only then does an agent missing from `config.agents`
+   *             mean it was removed. `agents: []` is such a config: the last
+   *             agent was removed.
+   *   complete  it carries the `networks:` section too, which every writer
+   *             puts last, so the agents list was not cut short
+   *   config    what load() returns (an empty config when not ok)
+   *   error     why not ok, else null
+   * Never throws.
+   */
+  read() {
+    let error = 'config file is missing';
     for (let attempt = 0; ; attempt++) {
       const last = attempt >= BUSY_WAITS_MS.length;
       try {
@@ -49,8 +70,18 @@ class Config {
         // An empty file is tried again only briefly: a writer's in-place
         // rewrite is over within that, and a file that really is empty must
         // not slow down every read.
-        if (text.trim() || last || attempt >= 2) return withRenamedAgentEnv(parseYaml(text));
+        if (text.trim() || last || attempt >= 2) {
+          const config = withRenamedAgentEnv(parseYaml(text));
+          if (!text.trim()) return { ok: false, complete: false, config, error: 'config file is empty' };
+          const sections = topLevelKeys(text);
+          if (!sections.has('agents')) {
+            return { ok: false, complete: false, config, error: 'config file has no agents section (cut short, or not a config)' };
+          }
+          return { ok: true, complete: sections.has('networks'), config, error: null };
+        }
+        error = 'config file is empty';
       } catch (err) {
+        error = `config file could not be read (${(err && (err.code || err.message)) || 'error'})`;
         if (last || !BUSY_CODES.includes(err.code)) {
           console.error('Failed to load config:', err.message);
           break;
@@ -58,7 +89,7 @@ class Config {
       }
       pause(BUSY_WAITS_MS[attempt]);
     }
-    return { version: 2, agents: [], networks: [] };
+    return { ok: false, complete: false, config: { version: 2, agents: [], networks: [] }, error };
   }
 
   getAgents() {
@@ -335,6 +366,18 @@ class Config {
 }
 
 // -- YAML parser (compatible with Python SDK's daemon.yaml format) --
+
+/** The top-level keys of a config text, found the way parseYaml finds them. */
+function topLevelKeys(text) {
+  const keys = new Set();
+  for (const rawLine of String(text).split('\n')) {
+    const line = rawLine.replace(/\r$/, '');
+    const stripped = line.trimStart();
+    if (!stripped || stripped.startsWith('#') || stripped.startsWith('- ')) continue;
+    if (line.length === stripped.length && stripped.includes(':')) keys.add(stripped.split(':')[0]);
+  }
+  return keys;
+}
 
 function parseYaml(text) {
   const lines = text.split('\n');

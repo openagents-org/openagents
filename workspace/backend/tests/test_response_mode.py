@@ -395,3 +395,48 @@ def test_router_distinguishes_attachment_labels_from_requests(db, multi_agent_wo
     assert expected_text in prompt
     assert 'https://private.example/secret' not in prompt
     assert call['temperature'] == 0
+
+
+def _route_as(db, setup, content, email):
+    ws, ch = setup['workspace'], setup['channel']
+    event = _make_event('human:user', f'channel/{ch.name}', content)
+    event.payload['sender_email'] = email
+    ctx = PipelineContext(network_id=str(ws.id), agent_address='human:user', db=db, workspace=ws)
+    return _run(_handle_message_posted(event, ctx)).metadata['target_agents']
+
+
+def test_passive_directed_thread_lets_people_talk(db, multi_agent_workspace):
+    """WeJot, 11-16 and 11-24: "会话里agent是被动，但几乎每次agent都会被触发 …
+    现在都不太敢在会话中跟团队其他人发消息". A passive thread with a director and
+    two agents: only an explicit @agent wakes anyone, whether the director or
+    another person speaks (#1194 fixed the second)."""
+    ws, ch = multi_agent_workspace['workspace'], multi_agent_workspace['channel']
+    person = ws.creator_email  # the one with access to both agents
+    ch.response_mode = 'passive'
+    chatter = ['早上好', 'the build is green again', '我觉得这个方案可以', 'can you send me the deck?',
+               'lunch at 12?', '这个按钮的颜色再调一下', 'agreed', 'ok 我看一下', 'merged', '谢谢']
+    with patch('app.mods.workspace_mod._route_with_llm', new_callable=AsyncMock) as router:
+        for director in ('mia@example.com', person):  # person speaks as a non-director, then as the director
+            ch.director_email = director
+            db.flush()
+            for line in chatter * 2:  # 20 unaddressed messages
+                assert _route_as(db, multi_agent_workspace, line, person) == ['__no_response__']
+            assert _route_as(db, multi_agent_workspace, '@mia@example.com can you check?', person) == ['__no_response__']
+            assert _route_as(db, multi_agent_workspace, 'see `@agent-worker` in the docs', person) == ['__no_response__']
+            assert _route_as(db, multi_agent_workspace, '@agent-worker please check', person) == ['agent-worker']
+            assert _route_as(db, multi_agent_workspace, 'please check this @agent-worker', person) == ['agent-worker']
+            # Agents hand off only by opening with an @mention.
+            assert route(db, multi_agent_workspace, 'Done, results attached.', 'openagents:agent-worker') == ['__no_response__']
+            assert route(db, multi_agent_workspace, '@agent-master review this', 'openagents:agent-worker') == ['agent-master']
+        router.assert_not_called()
+
+
+def test_passive_agent_handoff_survives_completion_routing(db, multi_agent_workspace, monkeypatch):
+    """Completion routing never continues a passive thread; it used to answer
+    for it anyway and drop an agent's explicit "@next …" hand-off."""
+    monkeypatch.setattr(config, 'COMPLETION_ROUTING_ENABLED', True)
+    multi_agent_workspace['channel'].response_mode = 'passive'
+    with patch('app.mods.workspace_mod._route_with_llm', new_callable=AsyncMock) as router:
+        assert route(db, multi_agent_workspace, '@agent-master please review', 'openagents:agent-worker') == ['agent-master']
+        assert route(db, multi_agent_workspace, 'Done.', 'openagents:agent-worker') == ['__no_response__']
+        router.assert_not_called()

@@ -156,3 +156,13 @@ export const HINT_ONLY_SIGN_IN: Record<string, { command: string; note: MessageK
   // and GitHub Copilot a GitHub one; every other provider only takes a key.
   opencode: { command: 'opencode auth login', note: 'connect.nodeNeedsLoginOpencodeNote' },
 };
+
+/**
+ * What the device's sign-in means for a type whose users have signed in
+ * somewhere else and expect it to carry over. WorkBuddy's desktop app keeps
+ * its own sign-in; the CodeBuddy CLI this agent runs needs one of its own, and
+ * "I already signed in" was the most common reply to the warning.
+ */
+export const SIGN_IN_NOTES: Record<string, MessageKey> = {
+  codebuddy: 'connect.nodeNeedsLoginCodebuddyNote',
+};

@@ -5,7 +5,7 @@ import { AgentIcon } from '@/components/icons/agent-icons';
 import type { AgentSetupProps } from './agent-setup-types';
 import { CompactTypePicker } from './agent-setup-compact';
 import { MarketGallery } from './agent-setup-market';
-import { runtimeStatus } from './agent-setup-status';
+import { galleryStatus } from './agent-setup-status';
 import { AgentSetupConfigView } from './agent-setup-config-view';
 import { useAgentSetupForm } from './use-agent-setup-form';
 import { useAgentSubmit } from './use-agent-submit';
@@ -30,11 +30,11 @@ export function AgentSetup(props: AgentSetupProps) {
   }
 
   // ---- Selection mode: the agent marketplace --------------------------------
-  const statusOf = (name: string) => runtimeStatus(runtimeByType[name]);
+  const statusOf = (name: string) => galleryStatus(runtimeByType[name]);
   const checkingOf = (name: string) => detecting && !runtimeByType[name];
   const readyCount = catalog.filter((e) => {
     const s = statusOf(e.name);
-    return s === 'ready' || s === 'needs_login';
+    return s === 'ready' || s === 'needs_login' || s === 'sign_in_unconfirmed';
   }).length;
 
   const marketCats = [
@@ -48,7 +48,7 @@ export function AgentSetup(props: AgentSetupProps) {
   const visible = catalog.filter((e) => {
     const s = statusOf(e.name);
     const tags = e.tags || [];
-    if (marketCat === 'ready' && s !== 'ready' && s !== 'needs_login') return false;
+    if (marketCat === 'ready' && s !== 'ready' && s !== 'needs_login' && s !== 'sign_in_unconfirmed') return false;
     if (marketCat === 'open-source' && !tags.includes('open-source')) return false;
     if (marketCat === 'cli' && !(tags.includes('cli') || tags.includes('terminal'))) return false;
     if (marketCat === 'editor' && !(tags.includes('editor') || tags.includes('vscode') || tags.includes('ide-extension'))) return false;

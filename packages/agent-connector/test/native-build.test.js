@@ -190,6 +190,9 @@ function scenario(agent, body, extraEnv = {}) {
       : null) };
     const cfg = path.join(process.env.HOME, '.openagents');
     const inst = new Installer(registry, cfg);
+    // The files planted here are stand-ins that do not run; whether the CLI
+    // starts after an install is broken-native-cli.test.js's.
+    inst.verifyCli = async () => ({ ok: true, checked: false, binary: null, version: null, code: null, detail: '' });
     const prefix = path.join(cfg, 'runtimes', AGENT);
     const pkgDir = path.join(prefix, 'node_modules', ...PKG.split('/'));
     const binRel = ${JSON.stringify(a.bin)};

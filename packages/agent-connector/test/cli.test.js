@@ -54,6 +54,19 @@ function envWithoutTokens(extra = {}) {
 }
 
 describe('CLI', () => {
+  it('models --sign-in returns structured JSON even for a CLI with no model lister', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-model-command-'));
+    try {
+      const result = runCapture({}, 'models', 'gemini', '--json', '--sign-in', '--config', dir);
+      assert.equal(result.code, 1);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        type: 'gemini', ok: false, models: [], error: 'The gemini CLI cannot be asked for its models.',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps native OpenClaw test side effects inside the temporary home', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-native-home-'));
     const hostHome = path.join(root, 'host');
@@ -136,6 +149,29 @@ describe('CLI', () => {
 
       const emptyList = runWithConfig(tmpDir, 'list');
       assert.ok(emptyList.includes('No agents configured'));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('remove says what it left alone', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-'));
+    try {
+      runWithConfig(tmpDir, 'create', 'test-agent', '--type', 'codex');
+      const ws = '633d46a8-0000-4000-8000-000000000001';
+      const folder = path.join(tmpDir, 'sessions', `${ws}_test-agent_codex.json`);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'keep.txt'), 'x');
+      fs.mkdirSync(path.join(tmpDir, 'cursors'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'cursors', `${ws}__test-agent.json`), '{}');
+
+      const out = runWithConfig(tmpDir, 'remove', 'test-agent');
+
+      assert.ok(out.includes("'test-agent' removed"));
+      assert.ok(out.includes(`Note: left ${folder} alone`), out);
+      assert.ok(!out.includes('Warning'), out);
+      assert.ok(fs.existsSync(path.join(folder, 'keep.txt')));
+      assert.ok(!fs.existsSync(path.join(tmpDir, 'cursors', `${ws}__test-agent.json`)));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -2,7 +2,10 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
+vi.mock('@/lib/i18n', () => ({
+  useT: () => (key: string) => key,
+  useFormatters: () => ({ locale: 'en', formatNumber: (value: number) => String(value) }),
+}));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ currentUser: { id: 'me@example.com' }, agents: [] }) }));
 vi.mock('./markdown-content', () => ({ MarkdownContent: () => null }));
 vi.mock('./copy-message-link', () => ({ CopyMessageLink: () => null }));
