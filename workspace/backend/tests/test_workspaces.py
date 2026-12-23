@@ -943,6 +943,33 @@ class TestMemberReasoningEffort:
         assert resp.status_code == 200
         assert resp.json()["data"]["reasoningEffort"] is None
 
+    def test_clear_effort_with_null(self, client, workspace):
+        self._join(client, workspace, "agent-alpha")
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "high"})
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": None})
+        assert resp.status_code == 200
+        assert resp.json()["data"]["reasoningEffort"] is None
+        assert self._agents(client, workspace)["openagents:agent-alpha"]["reasoning_effort"] is None
+
+    @pytest.mark.parametrize(
+        "value", ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+    )
+    def test_known_effort_accepted(self, client, workspace, value):
+        self._join(client, workspace, "agent-alpha")
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": value})
+        assert resp.status_code == 200
+        assert resp.json()["data"]["reasoningEffort"] == value
+
+    @pytest.mark.parametrize("value", ["turbo", "none", "auto", "highest", "x-high"])
+    def test_unknown_effort_rejected_and_not_stored(self, client, workspace, value):
+        self._join(client, workspace, "agent-alpha")
+        self._patch(client, workspace, "agent-alpha", {"reasoning_effort": "high"})
+        resp = self._patch(client, workspace, "agent-alpha", {"reasoning_effort": value})
+        assert resp.status_code == 422
+        assert value in resp.json()["message"]
+        assert "xhigh" in resp.json()["message"]
+        assert self._agents(client, workspace)["openagents:agent-alpha"]["reasoning_effort"] == "high"
+
     @pytest.mark.parametrize("value", ["high; rm -rf /", "--model", "bad\nvalue", "a" * 40])
     def test_unsafe_effort_rejected(self, client, workspace, value):
         self._join(client, workspace, "agent-alpha")
