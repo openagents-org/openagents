@@ -155,7 +155,7 @@ Sources: [transaction limits](../../../workspace/backend/app/db_timeouts.py),
 ## Release and migration procedure
 
 1. Merge reviewed application changes into `develop`.
-2. The hosted openagents.org product is built in a separate private repository that
+2. The hosted openagents.org product is built in a separate repository (`acenta-ai/openagents-cloud`) that
    pulls merged commits from `develop`; nothing in this repo deploys it. `release` is
    the self-hosted track (`selfhost-release.yml`, tags `workspace-vX.Y.Z`) and deploys nothing.
 3. The hosted deployment workflow (in the hosted repository) builds the exact release with

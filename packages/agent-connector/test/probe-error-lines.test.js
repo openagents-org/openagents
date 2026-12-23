@@ -7,7 +7,8 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { classifyFailure, failureMessage, CODE } = require('../src/probe');
+const { classifyFailure, failureMessage, probeAgentType, CODE } = require('../src/probe');
+const { summarizeHtmlPages } = require('../src/adapters/utils');
 
 const msg = (res, code) => failureMessage({ code: 1, stdout: '', stderr: '', ...res }, code, 120000);
 
@@ -18,6 +19,40 @@ describe('connection test: the reason, not the notice before it', () => {
     assert.equal(code, CODE.NOT_LOGGED_IN);
     assert.match(msg({ stderr }, code), /^unexpected status 401 Unauthorized: Missing bearer/);
     assert.equal(classifyFailure('warning: Falling back from WebSockets to HTTPS transport. workspace routing discovery unauthorized (401)'), CODE.NOT_LOGGED_IN);
+  });
+
+  it('Codex: a web page it was answered with reads as its title, on the line that names the request', () => {
+    // codex-cli 0.172, signed in with ChatGPT, on a network chatgpt.com turns
+    // away: the page came a line per line of markup after "…403 Forbidden: <html>".
+    const stderr = [
+      '2026-12-07T06:40:11.123456Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>',
+      '<head><title>403 Forbidden</title></head>',
+      '<body>',
+      '<center><h1>403 Forbidden</h1></center>',
+      '<hr><center>cloudflare</center>',
+      '</body>',
+      '</html>, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0',
+      'ERROR: Reconnecting... 5/5',
+      'ERROR: workspace routing discovery failed',
+    ].join('\n');
+    const code = classifyFailure(stderr);
+    assert.equal(code, CODE.REGION_BLOCKED);
+    assert.equal(
+      msg({ stderr }, code),
+      'ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: '
+      + 'The endpoint answered with a web page (HTTP 403, "403 Forbidden") instead of an API response. '
+      + 'That is usually a firewall, proxy or Cloudflare check on this network, or a base URL that points at a website instead of its API.',
+    );
+  });
+
+  it('cuts each web page down to its title, and leaves other text alone', () => {
+    assert.equal(summarizeHtmlPages('a <!DOCTYPE html><html><head><title> Access denied | chatgpt.com used Cloudflare to restrict access </title></head></html>, url: x'),
+      'a <html><title>Access denied | chatgpt.com used Cloudflare to restrict access</title>…</html>, url: x');
+    assert.equal(summarizeHtmlPages('403: <html><body>no title</body></html>'), '403: <html>…</html>');
+    // A page whose end was cut off ends at its line.
+    assert.equal(summarizeHtmlPages('403: <html><head><title>Blocked</title>\nnext line'), '403: <html><title>Blocked</title>…</html>\nnext line');
+    assert.equal(summarizeHtmlPages('use <b>bold</b> and an html file'), 'use <b>bold</b> and an html file');
+    assert.equal(summarizeHtmlPages(undefined), '');
   });
 
   it('Gemini: the error line, not the account record dumped before it', () => {
@@ -188,5 +223,46 @@ describe('connection test: Node notices, a slow local service, a missing native 
     assert.notEqual(classifyFailure("'F:\\Program' is not recognized as an internal or external command,"), CODE.INSTALL_INCOMPLETE);
     const zh = `'"C:\\Users\\p\\.openagents\\runtimes\\claude\\node_modules\\.bin\\\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe"' 不是内部或外部命令，也不是可运行的程序\n或批处理文件。`;
     assert.equal(classifyFailure(zh), CODE.INSTALL_INCOMPLETE);
+  });
+});
+
+describe('connection test: window titles, a key no header can carry, a refusal with a list (2026-12-22)', () => {
+  it('a window title is not quoted with its escape codes', () => {
+    const title = '\x1b]0;claude · not logged in\x07\x1b]2;claude · not logged in\x07';
+    const code = classifyFailure(title);
+    assert.equal(code, CODE.NOT_LOGGED_IN);
+    assert.equal(msg({ stdout: title }, code), 'claude · not logged in');
+    assert.equal(msg({ stdout: `${title}Not logged in · Please run /login` }, code), 'Not logged in · Please run /login');
+  });
+
+  it('Chinese text in the key field is a bad key; the same error from another header is not', async () => {
+    const said = 'Cannot convert argument to a ByteString because the character at index 7 has a value of 23567 which is greater than 255.';
+    const utils = require('../src/utils');
+    const real = utils.testLLMConnection;
+    utils.testLLMConnection = async () => ({ success: false, error: said });
+    const run = (key) => {
+      const entry = { name: 'codex', label: 'Codex', env_config: [{ name: 'OPENAI_API_KEY', password: true }], probe: { skip_cli_with_key: true }, check_ready: {} };
+      return probeAgentType({
+        registry: { getEntry: () => entry, getResolveRules: () => [] },
+        healthCheck: () => ({ installed: true, ready: true }),
+        getAgentEnv: () => ({}), resolveAgentEnv: (_t, env) => env, installer: { which: () => null },
+      }, 'codex', { agentEnv: { OPENAI_API_KEY: key, OPENAI_BASE_URL: 'https://relay.example/v1' } });
+    };
+    try {
+      const bad = await run('小米 sk-abc');
+      assert.equal(bad.code, CODE.INVALID_API_KEY, JSON.stringify(bad));
+      assert.match(bad.message, /cannot be part of a key/);
+      const other = await run('sk-abcdefgh12345');
+      assert.notEqual(other.code, CODE.INVALID_API_KEY);
+      assert.match(other.message, /ByteString/);
+    } finally { utils.testLLMConnection = real; }
+  });
+
+  it('a long list of models does not push out the sentence before it', () => {
+    const models = Array.from({ length: 40 }, (_, i) => `- some-model-name-${i}`);
+    const said = msg({ stderr: ['Pick another model for your account:', ...models].join('\n') }, CODE.CLI_ERROR);
+    assert.equal(said, 'Pick another model for your account:');
+    // A short list may be the reason itself.
+    assert.match(msg({ stderr: 'Needs:\n- git\n- node' }, CODE.CLI_ERROR), /- git\n- node/);
   });
 });

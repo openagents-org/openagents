@@ -22,6 +22,7 @@ import SettingsPreferences from '@/app/[workspaceId]/settings/preferences/page';
 import SettingsPrivateThreads from '@/app/[workspaceId]/settings/private-threads/page';
 import SettingsProfile from '@/app/[workspaceId]/settings/profile/page';
 import SettingsSecurity from '@/app/[workspaceId]/settings/security/page';
+import SettingsUsage from '@/app/[workspaceId]/settings/usage/page';
 import InvitePage from '@/app/invite/[token]/page';
 import SharePage from '@/app/share/[token]/page';
 
@@ -158,6 +159,7 @@ const ROUTES: RouteTable = [
   settingsRoute('/:workspaceId/settings/private-threads', SettingsPrivateThreads),
   settingsRoute('/:workspaceId/settings/profile', SettingsProfile),
   settingsRoute('/:workspaceId/settings/security', SettingsSecurity),
+  settingsRoute('/:workspaceId/settings/usage', SettingsUsage),
   {
     pattern: '/:workspaceId/files',
     render: (params) => (

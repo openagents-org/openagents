@@ -101,6 +101,15 @@ def release_request(db, workspace, approval, actor_label):
     original = approval.policy_requirements["service_trigger"]
     accepted = approval.status == approvals.STATUS_APPROVED
     channel_row = db.execute(select(Channel).where(Channel.workspace_id == workspace.id, Channel.name == approval.channel_name)).scalar_one_or_none()
+    if accepted and not (channel_row and channel_row.service_id):
+        # The agent may have been removed while the request waited. Starting
+        # it now would hand the work to nobody (and a hand-over by reply would
+        # take it from the agent that still holds it): refuse, change nothing.
+        agent = db.get(WorkspaceMember, (str(workspace.id), approval.requested_by))
+        if agent is None or (agent.status or "") == "removed":
+            from fastapi import HTTPException
+            raise HTTPException(409, f"{approval.requested_by} was removed from this workspace; "
+                                     "this request can no longer start. Reject it instead.")
     if accepted and approval.kind in (THREAD_KIND, ISSUE_KIND):
         from app.services.thread_agent_requests import request_access
         from app.services.access_model import channel_participant_emails
@@ -139,7 +148,9 @@ def release_request(db, workspace, approval, actor_label):
     approval.resolution_event_id = event.id
     context = PipelineContext(network_id=str(workspace.id), agent_address=event.source, db=db,
         workspace=workspace, token=workspace.password_hash,
-        approved_service_agent=approval.requested_by if accepted else None)
+        approved_service_agent=approval.requested_by if accepted else None,
+        # Set by offline_withdrawal when this approval holds up a hand-over.
+        approved_handover=approval.policy_requirements.get("handover") if accepted else None)
     asyncio.run(pipeline.process(event, context))
     task = approvals._linked_task(db, str(workspace.id), approval.channel_name)
     if accepted and task is not None and task.status == "need_input":

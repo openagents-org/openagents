@@ -452,8 +452,12 @@ def _notify_issue_activity(db, workspace, issue, actor, actor_name, content, act
 def _mentioned_agents(content, agents):
     # Exact handles only: email addresses and longer handles must not trigger
     # a similarly named agent. Code snippets and quoted text are passive.
+    # re.ASCII keeps `\w` to [A-Za-z0-9_], the same as the web app's
+    # mentionsAgent: Python's default Unicode `\w` matches CJK, so "吗@codex"
+    # and "@codex看一下" (no spaces, normal in Chinese) would not count.
     prose = re.sub(r"```[\s\S]*?```|`[^`\n]*`|(?m:^>.*$)", "", content)
-    return [name for name in agents if re.search(r"(?<![\w@])@" + re.escape(name) + r"(?![\w@-]|\.[\w-])", prose)]
+    return [name for name in agents
+            if re.search(r"(?<![\w@])@" + re.escape(name) + r"(?![\w@-]|\.[\w-])", prose, re.ASCII)]
 
 
 @router.get("")

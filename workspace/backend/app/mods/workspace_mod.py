@@ -18,7 +18,7 @@ import re
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from openagents.core.onm_events import Event, WorkspaceEventTypes
 from openagents.core.onm_mods import EventRejected, PipelineContext, TransformMod
@@ -45,7 +45,17 @@ class WorkspaceMod(TransformMod):
         # Only internal approval resolution can supply this context value;
         # client event metadata never grants an execution bypass.
         if context.extra.get("approved_service_agent") and event.type == WorkspaceEventTypes.MESSAGE_POSTED:
-            event.metadata["target_agents"] = [context.extra["approved_service_agent"]]
+            approved = context.extra["approved_service_agent"]
+            event.metadata["target_agents"] = [approved]
+            # A reply that handed an offline agent's request to this agent
+            # takes it back from the offline one now that this one starts, or
+            # keeps this one from starting if that one picked it up meanwhile.
+            # Every agent the message names counts: one it asked to carry on
+            # is not handing anything over.
+            content = str((event.payload or {}).get("content") or "")
+            names = sorted(_active_agent_names(context.extra["db"], context.extra["workspace"]))
+            _review_offline_handover(event, context, _extract_mentions(content, names), on_approval=True,
+                                     handover=context.extra.get("approved_handover"))
             apply_instructions(event, context)
             return event
         # An authenticated routing-choice endpoint supplies this in server
@@ -62,11 +72,40 @@ class WorkspaceMod(TransformMod):
             if result is not None:
                 from app.services.service_requests import gate_requests
                 result = await gate_requests(result, context)
+                # After the gate: only agents that start on the message now
+                # may take over an offline agent's request.
+                mentioned = context.extra.pop("offline_handover_mentions", None)
+                if mentioned:
+                    _review_offline_handover(result, context, mentioned)
                 apply_instructions(result, context)
                 return result
             return result
         # Pass through unhandled event types unchanged
         return event
+
+
+def _review_offline_handover(event: Event, ctx: PipelineContext, mentioned, on_approval: bool = False,
+                             handover: Optional[dict] = None) -> None:
+    """A person @mentioned agents in a thread: settle what offline agents still
+    hold from them (services/offline_withdrawal). Never fails the message."""
+    if not (event.source or "").startswith("human:") or not (event.target or "").startswith("channel/"):
+        return
+    from app.models import Channel
+    db = ctx.extra["db"]
+    workspace = ctx.extra["workspace"]
+    try:
+        channel = db.execute(select(Channel).where(
+            Channel.workspace_id == workspace.id, Channel.name == event.target[len("channel/"):],
+        )).scalar_one_or_none()
+        if channel is None:
+            return
+        from app.services.offline_withdrawal import review_handover
+        # A savepoint: a failure here must not abort the message's own write.
+        with db.begin_nested():
+            review_handover(db, workspace, channel, event, mentioned=mentioned,
+                            on_approval=on_approval, handover=handover)
+    except Exception:
+        logger.warning("workspace_mod: offline hand-over check failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -999,10 +1038,12 @@ def _human_request_has_assignee(db, workspace, channel) -> bool:
     )
 
 
-def _post_system_notice(db, workspace, channel_name: str, content: str, notice: str) -> None:
+def _post_system_notice(db, workspace, channel_name: str, content: str, notice: str,
+                        extra: Optional[dict] = None) -> None:
     """Persist + publish a one-off system message into a channel so the user gets
     immediate feedback (e.g. "no agent online"). Bypasses the pipeline (no
     re-routing) and is committed with the current request transaction. Best-effort.
+    ``extra`` adds fields to the notice's metadata (never its routing keys).
     """
     import json as _json
     import time as _time
@@ -1020,7 +1061,7 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
         "sender_type": "system",
         "sender_name": "System",
     }
-    metadata = {"target_agents": ["__no_response__"], "system_notice": notice}
+    metadata = {**(extra or {}), "target_agents": ["__no_response__"], "system_notice": notice}
     try:
         record = EventRecord(
             id=ev_id, network_id=workspace.id, type="workspace.message.posted",
@@ -1049,30 +1090,51 @@ def _post_system_notice(db, workspace, channel_name: str, content: str, notice: 
         pass
 
 
-def _fallback_targets(event, channel, mentions: List[str], online_names: set = None) -> List[str]:
+def _fallback_targets(event, channel, mentions: List[str], online_names: set = None,
+                      active: Optional[set] = None) -> List[str]:
     """Determine target agents when LLM router is unavailable.
 
     Priority: explicit @mentions → master (for human/member msgs) → online
     participant → any participant. When ``online_names`` is provided, an online
     participant is chosen over an offline one so messages aren't stranded on a
     dead agent. An explicit @mention is always honored as-is (the user chose it).
+
+    ``active`` names the workspace's agents that are not removed. A removed
+    master or participant (its row kept as "removed", or deleted while its
+    thread memberships stay) is skipped. An agent's message is never routed
+    back to the agent that sent it (its connector skips its own messages, so
+    that woke nobody anyway): the target is then nobody.
     """
+    sender = event.source[len("openagents:"):] if (event.source or "").startswith("openagents:") else None
+
+    def pick(name):
+        return [] if name == sender else [name]
+
     if mentions:
-        return [mentions[0]]
-    if channel.master_agent:
-        if event.source.startswith("openagents:"):
-            sender = event.source[len("openagents:"):]
-            # Master's own messages: no self-trigger
-            if sender == channel.master_agent:
-                return []
-        return [channel.master_agent]
+        return pick(mentions[0])
+
+    def usable(name):
+        return bool(name) and name != "__no_response__" and (active is None or name in active)
+
+    if usable(channel.master_agent):
+        # Master's own messages: no self-trigger
+        return pick(channel.master_agent)
     # No master — prefer an online participant, else the first participant.
-    participants = [p.agent_name for p in (channel.participants or [])]
+    participants = [p.agent_name for p in (channel.participants or []) if usable(p.agent_name)]
     if online_names:
         online_first = [p for p in participants if p in online_names]
         if online_first:
-            return [online_first[0]]
-    return [participants[0]] if participants else []
+            return pick(online_first[0])
+    return pick(participants[0]) if participants else []
+
+
+def _active_agent_names(db, workspace) -> set:
+    """The workspace's agents that are not removed."""
+    from app.models import WorkspaceMember
+    return {name for name, status in db.execute(
+        select(WorkspaceMember.agent_name, WorkspaceMember.status).where(
+            WorkspaceMember.workspace_id == workspace.id))
+        if (status or "") != "removed"}
 
 
 def _explicit_agent_targets(
@@ -1110,6 +1172,97 @@ def _explicit_agent_targets(
     if lead and lead != sender:
         return [] if lead in excluded else [lead]
     return None
+
+
+# Agent messages read per query while counting hops back to the last person.
+_HOP_PAGE = 200
+
+# Non-agent sources whose messages never start a new run of hand-offs, even
+# when they address an agent: this module's own notices (the limit notice
+# among them, which would otherwise lift the limit it reports), and a timer,
+# which an agent sets for itself, so two agents could get past the limit by
+# setting one each turn.
+_NO_NEW_RUN_SOURCES = ("system:workspace", "system:timer")
+
+
+def _agent_handoff_limit_reached(db, workspace, channel, event) -> bool:
+    """True when agents already handed this thread to one another
+    COMPLETION_ROUTING_MAX_HANDOFFS times since new work last started in it:
+    since a person last wrote, or since a message from outside the agents
+    (a routine firing, a watch waking its agent, a workflow step) last
+    addressed one of them. A thread run by automation would otherwise stop
+    handing off after that many hops in all, until a person posted.
+
+    The message is still stored and shown; it just wakes nobody. The first
+    time in a run, a notice tells the people in the thread how to go on.
+    """
+    from app.config import config
+    from app.models import EventRecord
+    limit = config.COMPLETION_ROUTING_MAX_HANDOFFS
+    thread = f"channel/{channel.name}"
+    chat = func.coalesce(EventRecord.payload["message_type"].as_string(), "chat") == "chat"
+    # A system message starts a run only when it woke an agent: target_agents
+    # is either real names or the one "nobody" marker, so the first entry
+    # tells. Notices carry the marker and `system_notice`; neither counts.
+    woke_an_agent = and_(
+        EventRecord.source.notlike("openagents:%"),
+        EventRecord.source.notin_(_NO_NEW_RUN_SOURCES),
+        EventRecord.metadata_["system_notice"].as_string().is_(None),
+        func.coalesce(EventRecord.metadata_[("target_agents", 0)].as_string(), "__no_response__") != "__no_response__",
+    )
+    person_at = db.execute(select(func.max(EventRecord.timestamp)).where(
+        EventRecord.network_id == workspace.id,
+        EventRecord.target == thread,
+        EventRecord.type == "workspace.message.posted",
+        or_(EventRecord.source.like("human:%"), woke_an_agent),
+        EventRecord.timestamp <= event.timestamp,
+        chat,
+    )).scalar() or 0
+    since_person = [
+        EventRecord.network_id == workspace.id,
+        EventRecord.target == thread,
+        EventRecord.type == "workspace.message.posted",
+        EventRecord.timestamp > person_at,
+        EventRecord.timestamp <= event.timestamp,
+        EventRecord.id != event.id,
+        chat,
+    ]
+    # Walk back page by page until the limit is reached or the person's
+    # message is: any number of agent messages that woke nobody may sit
+    # between the hops, and they must not push earlier hops out of the count.
+    hops, last = 0, None
+    while hops < limit:
+        query = select(EventRecord.id, EventRecord.timestamp, EventRecord.metadata_).where(
+            *since_person, EventRecord.source.like("openagents:%"))
+        if last is not None:
+            query = query.where(or_(
+                EventRecord.timestamp < last.timestamp,
+                and_(EventRecord.timestamp == last.timestamp, EventRecord.id < last.id),
+            ))
+        rows = db.execute(query.order_by(EventRecord.timestamp.desc(), EventRecord.id.desc())
+                          .limit(_HOP_PAGE)).all()
+        hops += sum(1 for row in rows
+                    if [t for t in ((row.metadata_ or {}).get("target_agents") or []) if t != "__no_response__"])
+        if len(rows) < _HOP_PAGE:
+            break
+        last = rows[-1]
+    if hops < limit:
+        return False
+    told = db.execute(select(EventRecord.id).where(
+        *since_person, EventRecord.source == "system:workspace",
+        EventRecord.metadata_["system_notice"].as_string() == "agent_handoff_limit",
+    ).limit(1)).first()
+    sender = event.source[len("openagents:"):]
+    logger.info("workspace_mod: %s hand-off from %s held after %d agent hops", channel.name, sender, hops)
+    if not told:
+        _post_system_notice(
+            db, workspace, channel.name,
+            f"ℹ️ The agents in this thread handed the work to each other {hops} times without "
+            f"anyone stepping in, so {sender}'s latest hand-off was not passed on. "
+            f"Mention an agent to continue.",
+            notice="agent_handoff_limit",
+        )
+    return True
 
 
 def _is_builtin_manager(db, workspace, event_source: str) -> bool:
@@ -1560,6 +1713,11 @@ async def _route_with_llm(
             )
         ).scalars().all()
     }
+    # Thread memberships outlive the agent: a removed member (status
+    # "removed", or its row deleted) is never a candidate, even where offline
+    # agents are kept below.
+    participant_names = [n for n in participant_names
+                         if n in members and (members[n].status or "") != "removed"]
     # Only offer ONLINE participants to the router when any are online — an
     # offline agent (dead daemon) can't reply, so routing to it by
     # conversational continuity just strands the message. If none are online,
@@ -1571,7 +1729,13 @@ async def _route_with_llm(
     }
     # Availability is not evidence of suitability. Human requests must not
     # silently switch to a different agent just because the intended one is offline.
-    candidate_names = participant_names if allow_human_stop else ([n for n in participant_names if n in online_set] if online_set else participant_names)
+    # Nor may an agent's hand-off under a user-written collaboration plan: the
+    # plan names who goes next, and an offline next step picks the message up
+    # when it reconnects rather than having it dropped as an unknown agent.
+    keep_offline = allow_human_stop or bool(workflow_instruction and workflow_instruction.strip())
+    candidate_names = participant_names if keep_offline else ([n for n in participant_names if n in online_set] if online_set else participant_names)
+    if not candidate_names:
+        return []  # Nobody left to route to; no model call.
     # Every field below is user-controlled at some entry point (legacy rows
     # predate the join-time character policy), so flatten them all — a value
     # must never span lines or the prompt structure can be forged.
@@ -1782,7 +1946,7 @@ async def _route_with_llm(
         # router can silently drop a legitimate follow-up question like
         # "how about Julia?" after a previous "final answer" message.
         if not allow_human_stop and (new_event.source or "").startswith("human:"):
-            fallback = _fallback_targets(new_event, channel, [], online_set)
+            fallback = _fallback_targets(new_event, channel, [], online_set, _active_agent_names(db, workspace))
             if fallback:
                 logger.info(
                     "LLM router returned stop/invalid for human message — "
@@ -1798,7 +1962,7 @@ async def _route_with_llm(
         # Same safety net on exception: humans still get a reply.
         if not allow_human_stop and (new_event.source or "").startswith("human:"):
             try:
-                fallback = _fallback_targets(new_event, channel, [], online_set)
+                fallback = _fallback_targets(new_event, channel, [], online_set, _active_agent_names(db, workspace))
                 if fallback:
                     return fallback
             except Exception:
@@ -2316,7 +2480,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             WorkspaceMember.workspace_id == workspace.id,
         )
     ).scalars().all()
-    known_agents = [m.agent_name for m in all_members]
+    # A removed agent keeps its member row (status "removed") and its thread
+    # memberships; it is no longer anyone's to address or hand work to.
+    known_agents = [m.agent_name for m in all_members if (m.status or "") != "removed"]
+    active_agents = set(known_agents)
     builtin_names = {
         m.agent_name for m in all_members if (m.agent_type or "") == "cloud:openagents"
     }
@@ -2524,6 +2691,9 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         event.metadata["from_non_director"] = True
         event.metadata["director_email"] = channel.director_email
 
+    # Routes whose agent-to-agent hops nothing else limits (see the hop cap below).
+    uncapped_route = False
+
     # ── Multi-agent channel: route per the thread's orchestration mode ──
     real_participants = [
         p for p in (channel.participants or [])
@@ -2545,6 +2715,10 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     elif (event.source.startswith("openagents:")
           and config.COMPLETION_ROUTING_ENABLED and len(real_participants) >= 2
           and (channel.orchestration_mode or 'dynamic') == 'dynamic'
+          # Completion routing never continues a passive thread; leave its
+          # agent messages to the passive rule, which honors an explicit
+          # leading @hand-off instead of dropping it with everything else.
+          and (channel.response_mode or 'proactive') != 'passive'
           and not channel.service_id
           and not channel.name.startswith(('task:', 'routine:', 'routines:', 'dm:', 'issue-work-'))):
         from app.services.completion_routing import completion_targets
@@ -2567,6 +2741,7 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     elif len(real_participants) >= 2:
         from app.config import config
         mode = (getattr(channel, "orchestration_mode", None) or "dynamic").lower()
+        uncapped_route = True
 
         # An explicit @mention from a human is a direct addressing decision,
         # not a routing question — honor it deterministically instead of
@@ -2576,11 +2751,18 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         if mentions and event.source.startswith("human:"):
             targets = list(mentions)
         elif mode == "workflow" and config.ROUTER_LLM_ENABLED and _routing_model_configured():
-            # LLM router steered by the user's natural-language plan.
-            targets = await _route_with_llm(
-                channel, event, db, workspace,
-                workflow_instruction=getattr(channel, "orchestration_instruction", None),
-            )
+            # LLM router steered by the user's natural-language plan — unless
+            # the sending agent handed off explicitly. A reply that opens with
+            # "@reviewer …" is the same deterministic hand-off here as in a
+            # dynamic thread; asking the router instead dropped it as "stop",
+            # or as an unknown agent when the reviewer was offline.
+            if explicit is not None:
+                targets = explicit
+            else:
+                targets = await _route_with_llm(
+                    channel, event, db, workspace,
+                    workflow_instruction=getattr(channel, "orchestration_instruction", None),
+                )
         elif config.ROUTER_LLM_ENABLED and _routing_model_configured():
             # "dynamic" (default) — generic LLM router, unless the sending
             # agent addressed someone explicitly (see _explicit_agent_targets).
@@ -2593,15 +2775,26 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
             if explicit is not None:
                 targets = explicit
             else:
-                targets = _fallback_targets(event, channel, mentions, online_names)
+                targets = _fallback_targets(event, channel, mentions, online_names, active_agents)
     # ── Single-agent channel ────────────────────────────────────────
     else:
+        uncapped_route = True
         if explicit is not None:
             targets = explicit
         else:
-            targets = _fallback_targets(event, channel, mentions, online_names)
+            targets = _fallback_targets(event, channel, mentions, online_names, active_agents)
 
     targets = [name for name in targets if name not in protected]
+
+    # Two agents handing the turn to each other ("@the-other …", or the router
+    # or the fallback picking the other one each time) go back and forth for
+    # as long as they keep answering. Cap the run of agent-to-agent hops since
+    # a person last spoke in the thread, whichever way each hop was chosen.
+    # Completion routing and reviewer hand-offs keep their own limits.
+    if targets and (explicit or uncapped_route) and event.source.startswith("openagents:") \
+            and _agent_handoff_limit_reached(db, workspace, channel, event):
+        targets = []
+        event.metadata["loop_guard"] = "agent_handoff"
 
     # ALWAYS set target_agents, even when nobody should respond.
     #
@@ -2613,6 +2806,12 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     # name causes old clients to reject (they fail the includes check)
     # and new clients to treat it as "nobody" (the sentinel is ignored).
     event.metadata["target_agents"] = targets if targets else ["__no_response__"]
+
+    # A person @-addressing agents may be handing over what an offline agent
+    # still holds from them in this thread. Settled once the approval gate has
+    # decided who starts now (WorkspaceMod.process, services/offline_withdrawal).
+    if event.source.startswith("human:") and mentions:
+        ctx.extra["offline_handover_mentions"] = list(mentions)
 
     from app.config import config
     if config.THREAD_COLLABORATION_ENABLED and targets:
@@ -2674,6 +2873,45 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     return event
 
 
+async def _handle_agent_control(event: Event, ctx: PipelineContext) -> Optional[Event]:
+    """A person's Stop for an agent in a thread, while that agent is offline.
+
+    The control event is stored and delivered as usual; the agent applies it
+    when it reconnects. What it would also find then are the requests that
+    waited for it in that thread, run before the stop could matter. Those are
+    withdrawn now (services/offline_withdrawal), and the thread says so.
+    """
+    payload = event.payload or {}
+    target = event.target or ""
+    channel_name = payload.get("channel")
+    if (payload.get("action") != "stop" or not isinstance(channel_name, str) or not channel_name
+            or not (event.source or "").startswith("human:") or not target.startswith("openagents:")):
+        return event
+    from app.models import Channel
+    from app.services.message_identity import human_sender_email
+    from app.services.visibility import Viewer, can_view_channel
+    db = ctx.extra["db"]
+    workspace = ctx.extra["workspace"]
+    email = human_sender_email(payload, event.metadata)
+    if not email:
+        return event
+    try:
+        channel = db.execute(select(Channel).where(
+            Channel.workspace_id == workspace.id, Channel.name == channel_name,
+        )).scalar_one_or_none()
+        if channel is None or not can_view_channel(db, str(workspace.id), Viewer(False, email), channel):
+            return event
+        from app.services.offline_withdrawal import withdraw_on_stop
+        # A savepoint: a failure here must not abort the stop's own write.
+        with db.begin_nested():
+            withdraw_on_stop(db, workspace, channel, target[len("openagents:"):],
+                             stop_ts=event.timestamp, stop_event_id=event.id)
+    except Exception:
+        # The stop itself must always go out, whatever happens here.
+        logger.warning("workspace_mod: offline stop withdrawal failed", exc_info=True)
+    return event
+
+
 # ---------------------------------------------------------------------------
 # Handler dispatch table
 # ---------------------------------------------------------------------------
@@ -2687,4 +2925,5 @@ _HANDLERS = {
     "network.channel.join": _handle_channel_join,
     "network.channel.leave": _handle_channel_leave,
     WorkspaceEventTypes.MESSAGE_POSTED: _handle_message_posted,
+    AGENT_CONTROL_EVENT: _handle_agent_control,
 }

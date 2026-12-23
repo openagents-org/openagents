@@ -58,7 +58,7 @@ export function UserMenu({ side, align = 'end', variant = 'icon' }: UserMenuProp
   const { locale } = useI18n();
   const isMobile = useIsMobile();
   const { workspace, token, currentUser } = useWorkspace();
-  const { user, isOpenAgentsDomain, signIn, signOut } = useOpenAgentsAuth();
+  const { user, isOpenAgentsDomain, insideApp, signIn, signOut } = useOpenAgentsAuth();
   const me = useMe(workspace?.slug || workspace?.workspaceId);
   const isAdmin = canAdminister(me);
   const [showFeedback, setShowFeedback] = useState(false);
@@ -280,7 +280,8 @@ export function UserMenu({ side, align = 'end', variant = 'icon' }: UserMenuProp
           </DropdownMenuItem>
           </DropdownMenuGroup>
 
-          {isOpenAgentsDomain && (
+          {/* Inside the mobile app the account is the app's, so there is no Sign out here. */}
+          {isOpenAgentsDomain && !(insideApp && user) && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>

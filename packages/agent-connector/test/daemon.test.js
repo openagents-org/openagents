@@ -2090,6 +2090,8 @@ describe('Daemon', () => {
     let agent = { name: 'codex-2', type: 'codex' };
     config.load = () => {};
     config.getAgents = () => [{ ...agent }];
+    // The reload takes its agents from one read() of the file.
+    config.read = () => ({ ok: true, complete: true, config: { version: 2, agents: [{ ...agent }], networks: [] }, error: null });
     config.getAgent = () => ({ ...agent });
     const launches = [];
     daemon._launchAgent = (cfg) => { launches.push(cfg.network || '(local)'); };

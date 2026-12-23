@@ -17,6 +17,7 @@ const {
   AUTH_MODE_KEY, CLI_LOGIN, MODEL_MODE_KEY, MODEL_DEFAULT, credentialKeys, isCliLogin, modelKeys, stripForCliLogin, typeEnvFor,
 } = require('./env');
 const { configuredModel } = require('./agent-model');
+const { windowsCrash } = require('./windows-crash');
 const { getEnhancedEnv, refreshLoginShellDirs, whichBinary, IS_WINDOWS, defaultAgentWorkdir, resolveAgentWorkdir } = require('./paths');
 const { hostFreeEnv } = require('./host-agent');
 const { LogWriter } = require('./log-writer');
@@ -202,46 +203,6 @@ function _sentKey(args) {
 function installFailureOf(stdout) {
   const m = /Warning: install failed: ([\s\S]*)$/.exec(String(stdout || ''));
   return m ? m[1].trim() || 'unknown error' : null;
-}
-
-/**
- * Windows NTSTATUS codes a process that Windows itself stopped exits with,
- * printed as unsigned decimals ("exited with code 3221225794") that nobody can
- * read (daily errors dashboard, 2026-12-14: 0xC0000142 for every agent on one
- * PC, 0xC0000005 on another).
- */
-const RESTART_FIX = 'Restart the computer (or allow OpenAgents in its security software, which can block it), then test again; '
-  + 'if it keeps failing, reinstall OpenAgents.';
-const WINDOWS_CRASHES = {
-  0xC0000005: { what: 'it crashed (access violation)', fix: RESTART_FIX },
-  0xC0000142: {
-    what: 'a DLL failed to initialize as it started',
-    fix: 'Windows could not start the OpenAgents test process, usually because security software blocked it or the '
-      + 'computer is low on memory. ' + RESTART_FIX,
-  },
-  0xC0000135: {
-    what: 'a DLL it needs is missing',
-    fix: 'Part of what the OpenAgents test process needs is missing on this computer. Reinstall OpenAgents, and install '
-      + "Microsoft's Visual C++ Redistributable if it is not there, then test again.",
-  },
-  0xC000001D: {
-    what: 'the processor does not support an instruction it uses',
-    fix: "This computer's processor cannot run the Node.js build OpenAgents uses. Run the agent on a newer computer.",
-  },
-  0xC0000409: {
-    what: 'it ended on a fatal error',
-    fix: 'The OpenAgents test process stopped on a fatal error before it could report one. Restart OpenAgents and test '
-      + 'again; if it keeps failing, reinstall OpenAgents.',
-  },
-};
-
-/** `{ hex, what, fix }` for an exit code that is a Windows crash status, else null. */
-function windowsCrash(code) {
-  const n = Number(code);
-  if (!Number.isInteger(n)) return null;
-  const u = n < 0 ? n >>> 0 : n;
-  const known = WINDOWS_CRASHES[u];
-  return known ? { hex: `0x${u.toString(16).toUpperCase().padStart(8, '0')}`, ...known } : null;
 }
 
 /**
@@ -566,7 +527,12 @@ class Daemon {
     const own = Object.entries(a.env || {})
       .filter(([k]) => !skip.has(k))
       .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
-    return crypto.createHash('sha256').update(JSON.stringify([a.type, own])).digest('hex');
+    const identity = [a.type, own];
+    if (a.type === 'hermes' && a.name) {
+      const profile = require('./adapters/hermes').prototype._resolveProfile(null, a.name);
+      if (profile !== 'default') identity.push(profile);
+    }
+    return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   }
 
   /**
@@ -2035,6 +2001,32 @@ async _runNodeCommand(n, cmd) {
   }
 
   /**
+   * Clear a removed agent's session maps and cursor once it has stopped.
+   * Removal clears them too (AgentConnector.removeAgent), but the launcher's
+   * stop only queues a command, and a reply still running then writes its
+   * session map or cursor back.
+   *
+   * Skipped when an agent of the same name is running by now: it was added
+   * again and started while the old one stopped, and what is there is its
+   * own. Until a new one starts, only the old run can have written there.
+   */
+  _forgetRemovedAgent(name, remaining) {
+    try {
+      if (this._isAgentRunning(name)) {
+        this._log(`Reload: '${name}' was added again and is running; its session/cursor files are left alone`);
+        return;
+      }
+      const { forgetAgentLocalState } = require('./agent-local-state');
+      const keep = remaining.map((a) => ({ name: a.name, type: a.type }));
+      const { removed, failed, unreadable, leftAlone } = forgetAgentLocalState(name, { keep, root: this.config.configDir });
+      if (removed.length) this._log(`Reload: cleared ${removed.length} session/cursor file(s) of removed agent '${name}'`);
+      if (failed.length) this._log(`Reload: could not delete ${failed.map((f) => `${f.path} (${f.code})`).join(', ')} (in use?)`, 'warn');
+      if (unreadable.length) this._log(`Reload: could not read ${unreadable.map((d) => `${d.path} (${d.code})`).join(', ')}; files of '${name}' there may be left`, 'warn');
+      if (leftAlone.length) this._log(`Reload: left ${leftAlone.join(', ')} alone (not a session/cursor file)`);
+    } catch {}
+  }
+
+  /**
    * Start an agent unless it is already running.
    *
    * 'start' must be idempotent. The launcher sends start:<name> right after
@@ -3019,9 +3011,18 @@ async _runNodeCommand(n, cmd) {
     this._log('Reloading config...');
     const oldNames = this._cachedAgentNames || new Set();
     const oldConfigs = this._cachedAgentConfigs || {};
-    // Re-read config from disk
-    this.config.load();
-    const newAgents = this.config.getAgents();
+    // Re-read config from disk. A file that is missing, empty, cut short or
+    // unreadable at this moment (a writer rewriting it in place, ESTALE on a
+    // network home while another host replaces it) reads as "no agents":
+    // taken at its word, every running agent would be stopped as removed and
+    // its session maps and cursor deleted. Nothing is known about the config
+    // then, so nothing changes; the next change or reload reads it again.
+    const read = this.config.read();
+    if (!read.ok) {
+      this._log(`Reload skipped: ${read.error}. Running agents are kept; the next config change or reload tries again`, 'warn');
+      return;
+    }
+    const newAgents = read.config.agents || [];
     const newNames = new Set(newAgents.map(a => a.name));
     const newConfigs = {};
     for (const a of newAgents) newConfigs[a.name] = this._agentConfigFingerprint(a);
@@ -3031,6 +3032,11 @@ async _runNodeCommand(n, cmd) {
       if (!newNames.has(name)) {
         await this.stopAgent(name);
         this._log(`Reload: stopped removed agent '${name}'`);
+        // Without the networks section the file may end early, and the
+        // agents listed after the cut would look removed: stop them as
+        // before, but delete nothing on that reading.
+        if (read.complete) this._forgetRemovedAgent(name, newAgents);
+        else this._log(`Reload: config has no networks section (cut short?); session/cursor files of '${name}' are left alone`, 'warn');
       }
     }
 

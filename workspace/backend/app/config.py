@@ -122,6 +122,9 @@ class Config:
     THREAD_COLLABORATION_ENABLED: bool = os.environ.get("THREAD_COLLABORATION_ENABLED", "false").lower() in ("true", "1", "yes")
     THREAD_AGENT_ACCESS_ENABLED: bool = os.environ.get("THREAD_AGENT_ACCESS_ENABLED", "false").lower() in ("true", "1", "yes")
     COMPLETION_ROUTING_ENABLED: bool = os.environ.get("COMPLETION_ROUTING_ENABLED", "false").lower() in ("true", "1", "yes")
+    # Also caps agent-to-agent hand-offs in a thread between two messages from
+    # a person, however the next agent was chosen (an explicit "@next …", the
+    # router, the fallback), whether or not completion routing is enabled.
     COMPLETION_ROUTING_MAX_HANDOFFS: int = max(1, min(20, int(os.environ.get("COMPLETION_ROUTING_MAX_HANDOFFS", "6"))))
     AUTOMATIC_REVIEW_HANDOFF_ENABLED: bool = os.environ.get("AUTOMATIC_REVIEW_HANDOFF_ENABLED", "false").lower() in ("true", "1", "yes")
     ROUTER_LLM_ENABLED: bool = os.environ.get("ROUTER_LLM_ENABLED", "true").lower() in ("true", "1", "yes")
