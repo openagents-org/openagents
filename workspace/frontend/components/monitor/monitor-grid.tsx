@@ -18,7 +18,7 @@ import { useMonitorTiles } from './use-monitor-tiles';
 export type { TileData } from './use-monitor-tiles';
 
 export function MonitorGrid() {
-  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode } = useWorkspace();
+  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode, setMonitorOpenSessionId } = useWorkspace();
   const { openNewThread } = useLayout();
   const t = useT();
   const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
@@ -44,6 +44,18 @@ export function MonitorGrid() {
 
 
   const overlaySession = sessions.find((s) => s.sessionId === overlaySessionId);
+
+  // The thread opened full screen is the one being read: replies arriving in
+  // it are seen, so they do not glow once it is closed. No other thread is.
+  useEffect(() => {
+    setMonitorOpenSessionId(overlaySessionId);
+    return () => setMonitorOpenSessionId(null);
+  }, [overlaySessionId, setMonitorOpenSessionId]);
+  const closeOverlay = () => {
+    // A reply that came in since the last poll was on screen too.
+    if (overlaySessionId) acknowledgeCompletion(overlaySessionId);
+    setOverlaySessionId(null);
+  };
 
   const handleTileClick = (sessionId: string) => {
     acknowledgeCompletion(sessionId);
@@ -223,7 +235,7 @@ export function MonitorGrid() {
           session={overlaySession}
           initialMessages={messageCacheRef.current[overlaySessionId]}
           open
-          onOpenChange={(open) => { if (!open) setOverlaySessionId(null); }}
+          onOpenChange={(open) => { if (!open) closeOverlay(); }}
         />
       )}
     </>

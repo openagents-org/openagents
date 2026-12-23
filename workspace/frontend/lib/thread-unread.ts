@@ -12,3 +12,11 @@ export function threadUnreadState(sessions: WorkspaceSession[], readAt: Record<s
   }
   return { counts, completed };
 }
+
+/**
+ * The thread the person is looking at. On the monitor wall the selected
+ * thread is hidden behind the tiles; only one opened full screen is shown.
+ */
+export function threadOnScreen(monitorMode: boolean, monitorOpen: string | null, selected: string | null) {
+  return monitorMode ? monitorOpen : selected;
+}
