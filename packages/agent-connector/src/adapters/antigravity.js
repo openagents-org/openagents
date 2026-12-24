@@ -20,14 +20,15 @@ const { execSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
+const { spawn, resolveWslBinary, isWslBinary, toWslPath } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
 const { isWindowsShim, nativeExeFor } = require('./windows-shim');
 const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
-const { syncWorkspaceSkillFile, attachmentInstructions } = require('./workspace-skill-file');
+const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
+const { saveAttachments } = require('./attachment-files');
 const {
   agyPromptFitsArgv,
   agyStdinMessage,
@@ -246,9 +247,8 @@ class AntigravityAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = attachments.length ? attachmentInstructions(this, attachments, {
-      isWindows: IS_WINDOWS && !isWslBinary(this._findAgyBinary()),
-    }) : '';
+    const attText = await saveAttachments(this, attachments,
+      (p) => (isWslBinary(this._findAgyBinary()) ? toWslPath(p) : p));
     if (attText) {
       content = content ? content + attText : attText.trim();
     }

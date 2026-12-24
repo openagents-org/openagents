@@ -15,14 +15,15 @@ const { execSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
+const { spawn, resolveWslBinary, isWslBinary, toWslPath } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { whereBinary } = require('../paths');
 const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
-const { syncWorkspaceSkillFile, attachmentInstructions } = require('./workspace-skill-file');
+const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
+const { saveAttachments, attachmentDir } = require('./attachment-files');
 const {
   isFailedRun,
   failureDetail,
@@ -256,10 +257,10 @@ class GeminiAdapter extends BaseAdapter {
     const model = (env.GEMINI_MODEL || env.GOOGLE_GEMINI_MODEL || '').trim();
     if (model) cmd.push('-m', model);
 
-    // Kept for later turns too: a follow-up may ask about the same file.
-    if (this._attachmentDir && fs.existsSync(this._attachmentDir)) {
-      cmd.push('--include-directories', this._attachmentDir);
-    }
+    // read_file refuses paths outside the CLI's workspace. Kept for later turns
+    // too: a follow-up may ask about the same file.
+    const files = attachmentDir(this);
+    if (fs.existsSync(files)) cmd.push('--include-directories', files);
 
     const sessionId = this._channelSessions[channelName];
     if (sessionId && !skipResume) {
@@ -269,33 +270,12 @@ class GeminiAdapter extends BaseAdapter {
     return { cmd };
   }
 
-  /**
-   * Gemini's read_file refuses paths outside its workspace, the shared temp
-   * folder included, and skips git-excluded ones inside it. So downloads go to
-   * a private folder that _buildGeminiCmd adds to the workspace. A CLI inside
-   * WSL cannot use a Windows folder and keeps the default.
-   */
-  _attachmentText(attachments) {
-    const inWsl = isWslBinary(this._findGeminiBinary());
-    if (!inWsl && !(this._attachmentDir && fs.existsSync(this._attachmentDir))) {
-      try {
-        this._attachmentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openagents-attachments-'));
-      } catch (e) {
-        this._attachmentDir = '';
-        this._log(`Could not create a folder for attachments: ${e.message}`);
-      }
-    }
-    return attachmentInstructions(this, attachments, {
-      isWindows: IS_WINDOWS && !inWsl,
-      downloadDir: inWsl ? '' : this._attachmentDir,
-    });
-  }
-
   async _handleMessage(msg) {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = attachments.length ? this._attachmentText(attachments) : '';
+    const attText = await saveAttachments(this, attachments,
+      (p) => (isWslBinary(this._findGeminiBinary()) ? toWslPath(p) : p));
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
