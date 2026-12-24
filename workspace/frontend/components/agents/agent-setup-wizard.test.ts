@@ -26,7 +26,7 @@ let host: HTMLDivElement;
 beforeEach(() => { seal.mockReset(); seal.mockImplementation(async (_api, _node, _action, args) => { const { apiKey, config, ...rest } = args; return { ...rest, encryptedCredentials: { ciphertext: 'sealed' } }; }); });
 afterEach(async () => { if (root) await act(async () => root.unmount()); host?.remove(); });
 
-async function open({ signedIn = false, type = 'codex', detailFails = false, detailPending = false, deviceModels = [], browserLogin = false, installed = true, existingNames = [], loginCommand, browserLoginMethods, listNodeCommands }: { signedIn?: boolean; type?: string; detailFails?: boolean; detailPending?: boolean; deviceModels?: { id: string; label: string }[]; browserLogin?: boolean; installed?: boolean; existingNames?: string[]; loginCommand?: string; browserLoginMethods?: string[]; listNodeCommands?: () => Promise<unknown> } = {}) {
+async function open({ signedIn = false, type = 'codex', detailFails = false, detailPending = false, deviceModels = [], browserLogin = false, installed = true, existingNames = [], loginCommand, browserLoginMethods, listNodeCommands }: { signedIn?: boolean; type?: string; detailFails?: boolean; detailPending?: boolean; deviceModels?: { id: string; label: string }[]; browserLogin?: boolean; installed?: boolean; existingNames?: string[]; loginCommand?: string; browserLoginMethods?: string[]; listNodeCommands?: () => Promise<unknown> } = {}, workspaceAgents: { agentName: string; displayName: string | null }[] = []) {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
   const detail = {
     name: type, label: type, models: [{ id: 'gpt-6', label: 'GPT-6' }],
@@ -40,7 +40,7 @@ async function open({ signedIn = false, type = 'codex', detailFails = false, det
   } as unknown as AgentSetupApi;
   const node = { nodeId: 'n1', name: 'My server', launcherVersion: '0.2.230', agents: existingNames.map(name => ({ name, type })), runtimes: [{ type, installed, ready: signedIn, signedIn, browserLogin, browserLoginMethods, loginCommand: loginCommand ?? (type === 'codex' ? 'codex login' : type === 'claude' ? 'claude auth login' : undefined), cliModels: deviceModels }] } as unknown as WorkspaceNode;
   const onQueued = vi.fn();
-  const render = (n: WorkspaceNode) => root.render(React.createElement(AgentSetup, { node: n, catalog: [{ name: type, label: type } as AgentCatalogEntry], initialType: type, api, extensions: { guided: true }, onBack: () => {}, onChanged: () => {}, onQueued }));
+  const render = (n: WorkspaceNode) => root.render(React.createElement(AgentSetup, { node: n, catalog: [{ name: type, label: type } as AgentCatalogEntry], initialType: type, api, extensions: { guided: true, workspaceAgents }, onBack: () => {}, onChanged: () => {}, onQueued }));
   await act(async () => render(node));
   // A later heartbeat: the same device with its runtime changed.
   const redetect = async (patch: Record<string, unknown>) => {
@@ -360,6 +360,30 @@ it('rejects an invalid name before authentication', async () => {
   expect(host.querySelector('[data-testid="agent-setup-name-error"]')?.textContent).toBe(messages.connect.agentNameInvalid);
   expect(host.querySelector('[data-testid="agent-setup-submit"]')).toBeNull();
   expect(creates(api)).toHaveLength(0);
+});
+
+it('identifies a workspace display name before creating a local agent', async () => {
+  const { api } = await open({}, [{ agentName: 'codex-comp01', displayName: 'comp01-codex' }]);
+  const input = host.querySelector<HTMLInputElement>('[data-testid="agent-setup-name"]')!;
+  const enterName = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await enterName('comp01-codex');
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="agent-setup-continue"]')!.disabled).toBe(true);
+  await next();
+  expect(host.querySelector('[data-testid="agent-setup-name-error"]')?.textContent).toContain('codex-comp01');
+  expect(input.value).toBe('comp01-codex');
+  expect(creates(api)).toHaveLength(0);
+  await enterName('codex-comp02');
+  expect(host.querySelector('[data-testid="agent-setup-name-error"]')).toBeNull();
+  await next();
+  expect(host.querySelector('[data-testid="agent-setup-details-step"]')).toBeNull();
+});
+
+it('skips workspace names and display names when suggesting a new ID', async () => {
+  await open({}, [{ agentName: 'CODEX', displayName: 'Ｃｏｄｅｘ-2' }]);
+  expect(host.querySelector<HTMLInputElement>('[data-testid="agent-setup-name"]')!.value).toBe('codex-3');
 });
 
 it('blocks a duplicate name on the naming step', async () => {

@@ -2463,6 +2463,7 @@ export const messages = {
     nodeCommandSignIn: 'Your sign-in has expired. Sign in again and retry.',
     editAgentNotFound: 'No device reports an agent named "{name}" right now. Check that its device is connected.',
     agentNameTaken: 'This workspace already has an agent named "{name}". Choose another name.',
+    agentDisplayNameTaken: '"{name}" is the display name of agent ID "{id}". Choose a different name for the new agent.',
     agentOnOtherConnection: '"{name}" runs on another device connection. Manage it from that device.',
     nodeOfflineActionHint: 'Device connection is offline. Agent statuses are from its last report; agents may still be connected separately. Commands will run when the device reconnects.',
     nodeOfflineTitle: 'Device not connected',

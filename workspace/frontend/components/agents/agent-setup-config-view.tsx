@@ -34,7 +34,7 @@ export function AgentSetupConfigView({ form, props, entry, onSubmit }: { form: A
     </Button>
   );
   const saveButton = (
-    <Button data-testid="agent-setup-submit" size={compact ? 'lg' : undefined} onClick={onSubmit} disabled={busy || !form.name.trim() || extensions?.disabled} className={compact ? 'w-full' : 'shrink-0'}>
+    <Button data-testid="agent-setup-submit" size={compact ? 'lg' : undefined} onClick={onSubmit} disabled={busy || !form.name.trim() || !!form.nameClash || extensions?.disabled} className={compact ? 'w-full' : 'shrink-0'}>
       {busy ? <Spinner data-icon="inline-start" /> : !isEdit && (!extensions?.headerActions || compact) && <Plus data-icon="inline-start" />}
       {isEdit ? t('connect.nodeSaveChanges') : creds.signInUnconfirmed && creds.credsError ? t('connect.agentAddAnyway') : t('connect.agentAddTitle')}
     </Button>
