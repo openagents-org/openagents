@@ -131,10 +131,10 @@ describe('GeminiAdapter — what a run posts', () => {
     assert.ok(posted && !posted.includes(a.token), String(posted));
   });
 
-  it('keeps ordinary paths and words readable, and never cuts a token in half', async () => {
+  it('keeps an attachment path readable, and never cuts a token in half', async () => {
     const a = makeAdapter();
     a.token = 'wsTokenValue1234567890';
-    const file = '/home/me/3f2b8c1e-1d2a-4c5b-9e8f-aabbccddeeff-shot.png';
+    const file = '/home/me/.openagents/attachments/633d46a8-0000-4000-8000-000000000001/bot-0a1b2c3d/0123456789abcdef/1a2b3c4d-shot.png';
     script = [{ events: [
       { type: 'tool_use', tool_name: 'read_file', parameters: { file_path: file } },
       { type: 'tool_use', tool_name: 'odd', parameters: { a: 'x'.repeat(130), b: a.token } },

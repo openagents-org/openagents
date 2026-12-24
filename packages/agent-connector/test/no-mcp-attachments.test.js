@@ -12,7 +12,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { attachmentDir, saveAttachments } = require('../src/adapters/attachment-files');
+const {
+  agentFolderName, attachmentDir, cliPath, linkAttachments, readableDirs, saveAttachments,
+} = require('../src/adapters/attachment-files');
 const { formatAttachmentsForPrompt, localFileName } = require('../src/adapters/utils');
 
 const TOKEN = 'agent-token-1234567890';
@@ -113,8 +115,10 @@ describe('saveAttachments', () => {
   });
 
   it('names the path as the CLI sees it', async () => {
-    const text = await saveAttachments(makeAdapter(Gemini), 'general', ATTACHMENTS.slice(0, 1), () => '/mnt/c/x.png');
-    assert.match(text, /saved at \/mnt\/c\/x\.png$/);
+    // Only the marker of a CLI inside WSL matters; a posix path passes through unchanged.
+    const [file] = savedPaths(await saveAttachments(makeAdapter(Gemini), 'general', ATTACHMENTS.slice(0, 1), () => '/usr/bin/gemini'));
+    assert.ok(fs.existsSync(file));
+    assert.equal(cliPath('/usr/bin/gemini', '/home/u/a.png'), '/home/u/a.png');
   });
 
   it('gemini may read the folder, also after a restart', async () => {
@@ -132,6 +136,35 @@ describe('saveAttachments', () => {
     // Not in another conversation, which may have other members.
     assert.ok(!command('dm-alice').includes('--include-directories'));
   });
+});
+
+describe('attachment folders', () => {
+  const Gemini = require('../src/adapters/gemini');
+
+  it('of the threads a channel continues are readable too', async () => {
+    const adapter = makeAdapter(Gemini);
+    await saveAttachments(adapter, 'a', ATTACHMENTS);
+    linkAttachments(adapter, 'b', 'a');
+    linkAttachments(adapter, 'c', 'b');
+    assert.deepEqual(readableDirs(adapter, 'c'), ['c', 'b', 'a'].map((ch) => attachmentDir(adapter, ch)));
+    assert.deepEqual(readableDirs(adapter, 'a'), [attachmentDir(adapter, 'a')]);
+    linkAttachments(adapter, 'a', 'c'); // a loop ends
+    assert.equal(readableDirs(adapter, 'a').length, 3);
+  });
+
+  it('differ for agents whose names look the same once cleaned', () => {
+    assert.notEqual(agentFolderName('my bot'), agentFolderName('my_bot'));
+  });
+});
+
+it('a file id from a message cannot reach another endpoint', async () => {
+  const { WorkspaceClient } = require('../src/workspace-client');
+  const client = Object.create(WorkspaceClient.prototype);
+  client._wsHeaders = () => ({});
+  let url;
+  client._getRaw = async (u) => { url = u; };
+  await client.readFile('ws1', TOKEN, '../workspaces/x?y=');
+  assert.equal(url, '/v1/files/..%2Fworkspaces%2Fx%3Fy%3D?network=ws1');
 });
 
 describe('attachment names in shell commands', () => {

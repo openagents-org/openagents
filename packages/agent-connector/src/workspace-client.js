@@ -940,7 +940,8 @@ class WorkspaceClient {
    */
   async readFile(workspaceId, token, fileId) {
     const params = new URLSearchParams({ network: workspaceId });
-    return this._getRaw(`/v1/files/${fileId}?${params}`, this._wsHeaders(token), 60000);
+    // Encoded: an id from a message must not reach another endpoint.
+    return this._getRaw(`/v1/files/${encodeURIComponent(fileId)}?${params}`, this._wsHeaders(token), 60000);
   }
 
   /** Download an immutable public registry version. */

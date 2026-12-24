@@ -20,12 +20,12 @@ const { execSync } = require('child_process');
 // spawn() here is the WSL bridge from ../wsl: same signature as
 // child_process.spawn, and a straight pass-through unless the resolved CLI
 // lives on the other side of the Windows/WSL boundary.
-const { spawn, resolveWslBinary, isWslBinary, toWslPath } = require('../wsl');
+const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
 const { isWindowsShim, nativeExeFor } = require('./windows-shim');
-const { SESSION_DEFAULT_RE, generateSessionTitle, maskSecretValues } = require('./utils');
+const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
 const { saveAttachments } = require('./attachment-files');
@@ -248,7 +248,7 @@ class AntigravityAdapter extends BaseAdapter {
     const attachments = msg.attachments || [];
 
     const attText = await saveAttachments(this, msg.sessionId || this.channelName, attachments,
-      (p) => (isWslBinary(this._findAgyBinary()) ? toWslPath(p) : p));
+      () => this._findAgyBinary());
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
@@ -323,9 +323,7 @@ class AntigravityAdapter extends BaseAdapter {
           proc.stdin.end(agyStdinMessage(stdinPrompt));
         }
 
-        // By value only: the shape rules would mask ordinary paths and words.
-        const mask = (text) => maskSecretValues(text, this._knownSecrets());
-        const run = new AgyRunState({ mask });
+        const run = new AgyRunState({ mask: (text) => this._redact(text) });
         let stderrBuf = '';
         let stderrAtStop = null; // what agy had said when we stopped it
         let lineBuffer = '';
@@ -382,7 +380,7 @@ class AntigravityAdapter extends BaseAdapter {
               } else if (action.type === 'thinking') {
                 try { await this.sendThinking(msgChannel, action.text); } catch {}
               } else if (action.type === 'tool') {
-                try { await this.sendStatus(msgChannel, mask(`${action.name} › ${action.preview}`)); } catch {}
+                try { await this.sendStatus(msgChannel, this._redact(`${action.name} › ${action.preview}`)); } catch {}
               }
               // 'result' is read from `run` after exit.
               if (action.type === 'result' && stdinPrompt) {

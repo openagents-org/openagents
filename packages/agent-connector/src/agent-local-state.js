@@ -20,7 +20,7 @@
  * Codex `foo_bar` (writing `<ws>_foo_bar_codex.json`) does not shield foo's
  * leftovers.
  *
- * The files it was sent (`~/.openagents/attachments/<workspace>/<name>/`, see
+ * The files it was sent (`~/.openagents/attachments/<workspace>/<name>-<hash>/`, see
  * adapters/attachment-files.js) go the same way.
  *
  * Windows and macOS file systems ignore case, and so do the adapters' reads
@@ -41,7 +41,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { localFileName } = require('./adapters/utils');
+const { agentFolderName } = require('./adapters/attachment-files');
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Workspace ids are UUIDs; the cursor file sanitises both parts (base.js).
@@ -197,18 +197,9 @@ function forgetAgentLocalState(name, {
     if (myCursor.test(file) && !keptCursor(file)) remove(path.join(cursors, file));
   }
   const attachments = path.join(root, 'attachments');
-  const folderOf = (agentName) => {
-    const folder = localFileName(agentName);
-    return ci ? folder.toLowerCase() : folder;
-  };
-  if (!others.some((agent) => folderOf(agent.name) === folderOf(name))) {
-    for (const workspace of list(attachments)) {
-      for (const entry of list(path.join(attachments, workspace))) {
-        if ((ci ? entry.toLowerCase() : entry) === folderOf(name)) {
-          remove(path.join(attachments, workspace, entry), { folder: true });
-        }
-      }
-    }
+  for (const workspace of list(attachments)) {
+    const folder = path.join(attachments, workspace, agentFolderName(name));
+    if (fs.existsSync(folder)) remove(folder, { folder: true });
   }
   return result;
 }
