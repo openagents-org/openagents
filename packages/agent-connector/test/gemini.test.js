@@ -119,6 +119,18 @@ describe('GeminiAdapter — what a run posts', () => {
     assert.deepEqual(a.posted.response, ['All done']);
   });
 
+  it('masks the workspace token in a posted tool command', async () => {
+    const a = makeAdapter();
+    a.token = 'wsTokenValue1234567890';
+    script = [{ events: [
+      { type: 'tool_use', tool_name: 'run_shell_command', parameters: { command: `curl -H "X-Workspace-Token: ${a.token}" https://x` } },
+      { type: 'result', status: 'success' },
+    ] }];
+    await a._handleMessage(MSG);
+    const posted = a.posted.status.find((t) => t.includes('curl'));
+    assert.ok(posted && !posted.includes(a.token), String(posted));
+  });
+
   it('runs with the working directory trusted, unless the agent says otherwise', async () => {
     const a = makeAdapter();
     script = [{ events: [{ type: 'result', status: 'success' }] }];

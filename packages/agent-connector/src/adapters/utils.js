@@ -74,15 +74,17 @@ function formatAttachmentsForPrompt(
   attachments,
   toolMode = 'mcp',
   isWindows = process.platform === 'win32',
-  { tokenExpr = '$TOKEN', endpoint = null } = {},
+  { tokenExpr = '$TOKEN', endpoint = null, downloadDir = '' } = {},
 ) {
   if (!attachments || attachments.length === 0) return null;
 
   const lines = ['\n[Attached files]'];
   for (const att of attachments) {
     const filename = att.filename || 'unknown';
-    const fileId = att.fileId || '';
-    const contentType = att.contentType || '';
+    // The web sends camelCase; tasks, server-posted files and agents' own
+    // replies carry the API's snake_case.
+    const fileId = att.fileId || att.file_id || '';
+    const contentType = att.contentType || att.content_type || '';
     if (toolMode === 'skills') {
       const base = endpoint ? String(endpoint).replace(/\/+$/, '') : '{WORKSPACE_API}';
       const url = att.url || `${base}/v1/files/${fileId}`;
@@ -90,20 +92,23 @@ function formatAttachmentsForPrompt(
       const tmpDir = isWindows ? '$env:TEMP' : '/tmp';
       // A web upload's filename is its workspace path (uploaded_files/<stamp>_<name>)
       // and curl -o does not create folders, so that download failed with exit 23.
-      const localName = filename.split(/[\\/]/).pop() || fileId || 'attachment';
+      // The name goes into a shell command, so only letters, digits and ._- stay.
+      const localName = (filename.split(/[\\/]/).pop() || fileId || 'attachment')
+        .replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_').replace(/^\.+/, '_');
+      const target = downloadDir ? `"${downloadDir}/${localName}"` : `${tmpDir}/${localName}`;
       if (contentType.startsWith('image/')) {
         lines.push(
           `- Image: ${filename} (file_id: ${fileId}) — ` +
           `download with curl, then use your Read tool on the local file to view it:\n` +
-          `  Step 1: ${curl} -s -H "X-Workspace-Token: ${tokenExpr}" "${url}" -o ${tmpDir}/${localName}\n` +
-          `  Step 2: Use the Read tool on ${tmpDir}/${localName} to see the image`
+          `  Step 1: ${curl} -s -H "X-Workspace-Token: ${tokenExpr}" "${url}" -o ${target}\n` +
+          `  Step 2: Use the Read tool on ${target} to see the image`
         );
       } else {
         lines.push(
           `- File: ${filename} (file_id: ${fileId}, type: ${contentType}) — ` +
           `download with curl, then use your Read tool on the local file:\n` +
-          `  Step 1: ${curl} -s -H "X-Workspace-Token: ${tokenExpr}" "${url}" -o ${tmpDir}/${localName}\n` +
-          `  Step 2: Use the Read tool on ${tmpDir}/${localName} to read the file`
+          `  Step 1: ${curl} -s -H "X-Workspace-Token: ${tokenExpr}" "${url}" -o ${target}\n` +
+          `  Step 2: Use the Read tool on ${target} to read the file`
         );
       }
     } else {

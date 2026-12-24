@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { buildCodexSkillMd, workspaceSkillName } = require('./workspace-prompt');
 const { excludeDirFromGit } = require('./git-exclude');
+const { formatAttachmentsForPrompt } = require('./utils');
 
 /** Where the file lives, relative to the working folder (forward slashes: this is shown to the agent). */
 function workspaceSkillRelPath(agentName) {
@@ -57,4 +58,29 @@ function syncWorkspaceSkillFile(adapter, { powershell = process.platform === 'wi
   }
 }
 
-module.exports = { syncWorkspaceSkillFile, workspaceSkillRelPath };
+/**
+ * How to fetch a message's attachments, for the same CLIs: the default wording
+ * names `workspace_read_file`, a tool they do not have (#1237).
+ *
+ * The prompt is a command-line argument, which other users of the machine can
+ * read, so the token is not written into it: the agent takes it from the
+ * owner-only command file. Only when that file could not be written is the
+ * token spelled out, as the commands sent in the prompt then already do. The
+ * browser's own url is dropped because it carries the viewer's token.
+ *
+ * @param {boolean} [opts.isWindows]   whether the CLI's shell is Windows (not so for one inside WSL)
+ * @param {string}  [opts.downloadDir] where to save, when the CLI cannot read the temp folder
+ */
+function attachmentInstructions(adapter, attachments, { isWindows, downloadDir } = {}) {
+  if (!attachments || !attachments.length) return '';
+  const skillPath = syncWorkspaceSkillFile(adapter);
+  const text = formatAttachmentsForPrompt(
+    attachments.map((att) => ({ ...att, url: undefined })), 'skills', isWindows,
+    { tokenExpr: skillPath ? 'WORKSPACE_TOKEN' : adapter.token, endpoint: adapter.endpoint, downloadDir },
+  );
+  return skillPath
+    ? `${text}\nIn these commands, replace WORKSPACE_TOKEN with the X-Workspace-Token value given in \`${skillPath}\`.`
+    : text;
+}
+
+module.exports = { syncWorkspaceSkillFile, workspaceSkillRelPath, attachmentInstructions };
