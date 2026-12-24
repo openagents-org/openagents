@@ -11,7 +11,7 @@ import type { AgentSetupForm } from './use-agent-setup-form';
 export function useAgentSubmit({ node, api, extensions, editAgent, onBack, onChanged, onQueued }: AgentSetupProps, form: AgentSetupForm) {
   const t = useT();
   const submitting = useRef(false);
-  const { isEdit, selected, takenNames, byok, byokState, creds, detail } = form;
+  const { isEdit, selected, nameClash, byok, byokState, creds, detail } = form;
 
   return async () => {
     const n = form.name.trim();
@@ -23,8 +23,7 @@ export function useAgentSubmit({ node, api, extensions, editAgent, onBack, onCha
     const setupLater = guided && form.setupAuth === 'later';
     if (!n || !selected || submitting.current) return;
     if (!/^[a-zA-Z0-9_-]+$/.test(n)) { form.setNameError(t('connect.agentNameInvalid')); return; }
-    if (!isEdit && node.agents.some((agent) => agent.name === n)) { form.setNameError(t('connect.agentNameExists')); return; }
-    if (!isEdit && takenNames.has(n)) { form.setNameError(t('connect.agentNameTaken', { name: n })); return; }
+    if (nameClash) return;
     form.setNameError(null);
     // A key-only agent with no key: point at the credentials, every time. A
     // sign-in not confirmed: point at it once; the next click adds anyway.

@@ -2432,6 +2432,7 @@ export const messages: Messages = {
     nodeCommandSignIn: '登录已过期，请重新登录后再试。',
     editAgentNotFound: '目前没有设备上报名为「{name}」的智能体，请确认它所在的设备已连接。',
     agentNameTaken: '工作区中已有名为「{name}」的智能体，请换一个名称。',
+    agentDisplayNameTaken: '「{name}」是智能体「{id}」的显示名称。请为新智能体选择其他名称。',
     agentOnOtherConnection: '「{name}」运行在另一个设备连接上，请在那台设备上管理。',
     nodeOfflineActionHint: '节点连接已离线。智能体状态来自节点上次上报；智能体仍可能保持独立连接。命令将在节点重新连接后执行。',
     nodeOfflineTitle: '设备未连接',
