@@ -36,6 +36,7 @@ const path = require('path');
 
 const OpenCodeAdapter = require('./opencode');
 const { DISK_FULL_GUIDANCE } = require('./run-failure');
+const { stripAnsi } = require('./utils');
 const { whichBinary } = require('../paths');
 const { isWslBinary } = require('../wsl');
 
@@ -335,9 +336,11 @@ class CodeArtsAdapter extends OpenCodeAdapter {
    */
   _settleOutcome(run) {
     // Only when stderr has no reason of its own: the log may end on a side error.
-    const own = String(run.stderr || '').split(/\r?\n/)
-      .some((l) => /^\s*error:/i.test(l) && !/check log file at/i.test(l));
-    const logged = own ? '' : loggedError(run.stderr);
+    const stderr = stripAnsi(run.stderr);
+    const rest = stderr.split(/\r?\n/).filter((l) => l.trim() && !/check log file at/i.test(l)).join('\n');
+    const own = /^\s*error:/im.test(rest) || (!!rest
+      && this.constructor._classifyFailure({ code: run.code, signal: null, stdout: '', stderr: rest }).category !== 'unknown_error');
+    const logged = own ? '' : loggedError(stderr);
     return super._settleOutcome(logged ? { ...run, stderr: `error: ${logged}` } : run);
   }
 

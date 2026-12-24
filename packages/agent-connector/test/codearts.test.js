@@ -224,10 +224,16 @@ describe('CodeArts failure that names only its log file (daily errors dashboard,
     // A timestamp's milliseconds are not an HTTP status.
     fs.writeFileSync(file, 'ERROR 2026-12-23T03:59:56.503 +401ms folder is not trusted\n');
     assert.equal(CodeArtsAdapter.loggedError(at(file)), 'folder is not trusted');
-    // What stderr says itself wins over the log's last error.
-    assert.match(run(makeAdapter(), `Error: 认证失败\n${at(file)}`).error.message, /auth_failed: Error: 认证失败/);
     const { error } = run(makeAdapter(), at(file));
     assert.match(error.message, /folder is not trusted/);
+    // What stderr says itself wins over the log's last error.
+    assert.match(run(makeAdapter(), `Error: 认证失败\n${at(file)}`).error.message, /auth_failed: Error: 认证失败/);
+    // Coloured, or without "error:" in front of it.
+    fs.writeFileSync(file, 'ERROR 2026-12-23 fetch failed\n');
+    assert.match(run(makeAdapter(), `\x1b[91mError: \x1b[0m认证失败\n${at(file)}`).error.message, /auth_failed/);
+    assert.match(run(makeAdapter(), `Seat revoked. Contact an administrator to reassign a seat.\n${at(file)}`).error.message, /auth_failed/);
+    // Chatter that names no cause leaves it to the log.
+    assert.match(run(makeAdapter(), `Loading workspace\n${at(file)}`).error.message, /network_error/);
   });
 
   it('reads no file outside its log folder, and keeps the message when there is none', () => {
