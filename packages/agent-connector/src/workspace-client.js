@@ -838,6 +838,7 @@ class WorkspaceClient {
       status: a.status || 'offline',
       enabledSkills: a.enabled_skills || null,
       model: a.model || null,
+      reasoningEffort: a.reasoning_effort || null,
       agentType: a.agent_type || null,
       description: a.description || null,
     }));
@@ -939,7 +940,9 @@ class WorkspaceClient {
    */
   async readFile(workspaceId, token, fileId) {
     const params = new URLSearchParams({ network: workspaceId });
-    return this._getRaw(`/v1/files/${fileId}?${params}`, this._wsHeaders(token), 60000);
+    // An id from a message must not reach another endpoint. Encoding leaves dots alone.
+    if (/^\.*$/.test(fileId)) throw new Error('invalid file id');
+    return this._getRaw(`/v1/files/${encodeURIComponent(fileId)}?${params}`, this._wsHeaders(token), 60000);
   }
 
   /** Download an immutable public registry version. */

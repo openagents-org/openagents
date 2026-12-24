@@ -610,7 +610,7 @@ class WorkspaceApi {
     });
   }
 
-  async updateMember(agentName: string, updates: { description?: string; role?: string; enabled_skills?: Record<string, boolean>; display_name?: string; model?: string }): Promise<unknown> {
+  async updateMember(agentName: string, updates: { description?: string; role?: string; enabled_skills?: Record<string, boolean>; display_name?: string; model?: string; reasoning_effort?: string }): Promise<unknown> {
     return this.request(`/v1/workspaces/${this.workspaceId}/members/${agentName}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
@@ -933,14 +933,14 @@ class WorkspaceApi {
   // Dictation — optional; off unless the server has a speech server set up
   // ---------------------------------------------------------------------------
 
-  async getVoiceConfig(): Promise<{ enabled: boolean }> {
-    return this.request<{ enabled: boolean }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  async getVoiceConfig(): Promise<{ enabled: boolean; audio?: 'wav' | 'opus' }> {
+    return this.request<{ enabled: boolean; audio?: 'wav' | 'opus' }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
   }
 
   /** One recording plus the names on screen → what was heard. Any action in the answer is ignored. */
   async voiceCommand(audio: Blob, context: VoiceScreen, signal?: AbortSignal): Promise<VoiceResult> {
     const form = new FormData();
-    form.append('file', audio, 'command.wav');
+    form.append('file', audio, audio.type === 'audio/ogg' ? 'command.ogg' : 'command.wav');
     form.append('context', JSON.stringify(context));
     form.append('network', this.requireWorkspace());
     const headers: Record<string, string> = {};
@@ -1665,6 +1665,7 @@ class WorkspaceApi {
       description: a.description || null,
       enabledSkills: a.enabled_skills || null,
       model: a.model || null,
+      reasoningEffort: a.reasoning_effort,
       status: a.status,
       lastHeartbeatAt: null,
       joinedAt: null,

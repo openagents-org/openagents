@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { threadUnreadState } from './thread-unread';
+import { threadOnScreen, threadUnreadState } from './thread-unread';
 import type { WorkspaceSession } from './types';
 const session = (id: string, unreadCount: number, completionAt: number | null = null) => ({ sessionId: id, unreadCount, readAt: 100, completionAt }) as WorkspaceSession;
 describe('thread unread state', () => {
@@ -17,5 +17,14 @@ describe('thread unread state', () => {
   });
   it('does not count unbaselined or empty threads', () => {
     expect(threadUnreadState([session('new', 10), session('read', 0)], { read: 100 }, null).counts).toEqual({});
+  });
+  it('lets the selected thread show as finished while it is hidden behind the monitor wall', () => {
+    const rows = [session('selected', 1, 150)];
+    // Thread view: the selected thread is on screen, so nothing to flag.
+    expect(threadUnreadState(rows, { selected: 100 }, threadOnScreen(false, null, 'selected')).completed.size).toBe(0);
+    // Monitor wall, nothing opened: the same thread is not being looked at.
+    expect([...threadUnreadState(rows, { selected: 100 }, threadOnScreen(true, null, 'selected')).completed]).toEqual(['selected']);
+    // Opened full screen on the wall: read again.
+    expect(threadUnreadState(rows, { selected: 100 }, threadOnScreen(true, 'selected', 'other')).completed.size).toBe(0);
   });
 });

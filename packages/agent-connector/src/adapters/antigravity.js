@@ -3,9 +3,8 @@
  *
  * Successor to the Gemini CLI adapter: Google transitioned Gemini CLI into
  * Antigravity CLI in May 2026 and cut individual-account access to the old
- * CLI that June. agy is a closed-source Go binary — no npm runtime prefix and
- * no .cmd/.js shim resolution needed — driven headless via
- * `agy -p <prompt> --output-format stream-json`.
+ * CLI that June. agy is a closed-source Go binary — no npm runtime prefix —
+ * driven headless via `agy -p <prompt> --output-format stream-json`.
  *
  * Stream interpretation, argv building, and failure classification live in
  * ./antigravity-stream.js (pure, unit-tested); this file owns process
@@ -25,9 +24,11 @@ const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
-const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
+const { isWindowsShim, nativeExeFor } = require('./windows-shim');
+const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
+const { saveAttachments } = require('./attachment-files');
 const {
   agyPromptFitsArgv,
   agyStdinMessage,
@@ -125,6 +126,9 @@ class AntigravityAdapter extends BaseAdapter {
    * folder in its place would hide that.
    */
   _spawnFailureMessage(e, bin) {
+    if (e && e.code === 'EINVAL' && isWindowsShim(bin) && !isWslBinary(bin)) {
+      return `Antigravity CLI could not start: only the launcher script ${bin} was found, and it cannot be run with the message as an argument. Reinstall Antigravity from OpenAgents Launcher (Agents → Antigravity) so that agy.exe is present, then try again.`;
+    }
     const spawnEnoent = e && e.code === 'ENOENT'
       && (String(e.syscall || '').startsWith('spawn') || /^spawn\s/.test(String(e.message || '')));
     // A WSL-side binary is checked by the bridge, not by a host path.
@@ -142,13 +146,15 @@ class AntigravityAdapter extends BaseAdapter {
   _findAgyBinary() {
     // PATH first (codepage-safe lookup, see whereBinary), then the install
     // script's fixed destinations.
-    const viaWhere = whereBinary('agy');
-    if (viaWhere) return viaWhere;
     const candidates = agyBinaryCandidates({
       home: os.homedir(),
       isWindows: IS_WINDOWS,
       localAppData: process.env.LOCALAPPDATA,
     });
+    const viaWhere = whereBinary('agy');
+    // A launcher script first on PATH failed every message with "spawn EINVAL"
+    // (daily errors dashboard, 2026-12-24): run the agy.exe it stands for.
+    if (viaWhere) return IS_WINDOWS ? nativeExeFor(viaWhere, { exeName: 'agy.exe', fallbacks: candidates }) : viaWhere;
     for (const c of candidates) {
       if (fs.existsSync(c)) return c;
     }
@@ -241,7 +247,8 @@ class AntigravityAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = formatAttachmentsForPrompt(attachments);
+    const attText = await saveAttachments(this, msg.sessionId || this.channelName, attachments,
+      () => this._findAgyBinary());
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
@@ -316,7 +323,7 @@ class AntigravityAdapter extends BaseAdapter {
           proc.stdin.end(agyStdinMessage(stdinPrompt));
         }
 
-        const run = new AgyRunState();
+        const run = new AgyRunState({ mask: (text) => this._redact(text) });
         let stderrBuf = '';
         let stderrAtStop = null; // what agy had said when we stopped it
         let lineBuffer = '';
@@ -373,7 +380,7 @@ class AntigravityAdapter extends BaseAdapter {
               } else if (action.type === 'thinking') {
                 try { await this.sendThinking(msgChannel, action.text); } catch {}
               } else if (action.type === 'tool') {
-                try { await this.sendStatus(msgChannel, `${action.name} › ${action.preview}`); } catch {}
+                try { await this.sendStatus(msgChannel, this._redact(`${action.name} › ${action.preview}`)); } catch {}
               }
               // 'result' is read from `run` after exit.
               if (action.type === 'result' && stdinPrompt) {

@@ -34,7 +34,7 @@ export function IssueAssigneePicker({ id, value, onChange, choices, disabled, ag
   const t = useT();
   const [open, setOpen] = useState(false);
   const available = choices.filter(choice => choice.id.startsWith(agentsOnly ? 'openagents:' : 'human:'));
-  const selected = available.find(choice => choice.id === value);
+  const selected = choices.find(choice => choice.id === value);
   const choose = (id: string) => { onChange(id); setOpen(false); };
   // Give the portaled list its own scroll lock inside the issue dialog.
   // Otherwise the parent dialog treats wheel/touch events here as outside.

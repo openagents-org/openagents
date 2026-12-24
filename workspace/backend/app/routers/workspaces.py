@@ -16,6 +16,7 @@ PATCH  /v1/workspaces/{id}/members/{name}  Update agent description/role
 import json as _json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -175,6 +176,7 @@ def _format_workspace(ws: Workspace, members: list, now: datetime, token=None, a
             "description": m.description,
             "workingDir": m.working_dir if viewer.machine or viewer.email == m.owner_email else None,
             "model": m.model,
+            "reasoningEffort": m.reasoning_effort,
             "builtin": (m.agent_type or "") == "cloud:openagents",
             "lastHeartbeatAt": m.last_heartbeat.isoformat() if m.last_heartbeat else None,
             "joinedAt": m.joined_at.isoformat() if m.joined_at else None,
@@ -724,6 +726,16 @@ def remove_member(
 # PATCH /v1/workspaces/{workspace_id}/members/{agent_name}
 # ---------------------------------------------------------------------------
 
+# Reasoning effort levels the supported CLIs (Claude Code, Codex) are known to
+# report; the same names the agent profile panel has labels for (EFFORT_KEYS
+# in agent-profile-model-card.tsx). A level outside this list is refused, so a
+# direct API call cannot store one no model accepts and leave the agent's runs
+# failing until it is cleared. A CLI that gains a level needs it added here.
+REASONING_EFFORT_LEVELS = (
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+)
+
+
 class MemberUpdateRequest(BaseModel):
     description: Optional[str] = None
     role: Optional[str] = None
@@ -747,6 +759,10 @@ class MemberUpdateRequest(BaseModel):
     # any id is accepted — catalogs are curated suggestions). Empty string
     # clears the override back to the agent's own default.
     model: Optional[str] = None
+    # Reasoning effort level the agent's CLI should run at. Which of the
+    # known levels (REASONING_EFFORT_LEVELS) a model takes is reported by the
+    # device. Empty string or null clears it back to the agent's own default.
+    reasoning_effort: Optional[str] = None
 
 
 @router.patch("/{workspace_id}/members/{agent_name}")
@@ -905,13 +921,29 @@ def update_member(
                 ).scalar_one_or_none()
                 if cloud_cfg:
                     cloud_cfg.model = member.model
-        else:
-            # Tell a live adapter about the change; it respawns its CLI with
-            # the new model on the next message (launchers without model
-            # support ignore unknown control actions).
-            _emit_agent_control_event(
-                db, workspace, agent_name, "model.set", {"model": member.model},
+    effort_given = "reasoning_effort" in body.model_fields_set
+    if effort_given:
+        # Explicit null and the empty string both clear it.
+        effort = (body.reasoning_effort or "").strip()
+        if effort and not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
+            return json_response(ResponseCode.BAD_REQUEST, "Invalid reasoning effort")
+        if effort and effort not in REASONING_EFFORT_LEVELS:
+            return json_response(
+                ResponseCode.BAD_REQUEST,
+                f"Unknown reasoning effort '{effort}'. Known levels: "
+                + ", ".join(REASONING_EFFORT_LEVELS),
+                status_code=422,
             )
+        member.reasoning_effort = effort or None
+    if (body.model is not None or effort_given) and not (
+        member.agent_type or ""
+    ).startswith("cloud:"):
+        # Tell a live adapter about the change; it applies both on the next
+        # message (launchers without support ignore what they don't know).
+        _emit_agent_control_event(
+            db, workspace, agent_name, "model.set",
+            {"model": member.model, "reasoning_effort": member.reasoning_effort},
+        )
 
     db.commit()
 
@@ -922,6 +954,7 @@ def update_member(
         "role": member.role,
         "enabledSkills": member.enabled_skills,
         "model": member.model,
+        "reasoningEffort": member.reasoning_effort,
     })
 
 

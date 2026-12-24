@@ -212,11 +212,15 @@ function installFailureOf(stdout) {
  * ("Error: Cannot find module '…'") comes after.
  */
 function probeCrashSummary(stderr, { code = null, signal = null } = {}) {
-  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Node's own notices never say why it died: "[DEP0190] DeprecationWarning:
+  // Passing args to a child process with shell option true …" stood in for the
+  // exit code (daily errors dashboard, 2026-12-24).
+  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim())
+    .filter((l) => l && !/^\(node:\d+\) (?:\[\w+\] )?\w*Warning:|^\(Use `node --trace-/.test(l));
   const telling = lines.find((l) => /^\w*Error\b|Cannot find module/.test(l));
   const said = telling || lines.join('\n');
   // A child that was killed (or died without a word) used to read as just
-  // "probe failed"; how it ended is said even next to a stray warning.
+  // "probe failed".
   const ended = signal
     ? `The test process was stopped (${signal}) before it reported a result`
     : (said ? '' : code == null

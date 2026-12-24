@@ -18,7 +18,7 @@ import { useMonitorTiles } from './use-monitor-tiles';
 export type { TileData } from './use-monitor-tiles';
 
 export function MonitorGrid() {
-  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode } = useWorkspace();
+  const { sessions, activeSessionIds, completedSessionIds, agents, acknowledgeCompletion, lastMessageBySession, currentSessionId, setMonitorMode, setMonitorOpenSessionId } = useWorkspace();
   const { openNewThread } = useLayout();
   const t = useT();
   const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
@@ -44,6 +44,18 @@ export function MonitorGrid() {
 
 
   const overlaySession = sessions.find((s) => s.sessionId === overlaySessionId);
+
+  // The thread opened full screen is the one being read: replies arriving in
+  // it are seen, so they do not glow once it is closed. No other thread is.
+  useEffect(() => {
+    setMonitorOpenSessionId(overlaySessionId);
+    return () => setMonitorOpenSessionId(null);
+  }, [overlaySessionId, setMonitorOpenSessionId]);
+  const closeOverlay = () => {
+    // A reply that came in since the last poll was on screen too.
+    if (overlaySessionId) acknowledgeCompletion(overlaySessionId);
+    setOverlaySessionId(null);
+  };
 
   const handleTileClick = (sessionId: string) => {
     acknowledgeCompletion(sessionId);
@@ -133,8 +145,15 @@ export function MonitorGrid() {
   // What the wall is showing, in the header: how many of the threads are on
   // it, and how many of all threads are working or finished and unopened —
   // including ones that did not make the grid.
-  const workingCount = activeSessions.filter((s) => activeSessionIds.has(s.sessionId)).length;
-  const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !activeSessionIds.has(s.sessionId)).length;
+  // A tile's own messages can show work a few seconds before the workspace's
+  // list does; the header counts what the tiles show.
+  const isWorking = (id: string) => {
+    if (activeSessionIds.has(id)) return true;
+    const kind = tileData[id]?.lastAgentMessage?.messageType;
+    return kind === 'status' || kind === 'thinking';
+  };
+  const workingCount = activeSessions.filter((s) => isWorking(s.sessionId)).length;
+  const finishedCount = activeSessions.filter((s) => completedSessionIds.has(s.sessionId) && !isWorking(s.sessionId)).length;
   const openSearch = () => { setSearchOpen(true); setSearchQuery(''); };
 
 
@@ -223,7 +242,7 @@ export function MonitorGrid() {
           session={overlaySession}
           initialMessages={messageCacheRef.current[overlaySessionId]}
           open
-          onOpenChange={(open) => { if (!open) setOverlaySessionId(null); }}
+          onOpenChange={(open) => { if (!open) closeOverlay(); }}
         />
       )}
     </>

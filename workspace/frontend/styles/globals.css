@@ -243,6 +243,25 @@
   }
 }
 
+/** Monitor tile at work: a short bright stretch travels along the header rule. **/
+@keyframes tile-progress {
+  from { background-position: 130% 0; }
+  to { background-position: -30% 0; }
+}
+.monitor-tile-progress {
+  background-image: linear-gradient(90deg, transparent, var(--info) 50%, transparent);
+  background-size: 35% 100%;
+  background-repeat: no-repeat;
+  animation: tile-progress 1.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .monitor-tile-progress {
+    animation: none;
+    background-size: 100% 100%;
+    opacity: 0.5;
+  }
+}
+
 /** Shared thread/issue activity: a visible band sweeps across the row. **/
 @keyframes work-sweep {
   from { background-position: 100% 0; }

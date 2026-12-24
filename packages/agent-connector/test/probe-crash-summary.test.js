@@ -15,8 +15,12 @@ describe('probeCrashSummary', () => {
   it('says it was stopped even next to a stray warning', () => {
     assert.equal(
       probeCrashSummary('(node:1234) ExperimentalWarning: something', { code: null, signal: 'SIGKILL' }),
-      'The test process was stopped (SIGKILL) before it reported a result: (node:1234) ExperimentalWarning: something',
+      'The test process was stopped (SIGKILL) before it reported a result',
     );
+    // Daily errors dashboard, 2026-12-24.
+    const dep = '(node:2928) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities\n(Use `node --trace-deprecation ...` to show where the warning was created)';
+    assert.equal(probeCrashSummary(dep, { code: 3 }), 'The test process exited with code 3 before it reported a result');
+    assert.equal(probeCrashSummary(`${dep}\nout of memory`, { code: 3 }), 'out of memory');
   });
 
   it('names the exit code or signal when nothing was said', () => {

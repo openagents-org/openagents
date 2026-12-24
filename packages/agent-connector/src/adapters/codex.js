@@ -1009,7 +1009,7 @@ class CodexAdapter extends BaseAdapter {
           '-c', `model_providers.openagents.env_key=${q('OPENAI_API_KEY')}`,
           '-c', `model_providers.openagents.wire_api=${q('responses')}`,
         );
-        if (this._customProvider.reasoningEffort) {
+        if (this._customProvider.reasoningEffort && !this.workspaceEffort) {
           cmd.push('-c', `model_reasoning_effort=${q(this._customProvider.reasoningEffort)}`);
         }
       }
@@ -1018,6 +1018,12 @@ class CodexAdapter extends BaseAdapter {
         // The owner's own model provider, which --ignore-user-config dropped.
         const own = this._guestModelArgs();
         cmd.push(...(effectiveModel ? own.filter((arg, i) => !(arg.startsWith('model=') || own[i + 1]?.startsWith('model='))) : own));
+      }
+
+      // Workspace-picked effort (agent profile panel). After the provider and
+      // guest args, so it wins over an effort either of them carries.
+      if (this.workspaceEffort) {
+        cmd.push('-c', `model_reasoning_effort=${JSON.stringify(this.workspaceEffort)}`);
       }
 
       // Working directory
@@ -2300,7 +2306,9 @@ class CodexAdapter extends BaseAdapter {
     }
     if (finishReason) return `The model returned no text (finish_reason: ${finishReason}).`;
     if (streamed) return 'The LLM API stream ended without any reply text.';
-    const snippet = String(body || '').trim().slice(0, 200);
+    // Lines that start with a colon are a stream's keep-alive comments: a relay
+    // that sent nothing else was quoted as ": keepalive".
+    const snippet = String(body || '').split(/\r?\n/).filter((l) => !l.startsWith(':')).join('\n').trim().slice(0, 200);
     return snippet
       ? `The LLM API response had no reply in it: ${snippet}`
       : 'The LLM API returned an empty response.';

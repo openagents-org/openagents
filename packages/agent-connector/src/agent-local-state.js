@@ -20,11 +20,14 @@
  * Codex `foo_bar` (writing `<ws>_foo_bar_codex.json`) does not shield foo's
  * leftovers.
  *
+ * The files it was sent (`~/.openagents/attachments/<workspace>/<name>-<hash>/`, see
+ * adapters/attachment-files.js) go the same way.
+ *
  * Windows and macOS file systems ignore case, and so do the adapters' reads
  * there: names are compared the same way.
  *
  * Only what the adapters write is deleted: plain session and cursor files, and
- * the folders Aider and mini-swe-agent keep. Anything else under a matching
+ * the folders Aider and mini-swe-agent keep, and the attachments folder. Anything else under a matching
  * name (a folder where a file belongs, a link) is left alone and reported. A
  * file another program holds open for a moment is retried for a short while;
  * what still cannot be deleted, and folders that cannot be read, are reported
@@ -38,6 +41,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { agentFolderName } = require('./adapters/attachment-files');
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Workspace ids are UUIDs; the cursor file sanitises both parts (base.js).
@@ -86,7 +90,7 @@ function sleep(ms) {
 }
 
 /**
- * Delete what `name` left in the sessions and cursors folders, in every
+ * Delete what `name` left in the sessions, cursors and attachments folders, in every
  * workspace. `root` is the connector's config folder, `~/.openagents` unless a
  * caller chose another; adapters write under `~/.openagents`, so a connector
  * run with another config folder leaves the real files alone. `keep` lists the
@@ -191,6 +195,11 @@ function forgetAgentLocalState(name, {
   const myCursor = cursorFileRe(name, ci);
   for (const file of list(cursors)) {
     if (myCursor.test(file) && !keptCursor(file)) remove(path.join(cursors, file));
+  }
+  const attachments = path.join(root, 'attachments');
+  for (const workspace of list(attachments)) {
+    const folder = path.join(attachments, workspace, agentFolderName(name));
+    if (fs.existsSync(folder)) remove(folder, { folder: true });
   }
   return result;
 }

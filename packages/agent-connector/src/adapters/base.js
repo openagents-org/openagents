@@ -189,6 +189,12 @@ function watchProcessRegistry(adapter, registry) {
   });
 }
 
+/** An effort level safe to put on a CLI's command line, or null. */
+function cleanEffort(value) {
+  const effort = String(value || '').trim();
+  return /^[a-z][a-z0-9_-]{0,31}$/.test(effort) ? effort : null;
+}
+
 class BaseAdapter {
   get _channelProcesses() {
     return this.__channelProcesses;
@@ -259,6 +265,9 @@ class BaseAdapter {
     // discover at startup and via the `model.set` control event; null means
     // the agent CLI runs with its own default.
     this.workspaceModel = null;
+    // Workspace-selected reasoning effort (WorkspaceMember.reasoning_effort),
+    // synced the same way; null means the CLI runs at its own default.
+    this.workspaceEffort = null;
     this._lastControlId = null;
     this._controlWake = null;
     this._CONTROL_POLL_DEADLINE_MS = CONTROL_POLL_DEADLINE_MS;
@@ -523,6 +532,10 @@ class BaseAdapter {
       if (self && self.model) {
         this.workspaceModel = self.model;
         this._log(`Synced model from workspace: ${this.workspaceModel}`);
+      }
+      if (self && self.reasoningEffort) {
+        this.workspaceEffort = cleanEffort(self.reasoningEffort);
+        this._log(`Synced reasoning effort from workspace: ${this.workspaceEffort}`);
       }
     } catch (e) {
       this._log(`Warning: skill sync failed (non-fatal): ${e.message}`, 'warn');
@@ -1111,7 +1124,9 @@ class BaseAdapter {
       // Adapters read workspaceModel when (re)spawning their CLI; ones with
       // a staleness check (claude.js) respawn on the next message.
       this.workspaceModel = (payload && payload.model) || null;
-      this._log(`Workspace model set to ${this.workspaceModel || '(default)'}`);
+      this.workspaceEffort = cleanEffort(payload && payload.reasoning_effort);
+      this._log(`Workspace model set to ${this.workspaceModel || '(default)'}, `
+        + `reasoning effort ${this.workspaceEffort || '(default)'}`);
     }
   }
 

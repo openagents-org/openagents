@@ -20,9 +20,10 @@ const { spawn, resolveWslBinary } = require('../wsl');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { whereBinary } = require('../paths');
-const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
+const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
+const { saveAttachments, copyAttachments, attachmentDir, cliPath } = require('./attachment-files');
 const {
   isFailedRun,
   failureDetail,
@@ -256,6 +257,11 @@ class GeminiAdapter extends BaseAdapter {
     const model = (env.GEMINI_MODEL || env.GOOGLE_GEMINI_MODEL || '').trim();
     if (model) cmd.push('-m', model);
 
+    // read_file refuses paths outside the CLI's workspace. Kept for later turns
+    // too: a follow-up may ask about the same file.
+    const files = attachmentDir(this, channelName);
+    if (fs.existsSync(files)) cmd.push('--include-directories', cliPath(geminiBin, files));
+
     const sessionId = this._channelSessions[channelName];
     if (sessionId && !skipResume) {
       cmd.push('-r', sessionId);
@@ -268,7 +274,8 @@ class GeminiAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = formatAttachmentsForPrompt(attachments);
+    const attText = await saveAttachments(this, msg.sessionId || this.channelName, attachments,
+      () => this._findGeminiBinary());
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
@@ -279,6 +286,7 @@ class GeminiAdapter extends BaseAdapter {
     const sender = msg.senderName || msg.senderType || 'user';
     this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
 
+    let earlierFiles = '';
     if (!this._titledSessions.has(msgChannel)) {
       this._titledSessions.add(msgChannel);
       try {
@@ -288,6 +296,7 @@ class GeminiAdapter extends BaseAdapter {
           const sourceSession = this._channelSessions[resumeFrom];
           if (sourceSession) {
             this._channelSessions[msgChannel] = sourceSession;
+            earlierFiles = copyAttachments(this, msgChannel, resumeFrom, () => this._findGeminiBinary());
             this._saveSessions();
             this._log(`Resuming channel ${msgChannel} from ${resumeFrom}`);
           }
@@ -301,6 +310,8 @@ class GeminiAdapter extends BaseAdapter {
         }
       } catch {}
     }
+
+    content += earlierFiles;
 
     await this.sendStatus(msgChannel, 'thinking...');
 
@@ -422,9 +433,9 @@ class GeminiAdapter extends BaseAdapter {
                 else if (inp.file_path || inp.path) inputPreview = inp.file_path || inp.path;
                 else if (inp.pattern) inputPreview = inp.pattern;
                 else if (inp.query) inputPreview = inp.query;
-                else inputPreview = JSON.stringify(inp).slice(0, 150);
+                else inputPreview = this._redact(JSON.stringify(inp)).slice(0, 150);
               }
-              await this.sendStatus(msgChannel, `${toolName} › ${inputPreview}`);
+              await this.sendStatus(msgChannel, this._redact(`${toolName} › ${inputPreview}`));
             } else if (eventType === 'error') {
               // A warning (loop detected) does not fail the run; an error does.
               if (event.severity === 'error' && event.message) {

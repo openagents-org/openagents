@@ -51,6 +51,16 @@ function generateSessionTitle(message, maxWords = 6) {
 }
 
 /**
+ * A workspace file name as a local one: its last part, with only letters,
+ * digits and ._- left, because it also goes unquoted into shell commands. The
+ * end is kept when it is long, for the extension.
+ */
+function localFileName(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || 'attachment';
+  return [...base.replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_').replace(/^\.+/, '_')].slice(-60).join('');
+}
+
+/**
  * Format attachment metadata into text to append to an agent prompt.
  *
  * `tokenExpr` is the SHELL EXPRESSION the agent should use for the workspace
@@ -81,8 +91,10 @@ function formatAttachmentsForPrompt(
   const lines = ['\n[Attached files]'];
   for (const att of attachments) {
     const filename = att.filename || 'unknown';
-    const fileId = att.fileId || '';
-    const contentType = att.contentType || '';
+    // The web sends camelCase; tasks, server-posted files and agents' own
+    // replies carry the API's snake_case.
+    const fileId = att.fileId || att.file_id || '';
+    const contentType = att.contentType || att.content_type || '';
     if (toolMode === 'skills') {
       const base = endpoint ? String(endpoint).replace(/\/+$/, '') : '{WORKSPACE_API}';
       const url = att.url || `${base}/v1/files/${fileId}`;
@@ -90,7 +102,10 @@ function formatAttachmentsForPrompt(
       const tmpDir = isWindows ? '$env:TEMP' : '/tmp';
       // A web upload's filename is its workspace path (uploaded_files/<stamp>_<name>)
       // and curl -o does not create folders, so that download failed with exit 23.
-      const localName = filename.split(/[\\/]/).pop() || fileId || 'attachment';
+      const lastPart = filename.split(/[\\/]/).pop() || fileId;
+      const cleaned = localFileName(lastPart);
+      // Two names can become one when cleaned: the id then keeps them apart.
+      const localName = cleaned === lastPart ? cleaned : `${localFileName(fileId).slice(0, 12)}-${cleaned}`;
       if (contentType.startsWith('image/')) {
         lines.push(
           `- Image: ${filename} (file_id: ${fileId}) — ` +
@@ -268,11 +283,15 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * is never trusted", "…entries and 1 hooks entry in …, the settings of a
  * directory added to this session"); a probe whose real error matched no
  * known kind quoted that as why Claude failed.
+ * Newer Codex, when its config leaves approvals to a person, opens `codex exec`
+ * with a notice of up to four lines ("WARNING: This thread is configured to ask
+ * a human for approval. …"), quoted as why a connection test timed out (daily
+ * errors dashboard, 2026-12-24).
  * Test lines with their colour taken off (stripAnsi): with FORCE_COLOR set
  * Claude Code prints that notice in red, "\x1b[0m\x1b[31mIgnoring 14 …", and
  * the patterns anchored at the start of a line never matched it.
  */
-const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) /i;
+const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) |^\s*WARNING: This thread is configured to ask a human for approval\b|^\s*- To (?:review requests yourself, run this turn|change the thread's saved reviewer, pass|disable approval prompts for this and future turns, pass) /i;
 
 /**
  * An account with nothing left to spend, in words that say only that.
@@ -405,6 +424,7 @@ module.exports = {
   decodeConsoleOutput,
   generateSessionTitle,
   formatAttachmentsForPrompt,
+  localFileName,
   redactSecrets,
   maskSecretValues,
   secretValues,

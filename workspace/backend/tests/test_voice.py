@@ -46,7 +46,7 @@ def _post(client, workspace, audio=b"RIFFxxxx", context=CTX, token=True):
 
 def test_off_unless_configured(client, workspace):
     r = client.get("/v1/voice/config", params={"network": workspace["id"]}, headers={"X-Workspace-Token": workspace["token"]})
-    assert r.json()["data"] == {"enabled": False}
+    assert r.json()["data"] == {"enabled": False, "audio": "wav"}
     assert _post(client, workspace).status_code == 404
     assert _Upstream.sent == {}
 
@@ -55,10 +55,10 @@ def test_forwards_with_the_server_side_key(client, workspace, monkeypatch):
     monkeypatch.setenv("VOICE_API_URL", "https://speech.example/v1/voice/")
     monkeypatch.setenv("VOICE_API_KEY", "secret-key")
     r = client.get("/v1/voice/config", params={"network": workspace["id"]}, headers={"X-Workspace-Token": workspace["token"]})
-    assert r.json()["data"] == {"enabled": True}
+    assert r.json()["data"] == {"enabled": True, "audio": "wav"}
     r = _post(client, workspace)
     assert r.status_code == 200
-    assert r.json()["data"] == {"transcript": "open one", "action": {"action": "open_thread", "target": "t-1"}, "ms": {"total": 280}}
+    assert r.json()["data"] == {"transcript": "open one", "language": None, "action": {"action": "open_thread", "target": "t-1"}, "ms": {"total": 280}}
     assert _Upstream.sent["url"] == "https://speech.example/v1/voice/command"
     assert _Upstream.sent["headers"] == {"Authorization": "Bearer secret-key"}
     assert _Upstream.sent["data"] == {"context": CTX}

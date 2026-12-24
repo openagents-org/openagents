@@ -869,15 +869,14 @@ def update_issue(
             issue.due_date = body.due_date
             _add_comment(db, issue, actor, body.due_date.isoformat() if body.due_date else "",
                          "due_date", author_name=actor_name)
+    # Before the signals below, so they carry the title saved by this request.
+    if body.title is not None:
+        issue.title = body.title
+    if body.description is not None:
+        issue.description = body.description.strip()
+    # Anyone who can edit the issue can hand it over. Issues opened by an agent
+    # would otherwise be stuck with whoever they were first assigned to.
     if "assignee" in body.model_fields_set and body.assignee != issue.assignee:
-        current_agent = None
-        if (issue.assignee or "").startswith("openagents:"):
-            current_agent = db.get(WorkspaceMember, (str(workspace.id), issue.assignee.split(":", 1)[1]))
-        may_assign = actor in (issue.created_by, issue.assignee) or (
-            current_agent is not None and actor == f"human:{current_agent.owner_email}"
-        )
-        if not may_assign:
-            raise HTTPException(403, "Only the creator or current assignee can reassign this issue")
         assignee, name = _resolve_assignee(db, workspace, actor, body.assignee)
         if assignee:
             roster = {p["source"]: p for p in issue.participants or []}
@@ -905,10 +904,6 @@ def update_issue(
             board_name = db.scalar(select(IssueBoard.name).where(IssueBoard.id == board_id)) if board_id else "Team issues"
             issue.board_id = board_id
             _add_comment(db, issue, actor, f"moved this issue to {board_name}", "activity", author_name=actor_name)
-    if body.title is not None:
-        issue.title = body.title
-    if body.description is not None:
-        issue.description = body.description.strip()
     if body.status is not None and body.status != issue.status:
         _add_comment(
             db,

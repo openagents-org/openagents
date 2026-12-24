@@ -20,11 +20,12 @@ const KEEP_OPEN_MS = 120_000;
 /** How long to wait for the text of one recording: five minutes of speech is a 10 MB upload plus about ten seconds of work. */
 const DICTATION_ANSWER_MS = 120_000;
 
-/** Whether the server has a speech server set up. Asked once per page, not once per message box. */
-let configured: Promise<boolean> | null = null;
-function dictationConfigured(): Promise<boolean> {
+/** Whether the server has a speech server set up, and whether that takes Opus. Asked once per page, not once per message box. */
+let configured: Promise<{ enabled: boolean; opus: boolean }> | null = null;
+function dictationConfigured(): Promise<{ enabled: boolean; opus: boolean }> {
   if (!configured) {
-    configured = workspaceApi.getVoiceConfig().then((c) => !!c.enabled).catch(() => { configured = null; return false; });
+    configured = workspaceApi.getVoiceConfig().then((c) => ({ enabled: !!c.enabled, opus: c.audio === 'opus' }))
+      .catch(() => { configured = null; return { enabled: false, opus: false }; });
   }
   return configured;
 }
@@ -32,9 +33,10 @@ function dictationConfigured(): Promise<boolean> {
 /**
  * Dictation for a message box, as a switch: `toggle` starts recording and the
  * next `toggle` ends it; the recording goes to the speech server and what it
- * heard is handed to `onText`. Nothing is carried out or sent. Recordings are
- * written out one after another. The microphone is asked for at the first
- * start, never before.
+ * heard is handed to `onText`. Nothing is carried out or sent. A long recording
+ * goes in pieces while the person is still speaking, so its text starts to
+ * arrive before they stop; pieces and recordings are written out in the order
+ * spoken. The microphone is asked for at the first start, never before.
  */
 export function useDictation({ context, onText, onProblem }: {
   /** Names on screen, so the recogniser spells them right. */
@@ -57,12 +59,15 @@ export function useDictation({ context, onText, onProblem }: {
   const readyRef = useRef(false);            // the microphone is open
   const onRef = useRef(false);               // the switch is on
   const chainRef = useRef<Promise<void>>(Promise.resolve());
+  const opusRef = useRef(false);             // the server takes Opus
+  // The language the current recording's first piece was heard in: its later pieces lean the same way.
+  const leanRef = useRef<Promise<'en' | 'zh' | undefined>>(Promise.resolve(undefined));
   const idleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
-    dictationConfigured().then((yes) => { if (!cancelled) setAvailable(yes); });
+    dictationConfigured().then((c) => { if (!cancelled) { opusRef.current = c.opus; setAvailable(c.enabled); } });
     return () => { cancelled = true; };
   }, []);
 
@@ -79,11 +84,21 @@ export function useDictation({ context, onText, onProblem }: {
     idleRef.current = setTimeout(() => { if (!onRef.current) letGo(); }, KEEP_OPEN_MS);
   }, [letGo]);
 
-  const handle = useCallback((wav: Blob) => {
+  const handle = useCallback((audio: Promise<Blob>, first: boolean) => {
     setPending((n) => n + 1);
+    // Every piece is sent as soon as it exists; only the writing out waits its turn. A later piece of the same
+    // recording waits for the first one's answer (long since there, as pieces are seconds apart) to learn the language.
+    const earlier = leanRef.current;
+    const answer = (async () => {
+      const lean = first ? undefined : await earlier;
+      const screen = contextRef.current();
+      return workspaceApi.voiceCommand(await audio, lean ? { ...screen, ui_language: lean } : screen, AbortSignal.timeout(DICTATION_ANSWER_MS));
+    })();
+    if (first) leanRef.current = answer.then((r) => (r.language === 'Chinese' ? 'zh' : r.language === 'English' ? 'en' : undefined), () => undefined);
+    answer.catch(() => {});                    // reported below, in its turn
     chainRef.current = chainRef.current.then(async () => {
       try {
-        const result = await workspaceApi.voiceCommand(wav, contextRef.current(), AbortSignal.timeout(DICTATION_ANSWER_MS));
+        const result = await answer;
         const said = (result.transcript || '').trim();
         if (said) textRef.current(said);
         setHeard({ transcript: said, at: Date.now() });
@@ -104,10 +119,10 @@ export function useDictation({ context, onText, onProblem }: {
       return;                                  // still opening: it begins when ready, if the switch is still on
     }
     const capture = new VoiceCapture({
-      onClip: (wav) => { keepOpen(); setClosing(false); handle(wav); },
+      onClip: (audio, _seconds, at) => { keepOpen(); if (at.last) setClosing(false); handle(audio, at.first); },
       onTooShort: () => { setClosing(false); problemRef.current('short'); },
       onCutOff: () => { onRef.current = false; setRecording(false); problemRef.current('long'); },
-    });
+    }, { opus: opusRef.current });
     captureRef.current = capture;
     setStarting(true);
     try {

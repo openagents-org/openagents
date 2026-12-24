@@ -2483,6 +2483,19 @@ class OpenCodeAdapter extends BaseAdapter {
   }
 
   /**
+   * Stderr without the routine log records plugins write there
+   * (`2026-12-23T03:59:56.460 [info] [v=0.1.219] name: …`). Their paths, ports
+   * and settings were read as the failure — a timeout once, a server error
+   * another time — and quoted as its reason (daily errors dashboard,
+   * 2026-12-24). Warnings and errors stay.
+   */
+  static _withoutLogRecords(stderr) {
+    return String(stderr || '').split(/\r?\n/)
+      .filter((l) => !/^\s*\d{4}-\d{2}-\d{2}[T ][\d:.,]+Z?\s+\[(?:trace|debug|info)\]/i.test(l))
+      .join('\n').trim();
+  }
+
+  /**
    * Classify a failed run into one taxonomy category. Conservative: an exit
    * code alone is never "auth"; only explicit 401/403/auth wording is. Returns
    * { category, diagnostic, detail }.
@@ -2490,7 +2503,7 @@ class OpenCodeAdapter extends BaseAdapter {
   static _classifyFailure({ code, signal, stdout, stderr, stdoutErr } = {}) {
     // OpenCode colours its errors even into a pipe; quoted as they came, the
     // channel showed "\x1b[91m\x1b[1mError: \x1b[0m…".
-    stderr = stripAnsi(stderr);
+    stderr = OpenCodeAdapter._withoutLogRecords(stripAnsi(stderr));
     const err = stdoutErr || OpenCodeAdapter._extractErrorFromStdout(stdout || '');
     const status = err && err.status ? String(err.status) : '';
     const msg = (err && err.message) || '';
@@ -2567,7 +2580,7 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'quota_exhausted';
     } else if (has(/\b429\b/) || has(/rate.?limit|too many requests|quota|overloaded/)) {
       category = 'rate_limited';
-    } else if (has(/\b413\b|request entity too large|payload too large|failed to buffer the request body|length limit exceeded|context(?:_| )length(?:_| )exceeded|maximum context length/)) {
+    } else if (has(/\b413\b|request entity too large|payload too large|failed to buffer the request body|length limit exceeded|context(?:_| )length(?:_| )exceeded|maximum context length|exceeds the available context size/)) {
       category = 'request_too_large';
     } else if (has(/model.*(not found|does not exist|unknown|invalid|unsupported)|no such model|unknown model|invalid model|model_not_found|\b404\b/)) {
       category = 'model_not_found';

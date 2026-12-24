@@ -293,3 +293,10 @@ describe('diskFullNotice', () => {
     assert.equal(diskFullNotice(message), null);
   });
 });
+
+it('OpenClaw saying it could not sign in is an auth failure, not a timeout (2026-12-24)', () => {
+  const { kind } = classifyRunFailure({ code: 1, stderr: "request timed out\n⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.", cli: 'OpenClaw' });
+  assert.equal(kind, 'auth');
+  const offline = classifyRunFailure({ code: 1, stderr: 'Could not sign in to the AI service: getaddrinfo ENOTFOUND api.x.com', cli: 'OpenClaw' });
+  assert.equal(offline.kind, 'network');
+});

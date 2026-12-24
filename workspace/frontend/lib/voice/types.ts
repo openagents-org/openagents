@@ -28,6 +28,8 @@ export interface VoiceAction {
 
 export interface VoiceResult {
   transcript: string;
+  /** The language the speech was taken as: "English" or "Chinese". Older servers leave it out. */
+  language?: string | null;
   action: VoiceAction;
   ms?: Record<string, number> | null;
 }

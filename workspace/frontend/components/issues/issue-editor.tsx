@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { AttachmentPicker } from '@/components/tasks/new-task-dialog';
 import { IssueAssigneePicker } from './issue-assignee-picker';
 import { IssueMentionInput } from './issue-mention-input';
+import { issueAssigneeChoices } from './issue-mentions';
 import { useIssueMentions } from './use-issue-mentions';
 import {
   Dialog,
@@ -43,7 +44,9 @@ export function IssueEditor({
   const mentions = useIssueMentions(issue);
   const [title, setTitle] = useState(issue?.title ?? '');
   const [description, setDescription] = useState(issue?.description ?? '');
-  const [assignee, setAssignee] = useState('');
+  // null until picked, so an untouched field follows a teammate's reassignment.
+  const [picked, setPicked] = useState<string | null>(null);
+  const assignee = picked ?? issue?.assignee ?? '';
   const [fileIds, setFileIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,7 +55,7 @@ export function IssueEditor({
     if (open) {
       setTitle(issue?.title ?? '');
       setDescription(issue?.description ?? '');
-      setAssignee(issue?.assignee ?? '');
+      setPicked(null);
       setFileIds(issue?.file_ids ?? []);
       setUploading(false);
       setError('');
@@ -72,7 +75,10 @@ export function IssueEditor({
         source_name: currentUser.name,
       };
       const result = issue
-        ? await workspaceApi.updateIssue(issue.id, input)
+        ? await workspaceApi.updateIssue(issue.id, {
+            ...input,
+            ...(assignee !== (issue.assignee ?? '') ? { assignee: assignee || null } : {}),
+          })
         : await workspaceApi.createIssue({
             ...input,
             assignee: assignee || null,
@@ -131,14 +137,11 @@ export function IssueEditor({
                 className="min-h-44 resize-y rounded-none border-0 px-0 text-sm leading-6 shadow-none focus-visible:ring-0"
               />
             </div>
-            {!issue && (
-              <Field className="border-t border-border/60 pt-4">
-                <FieldLabel htmlFor={assigneeId}>{t('issues.assignee')}</FieldLabel>
-                <IssueAssigneePicker id={assigneeId} value={assignee} onChange={setAssignee} disabled={busy} choices={[
-                  ...mentions.filter(m => m.kind === 'human').map(m => ({ id: m.source, name: m.name })),
-                ]} />
-              </Field>
-            )}
+            <Field className="border-t border-border/60 pt-4">
+              <FieldLabel htmlFor={assigneeId}>{t('issues.assignee')}</FieldLabel>
+              <IssueAssigneePicker id={assigneeId} value={assignee} onChange={setPicked} disabled={busy}
+                choices={issueAssigneeChoices(mentions, issue)} />
+            </Field>
             <AttachmentPicker value={fileIds} onChange={setFileIds} disabled={busy} onUploadingChange={setUploading} />
             <p className="text-xs text-muted-foreground">{t('issues.attachmentAudience')}</p>
             {error && <ErrorNotice message={error} />}
