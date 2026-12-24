@@ -23,7 +23,7 @@ const { whereBinary } = require('../paths');
 const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
-const { saveAttachments, linkAttachments, readableDirs, cliPath } = require('./attachment-files');
+const { saveAttachments, copyAttachments, attachmentDir, cliPath } = require('./attachment-files');
 const {
   isFailedRun,
   failureDetail,
@@ -259,9 +259,8 @@ class GeminiAdapter extends BaseAdapter {
 
     // read_file refuses paths outside the CLI's workspace. Kept for later turns
     // too: a follow-up may ask about the same file.
-    for (const dir of readableDirs(this, channelName)) {
-      cmd.push('--include-directories', cliPath(geminiBin, dir));
-    }
+    const files = attachmentDir(this, channelName);
+    if (fs.existsSync(files)) cmd.push('--include-directories', cliPath(geminiBin, files));
 
     const sessionId = this._channelSessions[channelName];
     if (sessionId && !skipResume) {
@@ -287,6 +286,7 @@ class GeminiAdapter extends BaseAdapter {
     const sender = msg.senderName || msg.senderType || 'user';
     this._log(`Processing message from ${sender} in ${msgChannel}: ${content.slice(0, 80)}...`);
 
+    let earlierFiles = '';
     if (!this._titledSessions.has(msgChannel)) {
       this._titledSessions.add(msgChannel);
       try {
@@ -296,7 +296,7 @@ class GeminiAdapter extends BaseAdapter {
           const sourceSession = this._channelSessions[resumeFrom];
           if (sourceSession) {
             this._channelSessions[msgChannel] = sourceSession;
-            linkAttachments(this, msgChannel, resumeFrom);
+            earlierFiles = copyAttachments(this, msgChannel, resumeFrom, () => this._findGeminiBinary());
             this._saveSessions();
             this._log(`Resuming channel ${msgChannel} from ${resumeFrom}`);
           }
@@ -310,6 +310,8 @@ class GeminiAdapter extends BaseAdapter {
         }
       } catch {}
     }
+
+    content += earlierFiles;
 
     await this.sendStatus(msgChannel, 'thinking...');
 

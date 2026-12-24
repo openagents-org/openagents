@@ -13,7 +13,7 @@ const os = require('os');
 const path = require('path');
 
 const {
-  agentFolderName, attachmentDir, cliPath, linkAttachments, readableDirs, saveAttachments,
+  agentFolderName, attachmentDir, cliPath, copyAttachments, saveAttachments,
 } = require('../src/adapters/attachment-files');
 const { formatAttachmentsForPrompt, localFileName } = require('../src/adapters/utils');
 
@@ -93,7 +93,7 @@ describe('saveAttachments', () => {
       return Buffer.from('ok');
     };
     const text = await saveAttachments(adapter, 'general', ATTACHMENTS);
-    assert.match(text, /uploaded_files\/shot\.png \(image\/png\): could not be downloaded/);
+    assert.match(text, /uploaded_files\/shot\.png \(image\/png, file_id: f-1\): could not be downloaded/);
     assert.equal(savedPaths(text).length, 1);
   });
 
@@ -141,15 +141,29 @@ describe('saveAttachments', () => {
 describe('attachment folders', () => {
   const Gemini = require('../src/adapters/gemini');
 
-  it('of the threads a channel continues are readable too', async () => {
+  it('of a continued thread are copied as they were then', async () => {
+    const adapter = makeAdapter(Gemini);
+    assert.equal(copyAttachments(adapter, 'b', 'a', () => ''), '');
+    await saveAttachments(adapter, 'a', ATTACHMENTS);
+    const note = copyAttachments(adapter, 'b', 'a', () => '');
+    const dir = attachmentDir(adapter, 'b');
+    assert.ok(note.includes(dir), note);
+    await saveAttachments(adapter, 'a', [{ fileId: 'f-later', filename: 'salary.csv' }]);
+    assert.equal(fs.readdirSync(dir).length, 2);
+  });
+
+  it('gemini is told where the continued thread\'s files are', async () => {
     const adapter = makeAdapter(Gemini);
     await saveAttachments(adapter, 'a', ATTACHMENTS);
-    linkAttachments(adapter, 'b', 'a');
-    linkAttachments(adapter, 'c', 'b');
-    assert.deepEqual(readableDirs(adapter, 'c'), ['c', 'b', 'a'].map((ch) => attachmentDir(adapter, ch)));
-    assert.deepEqual(readableDirs(adapter, 'a'), [attachmentDir(adapter, 'a')]);
-    linkAttachments(adapter, 'a', 'c'); // a loop ends
-    assert.equal(readableDirs(adapter, 'a').length, 3);
+    adapter._titledSessions.clear();
+    adapter._saveSessions = () => {};
+    adapter._channelSessions = { a: 'S-a' };
+    adapter.client.getSession = async () => ({ resumeFrom: 'a', titleManuallySet: true });
+    let prompt = null;
+    adapter._findGeminiBinary = () => '/nonexistent/gemini';
+    adapter._buildGeminiCmd = (content) => { prompt = content; throw new Error('stop here'); };
+    await adapter._handleMessage({ sessionId: 'b', content: 'page 3?' });
+    assert.ok(prompt.startsWith('page 3?') && prompt.includes(attachmentDir(adapter, 'b')), prompt);
   });
 
   it('differ for agents whose names look the same once cleaned', () => {
@@ -164,6 +178,7 @@ it('a file id from a message cannot reach another endpoint', async () => {
   let url;
   client._getRaw = async (u) => { url = u; };
   await client.readFile('ws1', TOKEN, '../workspaces/x?y=');
+  await assert.rejects(client.readFile('ws1', TOKEN, '..'), /invalid file id/);
   assert.equal(url, '/v1/files/..%2Fworkspaces%2Fx%3Fy%3D?network=ws1');
 });
 
@@ -178,6 +193,6 @@ describe('attachment names in shell commands', () => {
   it('reach the curl form too, with snake_case ids', () => {
     const text = formatAttachmentsForPrompt(
       [{ file_id: 'f-9', filename: 'my shot.png', content_type: 'image/png' }], 'skills', false, { endpoint: 'https://ws.example' });
-    assert.ok(text.includes('"https://ws.example/v1/files/f-9" -o /tmp/my_shot.png\n'), text);
+    assert.ok(text.includes('"https://ws.example/v1/files/f-9" -o /tmp/f-9-my_shot.png\n'), text);
   });
 });

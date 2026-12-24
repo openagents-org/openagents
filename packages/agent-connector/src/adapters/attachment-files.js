@@ -19,9 +19,6 @@ const { isWslBinary, toWslPath, windowsBinaryKind, toWindowsPath } = require('..
 /** Files older than this are removed the next time the agent gets an attachment. */
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 
-/** Names the channel folder this one continues; see linkAttachments. */
-const CONTINUES = 'continues';
-
 const shortHash = (value, length) => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, length);
 
 /** An agent's folder name. The hash keeps apart names that only differ in what is replaced. */
@@ -46,30 +43,23 @@ function attachmentDir(adapter, channel) {
   return path.join(agentDir(adapter), shortHash(channel, 16));
 }
 
-/** `channel` continues `source`'s conversation, whose history names files in that channel's folder. */
-function linkAttachments(adapter, channel, source) {
-  if (!readableDirs(adapter, source).length) return;
+/**
+ * `channel` continues `source`'s conversation: copy the files that one has so
+ * far, and return the prompt text saying where they are now, '' for none. A
+ * copy, because what is sent to the source later is not part of this one.
+ */
+function copyAttachments(adapter, channel, source, findBinary) {
+  const from = attachmentDir(adapter, source);
+  if (!fs.existsSync(from)) return '';
+  const dir = attachmentDir(adapter, channel);
   try {
-    const dir = attachmentDir(adapter, channel);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(dir, CONTINUES), shortHash(source, 16), { mode: 0o600 });
+    for (const name of fs.readdirSync(from)) fs.copyFileSync(path.join(from, name), path.join(dir, name));
   } catch (e) {
-    adapter._log(`Could not link the earlier thread's attachments: ${e.message}`);
+    adapter._log(`Could not copy the earlier thread's attachments: ${e.message}`);
+    return '';
   }
-}
-
-/** The existing folders a run in this channel may read: its own, then those of the threads it continues. */
-function readableDirs(adapter, channel) {
-  const dirs = [];
-  let dir = attachmentDir(adapter, channel);
-  while (fs.existsSync(dir) && !dirs.includes(dir)) {
-    dirs.push(dir);
-    let source = '';
-    try { source = fs.readFileSync(path.join(dir, CONTINUES), 'utf-8').trim(); } catch { /* continues nothing */ }
-    if (!/^[0-9a-f]{16}$/.test(source)) break;
-    dir = path.join(agentDir(adapter), source);
-  }
-  return dirs;
+  return `\n\n[Files attached earlier in this conversation are now in ${cliPath(findBinary(), dir)}, under the same names]`;
 }
 
 /** A local path as the CLI sees it, when the CLI is on the other side of the Windows/WSL boundary. */
@@ -119,15 +109,16 @@ async function saveAttachments(adapter, channel, attachments, findBinary = () =>
       // makes the name long enough to be masked as a credential in the channel.
       const file = path.join(dir, `${shortHash(fileId, 8)}-${localFileName(name)}`);
       await fs.promises.writeFile(file, data, { mode: 0o600 });
-      return `- ${name} (${type}): saved at ${cliPath(findBinary(), file)}`;
+      return `- ${name} (${type}, file_id: ${fileId}): saved at ${cliPath(findBinary(), file)}`;
     } catch (e) {
       adapter._log(`Could not download attachment ${fileId}: ${adapter._redact(e.message)}`);
-      return `- ${name} (${type}): could not be downloaded. Tell the user you cannot see this file.`;
+      return `- ${name} (${type}, file_id: ${fileId}): could not be downloaded. `
+        + 'Try the workspace\'s "Download file" command; if that fails too, tell the user you cannot see this file.';
     }
   }));
   return `\n\n[Attached files]\n${lines.join('\n')}`;
 }
 
 module.exports = {
-  saveAttachments, linkAttachments, readableDirs, attachmentDir, agentFolderName, cliPath,
+  saveAttachments, copyAttachments, attachmentDir, agentFolderName, cliPath,
 };

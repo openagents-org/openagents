@@ -102,7 +102,10 @@ function formatAttachmentsForPrompt(
       const tmpDir = isWindows ? '$env:TEMP' : '/tmp';
       // A web upload's filename is its workspace path (uploaded_files/<stamp>_<name>)
       // and curl -o does not create folders, so that download failed with exit 23.
-      const localName = localFileName(filename.split(/[\\/]/).pop() ? filename : fileId);
+      const lastPart = filename.split(/[\\/]/).pop() || fileId;
+      const cleaned = localFileName(lastPart);
+      // Two names can become one when cleaned: the id then keeps them apart.
+      const localName = cleaned === lastPart ? cleaned : `${localFileName(fileId).slice(0, 12)}-${cleaned}`;
       if (contentType.startsWith('image/')) {
         lines.push(
           `- Image: ${filename} (file_id: ${fileId}) — ` +
