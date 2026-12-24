@@ -300,6 +300,11 @@ describe('Codex Direct API mode — a reply with no text says why', () => {
     await assert.rejects(call(), /returned an empty response/);
   });
 
+  it('reads a body of keep-alive comments as empty', async () => {
+    respond = (req, res) => { res.writeHead(200); res.end(': keepalive\n\n: keepalive\n\n'); };
+    await assert.rejects(call(), /returned an empty response/);
+  });
+
   it('quotes a body with no reply in it', async () => {
     respond = json({ output: [] });
     await assert.rejects(call(), /had no reply in it: \{"output":\[\]\}/);

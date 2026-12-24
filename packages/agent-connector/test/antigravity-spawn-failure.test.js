@@ -50,6 +50,25 @@ describe('Antigravity spawn failures', () => {
     assert.match(msg, /Reinstalling it from OpenAgents Launcher/);
   });
 
+  it('explains a Windows launcher script instead of "spawn EINVAL"', () => {
+    const e = Object.assign(new Error('spawn EINVAL'), { code: 'EINVAL', syscall: 'spawn' });
+    const msg = makeAdapter(tmp)._spawnFailureMessage(e, 'C:\\npm\\agy.cmd');
+    assert.match(msg, /only the launcher script C:\\npm\\agy\.cmd was found/);
+    assert.doesNotMatch(msg, /EINVAL/);
+  });
+
+  it('runs the agy.exe a launcher script stands for', () => {
+    const { nativeExeFor } = require('../src/adapters/windows-shim');
+    const on = (files) => ({ exeName: 'agy.exe', exists: (f) => f in files, read: (f) => files[f] });
+    const cmd = 'C:\\tools\\agy.cmd';
+    assert.equal(nativeExeFor(cmd, on({ [cmd]: '@"%~dp0..\\agy\\agy.exe" %*', 'C:\\agy\\agy.exe': '' })), 'C:\\agy\\agy.exe');
+    const installed = 'C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe';
+    assert.equal(nativeExeFor(cmd, { ...on({ [cmd]: '', [installed]: '' }), fallbacks: [installed] }), installed);
+    assert.equal(nativeExeFor(cmd, on({ [cmd]: '' })), cmd);
+    const npm = { [cmd]: 'IF EXIST "%dp0%\\node.exe" ( SET "_prog=%dp0%\\node.exe" )', 'C:\\tools\\node.exe': '' };
+    assert.equal(nativeExeFor(cmd, on(npm)), cmd);
+  });
+
   it('says a binary that went away is no longer installed', () => {
     const bin = path.join(tmp, 'no-such-agy');
     const msg = makeAdapter(tmp)._spawnFailureMessage(spawnEnoent(bin), bin);

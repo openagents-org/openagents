@@ -280,6 +280,25 @@ describe('PiAdapter — binary resolution', () => {
 // 15 / 16 / 17: preflight
 // ---------------------------------------------------------------------------
 
+describe('PiAdapter — a CLI that moved while the daemon ran', () => {
+  it('looks Pi up again instead of spawning the old path', async () => {
+    const a = makeAdapter();
+    a._piBin = path.join(os.tmpdir(), 'oa-no-such-dir', 'pi');
+    let spawned = null;
+    a._spawnPersistentProc = (_ch, { piBin }) => { spawned = piBin; return {}; };
+    await a._ensureProc('thread-a', os.tmpdir(), 'x');
+    assert.equal(spawned, a._findPiBinary());
+    // One inside WSL is kept: there is no host path to check.
+    a._piBin = 'wsl:/home/u/.local/bin/pi';
+    await a._ensureProc('thread-a', os.tmpdir(), 'x');
+    assert.equal(spawned, 'wsl:/home/u/.local/bin/pi');
+    // Gone altogether: say how to install it, not "executable not found".
+    a._piBin = path.join(os.tmpdir(), 'oa-no-such-dir', 'pi');
+    a._findPiBinary = () => null;
+    await assert.rejects(a._ensureProc('thread-a', os.tmpdir(), 'x'), /openagents install pi/);
+  });
+});
+
 describe('PiAdapter — preflight', () => {
   it('reports RUNTIME_MISSING with an install hint when the CLI is absent', () => {
     const a = makeAdapter();

@@ -276,3 +276,18 @@ describe('kiro-runtime — model availability', () => {
     assert.ok(msg.length < 400);
   });
 });
+
+describe("Kiro's own model pick refused (daily errors dashboard, 2026-12-24)", () => {
+  const { autoModelRefusedMessage } = require('../src/adapters/kiro-runtime');
+  const refused = (id) => ({ code: -32603, message: 'Internal error', data: `The model '${id}' is not available. Please select a different model and try again.` });
+
+  it('names the automatic pick, and what the account offers besides it', () => {
+    const text = autoModelRefusedMessage(refused('auto'), ['auto', 'gpt-5.6-sol']);
+    assert.match(text, /^Kiro's automatic model choice is not available/);
+    assert.match(text, /This account offers: gpt-5\.6-sol\. Pick a specific model/);
+  });
+
+  it("names a default from Kiro's own settings", () => {
+    assert.match(autoModelRefusedMessage(refused('claude-opus-5.5')), /^Kiro's default model "claude-opus-5\.5" is not available.*list-models/);
+  });
+});

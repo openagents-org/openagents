@@ -84,6 +84,8 @@ const {
   modelUnavailable,
   isModelUnavailableError,
   modelUnavailableMessage,
+  kiroPicksModel,
+  autoModelRefusedMessage,
 } = require('./kiro-runtime');
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -426,7 +428,7 @@ class KiroAdapter extends BaseAdapter {
    *
    * @returns {Promise<object>} { stopReason, text, sessionId, anyOutput,
    *   userStopped, staleSession, agentNotFound, modelUnavailable,
-   *   modelRejected, error, stderr, watchdog }
+   *   modelRejected, model, offeredModels, error, stderr, watchdog }
    */
   async _runTurn({ channel, bin, args, cwd, env, resumeId, mcpServers, blocks, secrets, model }) {
     if (this._stoppedBeforeStart(channel)) return { userStopped: true };
@@ -552,7 +554,7 @@ class KiroAdapter extends BaseAdapter {
     const result = {
       stopReason: null, text: '', sessionId: null, anyOutput: false, userStopped: false,
       staleSession: false, sessionBusy: false, agentNotFound: null, modelUnavailable: null,
-      modelRejected: null, error: null, stderr: '', watchdog: false,
+      modelRejected: null, model, offeredModels: null, error: null, stderr: '', watchdog: false,
     };
 
     try {
@@ -619,6 +621,7 @@ class KiroAdapter extends BaseAdapter {
           // A model that already answered once is never refused up front.
           if (memo.verdict !== 'works') memo.verdict = 'rejected';
         }
+        if (!unlisted) result.offeredModels = sessionModelIds(opened);
         throw e;
       }
       result.stopReason = (answer && answer.stopReason) || 'end_turn';
@@ -870,6 +873,10 @@ class KiroAdapter extends BaseAdapter {
       // The session's list did not name the model either: say what it does offer.
       if (run.modelRejected) {
         return { kind: 'model', message: this._redact(modelUnavailableMessage({ ...run.modelRejected, prompted: true })) };
+      }
+      // Kiro's own automatic pick, refused: there is no model to clear.
+      if (kiroPicksModel(run.model)) {
+        return { kind: 'model', message: this._redact(autoModelRefusedMessage(e.rpcError, run.offeredModels || [])) };
       }
       // Redact before cutting, so a key split across the cut cannot survive.
       const detail = truncate(redactSecrets(text.replace(/\s+/g, ' ').trim(), secrets), 300);

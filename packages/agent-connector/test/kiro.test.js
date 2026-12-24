@@ -100,7 +100,7 @@ async function prompt(msg) {
     return;
   }
   if (scenario === 'prompt_model_error' || scenario === 'model_rejected') {
-    fail(msg.id, -32603, 'Internal error', "The model '" + model + "' is not available. Please use '/model' to select a different model.");
+    fail(msg.id, -32603, 'Internal error', "The model '" + (model || 'auto') + "' is not available. Please use '/model' to select a different model.");
     return;
   }
   // success: narration, an MCP tool call, then the answer.
@@ -561,7 +561,11 @@ describe('KiroAdapter — refusals and failures', () => {
       await send(a);
       await send(a);
       assert.equal(prompts(), 2);
-      assert.match(a._captured.error[1], /list-models/);
+      // Kiro refused its own pick: name what the account offers, and never
+      // advise clearing a model.
+      assert.match(a._captured.error[1], /automatic model choice is not available/);
+      assert.match(a._captured.error[1], /This account offers: .*gpt-5\.6-sol/);
+      assert.doesNotMatch(a._captured.error[1], /clear the model/);
     });
   }
 
@@ -581,6 +585,13 @@ describe('KiroAdapter — refusals and failures', () => {
     assert.match(a._captured.error[0], /list-models/);
     assert.match(a._captured.error[0], /is not available/);
     assert.deepEqual(a._captured.response, []);
+  });
+
+  it('does not tell an agent with no model set to clear it', async () => {
+    const a = makeAdapter({ scenario: 'prompt_model_error' });
+    await send(a);
+    assert.match(a._captured.error[0], /automatic model choice.*Pick a specific model.*list-models/);
+    assert.doesNotMatch(a._captured.error[0], /clear the model/);
   });
 
   it('tells a signed-out user how to sign in', async () => {
