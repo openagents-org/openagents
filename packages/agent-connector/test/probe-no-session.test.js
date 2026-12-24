@@ -32,14 +32,16 @@ after(() => {
 
 /**
  * A stand-in CLI that logs each run's arguments and "saves a session" unless
- * told not to. `old` rejects the no-session flag, after printing `warns`;
+ * told not to. `old` rejects the no-session flag, after printing `warns`,
+ * in the words the real CLI used or in `says`;
  * `fail` is what a run prints, on `to`, before exiting 1.
  */
-function fakeCli(type, { old = false, warns = '', fail = '', to = 'stderr' } = {}) {
+function fakeCli(type, { old = false, warns = '', fail = '', to = 'stderr', says = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-session-'));
   dirs.push(dir);
   const script = path.join(dir, 'cli.js');
-  const [text, exit] = UNKNOWN[type](FLAG[type]);
+  const [seen, exit] = UNKNOWN[type](FLAG[type]);
+  const text = says === null ? seen : says;
   fs.writeFileSync(script, `
 const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2);
@@ -118,6 +120,38 @@ for (const type of Object.keys(FLAG)) {
         const r = await probe(type, cli);
         assert.equal(r.ok, true, JSON.stringify(r));
         assert.equal(cli.runs().length, 2);
+      }
+    });
+
+    // Only two wordings were seen in the field. A version that says it another
+    // way must still pass its test, not read as broken.
+    it('still tests a CLI that words its refusal differently', async () => {
+      const name = FLAG[type].replace(/^-+/, '');
+      for (const text of [
+        `Error: unknown option '${FLAG[type]}'\n`,
+        `error: unknown option \`${FLAG[type]}'\n`,
+        `error: unrecognized option '${FLAG[type]}'\n`,
+        `Unknown argument: ${name}\n`,
+        `error: Found argument '${FLAG[type]}' which wasn't expected, or isn't valid in this context\n`,
+      ]) {
+        const cli = fakeCli(type, { old: true, says: text });
+        const r = await probe(type, cli);
+        assert.equal(r.ok, true, `${text} ${JSON.stringify(r)}`);
+        assert.equal(cli.runs().length, 2, text);
+      }
+    });
+
+    it('does not run twice when a server refuses with parser-like words', async () => {
+      for (const fail of [
+        `API Error: 400 unknown option ${FLAG[type]}`,
+        `request failed with status 400: unknown argument ${FLAG[type]}`,
+        `{"error":"unknown option ${FLAG[type]}"}`,
+      ]) {
+        const cli = fakeCli(type, { fail });
+        const r = await probe(type, cli);
+        assert.equal(r.ok, false, fail);
+        assert.equal(cli.runs().length, 1, fail);
+        assert.equal(cli.sessions(), 0);
       }
     });
 

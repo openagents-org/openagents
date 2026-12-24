@@ -997,13 +997,26 @@ function withoutSession(type, args) {
  * the flag; running that again would ask the model twice and save the session
  * after all. Warnings can come before the parser's line: Codex 0.92's
  * "WARNING: proceeding, even though we could not update PATH", Node's own.
+ *
+ * Those two wordings are the ones seen; a version that words it differently
+ * ("Error: unknown option", "Unknown argument: no-session-persistence",
+ * "Found argument '--ephemeral' which wasn't expected") must not fail its
+ * test for it, so the first line counts when it names the flag and says an
+ * option or argument is unknown. What a server said never counts: Codex
+ * prefixes it "ERROR: ", and it comes with a status code or as JSON.
  */
+const PARSER_REFUSAL = /\b(?:unknown|unexpected|unrecogni[sz]ed|invalid|unsupported|no such)\b[^.:]{0,24}\b(?:option|argument|arguments|flag|switch)\b|wasn't expected/i;
 function refusedSessionFlag(type, res) {
   if (res.code === 0 || res.timedOut || res.spawnError) return false;
   const flag = NO_SESSION_FLAG[type];
   const first = stripCliNoise(res.stderr).split('\n').map((l) => l.trim())
     .find((l) => l && !/^warning:/i.test(l));
-  return first === `error: unexpected argument '${flag}' found` || first === `error: unknown option '${flag}'`;
+  if (!first || first.length > 200) return false;
+  // A server's words, quoted by a CLI that took the flag.
+  if (/^ERROR:/.test(first) || /^API Error\b/i.test(first) || first.includes('{') || /\b[45]\d\d\b/.test(first)) return false;
+  const name = flag.replace(/^-+/, '');
+  const named = first.includes(flag) || new RegExp(`(?:^|[^\\w-])${name}(?:$|[^\\w-])`).test(first);
+  return named && PARSER_REFUSAL.test(first);
 }
 
 /** Run a CLI to completion with a hard timeout. Never rejects. */
