@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
     getIssue: vi.fn(),
     createIssue: vi.fn(),
     updateIssue: vi.fn(),
+    setIssueAgentSharing: vi.fn(),
     commentOnIssue: vi.fn(),
     removeIssueAgent: vi.fn(),
     linkIssueThread: vi.fn(),
@@ -107,6 +108,13 @@ const issue: IssueDetail = {
   threads: [],
   participants: [{ source: 'human:alice-id', name: 'Alice' }, { source: 'openagents:research-agent', name: 'Research agent' }],
 };
+/** What PATCH answers: the issue as stored, whose `participants` lack its creator and thread agents. */
+const savedIssue = (input: object) => ({ ...issue, participants: [], comments: undefined, threads: undefined, ...input });
+/** What POST /comments answers. */
+const savedComment = (content = '', id = 'comment-1') => ({
+  id, author: 'human:alice-id', author_name: 'Alice', content, kind: 'comment', source_event_id: null,
+  file_ids: [], created_at: '2026-10-07T12:05:00Z',
+});
 let root: Root;
 let host: HTMLDivElement;
 const button = (text: string) =>
@@ -175,7 +183,10 @@ beforeEach(() => {
   });
   mocks.api.getIssue.mockResolvedValue(issue);
   mocks.api.createIssue.mockResolvedValue(issue);
-  mocks.api.commentOnIssue.mockResolvedValue({ id: 'comment-1' });
+  mocks.api.commentOnIssue.mockImplementation((_id: string, input: { content?: string }) => Promise.resolve(savedComment(input.content)));
+  mocks.api.updateIssue.mockImplementation((_id: string, input: object) => Promise.resolve(savedIssue(input)));
+  mocks.api.setIssueAgentSharing.mockResolvedValue(undefined);
+  mocks.ws.refreshAgents.mockResolvedValue(undefined);
   mocks.api.removeIssueAgent.mockResolvedValue(undefined);
   mocks.api.deleteIssue.mockResolvedValue(undefined);
   mocks.confirm.mockResolvedValue(true);
@@ -649,7 +660,7 @@ it.each([
 
 it('clears a saved comment and reports delivery failure without inviting a duplicate submission', async () => {
   await openIssue();
-  mocks.api.commentOnIssue.mockResolvedValueOnce({ id: 'saved', dispatch_error: 'Comment saved; delivery failed' });
+  mocks.api.commentOnIssue.mockResolvedValueOnce({ ...savedComment('@research-agent investigate', 'saved'), dispatch_error: 'Comment saved; delivery failed' });
   await fill(host.querySelector('textarea')!, '@research-agent investigate');
   await click(button('Comment'));
   expect(host.querySelector('textarea')!.value).toBe('');
@@ -734,6 +745,83 @@ it.each(['metaKey', 'ctrlKey'] as const)('sends an issue comment with %s + Enter
   expect(textarea.value).toBe('');
   await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', [modifier]: true, bubbles: true })); });
   expect(mocks.api.commentOnIssue).toHaveBeenCalledTimes(1);
+});
+
+/** Leaves every later reread of the issue unanswered, as on a slow connection. */
+const neverReread = () => mocks.api.getIssue.mockReturnValue(new Promise(() => {}));
+const picker = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!;
+async function choose(trigger: HTMLButtonElement, name: string) {
+  await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === name)!);
+}
+
+it('shows a saved status at once and keeps everyone on the issue, without waiting for the reread', async () => {
+  await openIssue();
+  neverReread();
+  const status = picker('button[role="combobox"][id^="issue-status-"]');
+  await choose(status, 'Paused');
+  expect(status.textContent).toBe('Paused');
+  expect(status.disabled).toBe(false);
+  // The response lists participants as stored: here, nobody.
+  const participants = host.querySelector('section[aria-label="Participants"]')!;
+  expect(participants.textContent).toContain('Alice');
+  expect(participants.textContent).toContain('Research agent');
+  // A second change needn't wait for the first one's reread either.
+  await choose(status, 'Closed');
+  expect(mocks.api.updateIssue).toHaveBeenLastCalledWith('issue-1', expect.objectContaining({ status: 'closed' }));
+  expect(status.textContent).toBe('Closed');
+});
+
+it('drops a reread from before a later change', async () => {
+  await openIssue();
+  let answer: (value: IssueDetail) => void = () => {};
+  mocks.api.getIssue.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockReturnValue(new Promise(() => {}));
+  const status = picker('button[role="combobox"][id^="issue-status-"]');
+  await choose(status, 'Paused');
+  await choose(status, 'Closed');
+  await act(async () => answer({ ...issue, status: 'paused' }));
+  expect(status.textContent).toBe('Closed');
+});
+
+it('keeps the old status and frees the control when saving fails', async () => {
+  await openIssue();
+  mocks.api.updateIssue.mockRejectedValueOnce(new Error('Not allowed'));
+  const status = picker('button[role="combobox"][id^="issue-status-"]');
+  await choose(status, 'Paused');
+  expect(host.textContent).toContain('Not allowed');
+  expect(status.textContent).toBe('Open');
+  expect(status.disabled).toBe(false);
+});
+
+it('shows a posted comment at once, once, also when its agent could not be asked', async () => {
+  await openIssue();
+  neverReread();
+  const textarea = host.querySelector('textarea')!;
+  await fill(textarea, 'First thought');
+  await click(button('Comment'));
+  const count = (text: string) => host.textContent!.split(text).length - 1;
+  expect(count('First thought')).toBe(1);
+  expect(textarea.value).toBe('');
+  mocks.api.commentOnIssue.mockResolvedValueOnce({ ...savedComment('@research-agent look', 'comment-2'), dispatch_error: 'Not asked to work' });
+  await fill(textarea, '@research-agent look');
+  await click(button('Comment'));
+  expect(count('@research-agent look')).toBe(1);
+  expect(host.textContent).toContain('Not asked to work');
+});
+
+it('saves agent sharing and removes an agent without waiting for the workspace to reload', async () => {
+  await openIssue();
+  neverReread();
+  mocks.ws.refreshAgents.mockReturnValue(new Promise(() => {}));
+  const sharing = picker('button[role="combobox"][aria-labelledby^="issue-sharing-"]');
+  const mode = t('threadSettings.sharingApproval');
+  await choose(sharing, mode);
+  expect(mocks.api.setIssueAgentSharing).toHaveBeenCalledWith('issue-1', 'approval');
+  expect(mocks.ws.refreshAgents).toHaveBeenCalledTimes(1);
+  expect(sharing.textContent).toBe(mode);
+  expect(sharing.disabled).toBe(false);
+  await click(host.querySelector('[aria-label="Remove Research agent from issue"]')!);
+  expect(host.querySelector('section[aria-label="Participants"]')!.textContent).not.toContain('Research agent');
 });
 
 it('saves labels and paused status in issue details', async () => {

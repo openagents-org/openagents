@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { AddIssueParticipants } from './add-issue-participants';
 import { IssueProperties } from './issue-properties';
-import type { IssueMutate } from './use-issue-detail';
+import { withSavedFields, type IssueMutate } from './use-issue-detail';
 import { IssueAvatar, StatusIcon, authorName, errorMessage, statuses, statusKeys, useIssueTime } from './issue-ui';
 
 interface IssueDetailHeaderProps {
@@ -56,7 +56,7 @@ export function IssueDetailHeader({ id, issue, busy, mutate, identity, people, p
     <header className="mb-8">
       <div className="mb-3 flex items-center gap-2">
         <Select value={issue.status} disabled={busy}
-          onValueChange={value => void mutate(() => workspaceApi.updateIssue(id, { status: value as IssueStatus, ...identity }))}>
+          onValueChange={value => void mutate(() => workspaceApi.updateIssue(id, { status: value as IssueStatus, ...identity }), { apply: withSavedFields })}>
           <SelectTrigger size="sm" id={`issue-status-${id}`} aria-label={t('issues.status')} className="text-xs font-medium">
             <SelectValue />
           </SelectTrigger>
@@ -82,11 +82,18 @@ export function IssueDetailHeader({ id, issue, busy, mutate, identity, people, p
       </div>
       <div className="mt-3 flex flex-col gap-2 border-y border-border/60 py-2">
         <div className="grid grid-cols-1 items-center gap-x-5 gap-y-1 sm:grid-cols-2">
-          <IssueProperties issue={issue} busy={busy} update={values => void mutate(() => workspaceApi.updateIssue(id, { ...values, ...identity }))} />
+          <IssueProperties issue={issue} busy={busy} update={values => void mutate(() => workspaceApi.updateIssue(id, { ...values, ...identity }), { apply: withSavedFields })} />
           <div className="flex min-w-0 items-center gap-2">
             <span id={`issue-sharing-${id}`} className="shrink-0 text-xs font-medium text-muted-foreground">{t('threadSettings.shareMyAgents')}</span>
             <Select value={issue.agent_sharing_mode || 'no'} disabled={busy}
-              onValueChange={value => void mutate(async () => { await workspaceApi.setIssueAgentSharing(id, value as 'no' | 'yes' | 'approval'); await refreshAgents(); })}>
+              onValueChange={value => {
+                const mode = value as 'no' | 'yes' | 'approval';
+                void mutate(() => workspaceApi.setIssueAgentSharing(id, mode), {
+                  apply: current => ({ ...current, agent_sharing_mode: mode }),
+                  // Rereads the whole workspace, which can take seconds; nothing here waits on it.
+                  onSuccess: () => { void refreshAgents().catch(() => {}); },
+                });
+              }}>
               <SelectTrigger size="sm" aria-labelledby={`issue-sharing-${id}`} className="min-w-0 flex-1 border-transparent text-xs hover:border-input">
                 <SelectValue />
               </SelectTrigger>
@@ -120,7 +127,9 @@ export function IssueDetailHeader({ id, issue, busy, mutate, identity, people, p
                 {person.startsWith('openagents:') && <WithTooltip label={t('issues.removeAgent', { name })}><Button variant="ghost" size="icon-xs" disabled={busy}
                       className="-my-1 -mr-1.5 rounded-full text-muted-foreground"
                       aria-label={t('issues.removeAgent', { name })}
-                      onClick={() => void mutate(() => workspaceApi.removeIssueAgent(id, person.slice('openagents:'.length)))}><X /></Button></WithTooltip>}
+                      onClick={() => void mutate(() => workspaceApi.removeIssueAgent(id, person.slice('openagents:'.length)), {
+                        apply: current => ({ ...current, participants: current.participants.filter(item => item.source !== person) }),
+                      })}><X /></Button></WithTooltip>}
               </Badge>;
             })}
           </div>}

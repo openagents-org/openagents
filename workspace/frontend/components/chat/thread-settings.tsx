@@ -52,8 +52,13 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   // Which picker the "+ Add" beside a list heading opened, if any.
   const [addKind, setAddKind] = useState<'human' | 'agent' | null>(null);
   const { refreshAgents, currentUser } = useWorkspace();
-  const [iconDraft, setIconDraft] = useState(session.icon || '');
-  useEffect(() => { setIconDraft(session.icon || ''); }, [session.icon, open]);
+  // The saved icon, shown at once; the session itself catches up with the next refresh.
+  const [icon, setIcon] = useState(session.icon || '');
+  const [iconDraft, setIconDraft] = useState(icon);
+  useEffect(() => { setIcon(session.icon || ''); }, [session.sessionId, session.icon]);
+  useEffect(() => { setIconDraft(icon); }, [icon, open]);
+  // Rereads the whole workspace, which can take seconds: never keep the controls waiting for it.
+  const refreshInBackground = () => { void refreshAgents().catch(() => {}); };
   const owner = participants?.owner_email || threadOwnerEmail(session);
   const ownerPerson = participants?.humans.find(person => person.email.toLowerCase() === owner?.toLowerCase());
   const access = useThreadAccess(session.sessionId);
@@ -94,10 +99,10 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
     );
   };
 
-  const saveIcon = async (icon: string | null) => {
+  const saveIcon = async (next: string | null) => {
     if (busy) return;
     setBusy(true);
-    try { await workspaceApi.updateChannelAccess(session.sessionId, { icon }); await refreshAgents(); setIconDraft(icon || ''); }
+    try { await workspaceApi.updateChannelAccess(session.sessionId, { icon: next }); setIcon(next || ''); refreshInBackground(); }
     catch { toast.error(t('threadSettings.iconFailed')); }
     finally { setBusy(false); }
   };
@@ -109,7 +114,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
       await workspaceApi.updateChannelAccess(session.sessionId, kind === 'people' ? { participantsCanInvite: value } : { membersCanAddAgents: value });
       setParticipants(previous => previous ? { ...previous, [kind === 'people' ? 'participants_can_invite' : 'members_can_add_agents']: value } : previous);
       window.dispatchEvent(new CustomEvent(THREAD_PARTICIPANTS_CHANGED, { detail: session.sessionId }));
-      await refreshAgents().catch(() => {});
+      refreshInBackground();
     } catch { toast.error(t('threadAccess.switchFailed')); }
     finally { setBusy(false); }
   };
@@ -121,7 +126,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
       await workspaceApi.setThreadAgentSharing(session.sessionId, mode);
       setParticipants(previous => previous ? { ...previous, sharing_my_agents: mode === 'yes', agent_sharing_mode: mode } : previous);
       window.dispatchEvent(new CustomEvent(THREAD_PARTICIPANTS_CHANGED, { detail: session.sessionId }));
-      await refreshAgents().catch(() => {});
+      refreshInBackground();
     } catch { toast.error(t('threadAccess.switchFailed')); }
     finally { setBusy(false); }
   };
@@ -137,7 +142,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
         agents: kind === 'agent' ? previous.agents.filter(agent => agent.agent_name !== id) : previous.agents,
       } : previous);
       window.dispatchEvent(new CustomEvent(THREAD_PARTICIPANTS_CHANGED, { detail: session.sessionId }));
-      await refreshAgents().catch(() => {});
+      refreshInBackground();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('threadSettings.removeFailed'));
     } finally { setBusy(false); }
@@ -163,13 +168,13 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
               <p className="truncate text-sm font-medium">{session.title}</p>
               {owner && currentUser.id.toLowerCase() === owner.toLowerCase() && <Field>
                 <FieldLabel htmlFor="thread-icon">{t('threadSettings.icon')}</FieldLabel>
-                <ToggleGroup type="single" variant="outline" size="lg" spacing={1} className="flex-wrap" value={session.icon || ''} disabled={busy} onValueChange={icon => { if (icon) void saveIcon(icon); }}>
-                  {THREAD_ICONS.map(icon => <ToggleGroupItem key={icon} value={icon} aria-label={icon} className="text-lg">{icon}</ToggleGroupItem>)}
+                <ToggleGroup type="single" variant="outline" size="lg" spacing={1} className="flex-wrap" value={icon} disabled={busy} onValueChange={value => { if (value) void saveIcon(value); }}>
+                  {THREAD_ICONS.map(value => <ToggleGroupItem key={value} value={value} aria-label={value} className="text-lg">{value}</ToggleGroupItem>)}
                 </ToggleGroup>
                 <div className="flex gap-2">
                   <Input id="thread-icon" aria-label={t('threadSettings.icon')} maxLength={32} value={iconDraft} onChange={e => setIconDraft(e.target.value)} className="min-w-0 flex-1" />
                   <Button disabled={busy || !iconDraft.trim()} onClick={() => void saveIcon(iconDraft.trim())}>{t('common.save')}</Button>
-                  <Button variant="outline" disabled={busy || !session.icon} onClick={() => void saveIcon(null)}>{t('threadSettings.resetIcon')}</Button>
+                  <Button variant="outline" disabled={busy || !icon} onClick={() => void saveIcon(null)}>{t('threadSettings.resetIcon')}</Button>
                 </div>
               </Field>}
               <Field orientation="horizontal" className="justify-between">

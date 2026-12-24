@@ -39,7 +39,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Element.prototype.scrollIntoView = vi.fn();
   api.getIssue.mockResolvedValue(issue);
-  api.commentOnIssue.mockResolvedValue({});
+  api.commentOnIssue.mockResolvedValue({ id: 'reply', author: 'human:alice@example.com', author_name: 'Alice', content: '@coder ', kind: 'comment', source_event_id: null, created_at: '2026-10-26T00:01:00Z' });
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); });

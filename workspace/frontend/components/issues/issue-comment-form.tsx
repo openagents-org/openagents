@@ -75,9 +75,16 @@ export function IssueCommentForm({ id, busy, busyRef, mutate, identity, userName
               ...(replyTo ? { reply_to_event_id: replyTo.eventId } : {}),
               ...identity,
             });
+            // Saved all the same: the comment below is shown, only the agent was not asked.
             if (result.dispatch_error) onDispatchError(result.dispatch_error);
+            return result;
           },
-          () => { setComment(''); setReplyTo(null); setFiles([]); resetPicker(); },
+          {
+            apply: (current, saved) => current.comments.some((c) => c.id === saved.id)
+              ? current
+              : { ...current, comments: [...current.comments, saved] },
+            onSuccess: () => { setComment(''); setReplyTo(null); setFiles([]); resetPicker(); },
+          },
         );
       }}
     >
