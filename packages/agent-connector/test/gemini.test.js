@@ -119,6 +119,32 @@ describe('GeminiAdapter — what a run posts', () => {
     assert.deepEqual(a.posted.response, ['All done']);
   });
 
+  it('masks the workspace token in a posted tool command', async () => {
+    const a = makeAdapter();
+    a.token = 'wsTokenValue1234567890';
+    script = [{ events: [
+      { type: 'tool_use', tool_name: 'run_shell_command', parameters: { command: `curl -H "X-Workspace-Token: ${a.token}" https://x` } },
+      { type: 'result', status: 'success' },
+    ] }];
+    await a._handleMessage(MSG);
+    const posted = a.posted.status.find((t) => t.includes('curl'));
+    assert.ok(posted && !posted.includes(a.token), String(posted));
+  });
+
+  it('keeps an attachment path readable, and never cuts a token in half', async () => {
+    const a = makeAdapter();
+    a.token = 'wsTokenValue1234567890';
+    const file = '/home/me/.openagents/attachments/633d46a8-0000-4000-8000-000000000001/bot-0a1b2c3d/0123456789abcdef/1a2b3c4d-shot.png';
+    script = [{ events: [
+      { type: 'tool_use', tool_name: 'read_file', parameters: { file_path: file } },
+      { type: 'tool_use', tool_name: 'odd', parameters: { a: 'x'.repeat(130), b: a.token } },
+      { type: 'result', status: 'success' },
+    ] }];
+    await a._handleMessage(MSG);
+    assert.ok(a.posted.status.includes(`read_file › ${file}`), a.posted.status.join());
+    assert.ok(!a.posted.status.some((t) => t.includes('wsToken')), a.posted.status.join());
+  });
+
   it('runs with the working directory trusted, unless the agent says otherwise', async () => {
     const a = makeAdapter();
     script = [{ events: [{ type: 'result', status: 'success' }] }];

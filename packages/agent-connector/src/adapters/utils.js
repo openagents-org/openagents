@@ -51,6 +51,16 @@ function generateSessionTitle(message, maxWords = 6) {
 }
 
 /**
+ * A workspace file name as a local one: its last part, with only letters,
+ * digits and ._- left, because it also goes unquoted into shell commands. The
+ * end is kept when it is long, for the extension.
+ */
+function localFileName(name) {
+  const base = String(name || '').split(/[\\/]/).pop() || 'attachment';
+  return [...base.replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_').replace(/^\.+/, '_')].slice(-60).join('');
+}
+
+/**
  * Format attachment metadata into text to append to an agent prompt.
  *
  * `tokenExpr` is the SHELL EXPRESSION the agent should use for the workspace
@@ -81,8 +91,10 @@ function formatAttachmentsForPrompt(
   const lines = ['\n[Attached files]'];
   for (const att of attachments) {
     const filename = att.filename || 'unknown';
-    const fileId = att.fileId || '';
-    const contentType = att.contentType || '';
+    // The web sends camelCase; tasks, server-posted files and agents' own
+    // replies carry the API's snake_case.
+    const fileId = att.fileId || att.file_id || '';
+    const contentType = att.contentType || att.content_type || '';
     if (toolMode === 'skills') {
       const base = endpoint ? String(endpoint).replace(/\/+$/, '') : '{WORKSPACE_API}';
       const url = att.url || `${base}/v1/files/${fileId}`;
@@ -90,7 +102,10 @@ function formatAttachmentsForPrompt(
       const tmpDir = isWindows ? '$env:TEMP' : '/tmp';
       // A web upload's filename is its workspace path (uploaded_files/<stamp>_<name>)
       // and curl -o does not create folders, so that download failed with exit 23.
-      const localName = filename.split(/[\\/]/).pop() || fileId || 'attachment';
+      const lastPart = filename.split(/[\\/]/).pop() || fileId;
+      const cleaned = localFileName(lastPart);
+      // Two names can become one when cleaned: the id then keeps them apart.
+      const localName = cleaned === lastPart ? cleaned : `${localFileName(fileId).slice(0, 12)}-${cleaned}`;
       if (contentType.startsWith('image/')) {
         lines.push(
           `- Image: ${filename} (file_id: ${fileId}) — ` +
@@ -409,6 +424,7 @@ module.exports = {
   decodeConsoleOutput,
   generateSessionTitle,
   formatAttachmentsForPrompt,
+  localFileName,
   redactSecrets,
   maskSecretValues,
   secretValues,

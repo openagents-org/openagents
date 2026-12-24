@@ -25,9 +25,10 @@ const { spawn, resolveWslBinary, isWslBinary } = require('../wsl');
 const BaseAdapter = require('./base');
 const { whereBinary } = require('../paths');
 const { isWindowsShim, nativeExeFor } = require('./windows-shim');
-const { formatAttachmentsForPrompt, SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
+const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
+const { saveAttachments } = require('./attachment-files');
 const {
   agyPromptFitsArgv,
   agyStdinMessage,
@@ -246,7 +247,8 @@ class AntigravityAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = formatAttachmentsForPrompt(attachments);
+    const attText = await saveAttachments(this, msg.sessionId || this.channelName, attachments,
+      () => this._findAgyBinary());
     if (attText) {
       content = content ? content + attText : attText.trim();
     }
@@ -321,7 +323,7 @@ class AntigravityAdapter extends BaseAdapter {
           proc.stdin.end(agyStdinMessage(stdinPrompt));
         }
 
-        const run = new AgyRunState();
+        const run = new AgyRunState({ mask: (text) => this._redact(text) });
         let stderrBuf = '';
         let stderrAtStop = null; // what agy had said when we stopped it
         let lineBuffer = '';
@@ -378,7 +380,7 @@ class AntigravityAdapter extends BaseAdapter {
               } else if (action.type === 'thinking') {
                 try { await this.sendThinking(msgChannel, action.text); } catch {}
               } else if (action.type === 'tool') {
-                try { await this.sendStatus(msgChannel, `${action.name} › ${action.preview}`); } catch {}
+                try { await this.sendStatus(msgChannel, this._redact(`${action.name} › ${action.preview}`)); } catch {}
               }
               // 'result' is read from `run` after exit.
               if (action.type === 'result' && stdinPrompt) {
