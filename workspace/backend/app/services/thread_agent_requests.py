@@ -109,12 +109,15 @@ def shared_agent_names(db, workspace_id):
     ).scalars().all())
 
     from app.models import Issue, IssueAgentSharing
-    from app.routers.issues import _participants, _linked_channels
+    from app.routers.issues import _participant_sources
     settings = db.execute(select(IssueAgentSharing, Issue).join(Issue, Issue.id == IssueAgentSharing.issue_id)
         .where(Issue.workspace_id == str(workspace_id), IssueAgentSharing.mode.in_(["yes", "approval"]))).all()
+    if not settings:
+        return shared
     members = db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == str(workspace_id), WorkspaceMember.status != "removed")).scalars().all()
+    rosters = _participant_sources(db, {issue.id: issue for _, issue in settings}.values())
     for setting, issue in settings:
-        roster = {person["source"] for person in _participants(db, issue, _linked_channels(db, issue))}
+        roster = rosters[issue.id]
         if f"human:{setting.owner_email}" not in roster:
             continue
         shared.update(member.agent_name for member in members

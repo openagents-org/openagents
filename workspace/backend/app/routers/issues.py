@@ -409,42 +409,46 @@ def issue_signal_channel(issue_id) -> str:
 
 
 def _signal_people(db, workspace, issue, actor, emails, kind, title, message):
-    """File personal unread signals about an issue; never to the actor."""
-    from app.services.people_notify import _is_member
-    from app.services.notify import notify
+    """File personal unread signals about an issue; never to the actor.
+
+    However many people are told, they are looked up in one query each for
+    membership and unread rows, and new rows are filed in one."""
+    from app.services.access_model import workspace_member_emails
+    from app.services.notify import notify_each
 
     me = actor.removeprefix("human:").lower()
-    sent = set()
-    for email in sorted({e.lower() for e in emails if e and "@" in e} - {me}):
-        if not _is_member(db, workspace, email):
-            continue
-        sent.add(email)
-        # Activity collapses into the person's one unread row for the issue;
-        # mentions stay individual so each can be found.
-        latest = db.execute(select(NotificationRecord).where(
+    sent = workspace_member_emails(db, workspace, {e.lower() for e in emails if e and "@" in e} - {me})
+    if not sent:
+        return sent
+    # Activity collapses into the person's one unread row for the issue;
+    # mentions stay individual so each can be found.
+    unread = {}
+    if kind == "issue":
+        for row in db.execute(select(NotificationRecord).where(
             NotificationRecord.workspace_id == str(workspace.id),
-            NotificationRecord.recipient_email == email,
+            NotificationRecord.recipient_email.in_(sent),
             NotificationRecord.channel_name == issue_signal_channel(issue.id),
             NotificationRecord.kind == "issue",
             NotificationRecord.is_read.is_(False),
             NotificationRecord.status == "active",
-        ).limit(1)).scalar_one_or_none() if kind == "issue" else None
-        if latest is not None:
-            latest.title, latest.message, latest.created_by = title, message, actor
-            latest.created_at = datetime.now(timezone.utc)
-            continue
-        notify(
-            db, str(workspace.id),
-            source=actor,
-            kind=kind,
-            recipient_email=email,
-            channel_name=issue_signal_channel(issue.id),
-            title=title,
-            message=message,
-            reason="mention",
-            # Phones open `channel` as a thread; an issue id would not resolve.
-            push=False,
-        )
+        ).order_by(NotificationRecord.created_at)).scalars():
+            unread[row.recipient_email] = row
+    # Changed through the ORM rather than one bulk UPDATE: the flush also cleans
+    # the text (db_text) and tells open pages to reread (agent_stream).
+    for latest in unread.values():
+        latest.title, latest.message, latest.created_by = title, message, actor
+        latest.created_at = datetime.now(timezone.utc)
+    notify_each(
+        db, str(workspace.id), sorted(sent - unread.keys()),
+        source=actor,
+        kind=kind,
+        channel_name=issue_signal_channel(issue.id),
+        title=title,
+        message=message,
+        reason="mention",
+        # Phones open `channel` as a thread; an issue id would not resolve.
+        push=False,
+    )
     return sent
 
 
@@ -834,12 +838,14 @@ def get_issue(
     # private thread content into a workspace-visible IssueComment record.
     discussion = _discussion_entries(db, issue, channels)
     _attach_comment_files(db, workspace, viewer, discussion)
-    from app.services.approvals import serialize_with_owner
-    for approval in db.execute(select(ApprovalRequest).where(ApprovalRequest.workspace_id == workspace.id,
-            ApprovalRequest.channel_name.in_(names), ApprovalRequest.kind == "issue_agent_request")).scalars():
+    from app.services.approvals import serialize_many
+    approvals = db.execute(select(ApprovalRequest).where(ApprovalRequest.workspace_id == workspace.id,
+        ApprovalRequest.channel_name.in_(names), ApprovalRequest.kind == "issue_agent_request")).scalars().all() if names else []
+    cards = serialize_many(db, str(workspace.id), approvals) if approvals else []
+    for approval, card in zip(approvals, cards):
         discussion.append({"id": approval.id, "author": "system:approval", "author_name": "Approval",
             "kind": "approval", "content": approval.action, "source_event_id": None,
-            "created_at": _iso(approval.created_at), "approval": serialize_with_owner(db, approval)})
+            "created_at": _iso(approval.created_at), "approval": card})
     discussion.sort(key=lambda item: (item["created_at"], item["id"]))
     from app.services.thread_agent_requests import issue_request_access_many
     participants = [dict(person) for person in _participants(db, issue, channels)]
@@ -1074,7 +1080,9 @@ def add_comment(
     if not content and not file_ids:
         raise HTTPException(422, "Comment cannot be empty")
     targets = []
-    if kind == "comment" and actor.startswith("human:"):
+    # Only a mention or a reply asks an agent for work; an ordinary comment
+    # needs none of the lookups that decide which agent.
+    if kind == "comment" and actor.startswith("human:") and ("@" in content or body.reply_to_event_id):
         viewer = _viewer(db, workspace, x_workspace_token, authorization)
         visible = [c for c in _linked_channels(db, issue) if _can_see(db, workspace, viewer, c.name)]
         roster = {p["source"].removeprefix("openagents:") for p in _participants(db, issue, visible) if p["source"].startswith("openagents:")}
@@ -1307,27 +1315,30 @@ def add_participants(
     already = _issue_people(issue)
     # Validate the entire selection before changing the saved roster. Adding
     # an agent here is passive: only the explicit start-work endpoint routes it.
-    for person in body.participants:
-        identity = person.id.strip()
-        if person.kind == "human":
-            identity = identity.lower()
-            member = db.execute(select(User).join(WorkspaceMembership).where(
-                WorkspaceMembership.workspace_id == workspace.id,
-                func.lower(User.email) == identity,
-            )).scalar_one_or_none()
-            source = f"human:{identity}"
-        else:
-            from app.services.personal_assistant import require_group_agent
-            require_group_agent(db, workspace.id, identity)
-            member = db.execute(select(WorkspaceMember).where(
-                WorkspaceMember.workspace_id == workspace.id,
-                WorkspaceMember.agent_name == identity,
-                WorkspaceMember.status != "removed",
-            )).scalar_one_or_none()
-            source = f"openagents:{identity}"
-        if member is None:
+    picked = [(p.kind, p.id.strip().lower() if p.kind == "human" else p.id.strip()) for p in body.participants]
+    emails = {identity for kind, identity in picked if kind == "human"}
+    agents = {identity for kind, identity in picked if kind == "agent"}
+    names = {}
+    if emails:
+        for user in db.execute(select(User).join(WorkspaceMembership).where(
+            WorkspaceMembership.workspace_id == workspace.id, func.lower(User.email).in_(emails),
+        )).scalars():
+            names[f"human:{user.email.lower()}"] = user.display_name or user.email.lower()
+    if agents:
+        from app.services.personal_assistant import require_group_agent
+        for name in agents:
+            require_group_agent(db, workspace.id, name)
+        for agent in db.execute(select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace.id,
+            WorkspaceMember.agent_name.in_(agents),
+            WorkspaceMember.status != "removed",
+        )).scalars():
+            names[f"openagents:{agent.agent_name}"] = agent.display_name or agent.agent_name
+    for kind, identity in picked:
+        source = f"{'human' if kind == 'human' else 'openagents'}:{identity}"
+        if source not in names:
             raise HTTPException(422, "Choose an existing workspace member or agent")
-        participants[source] = {"source": source, "name": member.display_name or identity}
+        participants[source] = {"source": source, "name": names[source]}
     issue.participants = list(participants.values())
     issue.updated_at = datetime.now(timezone.utc)
     user = resolve_current_user(db, authorization)

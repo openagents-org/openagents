@@ -265,6 +265,20 @@ def role_for_email(db: Session, workspace: Workspace, email: Optional[str]) -> O
     return None
 
 
+def workspace_member_emails(db: Session, workspace: Workspace, emails: Iterable[str]) -> Set[str]:
+    """Which of these addresses belong to the workspace: those role_for_email
+    gives a role, for any number of people in one query."""
+    emails = {_norm(e) for e in emails} - {None}
+    if not emails:
+        return set()
+    joined = set(db.execute(
+        select(User.email)
+        .join(WorkspaceMembership, WorkspaceMembership.user_id == User.id)
+        .where(WorkspaceMembership.workspace_id == workspace.id, User.email.in_(emails))
+    ).scalars().all())
+    return joined | (emails & {_norm(workspace.creator_email), *(c.email for c in workspace.collaborators or [])})
+
+
 def can_manage_thread_settings(db, principal, channel):
     """Normal thread controls require ownership or an admin who has joined."""
     if principal.machine:

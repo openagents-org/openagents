@@ -9,10 +9,11 @@ existed each of them wrote a `NotificationRecord` and stopped, so the message
 only ever arrived if the user happened to open the app and look — the one
 condition under which they did not need telling.
 
-`notify()` is deliberately the only way in. Four call sites wrote those records
-before, and adding "…and also push" to each of them guarantees the fifth one
-forgets; making the insert and the push the same call means a producer cannot
-file a notification that silently never leaves the database.
+`notify()` (and `notify_each()`, for several people at once) is deliberately the
+only way in. Four call sites wrote those records before, and adding "…and also
+push" to each of them guarantees the fifth one forgets; making the insert and
+the push the same call means a producer cannot file a notification that
+silently never leaves the database.
 
 ## Ordering
 
@@ -88,7 +89,33 @@ def notify(
     justify a phone buzzing — worth finding later, not worth interrupting
     anyone for.
     """
-    record = NotificationRecord(
+    return notify_each(
+        db, workspace_id, [recipient_email], source=source, title=title, message=message,
+        priority=priority, channel_name=channel_name, thread_id=thread_id, link_url=link_url,
+        reason=reason, push=push, kind=kind, action_ref=action_ref,
+    )[0]
+
+
+def notify_each(
+    db,
+    workspace_id: str,
+    recipients: list[str | None],
+    *,
+    source: str,
+    title: str,
+    message: str,
+    priority: str = "normal",
+    channel_name: str | None = None,
+    thread_id: str | None = None,
+    link_url: str | None = None,
+    reason: str | None = None,
+    push: bool = True,
+    kind: str | None = None,
+    action_ref: str | None = None,
+) -> list[NotificationRecord]:
+    """`notify()` the same thing to several people, each with a record of their
+    own, in one round trip to the database."""
+    records = [NotificationRecord(
         workspace_id=str(workspace_id),
         created_by=source,
         title=title,
@@ -100,34 +127,34 @@ def notify(
         recipient_email=(recipient_email or "").strip().lower() or None,
         kind=kind,
         action_ref=action_ref,
-    )
-    db.add(record)
+    ) for recipient_email in recipients]
+    db.add_all(records)
     # Needed before the hook is armed: the id is what the phone uses to open
     # this exact notification, and it does not exist until the INSERT lands.
     db.flush()
 
     if not push:
-        return record
+        return records
 
-    # Plain values, captured now. The hook runs after the session has
-    # committed, at which point touching the ORM object could re-query on a
-    # session the caller may already have closed.
-    snapshot = {
-        "id": record.id,
-        "workspace_id": str(workspace_id),
-        "title": title,
-        "message": message,
-        "priority": record.priority,
-        "channel_name": channel_name or "",
-        "source": source,
-        "reason": reason or _reason_for(priority),
-        # Addressed notifications push only to their recipient's devices, and
-        # never to the sender's own (see push.fanout_for_notification).
-        "recipient_email": record.recipient_email or "",
-        "sender_email": _sender_email_from_source(source) or "",
-    }
-    db.info.setdefault(_PENDING, []).append(snapshot)
-    return record
+    for record in records:
+        # Plain values, captured now. The hook runs after the session has
+        # committed, at which point touching the ORM object could re-query on a
+        # session the caller may already have closed.
+        db.info.setdefault(_PENDING, []).append({
+            "id": record.id,
+            "workspace_id": str(workspace_id),
+            "title": title,
+            "message": message,
+            "priority": record.priority,
+            "channel_name": channel_name or "",
+            "source": source,
+            "reason": reason or _reason_for(priority),
+            # Addressed notifications push only to their recipient's devices, and
+            # never to the sender's own (see push.fanout_for_notification).
+            "recipient_email": record.recipient_email or "",
+            "sender_email": _sender_email_from_source(source) or "",
+        })
+    return records
 
 
 @sa_event.listens_for(Session, "after_commit")
