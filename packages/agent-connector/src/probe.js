@@ -939,6 +939,7 @@ const CODEX_MODEL_ARG = /^[\w.:@/-]{1,128}$/;
  *
  * Only `-c` overrides, never newer flags: an older Codex rejects a flag it
  * does not know, but ignores (with a warning) a feature it does not know.
+ * (`--ephemeral` is the exception, with its own retry: see NO_SESSION_FLAG.)
  * Server names are taken from the `[mcp_servers.<name>]` tables and only
  * bare names are used, so nothing needs quoting through a Windows shell.
  */
@@ -957,6 +958,65 @@ function codexProbeArgs(args, env = {}, model = null) {
   if (model && CODEX_MODEL_ARG.test(model)) extra.push('-m', model);
   // After the subcommand: `codex exec -c … hi`.
   return [args[0], ...extra, ...args.slice(1)];
+}
+
+/**
+ * The flag that keeps a run out of the CLI's saved sessions, per agent type.
+ *
+ * The test runs every hour or two for as long as the device is on, and each
+ * run was saved like a conversation of the user's own: the Codex app's thread
+ * list filled up with unread threads titled "hi", and `claude --resume` with
+ * the same.
+ *
+ * Kept here and not in the registry entry: the `probe` a remote registry
+ * serves wins over the bundled one, and may be older than this.
+ */
+const NO_SESSION_FLAG = {
+  claude: '--no-session-persistence',
+  codebuddy: '--no-session-persistence',
+  codex: '--ephemeral',
+};
+
+/**
+ * `args` with the type's no-session flag, just before the test prompt. The
+ * same array when the registry entry already has it: Codex refuses the flag
+ * given twice ("cannot be used multiple times").
+ */
+function withoutSession(type, args) {
+  const flag = NO_SESSION_FLAG[type];
+  if (!flag || args.includes(flag) || args[args.length - 1] !== PROBE_PROMPT) return args;
+  return [...args.slice(0, -1), flag, PROBE_PROMPT];
+}
+
+/**
+ * Whether the CLI is too old to know its no-session flag. Its argument parser
+ * then exits at once, before any model call, and that is the first thing it
+ * says: Codex 0.80 "error: unexpected argument '--ephemeral' found", Claude
+ * Code 2.0.30 "error: unknown option '--no-session-persistence'". The same
+ * words further down, or on stdout, are a server's, quoted by a CLI that took
+ * the flag; running that again would ask the model twice and save the session
+ * after all. Warnings can come before the parser's line: Codex 0.92's
+ * "WARNING: proceeding, even though we could not update PATH", Node's own.
+ *
+ * Those two wordings are the ones seen; a version that words it differently
+ * ("Error: unknown option", "Unknown argument: no-session-persistence",
+ * "Found argument '--ephemeral' which wasn't expected") must not fail its
+ * test for it, so the first line counts when it names the flag and says an
+ * option or argument is unknown. What a server said never counts: Codex
+ * prefixes it "ERROR: ", and it comes with a status code or as JSON.
+ */
+const PARSER_REFUSAL = /\b(?:unknown|unexpected|unrecogni[sz]ed|invalid|unsupported|no such)\b[^.:]{0,24}\b(?:option|argument|arguments|flag|switch)\b|wasn't expected/i;
+function refusedSessionFlag(type, res) {
+  if (res.code === 0 || res.timedOut || res.spawnError) return false;
+  const flag = NO_SESSION_FLAG[type];
+  const first = stripCliNoise(res.stderr).split('\n').map((l) => l.trim())
+    .find((l) => l && !/^warning:/i.test(l));
+  if (!first || first.length > 200) return false;
+  // A server's words, quoted by a CLI that took the flag.
+  if (/^ERROR:/.test(first) || /^API Error\b/i.test(first) || first.includes('{') || /\b[45]\d\d\b/.test(first)) return false;
+  const name = flag.replace(/^-+/, '');
+  const named = first.includes(flag) || new RegExp(`(?:^|[^\\w-])${name}(?:$|[^\\w-])`).test(first);
+  return named && PARSER_REFUSAL.test(first);
 }
 
 /** Run a CLI to completion with a hard timeout. Never rejects. */
@@ -1134,14 +1194,26 @@ async function probeAgentType(connector, type, opts = {}) {
   // ── Live tier 1: the agent's own CLI, when the registry declares how ──
   if (hasLiveCli) {
     const shell = probeArgs && health.binary ? shouldUseShellForBinary(health.binary) : true;
-    const runProbeCli = (m) => runCommand(shellQuoted(health.binary, shell),
-      type === 'codex' ? codexProbeArgs(probeArgs, env, m) : probeArgs, { env, timeoutMs, shell });
-    let res = probeArgs && health.binary
+    const byBinary = !!(probeArgs && health.binary);
+    const plainArgs = byBinary ? probeArgs : altCheck.split(' ');
+    let args = withoutSession(type, plainArgs);
+    const runArgs = (m) => {
+      if (!byBinary) return runCommand(args.join(' '), [], { env, timeoutMs, shell: true });
       // Node refuses to spawn .cmd/.bat without a shell (EINVAL since the
       // CVE-2024-27980 hardening), which made every Windows CLI probe of an
       // npm-shim binary fail as "Exited with code 1" with no output.
-      ? await runProbeCli(model)
-      : await runCommand(altCheck, [], { env, timeoutMs, shell: true });
+      return runCommand(shellQuoted(health.binary, shell),
+        type === 'codex' ? codexProbeArgs(args, env, m) : args, { env, timeoutMs, shell });
+    };
+    // A CLI from before its no-session flag still has to be tested: run it
+    // again the old way, session and all.
+    const runProbeCli = async (m) => {
+      const r = await runArgs(m);
+      if (args === plainArgs || !refusedSessionFlag(type, r)) return r;
+      args = plainArgs;
+      return runArgs(m);
+    };
+    let res = await runProbeCli(model);
     // A ChatGPT sign-in refusing the model Codex ran on. With no model
     // chosen that is Codex's default, and the chat adapter then runs the
     // first model the account lists (adapters/codex.js); test that one. With
