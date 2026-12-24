@@ -21,6 +21,7 @@ from app.access import resolve_current_user, role_at_least, verify_workspace_acc
 from app.database import get_db
 from app.models import (
     Channel,
+    ChannelMember,
     EventRecord,
     Issue,
     IssueBoard,
@@ -374,6 +375,32 @@ def _participants(db, issue, channels):
         else:
             people[person["source"]] = person
     return list(people.values())
+
+
+def _participant_sources(db, issues):
+    """{issue id: sources on the issue}, for any number of issues in two queries.
+
+    The same people and agents as `_participants` over all linked threads."""
+    found = {issue.id: {issue.created_by} for issue in issues}
+    for issue_id, author in db.execute(select(IssueComment.issue_id, IssueComment.author).where(
+            IssueComment.issue_id.in_(list(found))).distinct()):
+        found[issue_id].add(author)
+    for issue_id, agent in db.execute(
+        select(IssueThread.issue_id, ChannelMember.agent_name)
+        .join(Issue, Issue.id == IssueThread.issue_id)
+        .join(Channel, Channel.id == IssueThread.channel_id)
+        .join(ChannelMember, ChannelMember.channel_id == Channel.id)
+        .where(IssueThread.issue_id.in_(list(found)), Channel.workspace_id == Issue.workspace_id,
+               Channel.status != "deleted")
+    ):
+        found[issue_id].add(f"openagents:{agent}")
+    for issue in issues:
+        for person in issue.participants or []:
+            if person.get("removed"):
+                found[issue.id].discard(person["source"])
+            else:
+                found[issue.id].add(person["source"])
+    return found
 
 
 def issue_signal_channel(issue_id) -> str:
@@ -814,16 +841,22 @@ def get_issue(
             "kind": "approval", "content": approval.action, "source_event_id": None,
             "created_at": _iso(approval.created_at), "approval": serialize_with_owner(db, approval)})
     discussion.sort(key=lambda item: (item["created_at"], item["id"]))
-    from app.services.thread_agent_requests import issue_request_access
+    from app.services.thread_agent_requests import issue_request_access_many
     participants = [dict(person) for person in _participants(db, issue, channels)]
+    agent_names = [p["source"].split(":", 1)[1] for p in participants if p["source"].startswith("openagents:")]
+    members = {m.agent_name: m for m in db.execute(select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == workspace.id, WorkspaceMember.agent_name.in_(agent_names),
+    )).scalars()} if agent_names else {}
+    owners = {m.owner_email for m in members.values() if m.owner_email}
+    owner_names = dict(db.execute(select(User.email, User.display_name).where(User.email.in_(owners))).all()) if owners else {}
+    access = issue_request_access_many(db, workspace.id, issue, list(members.values()), viewer.email)
     for person in participants:
         if not person["source"].startswith("openagents:"):
             continue
-        member = db.get(WorkspaceMember, (str(workspace.id), person["source"].split(":", 1)[1]))
-        owner = member.owner_email if member else None
-        user = db.execute(select(User).where(User.email == owner)).scalar_one_or_none() if owner else None
-        person.update(owner_email=owner, owner_name=(user.display_name if user else None),
-            request_access=issue_request_access(db, workspace.id, issue, member, viewer.email))
+        name = person["source"].split(":", 1)[1]
+        owner = members[name].owner_email if name in members else None
+        person.update(owner_email=owner, owner_name=owner_names.get(owner), request_access=access.get(name, "no"))
+    sharing = db.get(IssueAgentSharing, (issue.id, viewer.email)) if viewer.email else None
 
     return success_response(
         _serialize(issue)
@@ -831,7 +864,7 @@ def get_issue(
         | {
             "participants": participants,
             "comments": discussion,
-            "agent_sharing_mode": (db.get(IssueAgentSharing, (issue.id, viewer.email)).mode if viewer.email and db.get(IssueAgentSharing, (issue.id, viewer.email)) else "no"),
+            "agent_sharing_mode": sharing.mode if sharing else "no",
             "can_delete": _can_delete(viewer, issue),
             "threads": [
                 {

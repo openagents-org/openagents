@@ -1109,6 +1109,26 @@ def can_start_agent_thread(db, workspace_id, principal, member):
     return explain(db, principal, resource_for_agent(member), "act", workspace_id, include_thread_sharing=False).allowed
 
 
+def directly_usable_agents(db: Session, workspace_id: str, principal: Principal,
+                           members: Iterable[WorkspaceMember]) -> Set[str]:
+    """The agents a person may ask for work in any thread: their own, and those
+    granted to them or to a group of theirs.
+
+    can_start_agent_thread for many agents with a fixed number of queries. The
+    built-in assistant follows its own rules; leave it out of `members`."""
+    owned, others = set(), []
+    for m in members:
+        if _owner_matches(db, workspace_id, principal, resource_for_agent(m).owner):
+            owned.add(m.agent_name)
+        else:
+            others.append(m.agent_name)
+    if not others:
+        return owned
+    pairs = _identity_pairs(db, workspace_id, principal)
+    return owned | {g.resource_id for g in grants_for_pairs(db, workspace_id, pairs, "agent", others)
+                    if _has_right(g.rights, "act")}
+
+
 def can_use_agent(db: Session, workspace_id: str, principal: Principal, member: WorkspaceMember) -> bool:
     """May this principal see/mention/start requests with the agent?"""
     if principal.machine:

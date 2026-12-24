@@ -2546,9 +2546,9 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
         return event
 
     if event.source.startswith("human:") and (_sender_email or ctx.extra.get("bearer_token")):
-        from app.services.thread_agent_requests import request_access, blocked_notice
+        from app.services.thread_agent_requests import request_access_many, blocked_notice
         if channel:
-            access = {m.agent_name: request_access(db, workspace.id, channel, m, _sender_email) for m in all_members}
+            access = request_access_many(db, workspace.id, channel, all_members, _sender_email)
             # Explain explicit requests to agents already visible in this thread.
             participant_names = {p.agent_name for p in (channel.participants or [])}
             blocked = [name for name in _extract_mentions(content, list(participant_names)) if access.get(name) == "no"]
