@@ -101,6 +101,37 @@ function errorLine(text) {
   return matches[matches.length - 1].replace(/^\s*error:\s*/, '').trim();
 }
 
+/** How much of the end of the CLI's log file is read for its last error. */
+const LOG_TAIL_BYTES = 64 * 1024;
+
+/**
+ * The last error line of the log file the CLI points at when it says only
+ * "Unexpected error, check log file at <path> for more details", or ''. Only a
+ * file in the CLI's own log folder is read.
+ */
+function loggedError(stderr, home = os.homedir()) {
+  const m = /check log file at (.+?\.log)\b/i.exec(String(stderr || ''));
+  if (!m) return '';
+  let fd;
+  try {
+    const logDir = fs.realpathSync(path.join(home, '.codeartsdoer', 'cli-data', 'log'));
+    const file = fs.realpathSync(m[1].trim());
+    if (!file.startsWith(logDir + path.sep)) return '';
+    fd = fs.openSync(file, 'r');
+    const { size } = fs.fstatSync(fd);
+    const buf = Buffer.alloc(Math.min(size, LOG_TAIL_BYTES));
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+    const lines = buf.toString('utf8').split(/\r?\n/).map((l) => l.trim());
+    const last = lines.reverse().find((l) => /^(?:\S+\s+)?\[?(?:ERROR|FATAL)\b/.test(l)) || '';
+    // Without its level and time: the ".503" of a timestamp read as a status.
+    return last.replace(/^(?:\[?(?:ERROR|FATAL)\]?:?\s+|\[?\d{4}-\d{2}-\d{2}(?:[T ][\d:.,]+(?:Z|[+-]\d{2}:?\d{2})?)?\]?\s+|\+\d+ms\s+)+/, '');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
+}
+
 class CodeArtsAdapter extends OpenCodeAdapter {
   /** Where Huawei's installer puts the CLI. */
   static installRoot(home = os.homedir()) {
@@ -298,6 +329,19 @@ class CodeArtsAdapter extends OpenCodeAdapter {
   }
 
   /**
+   * A run that names only its log file as the reason: say what the log says.
+   * The channel read "failed for an undetermined reason … check log file at"
+   * a path on somebody's computer (daily errors dashboard, 2026-12-24).
+   */
+  _settleOutcome(run) {
+    // Only when stderr has no reason of its own: the log may end on a side error.
+    const own = String(run.stderr || '').split(/\r?\n/)
+      .some((l) => /^\s*error:/i.test(l) && !/check log file at/i.test(l));
+    const logged = own ? '' : loggedError(run.stderr);
+    return super._settleOutcome(logged ? { ...run, stderr: `error: ${logged}` } : run);
+  }
+
+  /**
    * An exit 0 with no reply is only "empty" when the CLI said nothing. This one
    * exits 0 after printing its error to stderr, which OpenCode's reading
    * reported as an empty response and hid the reason.
@@ -320,5 +364,6 @@ class CodeArtsAdapter extends OpenCodeAdapter {
 CodeArtsAdapter.DEFAULT_MODEL = DEFAULT_MODEL;
 CodeArtsAdapter.AKSK_URL = AKSK_URL;
 CodeArtsAdapter.errorLine = errorLine;
+CodeArtsAdapter.loggedError = loggedError;
 
 module.exports = CodeArtsAdapter;

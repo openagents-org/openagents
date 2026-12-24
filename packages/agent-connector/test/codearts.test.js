@@ -210,3 +210,30 @@ describe('CodeArts Agent — credentials and failures', () => {
     assert.match(posted, /CodeArts Agent couldn't run/);
   });
 });
+
+describe('CodeArts failure that names only its log file (daily errors dashboard, 2026-12-24)', () => {
+  const run = (a, stderr) => a._settleOutcome({ code: 1, signal: null, stdout: '', stderr, timedOut: false, responseState: null, msgChannel: 'thread' });
+  const at = (file) => `Error: Unexpected error, check log file at ${file} for more details`;
+
+  it("reports the log's last error", () => {
+    const dir = path.join(home, '.codeartsdoer', 'cli-data', 'log');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'a b.log');
+    fs.writeFileSync(file, 'INFO  2026-12-23 start\nERROR 2026-12-23 old\nERROR 2026-12-23 folder is not trusted\nINFO  2026-12-23 exit\n');
+    assert.equal(CodeArtsAdapter.loggedError(at(file)), 'folder is not trusted');
+    // A timestamp's milliseconds are not an HTTP status.
+    fs.writeFileSync(file, 'ERROR 2026-12-23T03:59:56.503 +401ms folder is not trusted\n');
+    assert.equal(CodeArtsAdapter.loggedError(at(file)), 'folder is not trusted');
+    // What stderr says itself wins over the log's last error.
+    assert.match(run(makeAdapter(), `Error: 认证失败\n${at(file)}`).error.message, /auth_failed: Error: 认证失败/);
+    const { error } = run(makeAdapter(), at(file));
+    assert.match(error.message, /folder is not trusted/);
+  });
+
+  it('reads no file outside its log folder, and keeps the message when there is none', () => {
+    const other = path.join(home, 'secret.log');
+    fs.writeFileSync(other, 'ERROR secret\n');
+    assert.equal(CodeArtsAdapter.loggedError(at(other)), '');
+    assert.match(run(makeAdapter(), at(other)).error.message, /check log file/);
+  });
+});

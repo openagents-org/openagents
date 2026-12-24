@@ -221,6 +221,12 @@ function classifyOutputText(text) {
   if (/rate[- ]?limit|too many requests|\b429\b|overloaded|\b529\b/.test(text)) return CODE.RATE_LIMITED;
   // Ahead of the 403 rule below (see REGION_BLOCKED).
   if (REGION_BLOCKED.test(text)) return CODE.REGION_BLOCKED;
+  // Claude Code behind a company proxy that answers for Anthropic: "the reply
+  // came from a network proxy, not Anthropic (HTTP 403, no request id)". Not
+  // a rejected key (daily errors dashboard, 2026-12-24).
+  if (/reply came from a network proxy/.test(text)) return CODE.NETWORK;
+  // A gateway whose key works but may not use this model, behind a 403.
+  if (/model_access_denied/.test(text)) return CODE.BAD_MODEL;
   // "error sending request for url (…)" is how Codex (Rust) says the host
   // was unreachable; a Codex that could not reach chatgpt.com ran out the
   // probe clock and was reported as waiting for interactive input. "Request

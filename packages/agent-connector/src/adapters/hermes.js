@@ -33,6 +33,7 @@ const { execSync, execFile } = require('child_process');
 // lives on the other side of the Windows/WSL boundary.
 const { spawn, bridgeSpawn, isWslBinary, toWslPath, toWindowsPath, windowsBinaryKind } = require('../wsl');
 
+const { isWindowsShim, nativeExeFor } = require('./windows-shim');
 const BaseAdapter = require('./base');
 const { buildOpenclawSystemPrompt } = require('./workspace-prompt');
 const { isRecapEligible } = require('./decision-log');
@@ -48,8 +49,6 @@ const PROVIDER_KEY_ENV = 'OPENAGENTS_HERMES_API_KEY';
 // `hermes config set` calls from all Hermes agents in this process, one at a time.
 let configWrites = Promise.resolve();
 let legacyEndpointReleased = false;
-/** A Windows launcher script, which Node runs only through cmd.exe. */
-const isWindowsShim = (file) => /\.(cmd|bat)$/i.test(String(file || ''));
 const HERMES_INSTALL_HINT = IS_WINDOWS
   ? 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex"'
   : 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash';
@@ -219,22 +218,14 @@ class HermesAdapter extends BaseAdapter {
    * (absolute, or relative to its own folder as `%~dp0`), and the native
    * installer's venv.
    */
-  static nativeExeFor(file, { exists = fs.existsSync, read = fs.readFileSync, localAppData } = {}) {
-    if (!file || !isWindowsShim(file)) return file;
-    const dir = path.win32.dirname(file);
-    const candidates = [path.win32.join(dir, 'hermes.exe')];
-    let text = '';
-    try { text = String(read(file, 'utf8')).slice(0, 64 * 1024); } catch {}
-    for (const m of text.matchAll(/"?((?:%~?dp0%?\\?|[A-Za-z]:\\)[^"\r\n]*?\.exe)"?/gi)) {
-      const named = m[1].replace(/^%~?dp0%?\\?/i, `${dir}\\`);
-      candidates.push(path.win32.normalize(named));
-    }
+  static nativeExeFor(file, { exists, read, localAppData } = {}) {
     const appData = localAppData || process.env.LOCALAPPDATA || path.win32.join(os.homedir(), 'AppData', 'Local');
-    candidates.push(path.win32.join(appData, 'hermes', 'hermes-agent', 'venv', 'Scripts', 'hermes.exe'));
-    for (const c of candidates) {
-      try { if (exists(c)) return c; } catch {}
-    }
-    return file;
+    return nativeExeFor(file, {
+      exeName: 'hermes.exe',
+      fallbacks: [path.win32.join(appData, 'hermes', 'hermes-agent', 'venv', 'Scripts', 'hermes.exe')],
+      exists,
+      read,
+    });
   }
 
   _locateHermesBinary() {

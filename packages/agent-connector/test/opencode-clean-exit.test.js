@@ -128,3 +128,23 @@ it('reports native permission rejection instead of claiming the tool crashed', a
   const out = OpenCodeAdapter._outcomeForCleanExit({ stdout, stdoutErr, responseState:state });
   assert.equal(out.failure.category, 'permission_denied');
 });
+
+describe('OpenCode failures read past log records (daily errors dashboard, 2026-12-24)', () => {
+  const classify = (stderr) => OpenCodeAdapter._classifyFailure({ code: 1, signal: null, stdout: '', stderr });
+  const log = '2026-12-23T03:59:56.460 [info] [v=0.1.219] bili: C:\\x\\nodejs/node port 500 timeout=30';
+
+  it('reads the error under a plugin log line, and never the line', () => {
+    const cls = classify(`${log}\nError: invalid api key`);
+    assert.equal(cls.category, 'auth_failed');
+    assert.equal(cls.detail, 'Error: invalid api key');
+    assert.ok(!['timeout', 'provider_server_error'].includes(classify(log).category));
+  });
+
+  it('keeps a log record that is an error', () => {
+    assert.match(classify('2026-12-23T03:59:56.460 [error] fetch failed').detail, /fetch failed/);
+  });
+
+  it('a prompt over a local model\'s context is too large, not a timeout', () => {
+    assert.equal(classify('request (37452 tokens) exceeds the available context size (32768 tokens), try increasing it').category, 'request_too_large');
+  });
+});

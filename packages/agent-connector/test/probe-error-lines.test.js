@@ -334,3 +334,25 @@ describe('connection test: a proxy that drops the TLS handshake', () => {
     assert.equal(msg({ stderr: plain }, classifyFailure(plain)), 'connect ECONNREFUSED 127.0.0.1:443 (via proxy)');
   });
 });
+
+// Daily errors dashboard, 2026-12-24.
+describe('connection test: Codex approval notice, a proxy answering for Anthropic, a model the key may not use', () => {
+  it("Codex's notice about approvals is not why it timed out", () => {
+    const notice = [
+      'WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.',
+      '- To review requests yourself, run this turn from the TUI.',
+      "- To change the thread's saved reviewer, pass `--approvals-reviewer auto-review` to `codex exec resume`.",
+      "- To disable approval prompts for this and future turns, pass `--config 'approval_policy=\"never\"'` to `codex exec resume`.",
+    ].join('\n');
+    assert.equal(msg({ stderr: notice, timedOut: true }, CODE.TIMEOUT), 'Timed out after 120s');
+    const more = `${notice}\nERROR: stream disconnected before completion: tls handshake eof`;
+    assert.equal(classifyFailure(more, { timedOut: true }), CODE.NETWORK);
+    assert.match(msg({ stderr: more, timedOut: true }, CODE.NETWORK), /^Timed out after 120s: ERROR: stream disconnected/);
+  });
+
+  it('a 403 that is not about the key does not read as a bad key', () => {
+    assert.equal(classifyFailure("Claude Code couldn't load your organization's settings: the reply came from a network proxy, not Anthropic (HTTP 403, no request id)."), CODE.NETWORK);
+    assert.equal(classifyFailure('HTTP 403: {"error":{"message":"权限不足，无法访问该资源","type":"team_model_access_denied","param":"model","code":"403"}}'), CODE.BAD_MODEL);
+    assert.equal(classifyFailure('HTTP 403: {"error":{"message":"Forbidden","code":"403"}}'), CODE.INVALID_API_KEY);
+  });
+});

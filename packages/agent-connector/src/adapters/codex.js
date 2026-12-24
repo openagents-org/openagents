@@ -2306,7 +2306,9 @@ class CodexAdapter extends BaseAdapter {
     }
     if (finishReason) return `The model returned no text (finish_reason: ${finishReason}).`;
     if (streamed) return 'The LLM API stream ended without any reply text.';
-    const snippet = String(body || '').trim().slice(0, 200);
+    // Lines that start with a colon are a stream's keep-alive comments: a relay
+    // that sent nothing else was quoted as ": keepalive".
+    const snippet = String(body || '').split(/\r?\n/).filter((l) => !l.startsWith(':')).join('\n').trim().slice(0, 200);
     return snippet
       ? `The LLM API response had no reply in it: ${snippet}`
       : 'The LLM API returned an empty response.';

@@ -124,6 +124,12 @@ function buildKiroArgs({ agent = null, model = null } = {}) {
  */
 const MODEL_WILDCARDS = new Set(['auto', 'default']);
 
+/** No model configured, or one that asks Kiro to choose. */
+function kiroPicksModel(model) {
+  const id = String(model || '').trim().toLowerCase();
+  return !id || MODEL_WILDCARDS.has(id);
+}
+
 /**
  * The model ids a `session/new` or `session/load` answer offers, or null when
  * it names none. ACP answers with `models: { currentModelId, availableModels:
@@ -156,7 +162,7 @@ function sessionModelIds(response) {
  */
 function modelUnavailable(requested, response) {
   const model = String(requested || '').trim();
-  if (!model || MODEL_WILDCARDS.has(model.toLowerCase())) return null;
+  if (kiroPicksModel(model)) return null;
   const available = sessionModelIds(response);
   if (!available) return null;
   const wanted = model.toLowerCase();
@@ -388,6 +394,24 @@ function modelUnavailableMessage({ requested, available = [], prompted = false }
     + 'then send the message again.';
 }
 
+/**
+ * What the channel reads when Kiro refuses its own automatic choice ("The
+ * model 'auto' is not available"). "Clear the model" was the advice for an
+ * agent that had none set (daily errors dashboard, 2026-12-24).
+ */
+function autoModelRefusedMessage(error, available = []) {
+  // The refusal may name the default set in Kiro's own settings or profile.
+  const m = /\bmodel\s+['"`]([^'"`\n]{1,120})['"`]/i.exec(rpcErrorText(error));
+  const what = m && !kiroPicksModel(m[1]) ? `Kiro's default model "${shortModelId(m[1])}"` : "Kiro's automatic model choice";
+  const named = available.filter((id) => !kiroPicksModel(id));
+  const offered = named.slice(0, 8).map(shortModelId).join(', ');
+  return `${what} is not available on this account right now, so this turn got no answer. `
+    + (offered ? `This account offers: ${offered}${named.length > 8 ? ` (${named.length} in total)` : ''}. ` : '')
+    + 'Pick a specific model for this agent in the workspace'
+    + (offered ? '' : ' (`kiro-cli chat --list-models` lists them)')
+    + ', then send the message again.';
+}
+
 module.exports = {
   KIRO_BINARY,
   KIRO_MIN_VERSION,
@@ -416,4 +440,6 @@ module.exports = {
   agentNotFoundMessage,
   isModelUnavailableError,
   modelUnavailableMessage,
+  kiroPicksModel,
+  autoModelRefusedMessage,
 };
