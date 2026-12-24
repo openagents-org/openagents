@@ -42,6 +42,18 @@ describe('forgetAgentLocalState', () => {
     assert.equal(exists(`sessions/aider/${WS}_cici-codex`), false);
   });
 
+  it('removes the files the agent was sent, and only its own', () => {
+    touch(`attachments/${WS}/bot/0a1b/f-1-contract.pdf`);
+    touch(`attachments/${WS2}/bot/0a1b/f-2-plan.pdf`);
+    touch(`attachments/${WS}/bot-2/0a1b/f-3-notes.pdf`);
+
+    forgetAgentLocalState('bot', { root, keep: [{ name: 'bot-2', type: 'gemini' }] });
+
+    assert.equal(exists(`attachments/${WS}/bot`), false);
+    assert.equal(exists(`attachments/${WS2}/bot`), false);
+    assert.ok(exists(`attachments/${WS}/bot-2/0a1b/f-3-notes.pdf`));
+  });
+
   it('leaves every other agent alone, including names that extend this one', () => {
     touch(`sessions/${WS}_cici-codex_codex.json`);
     touch(`sessions/${WS}_cici-codex-001_codex.json`);

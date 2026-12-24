@@ -90,45 +90,47 @@ describe('saveAttachments', () => {
       if (id === 'f-1') throw new Error('HTTP 404');
       return Buffer.from('ok');
     };
-    const text = await saveAttachments(adapter, ATTACHMENTS);
+    const text = await saveAttachments(adapter, 'general', ATTACHMENTS);
     assert.match(text, /uploaded_files\/shot\.png \(image\/png\): could not be downloaded/);
     assert.equal(savedPaths(text).length, 1);
   });
 
   it('keeps the files private to the user', { skip: process.platform === 'win32' }, async () => {
     const adapter = makeAdapter(Gemini);
-    const [file] = savedPaths(await saveAttachments(adapter, ATTACHMENTS));
-    assert.equal(fs.statSync(attachmentDir(adapter)).mode & 0o077, 0);
+    const [file] = savedPaths(await saveAttachments(adapter, 'general', ATTACHMENTS));
+    assert.equal(fs.statSync(attachmentDir(adapter, 'general')).mode & 0o077, 0);
     assert.equal(fs.statSync(file).mode & 0o077, 0);
   });
 
   it('removes files from weeks ago and keeps recent ones', async () => {
     const adapter = makeAdapter(Gemini);
-    const [first, second] = savedPaths(await saveAttachments(adapter, ATTACHMENTS));
+    const [first, second] = savedPaths(await saveAttachments(adapter, 'general', ATTACHMENTS));
     const longAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     fs.utimesSync(first, longAgo, longAgo);
-    await saveAttachments(adapter, [{ fileId: 'f-3', filename: 'c.txt' }]);
+    await saveAttachments(adapter, 'general', [{ fileId: 'f-3', filename: 'c.txt' }]);
     assert.ok(!fs.existsSync(first));
     assert.ok(fs.existsSync(second));
   });
 
   it('names the path as the CLI sees it', async () => {
-    const text = await saveAttachments(makeAdapter(Gemini), ATTACHMENTS.slice(0, 1), () => '/mnt/c/x.png');
+    const text = await saveAttachments(makeAdapter(Gemini), 'general', ATTACHMENTS.slice(0, 1), () => '/mnt/c/x.png');
     assert.match(text, /saved at \/mnt\/c\/x\.png$/);
   });
 
   it('gemini may read the folder, also after a restart', async () => {
-    const command = () => {
+    const command = (channel = 'general') => {
       const adapter = makeAdapter(Gemini);
       adapter._findGeminiBinary = () => '/nonexistent/gemini';
       adapter._ensureGeminiAuth = () => {};
-      return adapter._buildGeminiCmd('hi', 'general').cmd;
+      return adapter._buildGeminiCmd('hi', channel).cmd;
     };
     assert.ok(!command().includes('--include-directories'));
     const adapter = makeAdapter(Gemini);
-    await saveAttachments(adapter, ATTACHMENTS);
+    await saveAttachments(adapter, 'general', ATTACHMENTS);
     const cmd = command();
-    assert.equal(cmd[cmd.indexOf('--include-directories') + 1], attachmentDir(adapter));
+    assert.equal(cmd[cmd.indexOf('--include-directories') + 1], attachmentDir(adapter, 'general'));
+    // Not in another conversation, which may have other members.
+    assert.ok(!command('dm-alice').includes('--include-directories'));
   });
 });
 

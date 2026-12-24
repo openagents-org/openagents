@@ -20,7 +20,7 @@ const { spawn, resolveWslBinary, isWslBinary, toWslPath } = require('../wsl');
 const BaseAdapter = require('./base');
 const { createCliEventQueue } = require('./cli-event-queue');
 const { whereBinary } = require('../paths');
-const { SESSION_DEFAULT_RE, generateSessionTitle } = require('./utils');
+const { SESSION_DEFAULT_RE, generateSessionTitle, maskSecretValues } = require('./utils');
 const { buildClaudeSystemPrompt, buildApiSkillsPrompt } = require('./workspace-prompt');
 const { syncWorkspaceSkillFile } = require('./workspace-skill-file');
 const { saveAttachments, attachmentDir } = require('./attachment-files');
@@ -259,7 +259,7 @@ class GeminiAdapter extends BaseAdapter {
 
     // read_file refuses paths outside the CLI's workspace. Kept for later turns
     // too: a follow-up may ask about the same file.
-    const files = attachmentDir(this);
+    const files = attachmentDir(this, channelName);
     if (fs.existsSync(files)) cmd.push('--include-directories', files);
 
     const sessionId = this._channelSessions[channelName];
@@ -274,7 +274,7 @@ class GeminiAdapter extends BaseAdapter {
     let content = (msg.content || '').trim();
     const attachments = msg.attachments || [];
 
-    const attText = await saveAttachments(this, attachments,
+    const attText = await saveAttachments(this, msg.sessionId || this.channelName, attachments,
       (p) => (isWslBinary(this._findGeminiBinary()) ? toWslPath(p) : p));
     if (attText) {
       content = content ? content + attText : attText.trim();
@@ -423,15 +423,17 @@ class GeminiAdapter extends BaseAdapter {
               lastResponseText.length = 0;
               const toolName = event.tool_name || '';
               let inputPreview = '';
+              // By value only: the shape rules would mask ordinary paths and words.
+              const mask = (text) => maskSecretValues(text, this._knownSecrets());
               if (event.parameters && typeof event.parameters === 'object') {
                 const inp = event.parameters;
                 if (inp.command) inputPreview = inp.command;
                 else if (inp.file_path || inp.path) inputPreview = inp.file_path || inp.path;
                 else if (inp.pattern) inputPreview = inp.pattern;
                 else if (inp.query) inputPreview = inp.query;
-                else inputPreview = JSON.stringify(inp).slice(0, 150);
+                else inputPreview = mask(JSON.stringify(inp)).slice(0, 150);
               }
-              await this.sendStatus(msgChannel, this._redact(`${toolName} › ${inputPreview}`));
+              await this.sendStatus(msgChannel, mask(`${toolName} › ${inputPreview}`));
             } else if (eventType === 'error') {
               // A warning (loop detected) does not fail the run; an error does.
               if (event.severity === 'error' && event.message) {

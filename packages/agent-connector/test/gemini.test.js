@@ -131,6 +131,20 @@ describe('GeminiAdapter — what a run posts', () => {
     assert.ok(posted && !posted.includes(a.token), String(posted));
   });
 
+  it('keeps ordinary paths and words readable, and never cuts a token in half', async () => {
+    const a = makeAdapter();
+    a.token = 'wsTokenValue1234567890';
+    const file = '/home/me/3f2b8c1e-1d2a-4c5b-9e8f-aabbccddeeff-shot.png';
+    script = [{ events: [
+      { type: 'tool_use', tool_name: 'read_file', parameters: { file_path: file } },
+      { type: 'tool_use', tool_name: 'odd', parameters: { a: 'x'.repeat(130), b: a.token } },
+      { type: 'result', status: 'success' },
+    ] }];
+    await a._handleMessage(MSG);
+    assert.ok(a.posted.status.includes(`read_file › ${file}`), a.posted.status.join());
+    assert.ok(!a.posted.status.some((t) => t.includes('wsToken')), a.posted.status.join());
+  });
+
   it('runs with the working directory trusted, unless the agent says otherwise', async () => {
     const a = makeAdapter();
     script = [{ events: [{ type: 'result', status: 'success' }] }];

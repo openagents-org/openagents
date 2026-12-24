@@ -9,6 +9,7 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -17,20 +18,35 @@ const { localFileName } = require('./utils');
 /** Files older than this are removed the next time the agent gets an attachment. */
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 
-/** One private folder per agent. Stable, so a conversation resumed after a restart still finds its files. */
-function attachmentDir(adapter) {
+/** Everything one agent was sent. Deleted with the agent (agent-local-state.js). */
+function agentDir(adapter) {
   return path.join(
     os.homedir(), '.openagents', 'attachments',
     localFileName(adapter.workspaceId), localFileName(adapter.agentName),
   );
 }
 
-function removeOldFiles(dir) {
-  for (const name of fs.readdirSync(dir)) {
-    const file = path.join(dir, name);
-    try {
-      if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS) fs.unlinkSync(file);
-    } catch { /* in use or already gone */ }
+/**
+ * The private folder of one channel: a CLI allowed to read it must not find
+ * files from the agent's other conversations, direct messages among them.
+ * Stable, so a conversation resumed after a restart still finds its files.
+ */
+function attachmentDir(adapter, channel) {
+  const id = crypto.createHash('sha256').update(String(channel)).digest('hex').slice(0, 16);
+  return path.join(agentDir(adapter), id);
+}
+
+function removeOldFiles(adapter) {
+  const root = agentDir(adapter);
+  for (const channel of fs.readdirSync(root)) {
+    let names = [];
+    try { names = fs.readdirSync(path.join(root, channel)); } catch { /* not a folder */ }
+    for (const name of names) {
+      const file = path.join(root, channel, name);
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS) fs.unlinkSync(file);
+      } catch { /* in use or already gone */ }
+    }
   }
 }
 
@@ -40,12 +56,12 @@ function removeOldFiles(dir) {
  *
  * @param {(p: string) => string} [toCliPath] how the CLI sees a local path (one inside WSL)
  */
-async function saveAttachments(adapter, attachments, toCliPath = (p) => p) {
+async function saveAttachments(adapter, channel, attachments, toCliPath = (p) => p) {
   if (!attachments || !attachments.length) return '';
-  const dir = attachmentDir(adapter);
+  const dir = attachmentDir(adapter, channel);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    removeOldFiles(dir);
+    removeOldFiles(adapter);
   } catch (e) {
     adapter._log(`Attachment folder is not usable: ${e.message}`);
   }
