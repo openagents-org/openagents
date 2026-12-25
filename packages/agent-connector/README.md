@@ -120,6 +120,12 @@ before. Set `OPENAGENTS_AGENT_STREAM=0` to always poll.
 - Node.js 18+
 - No Python required
 
+## Optional desktop handoff example
+
+[Review one workspace event and hand it to Cross-Agent](examples/cross-agent.md)
+uses the connector client and a separately installed Windows desktop bridge.
+It runs on demand, outside the daemon.
+
 ## License
 
 MIT
