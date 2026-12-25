@@ -6,6 +6,8 @@ import { toast } from 'sonner';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
 import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/lib/utils';
+import { isLauncherView } from '@/lib/desktop-handoff';
+import { desktopHost } from '@/lib/desktop-host';
 import type { WorkspaceAgent, KnowledgeEntry } from '@/lib/types';
 import { useT } from '@/lib/i18n';
 import { extractMentionedAgents, extractMentionedHumans } from '@/lib/people-mentions';
@@ -217,6 +219,8 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Ignore Enter during IME composition (Chinese, Japanese, Korean input)
     if (e.nativeEvent.isComposing || e.key === 'Process') return;
+    // WebKit can report the IME confirmation Enter after compositionend, with only keyCode 229 left.
+    if (e.key === 'Enter' && e.nativeEvent.keyCode === 229 && !desktopHost() && !isLauncherView()) return;
 
     if (showMentions && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
