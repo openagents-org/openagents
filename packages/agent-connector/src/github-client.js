@@ -131,6 +131,7 @@ class GitHubClient {
     return new Promise((resolve, reject) => {
       const req = https.request(fullUrl, { method, headers, timeout }, (res) => {
         let data = '';
+        res.setEncoding('utf8'); // a character can be split between two chunks
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
           const status = res.statusCode || 0;
