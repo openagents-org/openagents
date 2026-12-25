@@ -1411,6 +1411,10 @@ class WorkspaceClient {
         signal: AbortSignal.timeout(timeout),
       }, (res) => {
         let data = '';
+        // Decode across chunk boundaries: a character split between two chunks
+        // came out as replacement characters when each was decoded alone, and an
+        // agent that edits a knowledge page writes them back for everyone.
+        res.setEncoding('utf8');
         rejectOnTruncatedResponse(res, reject);
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
@@ -1490,6 +1494,7 @@ class WorkspaceClient {
         signal: AbortSignal.timeout(timeout), // hard deadline (covers DNS/connect); see _get
       }, (res) => {
         let data = '';
+        res.setEncoding('utf8'); // decode across chunk boundaries; see _get
         rejectOnTruncatedResponse(res, reject);
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
@@ -1545,6 +1550,7 @@ class WorkspaceClient {
         signal: AbortSignal.timeout(timeout), // hard deadline (covers DNS/connect); see _get
       }, (res) => {
         let data = '';
+        res.setEncoding('utf8'); // decode across chunk boundaries; see _get
         rejectOnTruncatedResponse(res, reject);
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
@@ -1590,6 +1596,7 @@ class WorkspaceClient {
         signal: AbortSignal.timeout(timeout), // hard deadline (covers DNS/connect); see _get
       }, (res) => {
         let data = '';
+        res.setEncoding('utf8'); // decode across chunk boundaries; see _get
         rejectOnTruncatedResponse(res, reject);
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
@@ -1628,6 +1635,7 @@ class WorkspaceClient {
         signal: AbortSignal.timeout(15000), // hard deadline (covers DNS/connect); see _get
       }, (res) => {
         let data = '';
+        res.setEncoding('utf8'); // decode across chunk boundaries; see _get
         rejectOnTruncatedResponse(res, reject);
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {

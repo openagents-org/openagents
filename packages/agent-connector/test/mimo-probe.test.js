@@ -27,6 +27,7 @@ function captureRequests(t) {
     req.end = () => queueMicrotask(() => {
       const res = new EventEmitter();
       res.statusCode = 200;
+      res.setEncoding = () => {};
       respond(res);
       res.emit('data', JSON.stringify({
         choices: [{ message: { content: 'hi' } }], content: [{ text: 'hi' }],
