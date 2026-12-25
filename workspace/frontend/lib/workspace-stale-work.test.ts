@@ -156,4 +156,39 @@ describe('an icon just saved', () => {
     expect(api.updateChannelAccess).toHaveBeenLastCalledWith('general', { icon: null });
     expect(icon()).toBe('');
   });
+
+  /** Leave and come back: painted from the copy in memory, with the first read of the server still out. */
+  async function comeBack() {
+    let answer: (value: unknown) => void = () => {};
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    api.discover.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    api.getWorkspace.mockResolvedValue({ name: 'Renamed in settings' });
+    await render();
+    expect(state!.loading).toBe(false);
+    return (read: string) => act(async () => answer({
+      agents: [], channels: [{ address: 'channel/general', title: 'General', participants: [], last_event_at: 1, icon: read }],
+    }));
+  }
+
+  it('is not undone by the first read after coming back to the workspace', async () => {
+    const opened = await comeBack();
+    await save('🎨');
+    const later = await refresh();
+    await later('🎨');
+    expect(icon()).toBe('🎨');
+    await opened('💡');
+    expect(icon()).toBe('🎨');
+    // Only this read has the workspace itself, so its new name still shows.
+    expect(state!.workspace?.name).toBe('Renamed in settings');
+    const next = await refresh();
+    await next('🚀');
+    expect(icon()).toBe('🚀');
+  });
+
+  it('is shown from the first read after coming back when nothing was saved since', async () => {
+    const opened = await comeBack();
+    await opened('🚀');
+    expect(icon()).toBe('🚀');
+  });
 });

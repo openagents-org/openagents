@@ -1859,6 +1859,7 @@ export function WorkspaceProvider({
           if (cancelled) return;
           setLoading(false);
         }
+        const seq = ++discoverySeqRef.current.started;
         const [ws, discovery] = await Promise.all([
           workspaceApi.getWorkspace(),
           // Read markers trigger historical unread aggregation. Fetch only
@@ -1867,6 +1868,14 @@ export function WorkspaceProvider({
         ]);
         if (cancelled) return;
         writeWorkspaceSnapshot(key, { workspace: ws, discovery });
+        // Behind a snapshot the page is already in use: as in refreshDiscovery,
+        // a roster older than the one it shows would undo a change just saved.
+        // Nothing else rereads the workspace itself, so that part still counts.
+        if (snapshot && seq < discoverySeqRef.current.applied) {
+          setWorkspace(ws);
+          return;
+        }
+        discoverySeqRef.current.applied = Math.max(discoverySeqRef.current.applied, seq);
         const channelSessions = applyRoster({ workspace: ws, discovery });
         if (!snapshot) await openWith(channelSessions);
       } catch (e) {

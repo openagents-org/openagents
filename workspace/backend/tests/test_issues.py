@@ -1124,6 +1124,60 @@ def test_comment_attachments_are_saved_and_shown(client, workspace, db, two_memb
     assert missing.status_code == 404
 
 
+@pytest.mark.parametrize('body', [
+    {'content': 'On it'}, {'content': '', 'file_ids': ['shot']}, {'content': '@agent-alpha look into this'},
+], ids=['text', 'file', 'mention'])
+@pytest.mark.parametrize('fails', ['before the save', 'after the save'])
+def test_a_comment_reported_as_failed_was_not_saved(client, workspace, db, two_members, body, fails):
+    """The page keeps the draft after an error, so sending it again must not leave two comments."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+    from app.main import app
+    from app.models import FileRecord
+    db.add(FileRecord(id='shot', workspace_id=workspace['id'], filename='shot.png', content_type='image/png',
+                      size=3, storage_key='k', uploaded_by='human:ann@acme.test', owner='ann@acme.test',
+                      visibility='public'))
+    db.commit()
+    issue = create(client, workspace)
+    add_agents(client, workspace, issue)
+    quiet = TestClient(app, raise_server_exceptions=False)
+    state = {'saved': False, 'failed': False}
+
+    def saved(*_):
+        state['saved'] = True
+
+    def outage(conn, cursor, statement, *_):
+        due = state['saved'] if fails == 'after the save' else statement.startswith('INSERT INTO issue_comments')
+        if due and not state['failed']:
+            state['failed'] = True
+            raise OperationalError(statement, {}, RuntimeError('outage'))
+
+    def post():
+        return quiet.post(path(workspace, f"/{issue['id']}/comments"), headers=_bearer('ann'), json=body)
+
+    engine = db.get_bind()
+    event.listen(Session, 'after_commit', saved)
+    event.listen(engine, 'before_cursor_execute', outage)
+    try:
+        first = post()
+    finally:
+        event.remove(Session, 'after_commit', saved)
+        event.remove(engine, 'before_cursor_execute', outage)
+    if fails == 'before the save':
+        assert state['failed'] and first.status_code == 503
+        assert post().status_code == 200
+    else:
+        assert first.status_code == 200, first.text
+        # Only asking an agent still needs the database by then, and says so by itself.
+        assert ('dispatch_error' in first.json()['data']) == state['failed'] == ('@' in body['content'])
+    [comment] = [c for c in detail(client, workspace, issue)['comments'] if c['kind'] == 'comment']
+    if fails == 'after the save':
+        answer = first.json()['data']
+        assert {key: answer[key] for key in ('id', 'content', 'created_at')} == {key: comment[key] for key in ('id', 'content', 'created_at')}
+
+
 def test_comment_attachments_reject_foreign_and_unreadable_files(client, workspace, db, two_members):
     from app.models import FileRecord
     data = client.post("/v1/workspaces", json={"name": "Other", "agent_name": "other-agent"}).json()["data"]

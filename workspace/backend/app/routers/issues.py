@@ -1133,6 +1133,13 @@ def add_comment(
         _signal_people(db, workspace, issue, sharer, _issue_people(issue), "issue",
                        f"{actor_name} shared a result in {issue.title}", _snippet_of(content))
     try:
+        # Build the answer before saving. A read that fails once the comment is
+        # saved would report an error for it, and posting it again adds a second one.
+        db.flush()
+        result = _comment(comment)
+        if file_ids:
+            # The page shows this answer at once, before it rereads the issue.
+            _attach_comment_files(db, workspace, viewer, [result])
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1147,29 +1154,24 @@ def add_comment(
         ).scalar_one_or_none()
         if comment is None:
             raise
-    result = _comment(comment)
-    if file_ids:
-        # The page shows this answer at once, before it rereads the issue.
-        _attach_comment_files(db, workspace, viewer, [result])
+        result = _comment(comment)
     if targets:
         from app.services.thread_agent_requests import issue_request_access
-        allowed_targets = []
-        for name in targets:
-            member = db.get(WorkspaceMember, (str(workspace.id), name))
-            if not viewer.machine and issue_request_access(db, workspace.id, issue, member, actor.removeprefix("human:")) == "no":
-                owner_email = member.owner_email if member else None
-                owner_user = db.execute(select(User).where(User.email == owner_email)).scalar_one_or_none() if owner_email else None
-                owner = (owner_user.display_name if owner_user else None) or owner_email or "the owner"
-                result["dispatch_error"] = f"Your comment was posted, but {name} wasn’t asked to work. Ask {owner} to enable sharing or require approval in this issue’s Details."
-            else:
-                allowed_targets.append(name)
-        targets = allowed_targets
-    if targets:
         try:
-            if reply_channel:
-                result["channel_name"] = _continue_issue_work(db, workspace, issue, reply_channel, actor, actor_name, targets, content, background_tasks, file_ids)
-            else:
-                result["channel_name"] = _start_issue_work(db, workspace, issue, actor, actor_name, targets, content, background_tasks, file_ids)
+            allowed_targets = []
+            for name in targets:
+                member = db.get(WorkspaceMember, (str(workspace.id), name))
+                if not viewer.machine and issue_request_access(db, workspace.id, issue, member, actor.removeprefix("human:")) == "no":
+                    owner_email = member.owner_email if member else None
+                    owner_user = db.execute(select(User).where(User.email == owner_email)).scalar_one_or_none() if owner_email else None
+                    owner = (owner_user.display_name if owner_user else None) or owner_email or "the owner"
+                    result["dispatch_error"] = f"Your comment was posted, but {name} wasn’t asked to work. Ask {owner} to enable sharing or require approval in this issue’s Details."
+                else:
+                    allowed_targets.append(name)
+            if allowed_targets and reply_channel:
+                result["channel_name"] = _continue_issue_work(db, workspace, issue, reply_channel, actor, actor_name, allowed_targets, content, background_tasks, file_ids)
+            elif allowed_targets:
+                result["channel_name"] = _start_issue_work(db, workspace, issue, actor, actor_name, allowed_targets, content, background_tasks, file_ids)
         except Exception:
             # The comment is saved. Do not encourage reposting it (which could
             # create duplicate work); expose delivery failure separately.
