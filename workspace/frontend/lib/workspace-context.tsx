@@ -208,6 +208,8 @@ interface WorkspaceContextValue {
   requestFirstThread: (agentName: string, onReady?: () => void) => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   updateSession: (sessionId: string, updates: { starred?: boolean; pinned?: boolean; isChannel?: boolean; status?: string }) => Promise<void>;
+  /** Save a thread's icon; null goes back to the default one. */
+  setSessionIcon: (sessionId: string, icon: string | null) => Promise<void>;
   addParticipant: (sessionId: string, agentName: string) => Promise<void>;
   removeParticipant: (sessionId: string, agentName: string) => Promise<void>;
   setSessionMaster: (sessionId: string, agentName: string) => Promise<void>;
@@ -2347,6 +2349,13 @@ export function WorkspaceProvider({
     });
   }, [markSessionRead]);
 
+  const setSessionIcon = useCallback(async (sessionId: string, icon: string | null) => {
+    await workspaceApi.updateChannelAccess(sessionId, { icon });
+    // As in updateSession: a discovery read already out still has the icon before this one.
+    discoverySeqRef.current.applied = discoverySeqRef.current.started + 1;
+    setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? { ...s, icon: icon || '' } : s)));
+  }, []);
+
   // ── v1.1 M1/M2 ──────────────────────────────────────────────────────────────
   // Thread privacy. Optimistic like updateSession; on failure the previous
   // visibility comes back and the error propagates so the control can say why
@@ -2421,6 +2430,7 @@ export function WorkspaceProvider({
         requestFirstThread,
         renameSession,
         updateSession,
+        setSessionIcon,
         addParticipant,
         removeParticipant,
         setSessionMaster,

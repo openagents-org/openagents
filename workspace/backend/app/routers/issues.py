@@ -1075,8 +1075,8 @@ def add_comment(
     if body.file_ids:
         if kind != "comment" or not actor.startswith("human:"):
             raise HTTPException(422, "Only human comments can attach files")
-        _, file_ids = _validate_context(db, workspace,
-            _viewer(db, workspace, x_workspace_token, authorization), [], body.file_ids)
+        viewer = _viewer(db, workspace, x_workspace_token, authorization)
+        _, file_ids = _validate_context(db, workspace, viewer, [], body.file_ids)
     if not content and not file_ids:
         raise HTTPException(422, "Comment cannot be empty")
     targets = []
@@ -1148,6 +1148,9 @@ def add_comment(
         if comment is None:
             raise
     result = _comment(comment)
+    if file_ids:
+        # The page shows this answer at once, before it rereads the issue.
+        _attach_comment_files(db, workspace, viewer, [result])
     if targets:
         from app.services.thread_agent_requests import issue_request_access
         allowed_targets = []

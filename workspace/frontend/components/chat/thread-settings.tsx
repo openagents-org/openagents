@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { HumanAvatar } from './human-avatar';
 import { ThreadPrivacyControl } from './thread-privacy-control';
@@ -51,11 +51,9 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   const [busy, setBusy] = useState(false);
   // Which picker the "+ Add" beside a list heading opened, if any.
   const [addKind, setAddKind] = useState<'human' | 'agent' | null>(null);
-  const { refreshAgents, currentUser } = useWorkspace();
-  // The saved icon, shown at once; the session itself catches up with the next refresh.
-  const [icon, setIcon] = useState(session.icon || '');
+  const { refreshAgents, setSessionIcon, currentUser } = useWorkspace();
+  const icon = session.icon || '';
   const [iconDraft, setIconDraft] = useState(icon);
-  useEffect(() => { setIcon(session.icon || ''); }, [session.sessionId, session.icon]);
   useEffect(() => { setIconDraft(icon); }, [icon, open]);
   // Rereads the whole workspace, which can take seconds: never keep the controls waiting for it.
   const refreshInBackground = () => { void refreshAgents().catch(() => {}); };
@@ -64,31 +62,34 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   const access = useThreadAccess(session.sessionId);
   const manage = !!access?.can_manage;
 
+  // Every change below starts a new read, so only the latest one counts: an
+  // earlier answer could switch a setting back or return someone just removed.
+  const latestRead = useRef(0);
+  const readParticipants = useCallback(() => {
+    const read = ++latestRead.current;
+    workspaceApi.getChannelParticipants(session.sessionId)
+      .then(data => { if (read === latestRead.current) setParticipants(data); })
+      .catch(() => { if (read === latestRead.current) setLoadFailed(true); });
+  }, [session.sessionId]);
+
   useEffect(() => {
     if (!open) return;
-    let active = true;
     setLoadFailed(false);
     setParticipants(null);
-    workspaceApi.getChannelParticipants(session.sessionId)
-      .then(data => { if (active) setParticipants(data); })
-      .catch(() => { if (active) setLoadFailed(true); });
-    return () => { active = false; };
-  }, [open, session.sessionId, attempt]);
+    readParticipants();
+    return () => { ++latestRead.current; };
+  }, [open, readParticipants, attempt]);
 
   // Once the picker adds someone, reread the lists in place (no spinner) so
   // they show up under their headings.
   useEffect(() => {
     if (!open) return;
-    let active = true;
     const onChanged = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== session.sessionId) return;
-      workspaceApi.getChannelParticipants(session.sessionId)
-        .then(data => { if (active) setParticipants(data); })
-        .catch(() => {});
+      if ((event as CustomEvent<string>).detail === session.sessionId) readParticipants();
     };
     window.addEventListener(THREAD_PARTICIPANTS_CHANGED, onChanged);
-    return () => { active = false; window.removeEventListener(THREAD_PARTICIPANTS_CHANGED, onChanged); };
-  }, [open, session.sessionId]);
+    return () => window.removeEventListener(THREAD_PARTICIPANTS_CHANGED, onChanged);
+  }, [open, session.sessionId, readParticipants]);
 
   const addButton = (kind: 'human' | 'agent') => {
     const label = t(kind === 'human' ? 'threadAccess.addMember' : 'threadAccess.addAgent');
@@ -102,7 +103,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   const saveIcon = async (next: string | null) => {
     if (busy) return;
     setBusy(true);
-    try { await workspaceApi.updateChannelAccess(session.sessionId, { icon: next }); setIcon(next || ''); refreshInBackground(); }
+    try { await setSessionIcon(session.sessionId, next); setIconDraft(next || ''); refreshInBackground(); }
     catch { toast.error(t('threadSettings.iconFailed')); }
     finally { setBusy(false); }
   };
@@ -215,7 +216,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
                   </Select>
                 </Field>
               </>}
-              {loadFailed ? <Alert>
+              {loadFailed && !participants ? <Alert>
                 <AlertDescription>{t('collab.participantsLoadFailed')}</AlertDescription>
                 <AlertAction><Button variant="outline" size="xs" onClick={() => setAttempt(value => value + 1)}>{t('common.retry')}</Button></AlertAction>
               </Alert>

@@ -1117,6 +1117,8 @@ def test_comment_attachments_are_saved_and_shown(client, workspace, db, two_memb
     [comment] = [c for c in detail(client, workspace, issue)['comments'] if c['kind'] == 'comment']
     assert comment['file_ids'] == ['shot']
     assert comment['attachments'] == [{'file_id': 'shot', 'filename': 'shot.png', 'content_type': 'image/png', 'size': 3}]
+    # The page shows the saved comment from this answer, before it reads the issue again.
+    assert response.json()['data']['attachments'] == comment['attachments']
     missing = client.post(path(workspace, f"/{issue['id']}/comments"), headers=_bearer('ann'),
         json={'content': 'see', 'file_ids': ['nope']})
     assert missing.status_code == 404

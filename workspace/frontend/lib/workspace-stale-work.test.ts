@@ -9,7 +9,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'configure', 'getWorkspace', 'discover', 'listFiles', 'listTrash',
   'listBrowserTabs', 'listBrowserContexts', 'listTodos', 'listTasks',
   'listWorkflows', 'listRoutines', 'listKnowledge', 'listNotifications',
-  'listConversations', 'latestPerChannel', 'listApprovals', 'sendAgentControl', 'sendEvent',
+  'listConversations', 'latestPerChannel', 'listApprovals', 'sendAgentControl', 'sendEvent', 'updateChannelAccess',
 ].map((name) => [name, vi.fn()])));
 
 vi.mock('./api', async (importOriginal) => ({
@@ -112,5 +112,48 @@ describe('a thread whose run died stops showing as working', () => {
     await render('two');
     await lastUpdate(10 * 60 * 1000);
     expect(state!.activeSessionIds.has('general')).toBe(true);
+  });
+});
+
+describe('an icon just saved', () => {
+  const icon = () => state!.sessions.find((s) => s.sessionId === 'general')!.icon;
+  const save = (value: string | null) => act(async () => { await state!.setSessionIcon('general', value); });
+  /** A refresh that stays out until it is answered with the icon it read. */
+  async function refresh() {
+    let answer: (value: unknown) => void = () => {};
+    api.discover.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { void state!.refreshAgents(); });
+    return (read: string) => act(async () => answer({
+      agents: [], channels: [{ address: 'channel/general', title: 'General', participants: [], last_event_at: 1, icon: read }],
+    }));
+  }
+
+  beforeEach(async () => {
+    discovery({});
+    api.updateChannelAccess.mockResolvedValue({});
+    await render();
+  });
+
+  it('is not undone by a refresh from before it', async () => {
+    await save('💡');
+    expect(icon()).toBe('💡');
+    const first = await refresh();
+    await save('🎨');
+    const second = await refresh();
+    await first('💡');
+    expect(icon()).toBe('🎨');
+    // Someone else's later change still comes through.
+    await second('🚀');
+    expect(icon()).toBe('🚀');
+  });
+
+  it('can go back to the default, and stays as it was when saving fails', async () => {
+    await save('💡');
+    api.updateChannelAccess.mockRejectedValueOnce(new Error('Forbidden'));
+    await act(async () => { await expect(state!.setSessionIcon('general', '🎨')).rejects.toThrow('Forbidden'); });
+    expect(icon()).toBe('💡');
+    await save(null);
+    expect(api.updateChannelAccess).toHaveBeenLastCalledWith('general', { icon: null });
+    expect(icon()).toBe('');
   });
 });

@@ -772,6 +772,23 @@ it('shows a saved status at once and keeps everyone on the issue, without waitin
   expect(status.textContent).toBe('Closed');
 });
 
+it('shows the files of a comment without waiting for the reread', async () => {
+  await openIssue();
+  neverReread();
+  mocks.api.uploadFile.mockResolvedValueOnce({ id: 'table-1', filename: 'evidence.csv', contentType: 'text/csv' });
+  mocks.api.commentOnIssue.mockResolvedValueOnce({
+    id: 'c-files', author: 'human:alice-id', author_name: 'Alice', content: '', kind: 'comment', source_event_id: null, file_ids: ['table-1'],
+    attachments: [{ file_id: 'table-1', filename: 'evidence.csv', content_type: 'text/csv', size: 4 }], created_at: '2026-10-07T12:05:00Z',
+  });
+  const input = host.querySelector<HTMLInputElement>('input[type="file"][aria-label="Attach files"]')!;
+  await act(async () => {
+    Object.defineProperty(input, 'files', { value: [new File(['a,b'], 'evidence.csv', { type: 'text/csv' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click(button('Comment'));
+  expect([...host.querySelectorAll('article')].at(-1)!.textContent).toContain('evidence.csv');
+});
+
 it('drops a reread from before a later change', async () => {
   await openIssue();
   let answer: (value: IssueDetail) => void = () => {};
