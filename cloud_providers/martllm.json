@@ -1,0 +1,41 @@
+{
+  "name": "martllm",
+  "label": "MartLLM",
+  "description": "Open market of LLM offers on one API key",
+  "description_zh": "一个 API 密钥上的 LLM 报价开放市场",
+  "key_url": "https://martllm.com/dashboard/keys",
+  "base_url": "https://api.martllm.com/v1",
+  "order": 145,
+  "models": [
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "category": "chat",
+      "label": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "openai/gpt-6.1-sol",
+      "category": "chat",
+      "label": "GPT-6.1 Sol"
+    },
+    {
+      "id": "google/gemini-3.1-pro-preview",
+      "category": "chat",
+      "label": "Gemini 3.1 Pro"
+    },
+    {
+      "id": "moonshotai/kimi-k3",
+      "category": "chat",
+      "label": "Kimi K3"
+    },
+    {
+      "id": "openai/gpt-6-luna",
+      "category": "chat",
+      "label": "GPT-6 Luna"
+    },
+    {
+      "id": "z-ai/glm-5",
+      "category": "chat",
+      "label": "GLM-5"
+    }
+  ]
+}
