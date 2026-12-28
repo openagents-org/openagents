@@ -207,13 +207,17 @@ const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 // reproduced against codex-cli 0.160 behind a dead proxy: the run then fails
 // with only "workspace routing discovery failed" (or "timed out"), and the
 // connection errors are in stderr.
-const CODEX_CONNECTION_FAILURE = /error sending request|Connection failed|failed to connect to websocket: IO error|tls handshake|dns error|failed to lookup address|stream disconnected before completion|workspace routing discovery (?:failed|timed out)|request timed out/i;
+const CODEX_CONNECTION_FAILURE = /error sending request|Connection failed|failed to connect to websocket: IO error|tls handshake|dns error|failed to lookup address|stream disconnected before completion|workspace routing discovery (?:failed|timed out)|request timed out|Reconnecting\.\.\. waiting for network/i;
 // codex retrying a failed connection by itself: "Reconnecting... 2/5 (why)".
-const CODEX_RECONNECTING = /^Reconnecting\.\.\.\s*\d+\/\d+\s*(?:\((.*)\))?\s*$/i;
+// With no route to the service at all, newer versions say "Reconnecting...
+// waiting for network (why)" instead, with no count, because they do not give
+// up: codex-cli 0.177.3 and 0.180.0 were still at it after 300 s, and finished
+// the turn within seconds of the service coming back.
+const CODEX_RECONNECTING = /^Reconnecting\.\.\.\s*(?:\d+\/\d+|(waiting for network))\s*(?:\((.*)\))?\s*$/i;
 // The same retry as a line of stderr, with or without a reason after it, and
 // one that gives no reason: "ERROR: Reconnecting... 3/5".
 const CODEX_RETRY_LINE = /(?:^|\n)\s*(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+/i;
-const CODEX_BARE_RETRY = /^(?:ERROR:\s*)?Reconnecting\.\.\.\s*\d+\/\d+$/i;
+const CODEX_BARE_RETRY = /^(?:ERROR:\s*)?Reconnecting\.\.\.\s*(?:\d+\/\d+|waiting for network)$/i;
 // An endpoint refusing a field of the request. Codex sends the same fields
 // (client_metadata among them) on every turn and has no setting to drop one,
 // so on a custom Responses provider this fails every run.
@@ -1286,7 +1290,7 @@ class CodexAdapter extends BaseAdapter {
       let turnFailed = false;
       let turnStarted = false;
       let ranTools = false;
-      let reconnectNoted = false;
+      let reconnectNoted = '';
       // What a run that ends with no reply did leave behind (see
       // _emptyRunReason): codex exits 0 then, so nothing else says why.
       let reasoningChars = 0;
@@ -1335,6 +1339,9 @@ class CodexAdapter extends BaseAdapter {
           const item = event.item || {};
           const kind = String(item.type || 'unknown');
           itemCounts[kind] = (itemCounts[kind] || 0) + 1;
+          // Work arrived, so the network is back: losing it again in the same
+          // run is said again.
+          if (kind !== 'error' && reconnectNoted === 'waiting') reconnectNoted = '';
           if (item.type === 'reasoning' && typeof item.text === 'string') {
             reasoningChars += item.text.length;
           } else if (item.type === 'error' && item.message) {
@@ -1386,11 +1393,13 @@ class CodexAdapter extends BaseAdapter {
           this._log(`Error event: ${errMsg}`);
           // codex retries a failing connection by itself and says nothing
           // else while it does, so the channel just showed "thinking". Say
-          // so once per run; the retries come in bursts of five.
-          const status = reconnectNoted ? '' : CodexAdapter._reconnectStatus(errMsg);
-          if (status) {
-            reconnectNoted = true;
-            try { await this.sendStatus(msgChannel, status); } catch {}
+          // so once per run; the retries come in bursts of five. Once more
+          // if it goes from retrying to waiting for the network: it does not
+          // give up then, so the run lasts until the network is back.
+          const reconnect = CodexAdapter._reconnecting(errMsg);
+          if (reconnect && reconnectNoted !== 'waiting' && reconnectNoted !== reconnect.kind) {
+            reconnectNoted = reconnect.kind;
+            try { await this.sendStatus(msgChannel, CodexAdapter._reconnectStatus(errMsg)); } catch {}
           }
         }
       });
@@ -1866,20 +1875,38 @@ class CodexAdapter extends BaseAdapter {
   }
 
   /**
-   * One status line for codex retrying a connection, or '' for any other
-   * error event. A retry it recovers from is not a failure, so this says it
-   * is retrying, not that it failed.
+   * An error event that is codex reconnecting by itself: `kind` 'retrying' (it
+   * counts to five and gives up) or 'waiting' (it waits for the network for as
+   * long as that takes), and the reason it gives. Null for any other error.
    *
    * A web page in the reason is cut down to its title first: a retry of a 403
    * page came as "Reconnecting... 1/5 (unexpected status 403 Forbidden:
    * <html>" and the page's lines, which the one-line pattern did not match,
    * so the channel showed only "thinking" (codex-cli 0.172).
    */
-  static _reconnectStatus(message) {
+  static _reconnecting(message) {
     const m = CODEX_RECONNECTING.exec(summarizeHtmlPages(message).trim());
-    if (!m) return '';
-    const why = CodexAdapter._redact(m[1] || '').slice(0, 120).trim();
-    return `Codex is having trouble reaching the model service and is retrying${why ? ` (${why})` : ''}…`;
+    if (!m) return null;
+    return {
+      kind: m[1] ? 'waiting' : 'retrying',
+      why: CodexAdapter._redact(m[2] || '').slice(0, 120).trim(),
+    };
+  }
+
+  /**
+   * One status line for codex reconnecting, or '' for any other error event.
+   * A connection it recovers is not a failure, so this says it is retrying or
+   * waiting, not that it failed.
+   */
+  static _reconnectStatus(message) {
+    const reconnect = CodexAdapter._reconnecting(message);
+    if (!reconnect) return '';
+    const why = reconnect.why ? ` (${reconnect.why})` : '';
+    if (reconnect.kind === 'waiting') {
+      return `Codex can't reach the model service and is waiting for the network${why}. It carries on by itself `
+        + "once the connection is back. If this lasts, check this device's network, proxy or firewall, or stop the run.";
+    }
+    return `Codex is having trouble reaching the model service and is retrying${why}…`;
   }
 
   /**

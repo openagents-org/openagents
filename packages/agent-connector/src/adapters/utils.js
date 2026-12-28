@@ -287,11 +287,19 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * with a notice of up to four lines ("WARNING: This thread is configured to ask
  * a human for approval. …"), quoted as why a connection test timed out (daily
  * errors dashboard, 2026-12-24).
+ * Codex also opens a run with "warning: Untrusted project-local configuration
+ * is disabled. Run `codex exec --trust` …" in a folder that has a `.codex` and
+ * is not marked trusted. The workspace skill we write there is enough to set
+ * it off, so nearly every agent's run has it; the skill loads all the same
+ * (codex-cli 0.177.3 and 0.180.0). A run that said nothing else was reported
+ * with that as its reason, over its exit code (same dashboard, 2026-12-25).
+ * "WARNING: proceeding, even though we could not create PATH aliases" (older:
+ * "… update PATH") hid a killed run's signal the same way.
  * Test lines with their colour taken off (stripAnsi): with FORCE_COLOR set
  * Claude Code prints that notice in red, "\x1b[0m\x1b[31mIgnoring 14 …", and
  * the patterns anchored at the start of a line never matched it.
  */
-const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) |^\s*WARNING: This thread is configured to ask a human for approval\b|^\s*- To (?:review requests yourself, run this turn|change the thread's saved reviewer, pass|disable approval prompts for this and future turns, pass) /i;
+const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) |^\s*WARNING: This thread is configured to ask a human for approval\b|^\s*- To (?:review requests yourself, run this turn|change the thread's saved reviewer, pass|disable approval prompts for this and future turns, pass) |^\s*warning: Untrusted project-local configuration is disabled\b|^\s*WARNING: proceeding, even though we could not (?:create PATH aliases|update PATH)\b/i;
 
 /**
  * An account with nothing left to spend, in words that say only that.

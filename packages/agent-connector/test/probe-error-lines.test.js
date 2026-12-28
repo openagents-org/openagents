@@ -350,6 +350,17 @@ describe('connection test: Codex approval notice, a proxy answering for Anthropi
     assert.match(msg({ stderr: more, timedOut: true }, CODE.NETWORK), /^Timed out after 120s: ERROR: stream disconnected/);
   });
 
+  it("Codex's notice about an untrusted folder is not why it timed out", () => {
+    const notice = 'warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project '
+      + 'configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. '
+      + 'Explicitly untrusted projects must have their trust setting updated first.';
+    assert.equal(msg({ stderr: notice, timedOut: true }, CODE.TIMEOUT), 'Timed out after 120s');
+    assert.equal(msg({ stderr: notice, code: 1 }, CODE.CLI_ERROR), 'Exited with code 1');
+    const more = `${notice}\nERROR: Reconnecting... waiting for network`;
+    assert.equal(classifyFailure(more, { timedOut: true }), CODE.NETWORK);
+    assert.equal(msg({ stderr: more, timedOut: true }, CODE.NETWORK), 'Timed out after 120s: ERROR: Reconnecting... waiting for network');
+  });
+
   it('a 403 that is not about the key does not read as a bad key', () => {
     assert.equal(classifyFailure("Claude Code couldn't load your organization's settings: the reply came from a network proxy, not Anthropic (HTTP 403, no request id)."), CODE.NETWORK);
     assert.equal(classifyFailure('HTTP 403: {"error":{"message":"权限不足，无法访问该资源","type":"team_model_access_denied","param":"model","code":"403"}}'), CODE.BAD_MODEL);

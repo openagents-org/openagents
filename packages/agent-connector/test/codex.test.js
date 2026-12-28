@@ -516,6 +516,32 @@ describe('Codex — log lines written beside a run are not its failure', () => {
     assert.match(detail, /Reconnecting/);
   });
 
+  // Verbatim from codex-cli 0.177.3 and 0.180.0, in a folder that has a
+  // `.codex` (the workspace skill we write is enough) and is not marked
+  // trusted. Quoted as "Codex stopped partway > … Run `codex exec --trust` …"
+  // (daily errors dashboard, 2026-12-25).
+  const UNTRUSTED = 'warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project '
+    + 'configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. '
+    + 'Explicitly untrusted projects must have their trust setting updated first.';
+
+  const NO_ALIASES = 'WARNING: proceeding, even though we could not create PATH aliases: Permission denied (os error 13)';
+
+  it('the notices codex opens a run with never hide how it ended', () => {
+    const stderr = `${NO_ALIASES}\n${UNTRUSTED}\nReading prompt from stdin...\n`;
+    assert.equal(CodexAdapter._failureDetail({ stderr, exitCode: 1 }), 'codex exited with code 1');
+    assert.equal(CodexAdapter._failureDetail({ stderr, exitCode: null, signal: 'SIGTERM' }), 'codex was terminated by SIGTERM');
+    // In colour too.
+    assert.equal(
+      CodexAdapter._failureDetail({ stderr: `\x1b[33m${UNTRUSTED}\x1b[0m`, exitCode: 1 }),
+      'codex exited with code 1',
+    );
+    const real = 'Error: failed to initialize in-process app-server client: Operation not permitted (os error 1)';
+    assert.equal(CodexAdapter._failureDetail({ stderr: `${stderr}${real}`, exitCode: 1 }), real);
+    // Another warning is still better than nothing.
+    const other = 'warning: `foo` in config.toml is ignored';
+    assert.equal(CodexAdapter._failureDetail({ stderr: `${stderr}${other}`, exitCode: 1 }), other);
+  });
+
   it('a failed run quotes the real error, not the skill or connector line before it', () => {
     const detail = CodexAdapter._failureDetail({ stderr: [SKILL, RMCP, QUOTA].join('\n'), exitCode: 1 });
     assert.match(detail, /usage limit/);
@@ -886,6 +912,97 @@ describe('Codex — a device that cannot reach the model service', () => {
     assert.equal(CodexAdapter._reconnectStatus('workspace routing discovery failed'), '');
     assert.equal(CodexAdapter._reconnectStatus(''), '');
     assert.ok(!CodexAdapter._reconnectStatus('Reconnecting... 1/5 (bad key sk-abcdef1234567890xyz)').includes('sk-abcdef1234567890xyz'));
+  });
+
+  // codex-cli 0.177.3 and 0.180.0 with nothing listening at the endpoint.
+  const WAITING = 'Reconnecting... waiting for network (Connection failed: error sending request)';
+
+  it('reads waiting for the network as a status of its own', () => {
+    const status = CodexAdapter._reconnectStatus(WAITING);
+    assert.match(status, /waiting for the network \(Connection failed: error sending request\)\. It carries on by itself/);
+    assert.match(status, /network, proxy or firewall, or stop the run/);
+    assert.match(CodexAdapter._reconnectStatus('Reconnecting... waiting for network'), /waiting for the network\. It carries on/);
+    assert.equal(CodexAdapter._reconnectStatus('Reconnecting to the database, waiting for network'), '');
+  });
+
+  it('a run that ends while waiting for the network names the network, reason given or not', () => {
+    for (const errorMessage of [WAITING, 'Reconnecting... waiting for network']) {
+      const detail = CodexAdapter._failureDetail({ errorMessage, stderr: 'Reading prompt from stdin...', exitCode: 1 });
+      assert.match(detail, /lost its connection to the model service/, errorMessage);
+    }
+  });
+
+  describe('waiting for the network, through a CLI that replays such a run', () => {
+    const IS_WINDOWS = process.platform === 'win32';
+    let root;
+    before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-codex-waiting-')); });
+    after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+    const error = (message) => ({ type: 'error', message });
+    const said = (text) => ({ type: 'item.completed', item: { id: 'i', type: 'agent_message', text } });
+    const ran = { type: 'item.completed', item: { id: 'c', type: 'command_execution', command: 'ls', exit_code: 0, output: '' } };
+    const done = { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } };
+
+    /** What the channel gets from a run that emits `events`: connection statuses, replies and errors. */
+    async function replay(name, events) {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      const entry = path.join(dir, 'fake-codex.js');
+      const all = [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, ...events];
+      fs.writeFileSync(entry, [
+        'process.stdin.resume();',
+        "process.stdin.on('end', () => {",
+        `  for (const e of ${JSON.stringify(all)}) process.stdout.write(JSON.stringify(e) + '\\n');`,
+        '});',
+      ].join('\n'));
+      let bin;
+      if (IS_WINDOWS) {
+        bin = path.join(dir, 'codex.cmd');
+        fs.writeFileSync(bin, '@ECHO off\r\n"%_prog%"  "%dp0%\\fake-codex.js" %*\r\n');
+      } else {
+        bin = path.join(dir, 'codex');
+        fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${entry}" "$@"\n`);
+        fs.chmodSync(bin, 0o755);
+      }
+      const posted = [];
+      const adapter = Object.assign(Object.create(CodexAdapter.prototype), {
+        agentEnv: { ...process.env }, workspaceModel: null, _directModel: '', _directApiKey: '', _directBaseUrl: '',
+        _codexBin: bin, _channelThreads: {}, _channelProcesses: {}, workingDir: dir,
+        _buildSystemContext: () => 'system context', _buildWorkspaceReference: () => 'system context', _log: () => {}, _saveSessions: () => {},
+        _stoppedBeforeStart: () => false, _stopRequestedDuringTurn: () => false,
+        sendThinking: async () => {},
+        sendStatus: async (ch, m) => {
+          if (/waiting for the network/.test(m)) posted.push('waiting');
+          else if (/is retrying/.test(m)) posted.push('retrying');
+        },
+        sendResponse: async (ch, m) => { posted.push(`reply ${m}`); },
+        sendError: async (ch, m) => { posted.push(`error ${m}`); },
+      });
+      await adapter._handleViaSubprocess('hi', 'general');
+      return posted;
+    }
+
+    it('says so once, then posts the reply when the network is back', async () => {
+      assert.deepEqual(
+        await replay('once', [error(WAITING), error(WAITING), error(WAITING), said('ok'), done]),
+        ['waiting', 'reply ok'],
+      );
+    });
+
+    it('says so after a retry was already announced, and a later retry adds nothing', async () => {
+      const retry = error('Reconnecting... 1/5 (request timed out)');
+      assert.deepEqual(
+        await replay('after-retry', [retry, retry, error(WAITING), retry, error(WAITING), said('ok'), done]),
+        ['retrying', 'waiting', 'reply ok'],
+      );
+    });
+
+    it('says so again when the network goes a second time in one run', async () => {
+      assert.deepEqual(
+        await replay('twice', [error(WAITING), ran, error(WAITING), error(WAITING), said('ok'), done]),
+        ['waiting', 'waiting', 'reply ok'],
+      );
+    });
   });
 
   describe('end to end, through a CLI that replays that run', () => {
