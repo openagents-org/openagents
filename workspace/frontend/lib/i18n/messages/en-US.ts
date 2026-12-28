@@ -2791,8 +2791,8 @@ export const messages = {
 
 
   monitor: {
-    title: 'Monitor',
-    open: 'Monitor view',
+    title: 'Command center',
+    open: 'Command center',
     exit: 'Thread list',
     exitHint: 'Back to the thread list',
     showing: '{shown} of {total} threads',
