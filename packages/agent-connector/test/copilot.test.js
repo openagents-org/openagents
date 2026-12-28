@@ -19,7 +19,7 @@ afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 /**
  * Build a CopilotAdapter wired to the mock CLI with all network sends captured.
  */
-function makeAdapter({ scenario = 'success', mode = 'execute', workingDir, model, argsFile, env = {} } = {}) {
+function makeAdapter({ scenario = 'success', mode = 'execute', workingDir, model, argsFile, env = {}, toolActivity } = {}) {
   const a = new CopilotAdapter({
     workspaceId: 'ws1',
     channelName: 'general',
@@ -27,6 +27,7 @@ function makeAdapter({ scenario = 'success', mode = 'execute', workingDir, model
     agentName: 'cop',
     agentType: 'copilot',
     workingDir: workingDir === undefined ? tmp : workingDir,
+    toolActivity,
     agentEnv: {
       ...process.env,
       MOCK_COPILOT_SCENARIO: scenario,
@@ -67,7 +68,7 @@ const msg = (content, channel = 'general') => ({ content, sessionId: channel, se
 
 describe('CopilotAdapter — happy path & event mapping', () => {
   it('posts a single final response and maps tool/shell/file events to status', async () => {
-    const a = makeAdapter({ scenario: 'success' });
+    const a = makeAdapter({ scenario: 'success', toolActivity: 'full' });
     await a._handleMessage(msg('list files'));
 
     const responses = a.sent.filter((s) => s.type === 'response');
@@ -83,6 +84,15 @@ describe('CopilotAdapter — happy path & event mapping', () => {
 
     // reasoning went to thinking, not the final answer
     assert.ok(a.sent.some((s) => s.type === 'thinking' && /Looking at the project/.test(s.content)));
+  });
+
+  it('holds shell commands back by default (tool-activity privacy)', async () => {
+    const a = makeAdapter({ scenario: 'success' });
+    await a._handleMessage(msg('list files'));
+
+    const statuses = a.sent.filter((s) => s.type === 'status').map((s) => s.content).join('\n');
+    assert.ok(!/ls -la|npm test/.test(statuses), JSON.stringify(statuses));
+    assert.match(statuses, /Editing:.*src\/x\.js/);   // non-shell previews still post
   });
 
   it('captures and persists the real Copilot session id, then resumes with it', async () => {

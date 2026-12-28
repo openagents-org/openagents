@@ -738,8 +738,11 @@ class OpenWorkerAdapter extends BaseAdapter {
           }
           case 'tool': {
             if (ev.phase === 'started' && ev.name && ev.name !== lastToolName) {
-              lastToolName = ev.name;
-              void this.sendStatus(channel, toolLabel(ev.name)).catch(() => {});
+              const text = this.formatToolActivity(ev.name, null, { render: (n) => toolLabel(n) });
+              if (text) {
+                lastToolName = ev.name;
+                void this.sendStatus(channel, text).catch(() => {});
+              }
             }
             return;
           }

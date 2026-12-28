@@ -103,7 +103,7 @@ describe('kiro-runtime — session/update interpretation', () => {
       sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Running: @notes-db/get_codeword',
       rawInput: {}, _meta: { kiro: { toolName: 'get_codeword', mcpServerName: 'notes-db' } },
     }));
-    assert.deepEqual(ev, { kind: 'tool_start', id: 't1', label: 'notes-db › get_codeword', toolKind: 'other', server: 'notes-db' });
+    assert.deepEqual(ev, { kind: 'tool_start', id: 't1', label: 'notes-db › get_codeword', name: 'get_codeword', shell: false, toolKind: 'other', server: 'notes-db' });
   });
 
   it('labels built-in tools with what they are doing', () => {

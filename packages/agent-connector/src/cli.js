@@ -986,6 +986,71 @@ async function cmdToolMode(connector, _flags, positional) {
   }
 }
 
+async function cmdToolActivity(connector, _flags, positional) {
+  const first = positional[0];
+  const second = positional[1];
+  const modes = require('./adapters/base').TOOL_ACTIVITY_MODES;
+  const usage = 'Usage: agn tool-activity <agent|--all> <full|names-only|hidden>';
+
+  // agn tool-activity --all <mode>
+  if (first === '--all') {
+    if (!modes.includes(second)) {
+      print('Usage: agn tool-activity --all <full|names-only|hidden>');
+      process.exitCode = 1;
+      return;
+    }
+    const agents = connector.config.getAgents();
+    if (agents.length === 0) { print('No agents configured'); return; }
+    for (const a of agents) {
+      connector.config.updateAgent(a.name, { tool_activity: second });
+      print(`  ${a.name}: ${a.tool_activity || 'default'} → ${second}`);
+    }
+    try { connector.sendDaemonCommand('reload'); } catch {}
+    print(`\nSet all ${agents.length} agent(s) to '${second}'.`);
+    return;
+  }
+
+  if (!first) {
+    // Show tool activity for all agents
+    const agents = connector.config.getAgents();
+    if (agents.length === 0) {
+      print('No agents configured');
+      return;
+    }
+    for (const a of agents) {
+      print(`  ${a.name}: ${a.tool_activity || 'default'}`);
+    }
+    print(`\n${usage}`);
+    return;
+  }
+
+  if (!second) {
+    // Show tool activity for a specific agent
+    const agent = connector.config.getAgent(first);
+    if (!agent) { print(`Agent '${first}' not found`); process.exitCode = 1; return; }
+    print(`${first}: ${agent.tool_activity || 'default'}`);
+    print(`\n${usage}`);
+    return;
+  }
+
+  if (!modes.includes(second)) {
+    print(`Invalid mode: ${second}. Must be 'full', 'names-only' or 'hidden'.`);
+    process.exitCode = 1;
+    return;
+  }
+
+  connector.config.updateAgent(first, { tool_activity: second });
+  try { connector.sendDaemonCommand('reload'); } catch {}
+  print(`Set tool activity for ${first} to '${second}'`);
+  if (second === 'hidden') {
+    print('Tool calls will not be posted to the thread at all.');
+  } else if (second === 'names-only') {
+    print('Tool calls will show the tool name, never the arguments.');
+  } else {
+    print('Tool calls will show the tool name and a short argument preview.');
+  }
+}
+
 async function cmdJam(flags, positional) {
   const jam = require('./jam-setup');
   const action = positional[0] || 'setup';
@@ -1399,6 +1464,7 @@ Commands:
   jam setup [--endpoint URL]  Install the OpenAgents Jam skill: then say "start a jam" in Claude Code
   jam remove                  Remove the OpenAgents Jam skill
   tool-mode [agent] [mode]    View/set tool mode (mcp or skills)
+  tool-activity [agent] [mode]  View/set what tool calls post to the thread (full, names-only, hidden)
   autostart [--disable]       Enable/disable auto-start on login
   test-llm <type>             Test LLM connection
   probe <type|agent> [--json] [--sign-in] Smoke-test an agent (tiny end-to-end prompt)
@@ -1501,6 +1567,7 @@ async function main() {
     skills: () => cmdSkills(connector, flags, positional),
     jam: () => cmdJam(flags, positional),
     'tool-mode': () => cmdToolMode(connector, flags, positional),
+    'tool-activity': () => cmdToolActivity(connector, flags, positional),
     'test-llm': () => cmdTestLLM(connector, flags, positional),
     probe: () => cmdProbe(connector, flags, positional),
     'verify-cli': () => cmdVerifyCli(connector, flags, positional),

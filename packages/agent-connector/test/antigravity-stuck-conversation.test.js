@@ -58,7 +58,7 @@ beforeEach(() => {
 const CHANNEL = 'chan-1';
 const MSG = { content: 'hi', sessionId: CHANNEL, senderName: 'you' };
 
-function makeAdapter({ conversation = 'C-old' } = {}) {
+function makeAdapter({ conversation = 'C-old', toolActivity } = {}) {
   const a = new AntigravityAdapter({
     workspaceId: `ws-agy-stuck-test-${process.pid}`,
     channelName: 'general',
@@ -67,6 +67,7 @@ function makeAdapter({ conversation = 'C-old' } = {}) {
     endpoint: 'https://example.invalid',
     agentEnv: {},
     workingDir: os.tmpdir(),
+    toolActivity,
   });
   a._findAgyBinary = () => '/nonexistent/agy';
   a._ensureAgyAuth = () => {};
@@ -244,7 +245,7 @@ describe('agyCountsAsDeadResume', () => {
 
 describe('Antigravity: tool commands posted to the channel', () => {
   it('mask the workspace token', async () => {
-    const a = makeAdapter({ conversation: null });
+    const a = makeAdapter({ conversation: null, toolActivity: 'full' });
     a.token = 'wsTokenValue1234567890';
     const status = [];
     a.sendStatus = async (_c, text) => { status.push(text); };
@@ -257,5 +258,21 @@ describe('Antigravity: tool commands posted to the channel', () => {
     await a._handleMessage(MSG);
     const posted = status.find((t) => t.includes('curl'));
     assert.ok(posted && !posted.includes(a.token), JSON.stringify(status));
+  });
+
+  it('holds the command line back by default (tool-activity privacy)', async () => {
+    const a = makeAdapter({ conversation: null });
+    a.token = 'wsTokenValue1234567890';
+    const status = [];
+    a.sendStatus = async (_c, text) => { status.push(text); };
+    const CommandLine = `curl -H "X-Workspace-Token: ${a.token}" https://x`;
+    script = [{ events: [
+      REPLY.events[0],
+      { event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine } } } },
+      REPLY.events[1],
+    ] }];
+    await a._handleMessage(MSG);
+    assert.deepEqual(status.filter((t) => t.includes('curl')), []);
+    assert.ok(status.includes('run_command'), JSON.stringify(status));
   });
 });

@@ -241,6 +241,11 @@ function interpretUpdate(params, secrets = []) {
         kind: 'tool_start',
         id: update.toolCallId || null,
         label,
+        // For tool-activity privacy (issue #1349): the raw tool name posts on
+        // its own when the mode holds the label back, and Kiro's shell calls
+        // are titled "Running: <command>" — the arguments to hold back.
+        name: meta.toolName || '',
+        shell: (update.kind || '') === 'execute',
         toolKind: update.kind || 'other',
         server: meta.mcpServerName || null,
       };

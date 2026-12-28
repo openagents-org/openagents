@@ -618,7 +618,9 @@ class GooseAdapter extends BaseAdapter {
     if (kind === 'tool') {
       const name = event.name || 'tool';
       const summary = this._safe(event.summary || '');
-      await this.sendStatus(channel, `🔧 ${name}${summary ? ` — ${summary}` : ''}`);
+      await this.sendToolActivity(channel, name, summary, {
+        render: (n, p) => `🔧 ${n}${p ? ` — ${p}` : ''}`,
+      });
     } else if (kind === 'progress') {
       // Intermediate assistant narration is assistant output, not internal
       // reasoning — post it as transient status, never as a "thinking" message.

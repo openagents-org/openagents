@@ -2654,6 +2654,10 @@ async _runNodeCommand(n, cmd) {
         // directory instead of failing on every write.
         workingDir: resolveAgentWorkdir(agentCfg.path) || defaultAgentWorkdir(name),
         toolMode: agentCfg.tool_mode || 'skills',
+        // Per-agent tool-activity privacy (issue #1349): 'full', 'names-only'
+        // or 'hidden' from the agent's config entry; empty is the built-in
+        // default (shell tool arguments held back, other tools as before).
+        toolActivity: agentCfg.tool_activity,
         // The conversation `agn join` created this agent from (Claude Code).
         seedSession: agentCfg.seed_session || null,
         // Live runtime/connectivity status → daemon.status.json (Agents list/TUI).

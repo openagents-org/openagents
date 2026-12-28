@@ -649,7 +649,7 @@ class QoderAdapter extends BaseAdapter {
               void this.sendTodos(channel, wsTodos).catch(() => {});
             }
             // Only announce a CHANGE of activity.
-            const label = tool.preview ? `${tool.name} › ${tool.preview}` : tool.name;
+            const label = this.formatToolActivity(tool.name, tool.preview);
             if (label && label !== lastToolLabel) {
               lastToolLabel = label;
               void this.sendStatus(channel, label).catch(() => {});

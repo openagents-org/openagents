@@ -1185,9 +1185,10 @@ class ClaudeAdapter extends BaseAdapter {
               } catch {}
             }
             let inputPreview = '';
+            let shellPreview = false;
             if (block.input && typeof block.input === 'object') {
               const inp = block.input;
-              if (inp.command) inputPreview = inp.command;
+              if (inp.command) { inputPreview = inp.command; shellPreview = true; }
               else if (inp.file_path || inp.path) inputPreview = inp.file_path || inp.path;
               else if (inp.pattern) inputPreview = inp.pattern;
               else if (inp.query) inputPreview = inp.query;
@@ -1197,7 +1198,7 @@ class ClaudeAdapter extends BaseAdapter {
             } else {
               inputPreview = String(block.input || '').slice(0, 150);
             }
-            await this.sendStatus(pp.msgChannel, `${toolName} › ${inputPreview}`);
+            await this.sendToolActivity(pp.msgChannel, toolName, inputPreview, { shell: shellPreview });
             pp.everPostedAnything = true;
           }
         }

@@ -437,6 +437,7 @@ describe('agent stop control', () => {
       channelName: 'thread',
       token: 'token',
       agentName: 'opencode',
+      toolActivity: 'full',
     });
     const thinking = [];
     const statuses = [];
@@ -463,6 +464,7 @@ describe('agent stop control', () => {
       channelName: 'thread',
       token: 'token',
       agentName: 'opencode',
+      toolActivity: 'full',
     });
     const statuses = [];
     adapter.sendStatus = async (_channel, content) => statuses.push(content);
@@ -492,6 +494,7 @@ describe('agent stop control', () => {
       channelName: 'thread',
       token: 'token',
       agentName: 'opencode',
+      toolActivity: 'full',
     });
     const statuses = [];
     adapter.sendStatus = async (_channel, content) => statuses.push(content);

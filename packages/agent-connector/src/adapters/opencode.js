@@ -1317,19 +1317,6 @@ class OpenCodeAdapter extends BaseAdapter {
     return OpenCodeAdapter._safeToolName(item.name || item.tool || item.toolName || item.id || 'tool');
   }
 
-  static _toolStatusFromEvent(event) {
-    if (!OpenCodeAdapter._isToolEvent(event)) return null;
-
-    const item = event.item || event.part || event.tool || event;
-    const toolName = OpenCodeAdapter._safeToolName(
-      item.name || item.tool || item.toolName || item.id || 'tool'
-    );
-    const input = OpenCodeAdapter._toolInputFromItem(item);
-    const preview = OpenCodeAdapter._toolInputPreview(input);
-
-    return OpenCodeAdapter._formatToolStatus(toolName, preview);
-  }
-
   static _safeToolName(name) {
     return String(name || 'tool').replace(/[`\\]/g, '').slice(0, 80) || 'tool';
   }
@@ -1374,21 +1361,26 @@ class OpenCodeAdapter extends BaseAdapter {
       return;
     }
 
-    const status = OpenCodeAdapter._toolStatusFromEvent(event);
-    if (status) {
+    if (OpenCodeAdapter._isToolEvent(event)) {
+      const item = event.item || event.part || event.tool || event;
+      const toolName = OpenCodeAdapter._safeToolName(
+        item.name || item.tool || item.toolName || item.id || 'tool'
+      );
+      const preview = OpenCodeAdapter._toolInputPreview(OpenCodeAdapter._toolInputFromItem(item));
       // A tool call resets `finalText` (the "text since the last tool"), so the
       // final answer is the text emitted AFTER the last tool. `allText` stays
       // intact for diagnostics, and `lastTool` lets the exit handler tell a
       // finished answer from a run that died on its last tool call.
       if (responseState) {
         responseState.finalText = '';
-        responseState.lastTool = OpenCodeAdapter._toolNameFromEvent(event);
-        const item = event.part || event.item || event;
+        responseState.lastTool = toolName;
         if (item.state?.status === 'error' && /reject.*permission|permission.*reject|permission.*denied/i.test(item.state.error || '')) {
           responseState.permissionDenied = true;
         }
       }
-      await this.sendStatus(msgChannel, status);
+      await this.sendToolActivity(msgChannel, toolName, preview, {
+        render: (n, p) => OpenCodeAdapter._formatToolStatus(n, p),
+      });
       return;
     }
 

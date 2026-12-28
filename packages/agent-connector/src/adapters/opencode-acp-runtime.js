@@ -117,7 +117,8 @@ function codeModeCalls(code) {
 /**
  * A short label for a tool call, and whether it says more than the tool's
  * name. `tool_call` often carries only the name ("shell", "execute"); the
- * in_progress update brings the command, path or code.
+ * in_progress update brings the command, path or code. `shell` marks a call
+ * whose detail is a command line, for tool-activity privacy (issue #1349).
  */
 function toolLabel(update, knownName = null) {
   // The in_progress update leaves the name out, and the shell's title is
@@ -126,24 +127,26 @@ function toolLabel(update, knownName = null) {
   const title = String(update.title || '').trim();
   const input = (update.rawInput && typeof update.rawInput === 'object') ? update.rawInput : {};
   const base = name || (update.kind === 'execute' ? 'shell' : title) || 'tool';
+  const shell = name === 'execute' || title === 'execute' || update.kind === 'execute'
+    || (typeof input.command === 'string' && !!input.command.trim());
 
   if (name === 'execute' || title === 'execute') {
     const calls = codeModeCalls(input.code);
-    if (calls.length) return { label: calls.slice(0, 3).join(', '), detailed: true };
-    return { label: 'execute', detailed: typeof input.code === 'string' && input.code.length > 0 };
+    if (calls.length) return { label: calls.slice(0, 3).join(', '), detailed: true, shell: true };
+    return { label: 'execute', detailed: typeof input.code === 'string' && input.code.length > 0, shell: true };
   }
   if (typeof input.command === 'string' && input.command.trim()) {
-    return { label: `${base} › ${input.command.trim().split(/\r?\n/)[0]}`, detailed: true };
+    return { label: `${base} › ${input.command.trim().split(/\r?\n/)[0]}`, detailed: true, shell: true };
   }
   const file = input.filePath || input.path || input.file
     || (Array.isArray(update.locations) && update.locations[0] && update.locations[0].path);
   if (typeof file === 'string' && file && update.kind !== 'execute') {
-    return { label: `${base} › ${file}`, detailed: true };
+    return { label: `${base} › ${file}`, detailed: true, shell };
   }
-  if (typeof input.pattern === 'string' && input.pattern) return { label: `${base} › ${input.pattern}`, detailed: true };
-  if (typeof input.url === 'string' && input.url) return { label: `${base} › ${input.url}`, detailed: true };
-  if (title && name && title !== name) return { label: `${name} › ${title}`, detailed: true };
-  return { label: base, detailed: false };
+  if (typeof input.pattern === 'string' && input.pattern) return { label: `${base} › ${input.pattern}`, detailed: true, shell };
+  if (typeof input.url === 'string' && input.url) return { label: `${base} › ${input.url}`, detailed: true, shell };
+  if (title && name && title !== name) return { label: `${name} › ${title}`, detailed: true, shell };
+  return { label: base, detailed: false, shell };
 }
 
 /** The tool name a tool_call gives, for the updates after it that leave it out. */

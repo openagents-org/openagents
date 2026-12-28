@@ -405,7 +405,9 @@ describe('QoderAdapter — replies', () => {
     await send(a);
     assert.deepEqual(a._captured.response, ['Done - read src/app.js.']);
     assert.ok(a._captured.thinking.includes('Reading the file.'));
-    assert.ok(a._captured.status.some((s) => s.startsWith('Bash › cat src/app.js')));
+    // The shell command's arguments are held back by default (issue #1349);
+    // the tool's name still announces the run.
+    assert.ok(a._captured.status.some((s) => s === 'Bash'), a._captured.status.join(' | '));
   });
 
   it('falls back to the last assistant text when the result is empty', async () => {

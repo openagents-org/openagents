@@ -700,7 +700,7 @@ class CodeBuddyAdapter extends BaseAdapter {
             }
             // Only announce a CHANGE of activity: a run touching thirty files
             // would otherwise post thirty near-identical status lines.
-            const label = tool.preview ? `${tool.name} › ${tool.preview}` : tool.name;
+            const label = this.formatToolActivity(tool.name, tool.preview);
             if (label && label !== lastToolLabel) {
               lastToolLabel = label;
               void this.sendStatus(channel, label).catch(() => {});

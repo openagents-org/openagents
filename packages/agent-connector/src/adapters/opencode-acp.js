@@ -468,11 +468,14 @@ class OpenCodeAcpRunner {
       earlier.push(t);
       post(() => a.sendThinking(channel, redactSecrets(truncate(t, THINKING_PREVIEW), secrets)));
     };
-    const postLabel = (id, label) => {
+    const postLabel = (id, label, name, shell) => {
       if (id && tools[id]) tools[id].posted = true;
-      if (label && label !== lastLabel) {
-        lastLabel = label;
-        post(() => a.sendStatus(channel, label));
+      // Tool-activity privacy (issue #1349): the tool name posts on its own
+      // when the mode holds the detailed label back.
+      const text = a.formatToolActivity(name, null, { shell, render: () => label });
+      if (text && text !== lastLabel) {
+        lastLabel = text;
+        post(() => a.sendStatus(channel, text));
       }
     };
 
@@ -496,18 +499,22 @@ class OpenCodeAcpRunner {
           if (ev.id) {
             toolsInFlight.add(ev.id);
             if (ev.name) toolNames[ev.id] = ev.name;
-            if (!tools[ev.id]) tools[ev.id] = { toolKind: ev.toolKind, label: ev.label, posted: false };
+            if (!tools[ev.id]) tools[ev.id] = { toolKind: ev.toolKind, label: ev.label, name: ev.name, shell: ev.shell, posted: false };
           }
           // The tool's name alone waits for the update that says what it does.
-          if (ev.detailed || !ev.id) postLabel(ev.id, ev.label);
+          if (ev.detailed || !ev.id) postLabel(ev.id, ev.label, ev.name, ev.shell);
           break;
         case 'tool_progress':
-          if (ev.id && tools[ev.id] && !tools[ev.id].posted && ev.detailed) postLabel(ev.id, ev.label);
+          if (ev.id && tools[ev.id] && !tools[ev.id].posted && ev.detailed) {
+            postLabel(ev.id, ev.label, tools[ev.id].name, ev.shell);
+          }
           break;
         case 'tool_end':
           if (ev.id) {
             toolsInFlight.delete(ev.id);
-            if (tools[ev.id] && !tools[ev.id].posted) postLabel(ev.id, tools[ev.id].label);
+            if (tools[ev.id] && !tools[ev.id].posted) {
+              postLabel(ev.id, tools[ev.id].label, tools[ev.id].name, tools[ev.id].shell);
+            }
           } else {
             toolsInFlight.clear();
           }

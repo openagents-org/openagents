@@ -961,7 +961,9 @@ class KimiAdapter extends LlmDirectAdapter {
                 state.pendingThought = '';
               }
               try {
-                await this.sendStatus(channel, e.preview ? `${e.name}: ${e.preview}` : e.name);
+                await this.sendToolActivity(channel, e.name, e.preview, {
+                  render: (n, p) => (p ? `${n} › ${p}` : n),
+                });
               } catch {}
               break;
             case 'session':

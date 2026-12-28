@@ -380,7 +380,11 @@ class AntigravityAdapter extends BaseAdapter {
               } else if (action.type === 'thinking') {
                 try { await this.sendThinking(msgChannel, action.text); } catch {}
               } else if (action.type === 'tool') {
-                try { await this.sendStatus(msgChannel, this._redact(`${action.name} › ${action.preview}`)); } catch {}
+                try {
+                  await this.sendToolActivity(msgChannel, action.name, action.preview, {
+                    render: (n, p) => this._redact(p ? `${n} › ${p}` : n),
+                  });
+                } catch {}
               }
               // 'result' is read from `run` after exit.
               if (action.type === 'result' && stdinPrompt) {
