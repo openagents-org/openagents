@@ -74,4 +74,13 @@ describe('file references', () => {
     expect(html.match(/data-file-ref/g)).toHaveLength(1);
     expect(html).toContain('<code class="text-sm px-1.5 py-0.5 rounded bg-muted font-mono">other.md</code>');
   });
+  it('keeps a table inside a list item a table', () => {
+    const html = render('- **Numbers:**\n\n  | | Before | After |\n  |---|---|---|\n  | Naturalness | 4.11 | 4.41 |\n  | Asked by @research | 4.12 | 4.41 |\n\n- next item');
+    // Nothing but table parts between the table and its cells: a span there
+    // makes the browser lay every cell out on one line.
+    expect(html).not.toMatch(/<(table|thead|tbody|tr)[^>]*><span/);
+    expect(html.match(/<tr[\s>]/g)?.length).toBe(3);
+    expect(html).toMatch(/<tbody[^>]*><tr/);
+    expect(html).toContain('data-mention="research"');
+  });
 });
