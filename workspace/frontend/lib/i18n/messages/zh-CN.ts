@@ -2759,8 +2759,8 @@ export const messages: Messages = {
 
 
   monitor: {
-    title: '监控',
-    open: '监控视图',
+    title: '指挥中心',
+    open: '指挥中心',
     exit: '会话列表',
     exitHint: '返回会话列表',
     showing: '{total} 个会话中的 {shown} 个',
