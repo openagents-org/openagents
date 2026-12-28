@@ -292,7 +292,9 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * is not marked trusted. The workspace skill we write there is enough to set
  * it off, so nearly every agent's run has it; the skill loads all the same
  * (codex-cli 0.177.3 and 0.180.0). A run that said nothing else was reported
- * with that as its reason, over its exit code (same dashboard, 2026-12-25).
+ * with that as its reason, over its exit code (same dashboard, 2026-12-25). A
+ * connection test, which runs in the home folder, has it only when CODEX_HOME
+ * is somewhere else than the `.codex` there.
  * "WARNING: proceeding, even though we could not create PATH aliases" (older:
  * "… update PATH") hid a killed run's signal the same way.
  * Test lines with their colour taken off (stripAnsi): with FORCE_COLOR set

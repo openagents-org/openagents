@@ -209,10 +209,11 @@ const NODE_ERROR_HEADLINE = /^(?:[A-Z][\w$]*)?Error(?: \[[A-Z0-9_]+\])?: \S/;
 // connection errors are in stderr.
 const CODEX_CONNECTION_FAILURE = /error sending request|Connection failed|failed to connect to websocket: IO error|tls handshake|dns error|failed to lookup address|stream disconnected before completion|workspace routing discovery (?:failed|timed out)|request timed out|Reconnecting\.\.\. waiting for network/i;
 // codex retrying a failed connection by itself: "Reconnecting... 2/5 (why)".
-// With no route to the service at all, newer versions say "Reconnecting...
-// waiting for network (why)" instead, with no count, because they do not give
-// up: codex-cli 0.177.3 and 0.180.0 were still at it after 300 s, and finished
-// the turn within seconds of the service coming back.
+// On an API key or a custom endpoint, when it cannot connect at all, it says
+// "Reconnecting... waiting for network (why)" instead, sometimes after a count,
+// and does not give up: codex-cli 0.177.3 and 0.180.0 were still at it after
+// 300 s, 0.160.0 after 140 s, and the turn finished within seconds of the
+// service coming back. Signed in with ChatGPT it counts to five and fails.
 const CODEX_RECONNECTING = /^Reconnecting\.\.\.\s*(?:\d+\/\d+|(waiting for network))\s*(?:\((.*)\))?\s*$/i;
 // The same retry as a line of stderr, with or without a reason after it, and
 // one that gives no reason: "ERROR: Reconnecting... 3/5".
