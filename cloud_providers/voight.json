@@ -1,0 +1,31 @@
+{
+  "name": "voight",
+  "label": "Voight",
+  "description": "One key for open and commercial models",
+  "description_zh": "一个密钥使用开源与商业模型",
+  "key_url": "https://dashboard.voight.xyz/keys",
+  "base_url": "https://gateway.voight.xyz/v1",
+  "order": 145,
+  "models": [
+    {
+      "id": "qwen/qwen3.8-27b",
+      "category": "chat",
+      "label": "Qwen3.8 27B"
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "category": "chat",
+      "label": "Qwen4 35B A3B"
+    },
+    {
+      "id": "z-ai/glm-5.4",
+      "category": "chat",
+      "label": "GLM-5.4"
+    },
+    {
+      "id": "meta/muse-glimmer-1.5-30b",
+      "category": "chat",
+      "label": "Muse Glimmer 1.5 30B"
+    }
+  ]
+}
