@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { workspaceApi } from '@/lib/api';
 import { VoiceCapture } from '@/lib/voice/voice-capture';
+import { glue, joinPieces } from '@/lib/voice/pieces';
 import type { VoiceScreen } from '@/lib/voice/types';
 
 /** idle → starting (asking for the microphone) → hearing (recording) → working (being written out) → idle. */
@@ -36,7 +37,8 @@ function dictationConfigured(): Promise<{ enabled: boolean; opus: boolean }> {
  * heard is handed to `onText`. Nothing is carried out or sent. A long recording
  * goes in pieces while the person is still speaking, so its text starts to
  * arrive before they stop; pieces and recordings are written out in the order
- * spoken. The microphone is asked for at the first start, never before.
+ * spoken. Pieces overlap, and a piece's text is written once the next piece's
+ * text shows where the two join. The microphone is asked for at the first start, never before.
  */
 export function useDictation({ context, onText, onProblem }: {
   /** Names on screen, so the recogniser spells them right. */
@@ -62,6 +64,8 @@ export function useDictation({ context, onText, onProblem }: {
   const opusRef = useRef(false);             // the server takes Opus
   // The language the current recording's first piece was heard in: its later pieces lean the same way.
   const leanRef = useRef<Promise<'en' | 'zh' | undefined>>(Promise.resolve(undefined));
+  // Text of the current recording that waits for the next piece before it is written (see pieces.ts).
+  const heldRef = useRef('');
   const idleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -84,7 +88,8 @@ export function useDictation({ context, onText, onProblem }: {
     idleRef.current = setTimeout(() => { if (!onRef.current) letGo(); }, KEEP_OPEN_MS);
   }, [letGo]);
 
-  const handle = useCallback((audio: Promise<Blob>, first: boolean) => {
+  const handle = useCallback((audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number }) => {
+    const first = at.first;
     setPending((n) => n + 1);
     // Every piece is sent as soon as it exists; only the writing out waits its turn. A later piece of the same
     // recording waits for the first one's answer (long since there, as pieces are seconds apart) to learn the language.
@@ -97,14 +102,21 @@ export function useDictation({ context, onText, onProblem }: {
     if (first) leanRef.current = answer.then((r) => (r.language === 'Chinese' ? 'zh' : r.language === 'English' ? 'en' : undefined), () => undefined);
     answer.catch(() => {});                    // reported below, in its turn
     chainRef.current = chainRef.current.then(async () => {
+      if (first) heldRef.current = '';
+      let write = '';
       try {
         const result = await answer;
         const said = (result.transcript || '').trim();
-        if (said) textRef.current(said);
-        setHeard({ transcript: said, at: Date.now() });
+        const joinedUp = joinPieces(heldRef.current, said, seconds > 0 ? at.overlap / seconds : 0);
+        write = joinedUp.write;
+        heldRef.current = joinedUp.hold;
       } catch {
+        write = heldRef.current; heldRef.current = '';   // what was heard before the failure is not lost
         problemRef.current('server');
       } finally {
+        if (at.last) { write = glue(write, heldRef.current); heldRef.current = ''; }
+        if (write) textRef.current(write);
+        setHeard({ transcript: write, at: Date.now() });
         setPending((n) => Math.max(0, n - 1));
       }
     });
@@ -119,7 +131,7 @@ export function useDictation({ context, onText, onProblem }: {
       return;                                  // still opening: it begins when ready, if the switch is still on
     }
     const capture = new VoiceCapture({
-      onClip: (audio, _seconds, at) => { keepOpen(); if (at.last) setClosing(false); handle(audio, at.first); },
+      onClip: (audio, seconds, at) => { keepOpen(); if (at.last) setClosing(false); handle(audio, seconds, at); },
       onTooShort: () => { setClosing(false); problemRef.current('short'); },
       onCutOff: () => { onRef.current = false; setRecording(false); problemRef.current('long'); },
     }, { opus: opusRef.current });

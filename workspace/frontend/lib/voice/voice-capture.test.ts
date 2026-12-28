@@ -67,9 +67,10 @@ describe('HoldRecorder', () => {
 
 describe('HoldRecorder in pieces', () => {
   function pieces() {
-    const out: { seconds: number; first: boolean; last: boolean }[] = [];
+    const out: { seconds: number; first: boolean; last: boolean; overlap: number }[] = [];
     let total = 0;
-    const note = (last: boolean) => (s: Float32Array, first: boolean) => { out.push({ seconds: s.length / RATE, first, last }); total += s.length; };
+    // `total` counts what is new in each piece: its length less what it repeats of the piece before.
+    const note = (last: boolean) => (s: Float32Array, first: boolean, overlap: number) => { out.push({ seconds: s.length / RATE, first, last, overlap }); total += s.length - overlap * RATE; };
     const recorder = new HoldRecorder(RATE, { onClip: note(true), onPiece: note(false) });
     const feed = (ms: number, value = 0.1) => { for (let t = 0; t < ms; t += FRAME_MS) recorder.push(new Float32Array(FRAME).fill(value)); };
     return { out, recorder, feed, total: () => total / RATE };
@@ -78,7 +79,7 @@ describe('HoldRecorder in pieces', () => {
   it('leaves a short recording whole', () => {
     const { out, recorder, feed } = pieces();
     recorder.begin(); feed(3000, 0.2); feed(500, 0); feed(3000, 0.2); recorder.end(); feed(400);
-    expect(out).toEqual([{ seconds: expect.any(Number), first: true, last: true }]);
+    expect(out).toEqual([{ seconds: expect.any(Number), first: true, last: true, overlap: 0 }]);
   });
 
   it('hands over a piece at the first pause after eight seconds, while still recording', () => {
@@ -89,7 +90,7 @@ describe('HoldRecorder in pieces', () => {
     expect(out).toHaveLength(0);
     feed(400, 0.001);                         // the pause
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ first: true, last: false });
+    expect(out[0]).toMatchObject({ first: true, last: false, overlap: 0 });
     expect(out[0].seconds).toBeGreaterThan(10.4);
     expect(out[0].seconds).toBeLessThan(10.9);    // cut inside the pause, not after it
     feed(3000, 0.2); recorder.end(); feed(400);
@@ -108,7 +109,30 @@ describe('HoldRecorder in pieces', () => {
     expect(out[0].seconds).toBeLessThan(12.5);
     recorder.end(); feed(400);
     expect(out).toHaveLength(2);
-    expect(out[1].seconds).toBeGreaterThan(7.5);  // the audio after the cut is kept for the next piece
+    expect(out[1].seconds - out[1].overlap).toBeGreaterThan(7.5);  // the audio after the cut is kept for the next piece
+  });
+
+  it('begins the next piece a few seconds before the cut, at the quietest moment there', () => {
+    const { out, recorder, feed } = pieces();
+    recorder.begin();
+    feed(6000, 0.2); feed(350, 0.05); feed(4000, 0.2);   // a dip 4 s before the pause
+    feed(400, 0.001);                                    // the pause: cut
+    feed(2000, 0.2); recorder.end(); feed(400);
+    expect(out).toHaveLength(2);
+    expect(out[1].overlap).toBeGreaterThan(3.9);         // back to the dip, not a fixed distance
+    expect(out[1].overlap).toBeLessThan(4.4);
+    expect(out[1].seconds).toBeGreaterThan(out[1].overlap + 2.3);
+  });
+
+  it('counts a piece\'s length from its cut, not from where it begins', () => {
+    const { out, recorder, feed } = pieces();
+    recorder.begin();
+    feed(9000, 0.2); feed(400, 0.001);                   // first cut at about 9.4 s
+    feed(5000, 0.2); feed(400, 0.001);                   // 5.4 s new + about 4 s repeated: over 8 s long, but too early to cut
+    expect(out).toHaveLength(1);
+    feed(4000, 0.2); feed(400, 0.001);
+    expect(out).toHaveLength(2);
+    expect(out[1].seconds - out[1].overlap).toBeGreaterThan(9.5);
   });
 
   it('starts a new recording with a first piece again', () => {
