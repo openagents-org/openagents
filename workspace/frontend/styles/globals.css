@@ -243,6 +243,35 @@
   }
 }
 
+/** Command center button before its first use: a faint green ground and a
+    band of light that crosses it every few seconds, in the green of a
+    finished tile. The class comes off once the person has opened the view. **/
+@keyframes command-center-sweep {
+  0% { transform: translateX(-140%) skewX(-20deg); }
+  55%, 100% { transform: translateX(240%) skewX(-20deg); }
+}
+.command-center-new {
+  position: relative;
+  overflow: hidden;
+  color: var(--foreground);
+  background-color: color-mix(in oklab, var(--success) 14%, transparent);
+}
+.command-center-new:hover {
+  background-color: color-mix(in oklab, var(--success) 22%, transparent);
+}
+.command-center-new::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, white 55%, transparent), transparent);
+  animation: command-center-sweep 3.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .command-center-new::after { animation: none; display: none; }
+}
+
 /** Monitor tile at work: a short bright stretch travels along the header rule. **/
 @keyframes tile-progress {
   from { background-position: 130% 0; }

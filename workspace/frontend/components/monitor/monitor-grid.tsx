@@ -1,5 +1,6 @@
 'use client';
 
+import { markCommandCenterSeen } from '@/lib/command-center-seen';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { List, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,8 @@ export function MonitorGrid() {
   const { openNewThread } = useLayout();
   const t = useT();
   const [overlaySessionId, setOverlaySessionId] = useState<string | null>(null);
+  // Being on the wall counts as having opened it, also when the workspace starts here.
+  useEffect(() => { markCommandCenterSeen(); }, []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
