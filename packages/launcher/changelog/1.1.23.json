@@ -1,0 +1,17 @@
+{
+  "version": "1.1.23",
+  "date": "2026-12-29",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "Switch between open workspaces with Ctrl+Tab",
+        "zh": "用 Ctrl+Tab 在已打开的工作区之间切换"
+      },
+      "description": {
+        "en": "Ctrl+Tab goes to the next open workspace and Ctrl+Shift+Tab to the previous one, on macOS, Windows and Linux. Ctrl+PageDown and Ctrl+PageUp do the same, and on macOS so do ⌘⇧] and ⌘⇧[.",
+        "zh": "在 macOS、Windows 和 Linux 上，Ctrl+Tab 切换到下一个已打开的工作区，Ctrl+Shift+Tab 切换到上一个。Ctrl+PageDown 和 Ctrl+PageUp 同样可用；在 macOS 上还可以使用 ⌘⇧] 和 ⌘⇧[。"
+      }
+    }
+  ]
+}
