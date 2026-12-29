@@ -50,7 +50,7 @@ import { NoThreadSelected, ThreadEmpty } from './chat-view-empty';
 export { resetOptimisticStoreForTests } from './chat-message-cache';
 
 export function ChatView() {
-  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge, refreshAgents } = useWorkspace();
+  const { workspace, token: workspaceToken, agents, loading: workspaceLoading, workspaceLoadError, currentUser, currentSessionId, setCurrentSessionId, sessions, markSessionUnarchived, consumeSkipFocus, createRoutine, routines, updateRoutine, knowledge } = useWorkspace();
   const hasConnectedAgent = agents.some((agent) => !agent.builtin && agent.status === 'online');
   const needsConnection = !workspaceLoading && !workspaceLoadError && !hasConnectedAgent;
   const t = useT();
@@ -227,7 +227,6 @@ export function ChatView() {
         {canCompose && (
           <div className="mx-auto w-full max-w-3xl px-3 pt-1 pb-2 lg:px-5 lg:pb-3 xl:max-w-4xl 2xl:max-w-6xl">
             <ThreadRunStrip channel={currentSessionId} isDM={isDM} agents={agents} messages={displayMessages}
-              onRefresh={async () => (await Promise.all([forceRefresh(), refreshAgents().catch(() => undefined)]))[0]}
               participants={isDM ? (dmCounterpart?.startsWith('openagents:') ? [normalizeAgentAddress(dmCounterpart)] : []) : participants} />
             <ThreadStatusBar channelName={currentSessionId} />
             {hasTriedStarter && acentaWelcome && starterPrompts.length > 0 && (
