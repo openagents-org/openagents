@@ -1262,7 +1262,7 @@ class ClaudeAdapter extends BaseAdapter {
         if (subtype.includes('compact') || String(message).toLowerCase().includes('compact')) {
           await this.sendStatus(pp.msgChannel, String(message) || 'Compacting conversation...');
         }
-      } else if (eventType === 'rate_limit_event') {
+      } else if (eventType === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') {
         this._log(`Rate limited: ${JSON.stringify(event).slice(0, 200)}`);
       }
     };
