@@ -43,6 +43,35 @@ describe('workspace tab rules', () => {
     expect(shortcutTab(key('1', { control: true }), 'win32', order)).toBe('a')
     expect(shortcutTab(key('1', { control: true, shift: true }), 'win32', order)).toBeNull()
   })
+  it('steps to the next and previous tab from Ctrl+Tab on every system, wrapping', () => {
+    const order = ['a', 'b', 'c']
+    const key = (k: string, mods: Partial<{ meta: boolean; control: boolean; shift: boolean; alt: boolean }> = {}) =>
+      ({ type: 'keyDown', key: k, meta: false, control: true, shift: false, alt: false, ...mods })
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      expect(shortcutTab(key('Tab'), platform, order, 'a')).toBe('b')
+      expect(shortcutTab(key('Tab'), platform, order, 'c')).toBe('a')
+      expect(shortcutTab(key('Tab', { shift: true }), platform, order, 'a')).toBe('c')
+      expect(shortcutTab(key('PageDown'), platform, order, 'b')).toBe('c')
+      expect(shortcutTab(key('PageUp'), platform, order, 'b')).toBe('a')
+    }
+    // From All Workspaces, which is not one of the tabs.
+    expect(shortcutTab(key('Tab'), 'darwin', order, 'home')).toBe('a')
+    expect(shortcutTab(key('Tab', { shift: true }), 'darwin', order, null)).toBe('c')
+    // Nothing to switch to, or not the shortcut.
+    expect(shortcutTab(key('Tab'), 'win32', ['a'], 'a')).toBeNull()
+    expect(shortcutTab(key('Tab'), 'win32', [], null)).toBeNull()
+    expect(shortcutTab(key('Tab', { control: false }), 'win32', order, 'a')).toBeNull()
+    expect(shortcutTab(key('Tab', { alt: true }), 'win32', order, 'a')).toBeNull()
+    expect(shortcutTab(key('Tab', { meta: true }), 'darwin', order, 'a')).toBeNull()
+    expect(shortcutTab({ ...key('Tab'), type: 'keyUp' }, 'darwin', order, 'a')).toBeNull()
+  })
+  it('steps with ⌘⇧] and ⌘⇧[ on macOS only', () => {
+    const order = ['a', 'b', 'c']
+    const key = (k: string) => ({ type: 'keyDown', key: k, meta: true, control: false, shift: true, alt: false })
+    expect(shortcutTab(key('}'), 'darwin', order, 'a')).toBe('b')
+    expect(shortcutTab(key('['), 'darwin', order, 'a')).toBe('c')
+    expect(shortcutTab(key('}'), 'win32', order, 'a')).toBeNull()
+  })
   it('shows five tabs, swapping the active one into the last slot', () => {
     const tabs = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => ({ id }))
     const ids = (active: string | null) => visibleTabs(tabs, active).map((t) => t.id)

@@ -63,17 +63,54 @@ export function visibleTabs<T extends { id: string }>(
 }
 
 /**
- * The tab a key press asks for, browser-style: ⌘1–⌘8 (Ctrl on Windows and
- * Linux) pick that tab, ⌘9 the last one. Null for any other key.
+ * The tab a key press asks for, browser-style. Null for any other key.
+ *
+ * - ⌘1–⌘8 (Ctrl on Windows and Linux) pick that tab, ⌘9 the last one.
+ * - Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one,
+ *   wrapping at the ends. Ctrl on every system, macOS included, as in
+ *   browsers and editors there (⌘Tab is the system's app switcher).
+ *   Ctrl+PageDown / Ctrl+PageUp do the same, and on macOS so do ⌘⇧] / ⌘⇧[.
+ *   From a page that is not a tab (All Workspaces) next is the first tab and
+ *   previous the last.
  */
 export function shortcutTab(
   input: { type: string; key: string; meta: boolean; control: boolean; shift: boolean; alt: boolean },
   platform: string,
   order: readonly string[],
+  active: string | null = null,
 ): string | null {
+  if (input.type !== "keyDown" || input.alt) return null
+  const step = tabStep(input, platform)
+  if (step !== 0) {
+    if (order.length === 0) return null
+    const at = active === null ? -1 : order.indexOf(active)
+    const next = at < 0
+      ? (step > 0 ? 0 : order.length - 1)
+      : (at + step + order.length) % order.length
+    // Nowhere else to go: leave the key to the page.
+    return order[next] === active ? null : order[next]
+  }
   const primary = platform === "darwin" ? input.meta && !input.control : input.control && !input.meta
-  if (input.type !== "keyDown" || !primary || input.shift || input.alt) return null
+  if (!primary || input.shift) return null
   if (!/^[1-9]$/.test(input.key)) return null
   const n = Number(input.key)
   return (n === 9 ? order[order.length - 1] : order[n - 1]) ?? null
+}
+
+/** +1 for a "next tab" key press, -1 for "previous tab", 0 for neither. */
+function tabStep(
+  input: { key: string; meta: boolean; control: boolean; shift: boolean },
+  platform: string,
+): -1 | 0 | 1 {
+  if (input.control && !input.meta) {
+    if (input.key === "Tab") return input.shift ? -1 : 1
+    if (!input.shift && input.key === "PageDown") return 1
+    if (!input.shift && input.key === "PageUp") return -1
+  }
+  // With Shift held the bracket keys report as braces.
+  if (platform === "darwin" && input.meta && !input.control && input.shift) {
+    if (input.key === "]" || input.key === "}") return 1
+    if (input.key === "[" || input.key === "{") return -1
+  }
+  return 0
 }
