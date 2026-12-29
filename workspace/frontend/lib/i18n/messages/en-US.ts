@@ -781,6 +781,8 @@ export const messages = {
     working: 'Writing it out…',
     added: 'Added to your message',
     notUnderstood: 'Nothing was heard',
+    noSound: 'No sound is coming in. Check that your microphone is on and is the one selected.',
+    noSoundHeard: 'No sound came from the microphone, so nothing was added. Check that it is on and is the one selected.',
     noMicrophone: 'The microphone could not be used. Allow it for this site and try again.',
     noAnswer: 'Dictation did not answer. Try again.',
     tooShort: 'That was too short. Click, speak, then click again.',
