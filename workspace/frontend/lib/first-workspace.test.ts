@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AccountWorkspace } from './account-api';
-import { landingTarget, markAutoEntered, orderWorkspaces, takeLandingNote } from './first-workspace';
+import { landingTarget, listedWorkspaces, markAutoEntered, orderWorkspaces, takeLandingNote } from './first-workspace';
 
 const ws = (over: Partial<AccountWorkspace>): AccountWorkspace => ({
   workspaceId: 'id-' + (over.slug ?? 'x'), slug: 'x', name: 'X', token: null, role: 'owner', lastActivityAt: null, ...over,
@@ -35,5 +35,14 @@ describe('landingTarget', () => {
     expect(takeLandingNote('other')).toBeNull();
     expect(takeLandingNote('mine')).toMatchObject({ reason: 'only', name: 'Mia’s workspace' });
     expect(takeLandingNote('mine')).toBeNull();
+  });
+});
+
+describe('listedWorkspaces', () => {
+  it('leaves out what the server does not list, unless that is all there is', () => {
+    const team = ws({ slug: 'team' });
+    const page = ws({ slug: 'page', listed: false });
+    expect(listedWorkspaces([page, team, ws({ slug: 'old' })]).map((w) => w.slug)).toEqual(['team', 'old']);
+    expect(listedWorkspaces([page]).map((w) => w.slug)).toEqual(['page']);
   });
 });

@@ -19,11 +19,12 @@ collaborators' data; their `creator_email` is left intact.
 """
 
 import logging
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from app.access import (
@@ -36,6 +37,7 @@ from app.access import (
 from app.database import get_db
 from app.firebase_auth import verify_identity_token
 from app.models import (
+    Channel,
     ChannelHumanMember,
     EventRecord,
     DeviceToken,
@@ -115,8 +117,37 @@ def list_account_workspaces(
             WorkspaceMembership.user_id == user.id,
             Workspace.status != "deleted",
         )
-        .order_by(Workspace.last_activity_at.desc())
     ).all()
+
+    # When each workspace was last used: its newest message in any thread.
+    # `Workspace.last_activity_at` is only set when an agent joins, so a
+    # workspace written in every day kept the date of its last agent restart,
+    # and one nobody wrote in moved to the top when its agent reconnected.
+    used_ms = dict(db.execute(
+        select(Channel.workspace_id, func.max(Channel.last_event_at))
+        .where(Channel.workspace_id.in_([ws.id for ws, _ in rows]))
+        .group_by(Channel.workspace_id)
+    ).all()) if rows else {}
+
+    def last_used(ws):
+        ms = used_ms.get(ws.id)
+        if ms:
+            return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+        # Nothing written yet: it is as recent as its creation.
+        at = ws.created_at or ws.last_activity_at
+        return at.replace(tzinfo=timezone.utc) if at is not None and at.tzinfo is None else at
+
+    used = {ws.id: last_used(ws) for ws, _ in rows}
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    rows = sorted(rows, key=lambda row: used[row[0].id] or oldest, reverse=True)
+
+    def listed(ws):
+        # A database that once ran the hosted share-link feature can hold
+        # workspaces it made (settings["openagents_share"]). They open by their
+        # address as before, but are not shown among the person's workspaces
+        # unless the owner kept one as a workspace (as in GET /v1/workspaces).
+        share = (ws.settings or {}).get("openagents_share")
+        return not (isinstance(share, dict) and not share.get("kept_as_workspace"))
 
     def auto_provisioned(ws, role):
         # Older first-run workspaces predate the marker but kept its name.
@@ -142,7 +173,11 @@ def list_account_workspaces(
             # Members and viewers must use their own identity, never this token.
             "token": ws.password_hash if role in ("owner", "admin") else None,
             "role": role,
-            "lastActivityAt": ws.last_activity_at.isoformat() if ws.last_activity_at else None,
+            "lastActivityAt": used[ws.id].isoformat() if used[ws.id] else None,
+            # False while nothing has been written in it (the date is its creation).
+            "hasMessages": bool(used_ms.get(ws.id)),
+            # False: reachable, but left out of workspace lists (see `listed`).
+            "listed": listed(ws),
             "autoProvisioned": auto_provisioned(ws, role),
             # Created by this very request: the user has just been given it.
             "justCreated": created is not None and str(ws.id) == str(created.id),

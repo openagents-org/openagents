@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { isDesktopSignIn } from '@/lib/desktop-handoff';
-import { landingTarget, markAutoEntered, rememberWorkspaceTokens } from '@/lib/first-workspace';
+import { landingTarget, markAutoEntered, rememberWorkspaceTokens, listedWorkspaces } from '@/lib/first-workspace';
 import { useT, type MessageKey } from '@/lib/i18n';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 
@@ -164,7 +164,7 @@ function AuthCallback() {
         const { listAccountWorkspaces } = await import('@/lib/account-api');
         const list = await listAccountWorkspaces(handoff.idToken, AbortSignal.timeout(LIST_TIMEOUT_MS));
         rememberWorkspaceTokens(list, handoff.idToken);
-        const target = landingTarget(list);
+        const target = landingTarget(listedWorkspaces(list));
         if (target) {
           markAutoEntered(target);
           router.replace(`/${target.workspace.slug}`);

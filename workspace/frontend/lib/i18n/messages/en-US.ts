@@ -2015,6 +2015,15 @@ export const messages = {
     createOpening: 'Workspace created. Opening it…',
     createOpen: 'Open workspace',
     noActivity: 'No activity yet',
+    /** A workspace nothing has been written in, where the last-used time would be. */
+    noMessages: 'No messages yet',
+    searchPlaceholder: 'Search workspaces',
+    noMatch: 'No workspace matches “{query}”.',
+    /** Headings of the desktop list, by when a workspace was last used. */
+    groupToday: 'Today',
+    groupWeek: 'Earlier this week',
+    groupMonth: 'Earlier this month',
+    groupOlder: 'Older',
     startHere: '✨ Start here',
     backToHome: 'Back to OpenAgents home',
   },

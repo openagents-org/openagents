@@ -181,6 +181,49 @@ class TestAccountWorkspacesEndpoint:
         rows = {w["slug"]: w for w in client.get("/v1/account/workspaces", headers=_auth("hal")).json()["data"]}
         assert rows[own["slug"]]["untouched"] is False
 
+    def test_listed_by_last_message_not_by_last_agent_join(self, client, db, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+        from app.models import Channel
+        _stub_identity(monkeypatch, {"ivy": _claims("ivy@x.com")})
+        now = datetime.now(timezone.utc)
+        # Written in an hour ago, though its agent last joined a week ago.
+        busy = Workspace(name="Busy", slug="acc6", password_hash="a", creator_email="ivy@x.com",
+                         created_at=now - timedelta(days=90), last_activity_at=now - timedelta(days=7))
+        # Nothing written for a month, though its agent reconnected just now.
+        idle = Workspace(name="Idle", slug="acc7", password_hash="b", creator_email="ivy@x.com",
+                         created_at=now - timedelta(days=90), last_activity_at=now)
+        # Never written in: as recent as its creation.
+        fresh = Workspace(name="Fresh", slug="acc8", password_hash="c", creator_email="ivy@x.com",
+                          created_at=now - timedelta(days=2), last_activity_at=now - timedelta(days=2))
+        db.add_all([busy, idle, fresh]); db.flush()
+        ms = lambda at: int(at.timestamp() * 1000)
+        db.add_all([
+            Channel(workspace_id=busy.id, name="old", last_event_at=ms(now - timedelta(days=30))),
+            Channel(workspace_id=busy.id, name="new", last_event_at=ms(now - timedelta(hours=1))),
+            Channel(workspace_id=idle.id, name="t", last_event_at=ms(now - timedelta(days=30))),
+            Channel(workspace_id=fresh.id, name="empty"),
+        ])
+        db.commit()
+        data = client.get("/v1/account/workspaces", headers=_auth("ivy")).json()["data"]
+        assert [w["slug"] for w in data] == ["acc6", "acc8", "acc7"]
+        used = {w["slug"]: datetime.fromisoformat(w["lastActivityAt"]) for w in data}
+        assert abs(used["acc6"] - (now - timedelta(hours=1))) < timedelta(seconds=1)
+        assert abs(used["acc7"] - (now - timedelta(days=30))) < timedelta(seconds=1)
+        assert abs(used["acc8"] - (now - timedelta(days=2))) < timedelta(seconds=1)
+
+    def test_share_link_workspace_is_marked_not_listed_until_kept(self, client, db, monkeypatch):
+        _stub_identity(monkeypatch, {"jon": _claims("jon@x.com")})
+        db.add_all([
+            Workspace(name="Team", slug="acc9", password_hash="a", creator_email="jon@x.com"),
+            Workspace(name="Jon's jam", slug="acca", password_hash="b", creator_email="jon@x.com",
+                      settings={"openagents_share": {"version": 1}}),
+            Workspace(name="Kept", slug="accb", password_hash="c", creator_email="jon@x.com",
+                      settings={"openagents_share": {"version": 1, "kept_as_workspace": True}}),
+        ])
+        db.commit()
+        data = client.get("/v1/account/workspaces", headers=_auth("jon")).json()["data"]
+        assert {w["slug"]: w["listed"] for w in data} == {"acc9": True, "acca": False, "accb": True}
+
     def test_existing_creator_reconciled_not_provisioned(self, client, db, monkeypatch):
         _stub_identity(monkeypatch, {"dave": _claims("dave@x.com")})
         ws = Workspace(name="Dave WS", slug="acc1", password_hash="tok", creator_email="dave@x.com")
