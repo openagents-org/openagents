@@ -3345,10 +3345,6 @@ export const messages: Messages = {
     stopFailed: '停止失败，重试',
     unconfirmed: '未确认停止，重试',
     unconfirmedHint: '智能体还没有确认已停止，可能仍在运行。',
-    refresh: '刷新状态',
-    refreshedAt: '{time}已刷新',
-    refreshFailed: '刷新失败，重试',
-    refreshHint: '重新获取本会话的最新消息和智能体状态。不会发送消息，也不会开始新任务。',
   },
   delivery: {
     waiting: '等待接收',

@@ -3389,10 +3389,6 @@ export const messages = {
     stopFailed: 'Stop failed, retry',
     unconfirmed: 'Stop not confirmed, retry',
     unconfirmedHint: 'The agent has not confirmed it stopped and may still be running.',
-    refresh: 'Refresh status',
-    refreshedAt: 'Refreshed {time}',
-    refreshFailed: 'Refresh failed, retry',
-    refreshHint: 'Fetch the latest messages and agent status for this thread. Nothing is sent and no new task starts.',
   },
   delivery: {
     waiting: 'Waiting',
