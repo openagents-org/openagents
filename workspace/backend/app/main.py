@@ -166,7 +166,7 @@ async def _fire_due_in_thread():
     from app.models import EventRecord, RoutineRecord, TimerRecord, Workspace
     from app.pipeline_factory import pipeline
     from app.routers.routines import _compute_next_fires_at
-    from app.services.routine_backoff import backoff_wait_ms, consecutive_failed_runs
+    from app.services.routine_backoff import backoff_wait_ms, consecutive_failed_runs, run_in_progress
     from openagents.core.onm_events import Event
     from openagents.core.onm_mods import PipelineContext
 
@@ -308,57 +308,35 @@ async def _fire_due_in_thread():
             #
             # A routine fires into the agent's dedicated routine channel and the
             # agent works the task as a single turn, ending with a final `chat`
-            # answer. Firing again before that answer lands makes the adapter
-            # queue the new fire behind the running one, and on a short interval
-            # a long-running task snowballs into a backlog of duplicate runs.
+            # answer. Firing the same routine again before that answer lands
+            # makes the adapter queue the new fire behind the running one, and
+            # on a short interval a long-running task snowballs into a backlog
+            # of duplicate runs. So skip this tick: the claim above already
+            # advanced the schedule, and the next due tick re-checks.
             #
-            # So: find the most recent fire in this channel and, if the agent
-            # hasn't posted a `chat` reply since, skip this tick — the claim
-            # above already advanced the schedule, so the next due tick
-            # re-checks. A run that produces no answer within ROUTINE_STUCK_MS
-            # (crashed adapter, etc.) is allowed to re-fire so it can recover.
-            last_fire = db.execute(
-                select(EventRecord)
-                .where(
-                    EventRecord.network_id == workspace.id,
-                    EventRecord.target == f"channel/{channel_name}",
-                    EventRecord.type == "workspace.message.posted",
-                    EventRecord.source == "system:routine",
+            # Only this routine's own run counts. The channel is shared by all
+            # of the agent's routines, and another one still running is no
+            # reason to drop this one (see run_in_progress).
+            if run_in_progress(db, workspace.id, channel_name, agent_name, routine_id, now_ms):
+                logger.info(
+                    "Routine %s (%s) skipped: its previous run has not answered yet; next at %s",
+                    routine_id, r_name, next_fire,
                 )
-                .order_by(EventRecord.timestamp.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if last_fire is not None:
-                answered = db.execute(
-                    select(EventRecord.id)
-                    .where(
-                        EventRecord.network_id == workspace.id,
-                        EventRecord.target == f"channel/{channel_name}",
-                        EventRecord.type == "workspace.message.posted",
-                        EventRecord.source == f"openagents:{agent_name}",
-                        EventRecord.timestamp > last_fire.timestamp,
-                        EventRecord.payload["message_type"].astext == "chat",
-                    )
-                    .limit(1)
-                ).scalar_one_or_none()
-                run_age_ms = now_ms - int(last_fire.timestamp or 0)
-                if answered is None and run_age_ms < ROUTINE_STUCK_MS:
-                    # Previous run still working — skip (schedule already advanced).
-                    continue
+                continue
 
-                # The agent keeps failing (usage limit, broken CLI): fire less
-                # often until a run succeeds, instead of posting the same
-                # error on every tick. See services/routine_backoff.py.
-                failures, last_fire_ms = consecutive_failed_runs(
-                    db, workspace.id, channel_name, agent_name,
+            # The agent keeps failing (usage limit, broken CLI): fire less
+            # often until a run succeeds, instead of posting the same
+            # error on every tick. See services/routine_backoff.py.
+            failures, last_fire_ms = consecutive_failed_runs(
+                db, workspace.id, channel_name, agent_name,
+            )
+            wait_ms = backoff_wait_ms(failures)
+            if wait_ms and last_fire_ms and now_ms - last_fire_ms < wait_ms:
+                logger.info(
+                    "Routine %s backing off: %d failed runs in a row, next try in %ds",
+                    routine_id, failures, (wait_ms - (now_ms - last_fire_ms)) // 1000,
                 )
-                wait_ms = backoff_wait_ms(failures)
-                if wait_ms and last_fire_ms and now_ms - last_fire_ms < wait_ms:
-                    logger.info(
-                        "Routine %s backing off: %d failed runs in a row, next try in %ds",
-                        routine_id, failures, (wait_ms - (now_ms - last_fire_ms)) // 1000,
-                    )
-                    continue
+                continue
 
             ctx = PipelineContext(
                 network_id=str(workspace.id),
