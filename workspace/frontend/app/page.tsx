@@ -15,7 +15,7 @@ import { listAccountWorkspaces, createAccountWorkspace, type AccountWorkspace } 
 import { useCreateWorkspace } from '@/hooks/use-create-workspace';
 import { useFormatters, useT, type MessageKey } from '@/lib/i18n';
 import { DesktopWorkspaceHome } from '@/components/workspaces-home/desktop-workspace-home';
-import { landingTarget, markAutoEntered, orderWorkspaces, rememberWorkspaceTokens } from '@/lib/first-workspace';
+import { landingTarget, listedWorkspaces, markAutoEntered, orderWorkspaces, rememberWorkspaceTokens } from '@/lib/first-workspace';
 import { Spinner } from '@/components/ui/spinner';
 
 /** A catalogue key, translated at render time, or a raw message from an Error. */
@@ -274,7 +274,7 @@ function MembershipHome({
         const list = await listAccountWorkspaces(idToken, AbortSignal.timeout(LIST_TIMEOUT_MS));
         if (seq !== loadSeqRef.current) return;
         rememberWorkspaceTokens(list, idToken);
-        setWorkspaces(list);
+        setWorkspaces(listedWorkspaces(list));
         setLoading(false);
         return;
       } catch (err: unknown) {

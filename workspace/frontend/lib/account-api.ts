@@ -13,7 +13,13 @@ export interface AccountWorkspace {
   name: string;
   token: string | null;
   role: 'owner' | 'admin' | 'member' | 'viewer';
+  /** When it was last used: its newest message, or its creation while it has none. */
   lastActivityAt: string | null;
+  /** False while nothing has been written in it. Absent from older servers. */
+  hasMessages?: boolean;
+  /** False: opens by its address, but is left out of workspace lists (a page
+   *  made by the hosted share links that its owner has not kept as a workspace). */
+  listed?: boolean;
   /** The first-run workspace created for the user without being asked for. */
   autoProvisioned?: boolean;
   /** Created by the request that listed it: the user has only just been given it. */
