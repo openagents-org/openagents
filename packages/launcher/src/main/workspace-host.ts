@@ -586,7 +586,7 @@ export class WorkspaceHost implements BundlePages {
    * sees the key. The launcher's handler covers focus on the tab strip.
    */
   handleTabShortcut(input: Parameters<typeof shortcutTab>[0]): boolean {
-    const id = shortcutTab(input, process.platform, this._tabs.map((tab) => tab.id))
+    const id = shortcutTab(input, process.platform, this._tabs.map((tab) => tab.id), this._active?.id ?? null)
     if (!id) return false
     this.activate(id)
     return true

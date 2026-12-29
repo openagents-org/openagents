@@ -229,9 +229,9 @@ export function WorkspaceTabs({ budget }: { budget: number }): React.JSX.Element
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (useAccountStore.getState().mode !== "workspace") return
-      const { tabs: open, activate } = useWorkspaceTabsStore.getState()
+      const { tabs: open, active, activate } = useWorkspaceTabsStore.getState()
       const id = shortcutTab({ type: "keyDown", key: e.key, meta: e.metaKey, control: e.ctrlKey, shift: e.shiftKey, alt: e.altKey },
-        window.api?.platform ?? "", open.map((tab) => tab.id))
+        window.api?.platform ?? "", open.map((tab) => tab.id), active)
       if (!id) return
       e.preventDefault()
       activate(id)
