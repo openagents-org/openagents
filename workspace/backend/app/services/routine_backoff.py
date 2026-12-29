@@ -58,6 +58,59 @@ def _run_outcome(replies: list[EventRecord]) -> Optional[str]:
     return "ok"
 
 
+def run_in_progress(
+    db: Session, workspace_id: str, channel_name: str, agent_name: str,
+    routine_id: str, now_ms: int,
+) -> bool:
+    """Whether this routine's own last run is still being worked on.
+
+    Every routine of an agent fires into the same channel, so the question is
+    asked of this routine's last fire, not of the channel's: a daily routine
+    due while the agent was thirteen seconds into an hourly one was dropped
+    until the next day, because the hourly run had not answered yet. Another
+    routine's run does not hold this one back; the agent takes the new fire
+    after the one it is working on.
+
+    Answered means a `chat` reply to that fire (`metadata.in_reply_to`). A
+    reply that names no message, from a connector that does not send it, counts
+    as the answer as before. A run with no answer within ROUTINE_STUCK_MS
+    (crashed adapter, etc.) no longer counts as in progress, so it can recover.
+    """
+    target = f"channel/{channel_name}"
+    last_fire = db.execute(
+        select(EventRecord)
+        .where(
+            EventRecord.network_id == workspace_id,
+            EventRecord.target == target,
+            EventRecord.type == "workspace.message.posted",
+            EventRecord.source == "system:routine",
+            EventRecord.payload["routine_id"].astext == routine_id,
+        )
+        .order_by(EventRecord.timestamp.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if last_fire is None:
+        return False
+    if now_ms - int(last_fire.timestamp or 0) >= ROUTINE_STUCK_MS:
+        return False
+    replies = db.execute(
+        select(EventRecord.metadata_)
+        .where(
+            EventRecord.network_id == workspace_id,
+            EventRecord.target == target,
+            EventRecord.type == "workspace.message.posted",
+            EventRecord.source == f"openagents:{agent_name}",
+            EventRecord.timestamp > last_fire.timestamp,
+            EventRecord.payload["message_type"].astext == "chat",
+        )
+    ).scalars().all()
+    for metadata in replies:
+        answers = metadata.get("in_reply_to") if isinstance(metadata, dict) else None
+        if not answers or answers == last_fire.id:
+            return False
+    return True
+
+
 def consecutive_failed_runs(
     db: Session, workspace_id: str, channel_name: str, agent_name: str,
 ) -> tuple[int, Optional[int]]:

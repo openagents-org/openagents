@@ -17,6 +17,7 @@ from app.services.routine_backoff import (
     BACKOFF_MAX_MS,
     backoff_wait_ms,
     consecutive_failed_runs,
+    run_in_progress,
 )
 
 CHANNEL = "routines:agent-alpha"
@@ -136,3 +137,79 @@ class TestFireDueBacksOff:
         _run_fire_due(monkeypatch)
         db.expire_all()
         assert _fires(db) == before + 1
+
+
+def _fire(db, workspace, routine_id, ago_ms):
+    """A fire of this routine `ago_ms` ago; returns its event id."""
+    event_id = str(uuid.uuid4())
+    db.add(EventRecord(
+        id=event_id, network_id=workspace["id"],
+        type="workspace.message.posted", source="system:routine", target=f"channel/{CHANNEL}",
+        payload={"content": "x", "message_type": "chat", "routine_id": routine_id},
+        metadata_={}, timestamp=int(time.time() * 1000) - ago_ms,
+    ))
+    return event_id
+
+
+def _answer(db, workspace, ago_ms, in_reply_to=None):
+    db.add(EventRecord(
+        id=str(uuid.uuid4()), network_id=workspace["id"],
+        type="workspace.message.posted", source="openagents:agent-alpha", target=f"channel/{CHANNEL}",
+        payload={"content": "done", "message_type": "chat"},
+        metadata_={"in_reply_to": in_reply_to} if in_reply_to else {},
+        timestamp=int(time.time() * 1000) - ago_ms,
+    ))
+
+
+class TestRunInProgress:
+    """All of an agent's routines share one channel; each is judged by its own run."""
+
+    def _check(self, db, workspace, routine_id):
+        return run_in_progress(db, workspace["id"], CHANNEL, "agent-alpha", routine_id, int(time.time() * 1000))
+
+    def test_another_routines_running_run_does_not_count(self, workspace, db):
+        _fire(db, workspace, "hourly", 13_000)
+        db.commit()
+        assert self._check(db, workspace, "daily") is False
+        assert self._check(db, workspace, "hourly") is True
+
+    def test_an_answer_to_another_routines_run_does_not_finish_this_one(self, workspace, db):
+        mine = _fire(db, workspace, "ten-minutes", 9 * MIN)
+        other = _fire(db, workspace, "hourly", 8 * MIN)
+        _answer(db, workspace, 7 * MIN, in_reply_to=other)
+        db.commit()
+        assert self._check(db, workspace, "ten-minutes") is True
+        _answer(db, workspace, 1 * MIN, in_reply_to=mine)
+        db.commit()
+        assert self._check(db, workspace, "ten-minutes") is False
+
+    def test_a_reply_that_names_no_message_counts_as_the_answer(self, workspace, db):
+        _fire(db, workspace, "ten-minutes", 9 * MIN)
+        _answer(db, workspace, 5 * MIN)
+        db.commit()
+        assert self._check(db, workspace, "ten-minutes") is False
+
+    def test_an_unanswered_run_stops_counting_after_the_stuck_window(self, workspace, db):
+        _fire(db, workspace, "ten-minutes", 31 * MIN)
+        db.commit()
+        assert self._check(db, workspace, "ten-minutes") is False
+
+
+class TestFireDueWithAnotherRoutineRunning:
+    def test_a_due_routine_fires_while_another_routine_of_the_agent_is_running(self, client, workspace, db, monkeypatch):
+        _routine(db, workspace)
+        _fire(db, workspace, "some-other-routine", 13_000)
+        db.commit()
+        before = _fires(db)
+        _run_fire_due(monkeypatch)
+        db.expire_all()
+        assert _fires(db) == before + 1
+
+    def test_a_due_routine_waits_for_its_own_unanswered_run(self, client, workspace, db, monkeypatch):
+        routine_id = _routine(db, workspace)
+        _fire(db, workspace, routine_id, 5 * MIN)
+        db.commit()
+        before = _fires(db)
+        _run_fire_due(monkeypatch)
+        db.expire_all()
+        assert _fires(db) == before
