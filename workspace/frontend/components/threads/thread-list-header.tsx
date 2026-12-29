@@ -2,6 +2,8 @@
 
 import { ChevronDown, Filter, LayoutGrid, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useT } from '@/lib/i18n';
+import { useCommandCenterNew } from '@/lib/command-center-seen';
+import { cn } from '@/lib/utils';
 import { ListToggleButton } from '@/components/layout/list-collapse-button';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
@@ -23,6 +25,8 @@ interface ThreadListHeaderProps {
 
 export function ThreadListHeader({ onNewThread, onMonitor, onRefresh, onSort, sortOrder }: ThreadListHeaderProps) {
   const t = useT();
+  // Until this person has opened command center once, its button carries a passing shine.
+  const [commandCenterNew, markCommandCenterSeen] = useCommandCenterNew();
   return (
     <div className="flex h-(--header-height) shrink-0 items-center justify-between gap-2 border-b border-border px-3">
       <div className="flex min-w-0 items-center gap-1.5">
@@ -38,7 +42,13 @@ export function ThreadListHeader({ onNewThread, onMonitor, onRefresh, onSort, so
         {/* Opens the monitor view: the newest threads as a grid of live tiles, in place of the list. */}
         {onMonitor && (
           <WithTooltip label={t('monitor.open')}>
-            <Button variant="ghost" size="icon-sm" aria-label={t('monitor.open')} onClick={onMonitor} className="text-muted-foreground"><LayoutGrid /></Button>
+            <Button
+              variant="ghost" size="icon-sm" aria-label={t('monitor.open')}
+              onClick={() => { markCommandCenterSeen(); onMonitor(); }}
+              className={cn('text-muted-foreground', commandCenterNew && 'command-center-new')}
+            >
+              <LayoutGrid />
+            </Button>
           </WithTooltip>
         )}
         <DropdownMenu>
