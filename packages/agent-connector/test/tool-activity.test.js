@@ -66,6 +66,19 @@ describe('formatToolActivity with no mode (built-in default)', () => {
     assert.equal(a.formatToolActivity('Editing', 'a.js', { render }), '**Editing:** `a.js`');
     assert.equal(a.formatToolActivity('Bash', 'npm test', { render }), 'Bash');
   });
+
+  it('renderName replaces the bare name when the arguments are held back', () => {
+    const { a } = makeAdapter();
+    const renderName = (n) => `running ${n.toLowerCase()}`;
+    // default: shell holds the preview back, so the friendly label posts
+    assert.equal(a.formatToolActivity('run_shell', 'npm test', { renderName }), 'running run_shell');
+    // full keeps the preview render
+    const f = makeAdapter({ toolActivity: 'full' }).a;
+    assert.equal(f.formatToolActivity('run_shell', 'npm test', { render: (n, p) => `${n}: ${p}`, renderName }), 'run_shell: npm test');
+    // names-only uses it too
+    const b = makeAdapter({ toolActivity: 'names-only' }).a;
+    assert.equal(b.formatToolActivity('Read', '/tmp/x', { renderName }), 'running read');
+  });
 });
 
 describe('formatToolActivity with a per-agent mode', () => {

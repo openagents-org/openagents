@@ -2332,13 +2332,15 @@ class BaseAdapter {
    * a shared thread — and every other tool keeps the preview. Returns null
    * when nothing should be posted. `render` lets an adapter keep its own
    * full-mode shape (a code fence, an exit-code suffix); it never runs for
-   * names-only.
+   * names-only. `renderName` is the same for the held-back form: for adapters
+   * whose friendly label is argument-free anyway (openworker's "running a
+   * command"), it reads better than the raw tool name.
    */
-  formatToolActivity(name, preview, { shell, render } = {}) {
+  formatToolActivity(name, preview, { shell, render, renderName } = {}) {
     if (this._toolActivity === 'hidden') return null;
     const isShell = shell === undefined ? this._isShellToolName(name) : !!shell;
     if (this._toolActivity === 'names-only' || (!this._toolActivity && isShell)) {
-      return name || '';
+      return renderName ? renderName(name) : (name || '');
     }
     if (render) return render(name, preview);
     return preview ? `${name} › ${preview}` : (name || '');
