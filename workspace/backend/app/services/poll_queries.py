@@ -41,6 +41,54 @@ _TYPES_SKIP_SCAN = text(
 )
 
 
+def _types_key(workspace_id):
+    return 'v1events:types:v1:' + str(workspace_id)
+
+
+def _remember_types(workspace_id, types, *, complete=False):
+    # Merge, never replace. A commit racing a scan must survive its publication.
+    # A partial set (writes before the first scan) cannot answer a poll.
+    client = cache._lazy_client()
+    if client is None:
+        return
+    try:
+        fields = {'t:' + kind: '1' for kind in types}
+        if complete:
+            fields['complete'] = str(time.time())
+        key = _types_key(workspace_id)
+        with client.pipeline() as pipe:
+            pipe.hset(key, mapping=fields)
+            pipe.expire(key, 300)
+            pipe.execute()
+    except Exception:
+        # Redis is optional. A cache write failure must never fail a commit.
+        return
+
+
+_USE_LIKE = object()
+
+
+def _cached_types(workspace_id):
+    """Return types, None for a database fill, or _USE_LIKE for a busy fill."""
+    client = cache._lazy_client()
+    if client is None:
+        return None
+    key = _types_key(workspace_id)
+    try:
+        fields = client.hgetall(key)
+        age = time.time() - float(fields.get(b'complete', 0))
+        # One worker refreshes across the fleet. Never queue SQL connections
+        # behind a slow discovery. Other cold readers use the normal LIKE path.
+        if age >= 60 and client.set(key + ':fill', '1', nx=True, ex=35):
+            return None
+        # While refreshing, recent lists still receive committed additions.
+        if age < 120:
+            return [k[2:].decode() for k in fields if k.startswith(b't:')]
+        return _USE_LIKE
+    except Exception:
+        return None
+
+
 def workspace_types_matching(db, workspace_id, prefix):
     """Event types present in the workspace that `type LIKE prefix%` matches.
 
@@ -50,12 +98,23 @@ def workspace_types_matching(db, workspace_id, prefix):
     timestamp); a LIKE with a bound parameter cannot, so a poll for a rare
     type used to read every heartbeat event in the workspace.
     """
+    pattern = _like_prefix_regex(prefix)
+    if db.new or db.dirty or db.deleted:
+        return None
+    pending = str(workspace_id) in db.info.get('poll_head_workspaces', ())
+    if not pending:
+        cached = _cached_types(workspace_id)
+        if cached is _USE_LIKE:
+            return None
+        if cached is not None:
+            return sorted(t for t in cached if pattern.match(t))
     if db.bind.dialect.name == 'postgresql':
         rows = db.execute(_TYPES_SKIP_SCAN, {'w': str(workspace_id)}).scalars().all()
     else:  # SQLite (tests)
         rows = db.execute(select(EventRecord.type).where(
             EventRecord.network_id == workspace_id).distinct()).scalars().all()
-    pattern = _like_prefix_regex(prefix)
+    if not pending and str(workspace_id) not in db.info.get('poll_head_workspaces', ()):
+        _remember_types(workspace_id, rows, complete=True)
     return sorted(t for t in rows if pattern.match(t))
 
 
@@ -125,6 +184,10 @@ def _remember_event_writes(session, flush_context, instances):
     for row in session.new.union(session.dirty).union(session.deleted):
         if isinstance(row, EventRecord):
             session.info.setdefault('poll_head_workspaces', set()).add(str(row.network_id))
+            # Keeping a deleted type in an IN list cannot return deleted rows.
+            if row not in session.deleted and row.type:
+                changes = session.info.setdefault('poll_new_types', {})
+                changes.setdefault(str(row.network_id), set()).add(row.type)
             is_new = row in session.new
             if _may_change_dms(row, is_new):
                 session.info.setdefault('dm_workspaces', set()).add(str(row.network_id))
@@ -136,6 +199,8 @@ def _remember_event_writes(session, flush_context, instances):
 def _invalidate_committed_heads(session):
     if session.in_nested_transaction():
         return
+    for workspace_id, types in session.info.pop('poll_new_types', {}).items():
+        _remember_types(workspace_id, types)
     for workspace_id in session.info.pop('poll_head_workspaces', set()):
         # A generation prevents a query started before the commit from later
         # repopulating the current cache with an obsolete head. All ORM event
@@ -150,6 +215,7 @@ def _invalidate_committed_heads(session):
 @event.listens_for(Session, 'after_rollback')
 def _discard_rolled_back_heads(session):
     if not session.in_nested_transaction():
+        session.info.pop('poll_new_types', None)
         session.info.pop('poll_head_workspaces', None)
         session.info.pop('dm_workspaces', None)
         session.info.pop('dm_rewrite_workspaces', None)

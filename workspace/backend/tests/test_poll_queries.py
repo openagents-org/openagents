@@ -215,3 +215,76 @@ def test_stream_head_ignores_unsettled_events(db, redis_memory):
     add(db, 'settled', now - 60_000)
     add(db, 'fresh', now - 1_000)
     assert stream_head(db, WID, 'workspace.message')['id'] == 'settled'
+
+
+@pytest.fixture
+def type_store(monkeypatch):
+    store = pytest.importorskip('fakeredis').FakeRedis()
+    monkeypatch.setattr(cache, '_lazy_client', lambda: store)
+    return store
+
+
+def test_discovery_shares_all_prefixes_and_merges_commits(db, type_store, monkeypatch):
+    from app.services.poll_queries import workspace_types_matching as match
+    add(db)
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+    other = '22222222-2222-4222-8222-222222222222'
+    assert match(db, other, 'workspace.message') == []
+    add(db, id='b', type='workspace.toolXresult')
+    def unexpected(*args, **kwargs):
+        pytest.fail('repeated discovery query')
+    monkeypatch.setattr(db, 'execute', unexpected)
+    assert match(db, WID, 'workspace.tool_') == ['workspace.toolXresult']
+    assert match(db, other, 'workspace.tool_') == []
+
+
+def test_discovery_cold_follower_and_refresh(db, type_store):
+    from app.services.poll_queries import _types_key, workspace_types_matching as match
+    key = _types_key(WID)
+    type_store.set(key + ':fill', '1', ex=35)
+    add(db)
+    # The first commit alone is not proof of a complete list.
+    assert match(db, WID, 'workspace.message') is None
+    type_store.delete(key + ':fill')
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+    assert 0 < type_store.ttl(key) <= 300
+    type_store.hset(key, 'complete', str(time.time() - 80))
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+    type_store.hset(key, 'complete', '0')
+    assert match(db, WID, 'workspace.message') is None
+    type_store.delete(key + ':fill')
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+
+
+def test_discovery_rollback_and_racing_publication(db, type_store):
+    from app.services.poll_queries import _remember_types, workspace_types_matching as match
+    assert match(db, WID, '') == []
+    db.add(EventRecord(id='tmp', network_id=WID, type='discard', timestamp=1,
+                       source='a', target='channel/a'))
+    db.flush()
+    assert match(db, WID, '') == ['discard']
+    db.rollback()
+    add(db, type='kept')
+    _remember_types(WID, [], complete=True)
+    assert match(db, WID, '') == ['kept']
+
+
+def test_discovery_redis_failure(db, monkeypatch):
+    from app.services.poll_queries import workspace_types_matching as match
+    monkeypatch.setattr(cache, '_lazy_client', lambda: object())
+    add(db)
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+
+
+def test_only_one_discovery_leader_across_workers(type_store):
+    from app.services.poll_queries import _cached_types, _USE_LIKE
+    barrier = threading.Barrier(8)
+
+    def claim(_):
+        barrier.wait(timeout=5)
+        return _cached_types(WID)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(claim, range(8)))
+    assert results.count(None) == 1
+    assert results.count(_USE_LIKE) == 7
