@@ -351,7 +351,9 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           // Height is set from the content in useComposerTextarea; sizing the
           // field to its content as well made every layout of the page
           // re-measure a pasted document, which froze the window.
-          className="field-sizing-fixed min-h-0 p-3"
+          // flex-none: as a growing flex item (the control's default) the box
+          // ignored that height and stayed a few lines tall under a long text.
+          className="field-sizing-fixed min-h-0 flex-none p-3"
         />
 
         <InputGroupAddon align="block-end">

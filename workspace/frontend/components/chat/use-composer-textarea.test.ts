@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { fitComposerHeight, MAX_TEXTAREA_HEIGHT, useComposerTextarea } from './use-composer-textarea';
+import { composerMaxHeight, fitComposerHeight, MIN_MAX_TEXTAREA_HEIGHT, useComposerTextarea } from './use-composer-textarea';
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
@@ -23,8 +23,24 @@ it('stays scrollable when the text fits, so a later re-wrap is never cut off', (
 it('caps the height and reports the cap', () => {
   const ta = measuredTextarea(() => 900);
   expect(fitComposerHeight(ta)).toBe(true);
-  expect(ta.style.height).toBe(`${MAX_TEXTAREA_HEIGHT}px`);
+  expect(ta.style.height).toBe(`${composerMaxHeight()}px`);
   expect(ta.style.overflowY).toBe('auto');
+});
+
+it('lets a long message take two fifths of the window, and at least 200px', () => {
+  const height = window.innerHeight;
+  const set = (value: number) => Object.defineProperty(window, 'innerHeight', { value, configurable: true });
+  try {
+    set(1000);
+    expect(composerMaxHeight()).toBe(400);
+    const ta = measuredTextarea(() => 900);
+    fitComposerHeight(ta);
+    expect(ta.style.height).toBe('400px');
+    set(300);
+    expect(composerMaxHeight()).toBe(MIN_MAX_TEXTAREA_HEIGHT);
+  } finally {
+    set(height);
+  }
 });
 
 let root: Root;
