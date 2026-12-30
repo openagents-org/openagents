@@ -339,7 +339,7 @@ function buildPowershellJsonNote({ baseUrl, token }) {
  *
  * In plan mode, only read-only operations are documented.
  */
-function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, powershell = false }) {
+function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, computer = true, powershell = false }) {
   const disabled = disabledModules || new Set();
   const baseUrl = endpoint.replace(/\/+$/, '');
   const isPlan = mode === 'plan';
@@ -575,7 +575,7 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
   }
 
   // The owner's cloud computer (cloud workspaces only; a self-hosted workspace answers 404).
-  if (!disabled.has('computer') && !isPlan) {
+  if (computer && !disabled.has('computer') && !isPlan) {
     const c = `${baseUrl}/v1/computers`;
     const q = `network=${workspaceId}&agent=${agentName}`;
     sections.push(
@@ -1068,8 +1068,10 @@ function buildOpenclawSystemPrompt({ agentName, workspaceId, channelName, endpoi
     endpoint, workspaceId, token, agentName, channelName, disabledModules, mode,
     // Copilot passes this prompt on its command line, and on Windows it sits
     // just under the length that fits (promptFitsArgv); the SKILL.md files,
-    // read from disk, carry the public-link section instead.
+    // read from disk, carry the public-link section instead. The cloud
+    // computer section is left out for the same reason.
     publicShare: false,
+    computer: false,
   }));
   parts.push(buildGuardrails());
   return parts.join('\n');
