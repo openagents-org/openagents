@@ -44,6 +44,11 @@ from sqlalchemy import select
 from app import cache
 from app.database import SessionLocal
 from app.models import Channel, ChannelMember, IntegrationBinding, Workspace
+from app.services.telegram_typing import (
+    _parse_retry_after,
+    redact_telegram_tokens,
+    telegram_typing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,14 +112,15 @@ def _seen_before(key: str) -> bool:
 
 
 def _record_binding_result(binding_id: str, error: Optional[str]) -> None:
-    """Persist last_event_at / last_error on the binding (own session)."""
+    """Persist last_event_at / last_error (redacted) on the binding (own session)."""
+    safe_error = redact_telegram_tokens(error) if error else None
     db = SessionLocal()
     try:
         binding = db.get(IntegrationBinding, binding_id)
         if binding is None:
             return
         binding.last_event_at = datetime.now(timezone.utc)
-        binding.last_error = error[:500] if error else None
+        binding.last_error = safe_error[:500] if safe_error else None
         db.commit()
     except Exception:
         logger.exception("integrations: failed to record result for %s", binding_id)
@@ -189,6 +195,14 @@ def ingest_external_message(
 
     db = SessionLocal()
     error: Optional[str] = None
+    typing_turn_id: Optional[str] = None
+    binding_uid: Optional[str] = None
+    binding_token: Optional[str] = None
+    binding_platform: Optional[str] = None
+    ws_id: Optional[str] = None
+    ch_name: Optional[str] = None
+    has_online_target = False
+    all_cloud_targets = False
     try:
         binding = db.get(IntegrationBinding, binding_id)
         if binding is None or binding.status != "active":
@@ -198,27 +212,32 @@ def ingest_external_message(
             return
 
         channel = _ensure_channel(db, workspace, binding, external_chat_id, chat_title)
+        binding_uid = str(binding.id)
+        binding_token = binding.bot_token
+        binding_platform = binding.platform
+        ws_id = str(workspace.id)
+        ch_name = channel.name
 
         event = Event(
             type="workspace.message.posted",
-            source=f"human:{binding.platform}-{_slug(sender_name)}",
-            target=f"channel/{channel.name}",
+            source=f"human:{binding_platform}-{_slug(sender_name)}",
+            target=f"channel/{ch_name}",
             payload={"content": text, "message_type": "chat"},
             metadata={
                 # Marks the event as bridged-in so relay_for_event never
                 # echoes it back to the platform it came from.
                 "integration": {
-                    "binding_id": str(binding.id),
-                    "platform": binding.platform,
+                    "binding_id": binding_uid,
+                    "platform": binding_platform,
                     "chat_id": external_chat_id,
                     **(external_meta or {}),
                 },
             },
             visibility="channel",
-            network=str(workspace.id),
+            network=ws_id,
         )
         context = PipelineContext(
-            network_id=str(workspace.id),
+            network_id=ws_id,
             agent_address=event.source,
             db=db,
             workspace=workspace,
@@ -231,7 +250,32 @@ def ingest_external_message(
             error = f"event rejected: {exc.reason}"
             db.rollback()
             return
+
+        targets = [t for t in (event.metadata.get("target_agents") or []) if t != "__no_response__"]
+        if binding_platform == "telegram" and targets:
+            online_members = _online_invokable_targets(db, workspace.id, targets)
+            has_online_target = bool(online_members)
+            all_cloud_targets = has_online_target and all(
+                (m.agent_type or "").startswith("cloud:") for m in online_members
+            )
+
         db.commit()
+        # Release the DB session before invoking cloud LLMs or spawning async work.
+        db.close()
+        db = None
+
+        if binding_platform == "telegram" and has_online_target and binding_uid and binding_token:
+            # Start typing strictly BEFORE waking agents so a fast reply cannot
+            # run stop() before start().
+            typing_turn_id = telegram_typing.start(
+                binding_uid,
+                binding_token,
+                external_chat_id,
+                workspace_id=ws_id,
+                channel_name=ch_name,
+                trigger_event_id=str(event.id),
+                trigger_ts_ms=event.timestamp,
+            )
 
         snapshot = {
             "id": event.id,
@@ -243,13 +287,13 @@ def ingest_external_message(
             "timestamp": event.timestamp,
         }
         try:
-            _invalidate_poll_cache(str(workspace.id), event.type)
+            _invalidate_poll_cache(ws_id, event.type)
         except Exception:
             pass
         try:
             import json as _json
             cache.publish_event(
-                f"ws:{workspace.id}:events",
+                f"ws:{ws_id}:events",
                 _json.dumps(snapshot, default=str, separators=(",", ":")).encode(),
             )
         except Exception:
@@ -259,19 +303,31 @@ def ingest_external_message(
         # POST /v1/events route does.
         try:
             from app.services.cloud_agent import invoke_cloud_agents
-            asyncio.run(invoke_cloud_agents(str(workspace.id), snapshot))
+            asyncio.run(invoke_cloud_agents(ws_id, snapshot))
         except Exception:
             logger.exception("integrations: cloud agent invoke failed")
+        finally:
+            # Always stop a cloud-only turn once invoke_cloud_agents finishes
+            # (covers silent skips as well as exceptions; scoped by turn_id so
+            # it never cancels a newer handoff or follow-up message).
+            if typing_turn_id and all_cloud_targets and binding_uid:
+                telegram_typing.stop(
+                    binding_uid,
+                    external_chat_id,
+                    turn_id=typing_turn_id,
+                    wait_inflight=False,
+                )
         try:
             from app.services.workflow import advance_workflow
-            advance_workflow(str(workspace.id), snapshot)
+            advance_workflow(ws_id, snapshot)
         except Exception:
             logger.exception("integrations: workflow advance failed")
     except Exception as exc:
         logger.exception("integrations: inbound ingest failed for %s", binding_id)
         error = str(exc)
     finally:
-        db.close()
+        if db is not None:
+            db.close()
         _record_binding_result(binding_id, error)
 
 
@@ -323,6 +379,64 @@ def resolve_binding_for_channel(
     return binding, chat_id
 
 
+def _online_invokable_targets(db, workspace_id: str, targets: list[str]) -> list:
+    """Return online ``WorkspaceMember`` rows in ``targets`` that can actually
+    handle a Telegram-bridged message (excludes Yumi personal assistants and
+    cloud agents without an active ``CloudAgentConfig``).
+    """
+    if not targets:
+        return []
+    from app.models import CloudAgentConfig, WorkspaceMember
+    from app.mods.workspace_mod import _member_is_online
+    from app.services.personal_assistant import is_yumi
+
+    members = db.execute(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.agent_name.in_(targets),
+        )
+    ).scalars().all()
+    online = [m for m in members if _member_is_online(m)]
+    if not online:
+        return []
+
+    cloud_names = [m.agent_name for m in online if (m.agent_type or "").startswith("cloud:")]
+    active_cloud: set[str] = set()
+    if cloud_names:
+        rows = db.execute(
+            select(CloudAgentConfig.agent_name).where(
+                CloudAgentConfig.workspace_id == workspace_id,
+                CloudAgentConfig.agent_name.in_(cloud_names),
+                CloudAgentConfig.status == "active",
+            )
+        ).scalars().all()
+        active_cloud = set(rows)
+
+    invokable = []
+    for m in online:
+        if (m.agent_type or "").startswith("cloud:"):
+            if is_yumi(db, workspace_id, m.agent_name):
+                continue
+            if m.agent_name not in active_cloud:
+                continue
+        invokable.append(m)
+    return invokable
+
+
+def _any_target_online(workspace_id: str, targets: list[str]) -> bool:
+    """True when at least one agent in ``targets`` is online and invokable."""
+    if not targets:
+        return False
+    db = SessionLocal()
+    try:
+        return bool(_online_invokable_targets(db, workspace_id, targets))
+    except Exception:
+        logger.debug("integrations: online target check failed for %s", workspace_id)
+        return False
+    finally:
+        db.close()
+
+
 def relay_for_event(workspace_id: str, event: dict) -> None:
     """Relay a workspace message to the external platform, if applicable.
 
@@ -331,11 +445,30 @@ def relay_for_event(workspace_id: str, event: dict) -> None:
     """
     if event.get("type") != "workspace.message.posted":
         return
-    payload = event.get("payload") or {}
-    if (payload.get("message_type") or "chat") != "chat":
-        return
     target = str(event.get("target") or "")
     if not target.startswith("channel/" + CHANNEL_PREFIX):
+        return
+    channel_name = target[len("channel/"):]
+    payload = event.get("payload") or {}
+    msg_type = payload.get("message_type") or "chat"
+
+    if msg_type in ("status", "thinking", "todos"):
+        if channel_name.startswith(f"{CHANNEL_PREFIX}telegram-"):
+            telegram_typing.touch_channel(channel_name)
+        return
+
+    if msg_type == "error":
+        if channel_name.startswith(f"{CHANNEL_PREFIX}telegram-"):
+            resolved_err = resolve_binding_for_channel(workspace_id, channel_name)
+            if resolved_err is not None:
+                err_binding, err_key = resolved_err
+                err_chat_id, _ = split_conversation_key(err_key)
+                telegram_typing.stop(str(err_binding.id), err_chat_id, wait_inflight=False)
+            else:
+                telegram_typing.stop_channel(channel_name, wait_inflight=False)
+        return
+
+    if msg_type != "chat":
         return
     metadata = event.get("metadata") or {}
     if metadata.get("integration"):
@@ -348,17 +481,47 @@ def relay_for_event(workspace_id: str, event: dict) -> None:
     if not content:
         return
 
-    resolved = resolve_binding_for_channel(workspace_id, target[len("channel/"):])
+    resolved = resolve_binding_for_channel(workspace_id, channel_name)
     if resolved is None:
         return
     binding, key = resolved
     chat_id, thread_root = split_conversation_key(key)
     platform = binding.platform
+    binding_uid = str(binding.id)
 
     error: Optional[str] = None
     try:
         if platform == "telegram":
-            _send_telegram(binding.bot_token, chat_id, sender, content)
+            # Stop typing strictly BEFORE sendMessage so Telegram never
+            # receives a trailing sendChatAction after the reply lands.
+            stop_seq = telegram_typing.stop(binding_uid, chat_id)
+            try:
+                _send_telegram(binding.bot_token, chat_id, sender, content)
+            except _TelegramRateLimitError as rl_exc:
+                telegram_typing.note_rate_limit(binding_uid, rl_exc.retry_after)
+                raise
+            # If an agent handed off to another online agent in this Telegram
+            # channel, start a fresh typing turn after the first reply lands.
+            # ignore_tombstone_seq bypasses ONLY our own stop() above — if the
+            # handoff target already replied while _send_telegram was running,
+            # its newer tombstone still prevents ghost typing.
+            if source.startswith("openagents:"):
+                handoff_targets = [
+                    t
+                    for t in (metadata.get("target_agents") or [])
+                    if t != "__no_response__" and t != sender
+                ]
+                if handoff_targets and _any_target_online(workspace_id, handoff_targets):
+                    telegram_typing.start(
+                        binding_uid,
+                        binding.bot_token,
+                        chat_id,
+                        workspace_id=workspace_id,
+                        channel_name=channel_name,
+                        trigger_event_id=str(event.get("id") or "") or None,
+                        trigger_ts_ms=event.get("timestamp"),
+                        ignore_tombstone_seq=stop_seq,
+                    )
         elif platform == "slack":
             _send_slack(binding.bot_token, chat_id, sender, content,
                         is_agent=source.startswith("openagents:"), thread_ts=thread_root)
@@ -367,7 +530,15 @@ def relay_for_event(workspace_id: str, event: dict) -> None:
     except Exception as exc:
         logger.exception("integrations: relay to %s failed", platform)
         error = str(exc)
-    _record_binding_result(str(binding.id), error)
+    _record_binding_result(binding_uid, error)
+
+
+class _TelegramRateLimitError(RuntimeError):
+    """Raised by ``_send_telegram`` on HTTP 429 so callers can pause typing."""
+
+    def __init__(self, message: str, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def _send_telegram(bot_token: str, chat_id: str, sender: str, content: str) -> None:
@@ -384,7 +555,14 @@ def _send_telegram(bot_token: str, chat_id: str, sender: str, content: str) -> N
             )
             data = resp.json()
             if not data.get("ok"):
-                raise RuntimeError(f"telegram sendMessage: {data.get('description', resp.status_code)}")
+                err_code = data.get("error_code") if isinstance(data, dict) else None
+                desc = data.get("description", resp.status_code) if isinstance(data, dict) else resp.status_code
+                if resp.status_code == 429 or err_code == 429:
+                    raise _TelegramRateLimitError(
+                        f"telegram sendMessage: {desc}",
+                        retry_after=_parse_retry_after(data if isinstance(data, dict) else None, resp.headers),
+                    )
+                raise RuntimeError(f"telegram sendMessage: {desc}")
 
 
 def _send_slack(bot_token: str, channel_id: str, sender: str, content: str,
