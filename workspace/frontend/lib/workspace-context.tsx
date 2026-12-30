@@ -1,6 +1,7 @@
 'use client';
 
 import { useHiddenThreads } from './hidden-threads';
+import { pullMutedThreads, useMutedThreads } from '@/lib/muted-threads';
 import { isRoutineSession, isIssueWorkSession } from '@/lib/conversation-list';
 
 import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -305,6 +306,8 @@ interface WorkspaceContextValue {
   /** Anything unread the Threads view shows (listed threads or DMs) — the
    *  nav item's attention dot. */
   hasUnreadInThreads: boolean;
+  /** Threads this person muted: no unread count, sound or notification for them (a mention still shows). */
+  mutedThreadIds: ReadonlySet<string>;
   unreadThreadsTotal: number;
   markSessionRead: (sessionId: string) => void;
   refreshNotifications: () => Promise<void>;
@@ -398,6 +401,17 @@ export function WorkspaceProvider({
   const currentUserRef = useRef(currentUser);
   // Threads this person hid on this device: off the list, so off its unread counts too.
   const { hidden: hiddenThreads } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
+  // Threads this person muted: kept with their account, so the same on every device.
+  const { muted: mutedThreadIds } = useMutedThreads(workspace?.workspaceId || '', currentUser.id);
+  useEffect(() => {
+    const ws = workspace?.workspaceId || '';
+    if (!apiReady || !ws) return;
+    void pullMutedThreads(ws, currentUser.id);
+    // Another device may have changed the list: look again when this one comes back.
+    const onVisible = () => { if (document.visibilityState === 'visible') void pullMutedThreads(ws, currentUser.id); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [apiReady, workspace?.workspaceId, currentUser.id]);
   const listedThread = useCallback((s: WorkspaceSession) => s.status === 'active' && !isRoutineSession(s)
     && !isIssueWorkSession(s) && !s.sessionId.startsWith('task:') && !s.sessionId.startsWith('dm:')
     && !hiddenThreads.has(s.sessionId), [hiddenThreads]);
@@ -1910,8 +1924,8 @@ export function WorkspaceProvider({
   );
 
   const { counts: unreadThreadCounts, completed: ownCompletions } = useMemo(
-    () => threadUnreadState(sessions, lastReadBySession, viewedSessionId),
-    [sessions, lastReadBySession, viewedSessionId],
+    () => threadUnreadState(sessions, lastReadBySession, viewedSessionId, mutedThreadIds),
+    [sessions, lastReadBySession, viewedSessionId, mutedThreadIds],
   );
   useEffect(() => {
     setCompletedSessionIds(previous => previous.size === ownCompletions.size && [...previous].every(id => ownCompletions.has(id)) ? previous : ownCompletions);
@@ -2494,6 +2508,7 @@ export function WorkspaceProvider({
         unreadDmSessionIds,
         unreadDmCounts,
         hasUnreadInThreads,
+        mutedThreadIds,
         unreadThreadsTotal,
         markSessionRead,
         refreshNotifications,

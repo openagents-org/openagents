@@ -15,6 +15,12 @@ describe('thread unread state', () => {
     expect(result.counts).toEqual({});
     expect(result.completed.size).toBe(0);
   });
+  it('gives a muted thread no count and no finished mark', () => {
+    const rows = [session('quiet', 4, 150), session('loud', 2, 150)];
+    const result = threadUnreadState(rows, { quiet: 100, loud: 100 }, null, new Set(['quiet']));
+    expect(result.counts).toEqual({ loud: 2 });
+    expect([...result.completed]).toEqual(['loud']);
+  });
   it('does not count unbaselined or empty threads', () => {
     expect(threadUnreadState([session('new', 10), session('read', 0)], { read: 100 }, null).counts).toEqual({});
   });

@@ -35,7 +35,7 @@ export function ThreadList() {
   const {
     workspace, sessions, currentSessionId, setCurrentSessionId, agents, lastMessageBySession,
     activeSessionIds, completedSessionIds, dmConversations,
-    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, refreshAgents, refreshDMConversations, currentUser, onlineUsers, setMonitorMode,
+    unreadSessionIds, unreadThreadCounts, unreadDmSessionIds, unreadSignals, mutedThreadIds, refreshAgents, refreshDMConversations, currentUser, onlineUsers, setMonitorMode,
   } = useWorkspace();
   const me = myAddress(currentUser);
   const humanNames = useHumanNames();
@@ -161,6 +161,7 @@ export function ThreadList() {
           shortcutKey={!isSearching && !grouped && !muted && idx + offset < 9 ? idx + offset + 1 : null}
           title={isSearching ? highlightMatch(session.title || t('threads.untitled'), searchQuery) : (session.title || t('threads.untitled'))}
           muted={muted}
+          silenced={mutedThreadIds.has(session.sessionId)}
           onSelect={() => selectSession(session.sessionId)}
           actions={<ThreadRowMenu session={session} projectActions={<MoveToProjectMenu model={projectModel} threadId={session.sessionId} onCreate={() => void createProject(session.sessionId)} />} />}
         />
