@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '@/lib/i18n';
 import { deviceNameClash } from '@/lib/node-command-error';
-import { defaultAgentNameBase, uniqueAgentName } from '@/lib/agent-name';
+import { agentNameKey, defaultAgentNameBase, uniqueAgentName } from '@/lib/agent-name';
 import type { AgentCatalogDetail } from '@/lib/types';
 import type { AgentSetupProps } from './agent-setup-types';
 import { runtimeStatus } from './agent-setup-status';
@@ -15,10 +15,21 @@ export function useAgentSetupForm({ node, catalog, api, extensions, editAgent, i
   const t = useT();
   const isEdit = !!editAgent;
   const guided = !!extensions?.guided && !isEdit && !extensions?.compact && !extensions?.configuration;
-  const takenNames = useMemo(
-    () => new Set([...node.agents.map((agent) => agent.name), ...(extensions?.takenNames ?? [])]),
-    [node.agents, extensions?.takenNames],
-  );
+  const { takenNames, aliasOwners } = useMemo(() => {
+    // The workspace routes @mentions by both ID and display name. Reserve both
+    // before creating anything on the device, without switching identities.
+    const takenNames = new Set(node.agents.map((agent) => agentNameKey(agent.name)));
+    const aliasOwners = new Map<string, string>();
+    for (const { agentName, displayName } of extensions?.workspaceAgents ?? []) {
+      const id = agentNameKey(agentName);
+      takenNames.add(id);
+      if (!displayName) continue;
+      const alias = agentNameKey(displayName);
+      if (alias !== id) aliasOwners.set(alias, agentName);
+      takenNames.add(alias);
+    }
+    return { takenNames, aliasOwners };
+  }, [node.agents, extensions?.workspaceAgents]);
   const startType = editAgent ? null : draft?.type ?? initialType ?? null;
   const [selected, setSelected] = useState<string | null>(editAgent?.type ?? startType);
   const [name, setName] = useState(editAgent?.name ?? draft?.name ?? (startType ? uniqueAgentName(defaultAgentNameBase(startType), takenNames) : ''));
@@ -75,9 +86,12 @@ export function useAgentSetupForm({ node, catalog, api, extensions, editAgent, i
   // name the device refused last time stays flagged on retry: that agent is
   // not in this roster, so nothing else here knows about it.
   const trimmedName = name.trim();
+  const nameKey = agentNameKey(trimmedName);
+  const owner = aliasOwners.get(nameKey);
   const nameClash = isEdit || !trimmedName ? null
     : node.agents.some((agent) => agent.name === trimmedName) ? t('connect.agentNameExists')
-    : takenNames.has(trimmedName) ? t('connect.agentNameTaken', { name: trimmedName })
+    : owner ? t('connect.agentDisplayNameTaken', { name: trimmedName, id: owner })
+    : takenNames.has(nameKey) ? t('connect.agentNameTaken', { name: trimmedName })
     : deviceNameClash(draftFailure) === trimmedName ? t('connect.agentNameOnDevice', { name: trimmedName })
     : null;
 
@@ -190,7 +204,7 @@ export function useAgentSetupForm({ node, catalog, api, extensions, editAgent, i
   };
 
   return {
-    isEdit, takenNames, startType, selected, selectedEntry, selectedStatus, editOnKey, signIn,
+    isEdit, startType, selected, selectedEntry, selectedStatus, editOnKey, signIn,
     name, setName, nameTouchedFor, nameError, setNameError, nameClash,
     displayName, setDisplayName, canRename,
     workingDir, setWorkingDir, showPicker, setShowPicker, showAllSameType, setShowAllSameType,

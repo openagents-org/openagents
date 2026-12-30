@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
-import { defaultAgentNameBase, uniqueAgentName } from './agent-name';
+import { agentNameKey, defaultAgentNameBase, uniqueAgentName } from './agent-name';
+
+it('compares workspace aliases the way the server does for ASCII IDs', () => {
+  expect(agentNameKey('Ｓtraße')).toBe(agentNameKey('STRASSE'));
+  expect(agentNameKey('İ')).not.toBe(agentNameKey('i'));
+});
 
 it('keeps a free name and numbers one that is taken', () => {
   expect(uniqueAgentName('cursor', new Set())).toBe('cursor');

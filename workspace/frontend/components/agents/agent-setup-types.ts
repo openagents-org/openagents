@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { MessageKey } from '@/lib/i18n';
-import type { AgentCatalogEntry, AgentCatalogDetail, WorkspaceNode, NodeAgent, NodeCommand, ModelAccessEntry, ModelProbeResult } from '@/lib/types';
+import type { AgentCatalogEntry, AgentCatalogDetail, WorkspaceNode, WorkspaceAgent, NodeAgent, NodeCommand, ModelAccessEntry, ModelProbeResult } from '@/lib/types';
 
 /** Agents of the chosen type listed before the rest fold behind "Show all". */
 export const SAME_TYPE_SHOWN = 3;
@@ -29,8 +29,8 @@ export interface AgentSetupExtensions {
   workingDirectoryHint?: string;
   workingDirectoryPlaceholder?: string;
   browseFolder?: (current: string) => Promise<string | null>;
-  /** Agent names already used across the workspace, beyond this device's own. */
-  takenNames?: readonly string[];
+  /** Visible workspace members, including offline agents on other devices. */
+  workspaceAgents?: readonly Pick<WorkspaceAgent, 'agentName' | 'displayName'>[];
   /** Sets an existing agent's display name. Offered only where the host can do it. */
   renameAgent?: (name: string, displayName: string) => Promise<void>;
   /** Sets the model the workspace runs an existing agent on ('' = its own
