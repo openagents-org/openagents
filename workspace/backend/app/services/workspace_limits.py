@@ -40,12 +40,16 @@ def client_ip(request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def owned_count(db, email: str) -> int:
+    """Active workspaces this person created: what the per-user cap counts."""
+    return db.execute(select(func.count()).select_from(Workspace).where(
+        func.lower(Workspace.creator_email) == email.lower(), Workspace.status == "active")).scalar_one()
+
+
 def user_limit_reached(db, email: Optional[str]) -> bool:
     if MAX_WORKSPACES_PER_USER <= 0 or not email:
         return False
-    owned = db.execute(select(func.count()).select_from(Workspace).where(
-        func.lower(Workspace.creator_email) == email.lower(), Workspace.status == "active")).scalar_one()
-    return owned >= MAX_WORKSPACES_PER_USER
+    return owned_count(db, email) >= MAX_WORKSPACES_PER_USER
 
 
 def anonymous_limit_reached(ip: str) -> bool:
