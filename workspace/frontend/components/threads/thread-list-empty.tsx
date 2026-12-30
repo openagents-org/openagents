@@ -1,6 +1,6 @@
 'use client';
 
-import { MessageSquare, MessageSquarePlus, Plus, Search } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus, Search } from 'lucide-react';
 import { useFormatters, useT } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
@@ -23,7 +23,6 @@ interface ThreadListEmptyProps {
   search?: ThreadSearchState;
   onClearSearch: () => void;
   onNewThread: () => void;
-  onNewChannel: () => void;
 }
 
 function useSearchCopy(search: ThreadSearchState | undefined) {
@@ -42,12 +41,11 @@ function useSearchCopy(search: ThreadSearchState | undefined) {
   };
 }
 
-export function ThreadListEmpty({ tab, isSearching, search, onClearSearch, onNewThread, onNewChannel }: ThreadListEmptyProps) {
+export function ThreadListEmpty({ tab, isSearching, search, onClearSearch, onNewThread }: ThreadListEmptyProps) {
   const t = useT();
   const searchCopy = useSearchCopy(isSearching ? search : undefined);
   const copy: Record<FilterTab, string> = {
     all: t('threads.emptyAll'),
-    channels: t('threads.emptyChannels'),
     starred: t('threads.emptyStarred'),
     archived: t('threads.emptyArchived'),
     dms: t('threads.emptyDms'),
@@ -62,11 +60,6 @@ export function ThreadListEmpty({ tab, isSearching, search, onClearSearch, onNew
     <Button variant="outline" size="sm" onClick={onNewThread}>
       <MessageSquarePlus data-icon="inline-start" />
       {t('threads.newThread')}
-    </Button>
-  ) : tab === 'channels' ? (
-    <Button size="sm" onClick={onNewChannel}>
-      <Plus data-icon="inline-start" />
-      {t('threads.newChannel')}
     </Button>
   ) : null;
 

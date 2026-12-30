@@ -66,6 +66,12 @@ export function channelSessions(sessions: WorkspaceSession[]) {
   return sessions.filter((s) => !isIssueWorkSession(s) && !isRoutineSession(s) && s.isChannel && s.status === 'active' && !s.sessionId.startsWith('dm:'));
 }
 
+/** Channels in the order their group lists them: by name, so a channel keeps
+ * its place however busy the threads around it are. */
+export function sortChannels<T extends Pick<WorkspaceSession, 'sessionId' | 'title'>>(channels: T[]): T[] {
+  return [...channels].sort((a, b) => (a.title || '').localeCompare(b.title || '') || a.sessionId.localeCompare(b.sessionId));
+}
+
 /** Dedicated routine queues belong in Routines, even while one is open. */
 export function isRoutineSession(session: Pick<WorkspaceSession, 'sessionId'>): boolean {
   return /^routines?:/.test(session.sessionId);
