@@ -1861,7 +1861,6 @@ export const messages = {
     channel: 'Channel',
     markAsChannel: 'Mark as channel',
     convertToThread: 'Convert to thread',
-    emptyChannels: 'No channels yet. Create one to hold a long-running discussion.',
     newChannel: 'New channel',
     channelLabelFailed: 'Could not change the channel label. Only the thread owner or an admin in the thread can change it.',
 
@@ -1979,7 +1978,7 @@ export const messages = {
     startChannel: 'Create channel',
     channelTitle: 'New channel',
     asChannel: 'Make it a channel',
-    asChannelHint: 'Channels hold long-running discussions and are listed under the Channels tab.',
+    asChannelHint: 'Channels hold long-running discussions and are listed together at the top of the thread list.',
     resume: 'Resume Thread',
   },
 

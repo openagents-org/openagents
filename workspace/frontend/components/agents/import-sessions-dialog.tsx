@@ -186,7 +186,6 @@ export function ImportSessionsDialog({ open, onOpenChange, node, type: initialTy
     setThreadFilter(threadFilterFor({
       status: channelStatus ?? thread?.status ?? 'active',
       starred: thread?.starred ?? false,
-      isChannel: thread?.isChannel,
     }, threadFilter, hidden.has(channel)));
     onOpenChange(false);
     setCurrentSessionId(channel);

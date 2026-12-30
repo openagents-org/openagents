@@ -1835,7 +1835,6 @@ export const messages: Messages = {
     channel: '频道',
     markAsChannel: '标记为频道',
     convertToThread: '转为对话',
-    emptyChannels: '暂无频道。新建一个频道，用来承载长期讨论。',
     newChannel: '新建频道',
     channelLabelFailed: '无法更改频道标签。仅对话所有者或参与对话的管理员可更改。',
 
@@ -1953,7 +1952,7 @@ export const messages: Messages = {
     startChannel: '创建频道',
     channelTitle: '新建频道',
     asChannel: '设为频道',
-    asChannelHint: '频道用于长期讨论，会单独列在“频道”标签下。',
+    asChannelHint: '频道用于长期讨论，会集中列在对话列表的最上方。',
     resume: '继续会话',
   },
 
