@@ -274,6 +274,7 @@ function httpGetJson(url, timeoutMs = 5000) {
         return;
       }
       let data = '';
+      res.setEncoding('utf8'); // a character can be split between two chunks
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
         try { resolve(JSON.parse(data)); }

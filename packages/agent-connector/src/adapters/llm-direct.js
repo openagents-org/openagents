@@ -209,6 +209,7 @@ class LlmDirectAdapter extends BaseAdapter {
         timeout: 300000,
       }, (res) => {
         const cleanup = () => this._activeRequests.delete(req);
+        res.setEncoding('utf8'); // a character can be split between two chunks
         if (res.statusCode !== 200) {
           let body = '';
           res.on('data', (c) => { body += c; });
@@ -236,7 +237,7 @@ class LlmDirectAdapter extends BaseAdapter {
         let lineBuf = '';
 
         res.on('data', (chunk) => {
-          lineBuf += chunk.toString('utf-8');
+          lineBuf += chunk;
           const lines = lineBuf.split('\n');
           lineBuf = lines.pop(); // keep incomplete line
 

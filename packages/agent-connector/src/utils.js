@@ -36,6 +36,7 @@ function request(url, { method = 'POST', headers = {}, body = null, timeout = 15
     const allHeaders = body ? { ...headers, 'Content-Length': Buffer.byteLength(body) } : headers;
     const req = transport.request(url, { method, headers: allHeaders, timeout }, (res) => {
       let data = '';
+      res.setEncoding('utf8'); // a character can be split between two chunks
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => resolve({ status: res.statusCode, data }));
     });
