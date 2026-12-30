@@ -13,6 +13,8 @@ CTX = json.dumps({"tiles": [{"n": 1, "id": "t-1", "title": "Build", "agents": ["
 class _Upstream:
     """Stands in for httpx.AsyncClient; records what the route sent."""
     sent = {}
+    calls = []
+    bodies = []      # answers given in order, before `body`
     status = 200
     body = {"transcript": "open one", "action": {"action": "open_thread", "target": "t-1"}, "ms": {"total": 280}}
     fail = False
@@ -25,12 +27,16 @@ class _Upstream:
         if _Upstream.fail:
             raise httpx.ConnectError("down")
         _Upstream.sent = {"url": url, "headers": headers, "files": files, "data": data}
+        _Upstream.calls.append(data)
+        if _Upstream.bodies:
+            return httpx.Response(_Upstream.status, json=_Upstream.bodies.pop(0))
         return httpx.Response(_Upstream.status, json=_Upstream.body)
 
 
 @pytest.fixture(autouse=True)
 def upstream(monkeypatch):
     _Upstream.sent, _Upstream.status, _Upstream.fail = {}, 200, False
+    _Upstream.calls, _Upstream.bodies = [], []
     _Upstream.body = {"transcript": "open one", "action": {"action": "open_thread", "target": "t-1"}, "ms": {"total": 280}}
     monkeypatch.setattr(voice.httpx, "AsyncClient", _Upstream)
     monkeypatch.delenv("VOICE_API_URL", raising=False)
@@ -96,3 +102,39 @@ def test_rate_limit(client, workspace, monkeypatch):
     assert _post(client, workspace).status_code == 200
     assert _post(client, workspace).status_code == 200
     assert _post(client, workspace).status_code == 429
+
+
+HINTED = json.dumps({"tiles": [], "dictation": True, "ui_language": "en", "agents": ["coder"],
+                     "recent_messages": [{"who": "sam", "text": "The Varnok purge webhook fires correctly."}]})
+NOTHING = {"transcript": "", "action": {"action": "none"}}
+SAID = {"transcript": "and then tell Hamish", "language": "English", "action": {"action": "dictate", "text": "and then tell Hamish"}}
+
+
+def test_an_empty_answer_is_asked_again_without_hints(client, workspace, monkeypatch):
+    monkeypatch.setenv("VOICE_API_URL", "https://speech.example/v1/voice")
+    _Upstream.bodies = [NOTHING, SAID]
+    r = _post(client, workspace, context=HINTED)
+    assert r.json()["data"]["transcript"] == "and then tell Hamish"
+    assert len(_Upstream.calls) == 2
+    assert json.loads(_Upstream.calls[0]["context"])["recent_messages"]
+    bare = json.loads(_Upstream.calls[1]["context"])
+    assert "recent_messages" not in bare and bare["agents"] == [] and bare["tiles"] == []
+    assert bare["dictation"] is True and bare["ui_language"] == "en"
+
+
+def test_silence_stays_silence_and_text_is_not_asked_twice(client, workspace, monkeypatch):
+    monkeypatch.setenv("VOICE_API_URL", "https://speech.example/v1/voice")
+    _Upstream.bodies = [NOTHING, NOTHING]
+    assert _post(client, workspace, context=HINTED).json()["data"]["transcript"] == ""
+    assert len(_Upstream.calls) == 2
+    _Upstream.calls.clear()
+    _Upstream.bodies = [SAID]
+    assert _post(client, workspace, context=HINTED).json()["data"]["transcript"] == "and then tell Hamish"
+    assert len(_Upstream.calls) == 1
+
+
+def test_no_second_call_when_there_were_no_hints(client, workspace, monkeypatch):
+    monkeypatch.setenv("VOICE_API_URL", "https://speech.example/v1/voice")
+    _Upstream.bodies = [NOTHING]
+    assert _post(client, workspace, context=json.dumps({"tiles": [], "dictation": True})).json()["data"]["transcript"] == ""
+    assert len(_Upstream.calls) == 1

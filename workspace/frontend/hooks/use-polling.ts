@@ -205,7 +205,7 @@ export function useMessagePolling({ sessionId, enabled = true, initialMessages }
   // running for this thread is shared rather than doubled.
   const poll = useCallback((): Promise<boolean> => {
     const isVisible = () => document.visibilityState !== 'hidden';
-    // Nothing could be read yet: report it, so "Refresh status" never claims a refresh that did not happen.
+    // Nothing could be read yet: report it, so a caller never claims a refresh that did not happen.
     if (!sessionId || !historyLoadedRef.current || !isVisible()) return Promise.resolve(false);
     if (pollInFlightRef.current?.sessionId === sessionId) return pollInFlightRef.current.done;
     const flight = { sessionId, done: Promise.resolve(true) };

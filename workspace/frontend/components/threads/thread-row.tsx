@@ -1,6 +1,6 @@
 'use client';
 
-import { Bot, CheckCircle2, Hash, Lock, MessageSquare, Pin, Star, Users } from 'lucide-react';
+import { BellOff, Bot, CheckCircle2, Hash, Lock, MessageSquare, Pin, Star, Users } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useT } from '@/lib/i18n';
 import { AgentAvatar } from '@/components/agents/agent-avatar';
@@ -110,13 +110,15 @@ interface ThreadRowProps {
   shortcutKey: number | null;
   title: React.ReactNode;
   muted?: boolean;
+  /** The person muted this thread: it shows no unread count and a crossed-out bell. */
+  silenced?: boolean;
   onSelect: () => void;
   actions: React.ReactNode;
 }
 
 export function ThreadRow({
   session, agents, isSelected, isUnread, unreadCount = 0, mentionCount = 0, isRunning, isCompleted, preview, previewIsStatus,
-  displayTime, shortcutKey, title, muted, onSelect, actions,
+  displayTime, shortcutKey, title, muted, silenced, onSelect, actions,
 }: ThreadRowProps) {
   const t = useT();
   const participants = agents.filter((a) => session.participants.includes(a.agentName));
@@ -174,6 +176,7 @@ export function ThreadRow({
           <div className="flex shrink-0 items-center gap-1">
             {/* Sits beside the timestamp rather than replacing it — the time is
                 what the user scans the list by. */}
+            {silenced && <BellOff className="size-3 shrink-0 text-muted-foreground/70" data-thread-muted aria-label={t('threads.muted')} />}
             <DmUnreadBadge count={unreadCount} />
             {mentionCount > 0 && <MentionPill count={mentionCount} />}
             {isCompleted && !isSelected && (

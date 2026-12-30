@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, type ComponentProps, type ReactNode, useMemo, isValidElement, cloneElement } from 'react';
+import { memo, type ComponentProps, type ReactNode, useMemo, isValidElement, cloneElement, Fragment } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -135,12 +135,14 @@ function renderMentions(children: ReactNode, agentNames: string[], agentLabels?:
         if (typeof child === 'string' && child.endsWith('@') && isValidElement<{ href?: string; children?: ReactNode }>(next)) {
           const email = next.props.href?.startsWith('mailto:') ? next.props.href.slice(7) : undefined;
           if (email && humanNames[email] && next.props.children === email && (child + email).match(mentionRegex)?.includes('@' + email)) {
-            parts.push(<span key={`node-${++keyCounter}`}>{processNode(child + email)}</span>);
+            parts.push(<Fragment key={`node-${++keyCounter}`}>{processNode(child + email)}</Fragment>);
             i++;
             continue;
           }
         }
-        parts.push(<span key={`node-${++keyCounter}`}>{processNode(child)}</span>);
+        // A fragment, not a span: inside a list item the children can be a table's
+        // rows and cells, and a span between them breaks the table apart.
+        parts.push(<Fragment key={`node-${++keyCounter}`}>{processNode(child)}</Fragment>);
       }
       return parts;
     }

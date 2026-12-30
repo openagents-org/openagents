@@ -2,11 +2,24 @@
 
 import * as React from 'react';
 
-export const MAX_TEXTAREA_HEIGHT = 200;
+/** The least the composer may grow to, however short the window. */
+export const MIN_MAX_TEXTAREA_HEIGHT = 200;
+/** Share of the window's height a long message may take; the thread keeps the rest. */
+const MAX_TEXTAREA_WINDOW_SHARE = 0.4;
+
+/**
+ * How tall the composer may grow before it scrolls: two fifths of the window,
+ * and never less than MIN_MAX_TEXTAREA_HEIGHT. A fixed 200px showed eight
+ * lines of a long message on a screen with room for forty.
+ */
+export function composerMaxHeight(): number {
+  const windowHeight = typeof window === 'undefined' ? 0 : window.innerHeight;
+  return Math.max(MIN_MAX_TEXTAREA_HEIGHT, Math.round(windowHeight * MAX_TEXTAREA_WINDOW_SHARE));
+}
 const RESIZE_SETTLE_MS = 120;
 
 /**
- * Sets the composer's height from its content, capped at MAX_TEXTAREA_HEIGHT.
+ * Sets the composer's height from its content, capped at composerMaxHeight().
  * Returns whether the content reached the cap.
  *
  * Overflow stays scrollable afterwards even when the text fits: the height is
@@ -19,9 +32,10 @@ export function fitComposerHeight(ta: HTMLTextAreaElement): boolean {
   ta.style.overflowY = 'hidden';
   ta.style.height = 'auto';
   const contentHeight = ta.scrollHeight;
-  ta.style.height = `${Math.min(contentHeight, MAX_TEXTAREA_HEIGHT)}px`;
+  const max = composerMaxHeight();
+  ta.style.height = `${Math.min(contentHeight, max)}px`;
   ta.style.overflowY = 'auto';
-  return contentHeight >= MAX_TEXTAREA_HEIGHT;
+  return contentHeight >= max;
 }
 
 /**

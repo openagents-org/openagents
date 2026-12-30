@@ -3,7 +3,9 @@
  * on: from a moment before it went on to a moment after it went off. A long
  * recording is handed over in pieces while the person is still speaking, each
  * cut in a pause, so that only the last few seconds are left to write out when
- * they stop. Each piece is 16 kHz mono: Opus where the browser can encode it
+ * they stop. A piece after the first begins a few seconds before its cut, so
+ * the recogniser hears the words across the cut together (see pieces.ts for
+ * how the two texts are joined). Each piece is 16 kHz mono: Opus where the browser can encode it
  * and the server takes it, WAV otherwise.
  */
 import { encodeOpus } from './opus';
@@ -21,11 +23,18 @@ export const PIECE_MIN_MS = 8_000;  // no cut before this much of a piece: the r
 export const PIECE_MAX_MS = 20_000; // nobody paused: cut anyway, at the quietest moment since PIECE_MIN_MS
 const PAUSE_MS = 300;               // a pause is this long ...
 const PAUSE_LEVEL = 0.08;           // ... at under this share of the piece's average loudness
+// A pause is no sign of a sentence ending: of 51 cuts in real dictations, the recogniser put a full stop at 50 and
+// only 9 were there when the two pieces were recognised as one ("limit to 30. Two GPUs"). So the next piece starts
+// again this far before the cut, at the quietest moment in that stretch. With it, 75 differences from the two
+// recognised as one instead of 165; 2 s back gave 114. It costs the last piece about 0.2 s more recognising.
+const OVERLAP_MIN_MS = 3_500;
+const OVERLAP_MAX_MS = 5_000;
 
 export interface VoiceCaptureEvents {
   /** One piece of a recording, in the order spoken. `audio` may still be encoding; `first` and `last` say where the piece
-   *  sits in its recording (a short recording is one piece that is both). */
-  onClip: (audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean }) => void;
+   *  sits in its recording (a short recording is one piece that is both), `overlap` how many of its seconds repeat the
+   *  end of the piece before. */
+  onClip: (audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number }) => void;
   /** The press was too short to be speech. */
   onTooShort?: () => void;
   /** The recording reached its longest length and was cut there, with the key still down. */
@@ -38,15 +47,16 @@ export class HoldRecorder {
   private clip: Float32Array[] | null = null;
   private levels: number[] = [];              // loudness of each frame in `clip`
   private pieces = 0;                         // pieces already handed over from this press
+  private lead = 0;                           // frames at the start of `clip` that repeat the end of the piece before
   private heldMs = 0;
   private tailMs: number | null = null;       // counts down after the key came up
   private readonly frameMs: number;
 
   constructor(private readonly rate: number, private readonly events: {
     /** The end of a press: everything since the last piece, or the whole press when there was none. */
-    onClip: (samples: Float32Array, first: boolean) => void;
+    onClip: (samples: Float32Array, first: boolean, overlapSeconds: number) => void;
     /** A piece cut off while the key is still down. Without this the press is never cut. */
-    onPiece?: (samples: Float32Array, first: boolean) => void;
+    onPiece?: (samples: Float32Array, first: boolean, overlapSeconds: number) => void;
     onTooShort?: () => void; onCutOff?: () => void;
   }) {
     this.frameMs = (FRAME / rate) * 1000;
@@ -59,7 +69,7 @@ export class HoldRecorder {
     if (this.clip && this.tailMs === null) return;
     if (this.clip) this.finish();              // a new press during the last one's tail: hand that one over first
     this.clip = this.preRoll; this.preRoll = []; this.heldMs = 0; this.tailMs = null;
-    this.levels = this.clip.map(loudness); this.pieces = 0;
+    this.levels = this.clip.map(loudness); this.pieces = 0; this.lead = 0;
   }
 
   /** The talk key came up. */
@@ -89,27 +99,32 @@ export class HoldRecorder {
 
   /** Hands over the piece so far when the speaker has just paused, or when the piece has reached its longest length. */
   private cutIfDue() {
-    const levels = this.levels, n = levels.length;
-    const least = Math.ceil(PIECE_MIN_MS / this.frameMs), win = Math.max(1, Math.round(PAUSE_MS / this.frameMs));
+    const levels = this.levels, n = levels.length, lead = this.lead;
+    // Lengths count what is new in this piece, not what it repeats of the last one.
+    const least = lead + Math.ceil(PIECE_MIN_MS / this.frameMs), win = Math.max(1, Math.round(PAUSE_MS / this.frameMs));
     if (n < least || n < win) return;
     const mean = (from: number, to: number) => { let sum = 0; for (let i = from; i < to; i++) sum += levels[i]; return sum / (to - from); };
     let cut = -1;
     if (mean(n - win, n) < PAUSE_LEVEL * mean(0, n)) cut = n - (win >> 1);         // in the middle of the pause just heard
-    else if (n >= Math.ceil(PIECE_MAX_MS / this.frameMs)) {
+    else if (n >= lead + Math.ceil(PIECE_MAX_MS / this.frameMs)) {
       let quietest = Infinity;
       for (let i = least; i + win <= n; i++) { const m = mean(i, i + win); if (m < quietest) { quietest = m; cut = i + (win >> 1); } }
     }
     if (cut <= 0 || !this.clip) return;
     const piece = this.clip.slice(0, cut);
-    this.clip = this.clip.slice(cut); this.levels = levels.slice(cut);
-    this.events.onPiece!(joined(piece), this.pieces++ === 0);
+    // The next piece begins before the cut, at the quietest moment 3.5 to 5 s back (never in what this piece repeats).
+    const far = Math.max(lead, cut - Math.round(OVERLAP_MAX_MS / this.frameMs)), near = Math.max(far, cut - Math.round(OVERLAP_MIN_MS / this.frameMs));
+    let from = far, quietest = Infinity;
+    for (let i = far; i <= near && i + win <= cut; i++) { const m = mean(i, i + win); if (m < quietest) { quietest = m; from = i + (win >> 1); } }
+    this.clip = this.clip.slice(from); this.levels = levels.slice(from); this.lead = cut - from;
+    this.events.onPiece!(joined(piece), this.pieces++ === 0, lead * this.frameMs / 1000);
   }
 
   private finish() {
-    const frames = this.clip, first = this.pieces === 0;
-    this.clip = null; this.levels = []; this.pieces = 0; this.tailMs = null; this.heldMs = 0;
+    const frames = this.clip, first = this.pieces === 0, lead = this.lead;
+    this.clip = null; this.levels = []; this.pieces = 0; this.lead = 0; this.tailMs = null; this.heldMs = 0;
     if (!frames?.length) return;
-    this.events.onClip(joined(frames), first);
+    this.events.onClip(joined(frames), first, lead * this.frameMs / 1000);
   }
 }
 
@@ -216,11 +231,11 @@ export class VoiceCapture {
     const context = new AudioContext();
     this.context = context;
     const rate = context.sampleRate;
-    const hand = (samples: Float32Array, first: boolean, last: boolean) =>
-      this.events.onClip(encodeClip(samples, rate, !!this.options.opus), samples.length / rate, { first, last });
+    const hand = (samples: Float32Array, first: boolean, last: boolean, overlap: number) =>
+      this.events.onClip(encodeClip(samples, rate, !!this.options.opus), samples.length / rate, { first, last, overlap });
     const recorder = new HoldRecorder(rate, {
-      onClip: (samples, first) => hand(samples, first, true),
-      onPiece: (samples, first) => hand(samples, first, false),
+      onClip: (samples, first, overlap) => hand(samples, first, true, overlap),
+      onPiece: (samples, first, overlap) => hand(samples, first, false, overlap),
       onTooShort: () => this.events.onTooShort?.(),
       onCutOff: () => this.events.onCutOff?.(),
     });

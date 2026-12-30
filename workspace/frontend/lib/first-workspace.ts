@@ -74,6 +74,16 @@ export function takeLandingNote(slugOrId: string): LandingNote | null {
   }
 }
 
+/**
+ * The workspaces to show and to choose a landing from: those the server lists.
+ * Someone who has nothing else keeps what they have, so they are not sent to an
+ * empty page.
+ */
+export function listedWorkspaces(workspaces: AccountWorkspace[]): AccountWorkspace[] {
+  const listed = workspaces.filter((w) => w.listed !== false);
+  return listed.length > 0 ? listed : workspaces;
+}
+
 /** Workspaces the user was invited to before an untouched one we created for them. */
 export function orderWorkspaces(workspaces: AccountWorkspace[]): AccountWorkspace[] {
   const unused = (w: AccountWorkspace) => !!w.autoProvisioned && w.untouched === true;

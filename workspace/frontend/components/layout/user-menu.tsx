@@ -128,8 +128,11 @@ export function UserMenu({ side, align = 'end', variant = 'icon' }: UserMenuProp
 
   // The row names the person: their display name over their email, or just
   // the email when that is all we have. Signed out, the local identity's name.
-  const rowName = user ? user.displayName || user.email : currentUser.name || t('userMenu.account');
-  const rowEmail = user && user.displayName && user.displayName !== user.email ? user.email : '';
+  // The profile's name wins, as in the members list: the sign-in's own name is
+  // fixed when the account signs in and does not follow a rename.
+  const accountName = me?.displayName?.trim() || user?.displayName || '';
+  const rowName = user ? accountName || user.email : currentUser.name || t('userMenu.account');
+  const rowEmail = user && accountName && accountName !== user.email ? user.email : '';
 
   const menu = (
       <DropdownMenu>

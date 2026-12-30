@@ -21,6 +21,7 @@ import { useComposerTextarea } from './use-composer-textarea';
 import { DictationStatus } from './dictation-status';
 import { DictationMeter } from './dictation-meter';
 import { useDictation } from '@/lib/voice/use-dictation';
+import { glue } from '@/lib/voice/pieces';
 import { recentForDictation } from '@/lib/voice/types';
 import { useWorkspace } from '@/lib/workspace-context';
 import { getActiveLocale } from '@/lib/i18n/active-locale';
@@ -103,9 +104,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
     }),
     onText: (said) => {
       // Phrases join with a space, except where either side is Chinese, Japanese or Korean text.
-      const before = messageRef.current;
-      const cjk = /[\u3000-\u9fff\uff00-\uffef]/;
-      const next = !before.trim() ? said : before.replace(/\s+$/, '') + (cjk.test(before.slice(-1)) || cjk.test(said[0]) ? '' : ' ') + said;
+      const next = glue(messageRef.current, said);
       messageRef.current = next;
       setMessage(next);
       onDraftChange?.(next);
@@ -352,7 +351,9 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           // Height is set from the content in useComposerTextarea; sizing the
           // field to its content as well made every layout of the page
           // re-measure a pasted document, which froze the window.
-          className="field-sizing-fixed min-h-0 p-3"
+          // flex-none: as a growing flex item (the control's default) the box
+          // ignored that height and stayed a few lines tall under a long text.
+          className="field-sizing-fixed min-h-0 flex-none p-3"
         />
 
         <InputGroupAddon align="block-end">
