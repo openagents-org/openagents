@@ -28,9 +28,8 @@ Use deployment configuration and authorized operations tooling to discover nodes
 and credentials. This document intentionally contains no server IPs, SSH aliases,
 operator usernames, key filenames or developer checkout paths.
 
-Sources: [deployment operations](../../../workspace/operations/digitalocean/cd/README.md),
-[multiple backend nodes](../../../workspace/operations/digitalocean/multi-node.md),
-[backend build](../../../workspace/backend/production.Dockerfile).
+Sources: [backend build](../../../workspace/backend/production.Dockerfile). The hosted
+deployment tooling and its runbooks live in the hosted repository, not here.
 
 ## v1.1 identity, ownership and access
 
@@ -149,8 +148,7 @@ request-session lifetime explained how this could happen; the exact first
 request of that incident was not captured.
 
 Sources: [transaction limits](../../../workspace/backend/app/db_timeouts.py),
-[cloud execution](../../../workspace/backend/app/services/cloud_agent.py),
-[incident evidence](../../../workspace/backend/INCIDENT-2026-10-25.md).
+[cloud execution](../../../workspace/backend/app/services/cloud_agent.py).
 
 ## Release and migration procedure
 
