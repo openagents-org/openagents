@@ -305,6 +305,28 @@ class TestYumiTools:
         assert "agent-alpha" in summary
         assert "nodes" in summary.lower()
 
+    def test_agents_are_named_as_the_user_sees_them(self, client, yumi_enabled, db):
+        """A hosted agent's id (`acenta-3d581e29`) is not what its owner
+        called it: Yumi is given the display name, and the id for tool calls."""
+        from app.services.yumi import execute_tool, workspace_state_summary
+
+        data = _create_workspace(client)
+        member = db.execute(select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == data["workspaceId"],
+            WorkspaceMember.agent_name == "agent-alpha",
+        )).scalar_one()
+        member.display_name = "Research Helper"
+        db.commit()
+
+        api = self._api(data)
+        summary = asyncio.run(workspace_state_summary(api))
+        assert "Research Helper [id agent-alpha]" in summary
+        assert "the name they see" in summary
+
+        listed = asyncio.run(execute_tool(api, "yumi", "list_agents", {}))
+        row = next(a for a in listed["agents"] if a["name"] == "agent-alpha")
+        assert row["display_name"] == "Research Helper"
+
 
 class TestAssistantLoop:
     def test_assistant_posts_chat(self, client, yumi_enabled, db, monkeypatch):

@@ -633,6 +633,17 @@ def setup_choice_tool_call(metadata: Optional[dict]) -> Optional[tuple[str, dict
     return None
 
 
+def _agent_label(agent: dict, name: str) -> str:
+    """How an agent is written in the state Yumi reads: the name its owner
+    gave it, with the id alongside when the two differ. With only the id
+    (`acenta-3d581e29`) Yumi called an agent something its owner had never
+    seen — every client shows the display name."""
+    display = (agent.get("display_name") or "").strip().replace("\n", " ")
+    if not display or display == name:
+        return name
+    return f"{display[:60]} [id {name}]"
+
+
 async def workspace_state_summary(api: WorkspaceApi) -> str:
     """A short, live snapshot (via the API) injected into the system prompt so
     Yumi is grounded in what actually exists. Never raises — on API failure it
@@ -648,12 +659,18 @@ async def workspace_state_summary(api: WorkspaceApi) -> str:
                 continue
             name = (a.get("address") or "").removeprefix("openagents:")
             desc = (a.get("description") or "").strip().replace("\n", " ")
-            entry = f"{name} ({a.get('status')})"
+            entry = f"{_agent_label(a, name)} ({a.get('status')})"
             if desc:
                 entry += f" — {desc[:70]}"
             real.append(entry)
         if real:
             lines.append(f"- Connected agents (besides you): {', '.join(real)}")
+            if any("[id " in entry for entry in real):
+                lines.append(
+                    "  (Call an agent by the name before its [id …] when you "
+                    "write to the user — that is the name they see. The id is "
+                    "for tool calls only.)"
+                )
         else:
             lines.append(
                 "- No other agents are connected yet — the user has only you "
@@ -1292,6 +1309,8 @@ async def _tool_list_agents(api: WorkspaceApi) -> dict:
         skills = a.get("enabled_skills") or {}
         agents.append({
             "name": (a.get("address") or "").removeprefix("openagents:"),
+            # What the user sees it called; `name` is its id, for tool calls.
+            "display_name": (a.get("display_name") or "").strip() or None,
             "type": a.get("agent_type"),
             "status": a.get("status"),
             "builtin": bool(a.get("builtin")),
