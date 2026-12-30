@@ -1382,6 +1382,28 @@ class WorkspaceClient {
     return data.data || data;
   }
 
+  // ── Computers (cloud workspaces: the agent's owner's Acenta computers) ──
+
+  /** The computers this agent may use (its owner's). Self-hosted workspaces have none: 404. */
+  async computersForAgent(workspaceId, token, agentName, timeout = 15000) {
+    const q = new URLSearchParams({ network: workspaceId, agent: agentName });
+    const data = await this._get(`/v1/computers/agent?${q}`, this._wsHeaders(token), timeout);
+    return data.data || data;
+  }
+
+  /**
+   * One computer tool call (relayed by the workspace to the computer).
+   * `path` is the tool under the computer: '' (status), 'browser/observe', 'exec', 'files', …
+   */
+  async computerCall(workspaceId, token, agentName, computerId, method, path, body, { raw = false, query = {}, timeout = 120000 } = {}) {
+    const q = new URLSearchParams({ network: workspaceId, agent: agentName, ...query });
+    const url = `/v1/computers/${encodeURIComponent(computerId)}/agent${path ? `/${path}` : ''}?${q}`;
+    const headers = this._wsHeaders(token);
+    if (method === 'GET') return raw ? this._getRaw(url, headers, timeout) : this._get(url, headers, timeout);
+    if (method === 'PUT') return this._put(url, body || {}, headers, timeout);
+    return this._post(url, body || {}, headers, timeout);
+  }
+
   _wsHeaders(token) {
     return {
       'Content-Type': 'application/json',

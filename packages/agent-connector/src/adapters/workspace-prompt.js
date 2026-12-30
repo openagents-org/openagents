@@ -56,6 +56,11 @@ function buildBrowserDirective(browserEnabled) {
     'BrowserFabric handles idle sleep. Close only when the user requests it. ' +
     'Share `[Open browser](/v1/browser/tabs/{tab_id})` with the saved tab ID, not a temporary BrowserFabric live URL. ' +
     'When using REST, include your source and current channel on every tab action, even for reused human-created tabs.\n\n' +
+    '**Your owner\'s cloud computer:** if you have `workspace_computer_*` tools, your owner has their own ' +
+    'cloud computer (a real Chrome, a terminal and files) that they watch live in the Computers tab and can ' +
+    'take over. When they ask you to use "my computer", "the cloud computer" or "the computer", use those ' +
+    'tools (call `workspace_computer_list` first; `workspace_computer_observe` before `workspace_computer_act`; ' +
+    '`workspace_computer_ask_human` for a login or captcha). Otherwise use the shared browser tools above.\n\n' +
     'If you don\'t have these MCP tools, use `Bash` + `curl` against ' +
     '`/v1/fetch` and `/v1/browser/tabs` (documented below in Shared Browser).\n\n' +
     '**FORBIDDEN — do NOT call any of these:**\n' +
@@ -572,6 +577,26 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
     }
 
     sections.push(s);
+  }
+
+  // The owner's cloud computer (cloud workspaces only; a self-hosted workspace answers 404).
+  if (!disabled.has('computer') && !isPlan) {
+    const c = `${baseUrl}/v1/computers`;
+    const q = `network=${workspaceId}&agent=${agentName}`;
+    sections.push(
+      '\n### Your Owner\'s Cloud Computer\n\n' +
+      'In a cloud workspace your owner may have their own cloud computer: a real Chrome, a terminal and files, ' +
+      'which they watch live in the Computers tab and can take over. Use it when they ask for "my computer" or ' +
+      '"the cloud computer". List the ones you may use (none, or 404, means you have none):\n' +
+      `\`${curl} -s -H "${h}" "${c}/agent?${q}"\`\n\n` +
+      'Then call a tool on one (`COMPUTER_ID` from the list). Read the page (elements come with refs and an observation_id):\n' +
+      `\`${curl} -s -X POST -H "${h}" -H "Content-Type: application/json" "${c}/COMPUTER_ID/agent/browser/observe?${q}" -d '{}'\`\n` +
+      'Other tools, same pattern: `browser/navigate` {"url","tab_id"?}, `browser/act` {"tab_id","observation_id","actions":[{"type":"click","ref":"e12"},{"type":"fill","ref":"e5","text":"…"}]}, ' +
+      '`browser/tabs` {"operation":"list|new|select|close"}, `browser/screenshot` {"tab_id"} (base64 PNG), ' +
+      '`screen/input` {"action":"click|type|key|scroll",…}, `/exec` {"command","timeout"} (shell command), `ask` {"message"} (asks your owner to take over for a login or captcha; ' +
+      'poll `GET .../agent?…` until `control` is back to "agent"). Whole-screen PNG: `GET .../agent/screen/screenshot?…`. ' +
+      'Files: `GET .../agent/files?path=…&…`, `PUT .../agent/files` {"path","data_b64"}.\n'
+    );
   }
 
   // Message history
