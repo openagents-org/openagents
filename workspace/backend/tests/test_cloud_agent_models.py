@@ -58,6 +58,20 @@ def test_reports_a_rejected_key(client, workspace, monkeypatch):
     assert data["keyOk"] is False and data["models"] == []
 
 
+def test_changing_the_member_model_updates_the_cloud_agent(client, workspace, db):
+    from app.models import CloudAgentConfig
+
+    _add(client, workspace)
+    r = client.patch(
+        f"/v1/workspaces/{workspace['id']}/members/relay-bot",
+        json={"model": "deepseek-chat"},
+        headers={"X-Workspace-Token": workspace["token"]},
+    )
+    assert r.status_code == 200, r.text
+    config = db.query(CloudAgentConfig).filter_by(workspace_id=workspace["id"], agent_name="relay-bot").one()
+    assert config.model == "deepseek-chat"
+
+
 def test_unknown_agent_and_bad_token(client, workspace):
     assert _models(client, workspace, name="nobody").status_code == 404
     _add(client, workspace)

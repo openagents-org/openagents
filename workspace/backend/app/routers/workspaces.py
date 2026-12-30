@@ -35,6 +35,7 @@ from app.database import get_db
 from app.models import (
     Channel,
     ChannelMember,
+    CloudAgentConfig,
     Node,
     User,
     Workspace,
