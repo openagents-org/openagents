@@ -4,6 +4,10 @@
  * current step (when its adapter reports steps) or just that it is running,
  * how long since it last did something, and a Stop for that agent alone —
  * the others keep going. The header's Stop still stops everyone.
+ *
+ * Shown only while two or more agents have a row: with a single agent the
+ * thread already shows its step and the header's Stop stops it, so the strip
+ * would repeat both.
  */
 import { useEffect, useState } from 'react';
 import { Check, RotateCw, Square, TriangleAlert } from 'lucide-react';
@@ -11,7 +15,7 @@ import { AgentAvatar } from '@/components/agents/agent-avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { WithTooltip } from '@/components/ui/with-tooltip';
-import { STOP_CONFIRM_MS, recordStopOutcome, settleStop, stopAgentInThread, useStopRequest } from '@/lib/agent-stop-store';
+import { STOP_CONFIRM_MS, recordStopOutcome, settleStop, stopAgentInThread, stopRequestFor, useStopRequest, useStopRequestsVersion, type StopRequest } from '@/lib/agent-stop-store';
 import { agentLabel } from '@/lib/helpers';
 import { useFormatters, useT } from '@/lib/i18n';
 import type { WorkspaceAgent, WorkspaceMessage } from '@/lib/types';
@@ -33,6 +37,28 @@ function latestStep(agent: string, messages: WorkspaceMessage[]): { text: string
   return null;
 }
 
+/** The fewest rows the strip is worth showing for. */
+export const MIN_RUN_ROWS = 2;
+
+/**
+ * Whether an agent has a row, and the stop that row shows. A row is there
+ * while the agent works, and around a stop: while it is stopping, briefly
+ * after it took, and until a failed or unconfirmed one stops mattering.
+ */
+export function runRowState(working: boolean, request: StopRequest | undefined, stepAt: string | null, now: number): { stop: StopRequest | undefined; visible: boolean } {
+  // New work after a stop that took starts a fresh run: the old outcome no longer applies.
+  const at = stepAt ? Date.parse(stepAt) : NaN;
+  // A stop that failed or was never confirmed stops mattering once the agent
+  // is idle again: whatever it was running has ended one way or another.
+  const stale = !!request && (
+    (request.phase === 'stopped' && Number.isFinite(at) && at > request.at + 1000)
+    || ((request.phase === 'failed' || request.phase === 'unconfirmed') && !working && now - request.at > STOP_CONFIRM_MS));
+  const stop = stale ? undefined : request;
+  const showStopped = stop?.phase === 'stopped' && now - stop.at < STOPPED_VISIBLE_MS;
+  const visible = !!(working || showStopped || stop?.phase === 'stopping' || stop?.phase === 'failed' || stop?.phase === 'unconfirmed');
+  return { stop, visible };
+}
+
 function RunRow({ agent, channel, messages, canStop }: { agent: WorkspaceAgent; channel: string; messages: WorkspaceMessage[]; canStop: boolean }) {
   const t = useT();
   const { timeAgo } = useFormatters();
@@ -46,16 +72,8 @@ function RunRow({ agent, channel, messages, canStop }: { agent: WorkspaceAgent; 
     if (settled !== request) recordStopOutcome(channel, agent.agentName, settled);
   }, [request, messages, agent.agentName, channel]);
 
-  // New work after a stop that took starts a fresh run: the old outcome no longer applies.
-  const stepAt = step?.at ? Date.parse(step.at) : NaN;
-  // A stop that failed or was never confirmed stops mattering once the agent
-  // is idle again: whatever it was running has ended one way or another.
-  const stale = !!request && (
-    (request.phase === 'stopped' && Number.isFinite(stepAt) && stepAt > request.at + 1000)
-    || ((request.phase === 'failed' || request.phase === 'unconfirmed') && !working && Date.now() - request.at > STOP_CONFIRM_MS));
-  const stop = stale ? undefined : request;
-  const showStopped = stop?.phase === 'stopped' && Date.now() - stop.at < STOPPED_VISIBLE_MS;
-  if (!working && !showStopped && stop?.phase !== 'stopping' && stop?.phase !== 'failed' && stop?.phase !== 'unconfirmed') return null;
+  const { stop, visible } = runRowState(working, request, step?.at ?? null, Date.now());
+  if (!visible) return null;
 
   const label = agentLabel(agent);
   return (
@@ -107,7 +125,16 @@ export function ThreadRunStrip({ channel, participants, agents, messages, isDM }
     const id = setInterval(() => setTick((n) => n + 1), 15_000);
     return () => clearInterval(id);
   }, []);
-  if (members.length === 0) return null;
+  // Re-render when any agent's stop changes: the row count below depends on them.
+  useStopRequestsVersion();
+  const now = Date.now();
+  const rows = members.filter((agent) => runRowState(
+    agentRunningInThread(agent, channel, messages),
+    stopRequestFor(channel, agent.agentName),
+    latestStep(agent.agentName, messages)?.at ?? null,
+    now,
+  ).visible).length;
+  if (rows < MIN_RUN_ROWS) return null;
   return (
     <ul className="flex flex-col gap-1 px-1 pb-1" aria-live="polite">
       {members.map((agent) => (

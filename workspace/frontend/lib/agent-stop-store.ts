@@ -30,7 +30,8 @@ const SKEW_MS = 5_000;
 const requests = new Map<string, StopRequest>();
 const listeners = new Set<() => void>();
 const keyOf = (channel: string, agent: string) => `${workspaceApi.currentWorkspaceId?.() ?? ''}\n${channel}\n${agent}`;
-const emit = () => { for (const listener of listeners) listener(); };
+let version = 0;
+const emit = () => { version += 1; for (const listener of listeners) listener(); };
 
 function set(key: string, request: StopRequest) {
   requests.set(key, request);
@@ -84,6 +85,18 @@ function subscribe(listener: () => void) {
 /** The stop asked for on this agent in this thread, if any. */
 export function useStopRequest(channel: string, agent: string): StopRequest | undefined {
   return useSyncExternalStore(subscribe, () => requests.get(keyOf(channel, agent)), () => undefined);
+}
+
+/** The stop asked for on this agent in this thread, read outside a hook. Pair
+ *  it with useStopRequestsVersion so the reader re-renders when a stop changes. */
+export function stopRequestFor(channel: string, agent: string): StopRequest | undefined {
+  return requests.get(keyOf(channel, agent));
+}
+
+/** Changes whenever any stop request does: for a component that reads several
+ *  agents' requests with stopRequestFor. */
+export function useStopRequestsVersion(): number {
+  return useSyncExternalStore(subscribe, () => version, () => 0);
 }
 
 /** Record what the thread said about a pending stop (see settleStop). */
