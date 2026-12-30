@@ -344,7 +344,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
           }}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true); }}
           onBlur={() => { setIsFocused(false); onFocusChange?.(false); }}
-          placeholder={listening ? t('dictation.listening') : dictation.phase === 'working' ? '' : canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
+          placeholder={listening ? t(dictation.noSound ? 'dictation.noSound' : 'dictation.listening') : dictation.phase === 'working' ? '' : canMention ? t('chatInput.placeholderWithMentions') : t('chatInput.placeholder')}
           rows={1}
           disabled={disabled}
           data-chat-input
@@ -403,7 +403,7 @@ export function ChatInput({ conversationId, onSend, disabled, className, agents 
         </InputGroupAddon>
       </InputGroup>
       </div>
-      {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} />}
+      {dictation.available && <DictationStatus phase={dictation.phase} heard={dictation.heard} noSound={dictation.noSound} />}
     </div>
   );
 }

@@ -778,6 +778,8 @@ export const messages: Messages = {
     working: '正在转成文字…',
     added: '已加入你的消息',
     notUnderstood: '没有听到内容',
+    noSound: '没有收到声音。请检查麦克风是否已打开，以及选中的是否是它。',
+    noSoundHeard: '麦克风没有传来声音，所以没有加入任何内容。请检查它是否已打开，以及选中的是否是它。',
     noMicrophone: '无法使用麦克风。请允许此网站使用麦克风后重试。',
     noAnswer: '口述没有响应，请重试。',
     tooShort: '太短了。点一下，说话，再点一下。',

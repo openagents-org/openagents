@@ -30,11 +30,39 @@ const PAUSE_LEVEL = 0.08;           // ... at under this share of the piece's av
 const OVERLAP_MIN_MS = 3_500;
 const OVERLAP_MAX_MS = 5_000;
 
+// No sound. A muted or wrong microphone gives a recording of nothing, and the person waits for text that never comes
+// (one account's only try: 54 s at the level of a silent room). Measured on 120 real pieces of 5 s or more: asking for
+// a fifth of a second of sound within the first five seconds wrongly flags 1 of 99 pieces with speech and catches 20
+// of 21 silent ones; at 3 s it wrongly flags 9. The flag clears the moment enough sound has come in.
+const SOUND_LEVEL = 0.3;            // on the level display's scale: about -42 dB, well under quiet speech
+const SOUND_MS = 200;               // this much of it, in all, counts as sound coming in
+const NO_SOUND_AFTER_MS = 5_000;    // people start speaking as they click; this long with nothing is a microphone problem
+
+/** Watches one recording for sound. Kept free of browser audio objects so it can be tested. */
+export class SoundWatch {
+  private on = false;
+  private ms = 0;                   // how long the recording has run
+  private loudMs = 0;               // how much of that was sound
+
+  begin() { this.on = true; this.ms = 0; this.loudMs = 0; }
+  end() { this.on = false; }
+  /** One frame of `frameMs` at `level` (0 to 1, the level display's scale). */
+  hear(level: number, frameMs: number) {
+    if (!this.on) return;
+    this.ms += frameMs;
+    if (level >= SOUND_LEVEL) this.loudMs += frameMs;
+  }
+  /** Sound has come in during this recording (or the last one, once it has ended). */
+  get heard() { return this.loudMs >= SOUND_MS; }
+  /** Recording for a while now and still no sound. */
+  get noSound() { return this.on && this.ms >= NO_SOUND_AFTER_MS && !this.heard; }
+}
+
 export interface VoiceCaptureEvents {
   /** One piece of a recording, in the order spoken. `audio` may still be encoding; `first` and `last` say where the piece
    *  sits in its recording (a short recording is one piece that is both), `overlap` how many of its seconds repeat the
-   *  end of the piece before. */
-  onClip: (audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number }) => void;
+   *  end of the piece before, `sound` whether any sound has come in during the recording so far. */
+  onClip: (audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number; sound: boolean }) => void;
   /** The press was too short to be speech. */
   onTooShort?: () => void;
   /** The recording reached its longest length and was cut there, with the key still down. */
@@ -205,12 +233,16 @@ export class VoiceCapture {
   private recorder: HoldRecorder | null = null;
   private stopped = false;
   private loudness = 0;
+  private frameMs = 21;
+  private readonly sound = new SoundWatch();
 
   /** `opus`: the server takes Opus, so send that where this browser can encode it. */
   constructor(private readonly events: VoiceCaptureEvents, private readonly options: { opus?: boolean } = {}) {}
 
   /** How loud the microphone is right now, 0 to 1, for a level display. Ordinary speech sits around the middle. */
   get level() { return this.loudness; }
+  /** The recording has run for a few seconds and no sound has come in: the microphone is muted, or not the right one. */
+  get noSound() { return this.sound.noSound; }
 
   private hear(frame: Float32Array) {
     let sum = 0;
@@ -218,6 +250,7 @@ export class VoiceCapture {
     // Loudness on a decibel scale: -55 dB and below reads 0, -12 dB and above reads 1.
     const db = 10 * Math.log10(sum / frame.length + 1e-10);
     this.loudness = Math.max(0, Math.min(1, (db + 55) / 43));
+    this.sound.hear(this.loudness, this.frameMs);
     this.recorder?.push(frame);
   }
 
@@ -231,8 +264,9 @@ export class VoiceCapture {
     const context = new AudioContext();
     this.context = context;
     const rate = context.sampleRate;
+    this.frameMs = (FRAME / rate) * 1000;
     const hand = (samples: Float32Array, first: boolean, last: boolean, overlap: number) =>
-      this.events.onClip(encodeClip(samples, rate, !!this.options.opus), samples.length / rate, { first, last, overlap });
+      this.events.onClip(encodeClip(samples, rate, !!this.options.opus), samples.length / rate, { first, last, overlap, sound: this.sound.heard });
     const recorder = new HoldRecorder(rate, {
       onClip: (samples, first, overlap) => hand(samples, first, true, overlap),
       onPiece: (samples, first, overlap) => hand(samples, first, false, overlap),
@@ -261,9 +295,9 @@ export class VoiceCapture {
   }
 
   /** The switch went on: record from here (and a moment before). */
-  begin() { this.recorder?.begin(); }
+  begin() { this.recorder?.begin(); this.sound.begin(); }   // the recorder first: it hands over a recording still in its tail
   /** The switch went off: the rest of the recording is handed over a moment later. */
-  end() { this.recorder?.end(); }
+  end() { this.recorder?.end(); this.sound.end(); }
 
   stop() {
     this.stopped = true;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HoldRecorder, MAX_HOLD_MS, PIECE_MAX_MS, encodeWav } from './voice-capture';
+import { HoldRecorder, MAX_HOLD_MS, PIECE_MAX_MS, SoundWatch, encodeWav } from './voice-capture';
 import { oggOpus } from './opus';
 
 const RATE = 48_000;
@@ -190,5 +190,41 @@ describe('encodeWav', () => {
     expect(view.getUint16(22, true)).toBe(1);
     expect(view.getUint32(40, true)).toBe(16_000 * 2);
     expect(view.getInt16(44, true)).toBeGreaterThan(8000);
+  });
+});
+
+describe('SoundWatch', () => {
+  const feed = (w: SoundWatch, ms: number, level: number) => { for (let t = 0; t < ms; t += 20) w.hear(level, 20); };
+
+  it('says nothing for the first seconds, then flags a recording with no sound', () => {
+    const w = new SoundWatch();
+    w.begin(); feed(w, 4000, 0.05);
+    expect(w.noSound).toBe(false);            // people may take a breath before they speak
+    feed(w, 1500, 0.05);
+    expect(w.noSound).toBe(true);
+    expect(w.heard).toBe(false);
+  });
+
+  it('clears as soon as a fifth of a second of sound has come in', () => {
+    const w = new SoundWatch();
+    w.begin(); feed(w, 6000, 0.05);
+    feed(w, 100, 0.6);                        // a click is not speech
+    expect(w.noSound).toBe(true);
+    feed(w, 120, 0.6);
+    expect(w.noSound).toBe(false);
+    expect(w.heard).toBe(true);
+    feed(w, 30_000, 0.05);                    // a long pause after speaking is not a microphone problem
+    expect(w.noSound).toBe(false);
+  });
+
+  it('never flags once the recording has ended, and starts afresh with the next', () => {
+    const w = new SoundWatch();
+    feed(w, 9000, 0);                         // not recording: nothing is counted
+    expect(w.noSound).toBe(false);
+    w.begin(); feed(w, 6000, 0); w.end();
+    expect(w.noSound).toBe(false);
+    expect(w.heard).toBe(false);              // still known after the end, for the result line
+    w.begin(); feed(w, 300, 0.7);
+    expect(w.heard).toBe(true);
   });
 });
