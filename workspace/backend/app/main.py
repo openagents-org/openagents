@@ -481,6 +481,10 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("LIFESPAN: background jobs disabled on this replica")
 
+    from app.services.telegram_typing import telegram_typing
+
+    telegram_typing.bind_loop(asyncio.get_running_loop())
+
     logger.info("LIFESPAN: yielding (startup complete)")
     try:
         yield
@@ -488,6 +492,7 @@ async def lifespan(app: FastAPI):
         for task in background_tasks:
             task.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
+        await telegram_typing.shutdown()
         # Shutdown: close Playwright browser
         from app.browser import BrowserManager
         await BrowserManager.get().shutdown()

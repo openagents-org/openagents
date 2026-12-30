@@ -853,3 +853,476 @@ def test_each_lark_topic_is_its_own_workspace_thread(client, workspace, lark_bin
 def test_conversation_keys_round_trip():
     assert svc.split_conversation_key(svc.conversation_key("C1", "111.1")) == ("C1", "111.1")
     assert svc.split_conversation_key("C1") == ("C1", None)
+
+
+# ---------------------------------------------------------------------------
+# Telegram typing indicator integration tests (issue #1068)
+# ---------------------------------------------------------------------------
+
+
+def _make_agent_online(db, workspace_id: str, agent_name: str, agent_type: str = "claude"):
+    from datetime import datetime, timezone
+
+    from app.models import CloudAgentConfig, WorkspaceMember
+
+    member = db.get(WorkspaceMember, (workspace_id, agent_name))
+    if member is None:
+        member = WorkspaceMember(
+            workspace_id=workspace_id,
+            agent_name=agent_name,
+            agent_type=agent_type,
+            status="online",
+            last_heartbeat=datetime.now(timezone.utc),
+        )
+        db.add(member)
+    else:
+        member.status = "online"
+        member.agent_type = agent_type
+        member.last_heartbeat = datetime.now(timezone.utc)
+    if agent_type.startswith("cloud:"):
+        cfg = (
+            db.query(CloudAgentConfig)
+            .filter(
+                CloudAgentConfig.workspace_id == workspace_id,
+                CloudAgentConfig.agent_name == agent_name,
+            )
+            .first()
+        )
+        if cfg is None:
+            db.add(
+                CloudAgentConfig(
+                    workspace_id=workspace_id,
+                    agent_name=agent_name,
+                    provider="openai",
+                    model="gpt-4o",
+                    api_key="test-key",
+                    status="active",
+                )
+            )
+    db.commit()
+
+
+def test_telegram_typing_end_to_end_with_live_lifespan_and_mock_transport(workspace, db, monkeypatch):
+    """Full end-to-end test entering FastAPI lifespan (`with TestClient(app)`):
+    webhook -> live telegram_typing loop -> real POST /sendChatAction ->
+    agent reply POST /v1/events -> stop() strictly before sendMessage ->
+    clean lifespan shutdown."""
+    import json
+    import threading
+
+    import httpx
+    from app.browser import BrowserManager
+    from app.main import app as fastapi_app
+    from app.services.telegram_typing import telegram_typing
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("BACKGROUND_JOBS_ENABLED", "false")
+    monkeypatch.setattr("app.skill_registry.bootstrap_builtin_registry", lambda: None)
+
+    async def noop_shutdown():
+        return None
+
+    monkeypatch.setattr(BrowserManager.get(), "shutdown", noop_shutdown)
+    monkeypatch.setattr(svc, "telegram_get_me", lambda tok: {"username": "e2ebot", "id": 99})
+    monkeypatch.setattr(svc, "telegram_set_webhook", lambda tok, url, secret: None)
+
+    action_sent = threading.Event()
+    timeline = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        timeline.append(("chat_action", str(request.url), json.loads(request.content.decode())))
+        action_sent.set()
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    monkeypatch.setattr(
+        svc,
+        "_send_telegram",
+        lambda tok, chat_id, sender, content: timeline.append(("send_message", chat_id, sender, content)),
+    )
+    monkeypatch.setattr(telegram_typing, "_initial_delay_seconds", 0.0)
+    monkeypatch.setattr(telegram_typing, "_refresh_seconds", 5.0)
+    _make_agent_online(db, workspace["id"], "agent-alpha")
+
+    with TestClient(fastapi_app) as live_client:
+        telegram_typing._http_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
+        created = live_client.post(
+            f"/v1/workspaces/{workspace['id']}/integrations",
+            json={"platform": "telegram", "bot_token": "777:E2E_TOKEN", "default_agent": "agent-alpha"},
+            headers={"X-Workspace-Token": workspace["token"]},
+        )
+        assert created.status_code == 200, created.text
+        binding_id = created.json()["data"]["integration"]["id"]
+        secret = _get_binding_secret(binding_id)
+
+        resp = live_client.post(
+            f"/v1/integrations/telegram/webhook/{binding_id}",
+            json=_telegram_update("Deploy status?", chat_id=555),
+            headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+        )
+        assert resp.status_code == 200
+        assert action_sent.wait(timeout=2.0)
+
+        ch = f"ext-telegram-{binding_id[:8]}-555"
+        reply = live_client.post(
+            "/v1/events",
+            json={
+                "type": "workspace.message.posted",
+                "source": "openagents:agent-alpha",
+                "target": f"channel/{ch}",
+                "network": workspace["id"],
+                "payload": {"content": "Shipped!", "message_type": "chat"},
+            },
+            headers={"X-Workspace-Token": workspace["token"]},
+        )
+        assert reply.status_code == 200
+
+    assert timeline[0][0] == "chat_action"
+    assert timeline[0][1] == "https://api.telegram.org/bot777:E2E_TOKEN/sendChatAction"
+    assert timeline[0][2] == {"chat_id": "555", "action": "typing"}
+    assert timeline[-1] == ("send_message", "555", "agent-alpha", "Shipped!")
+    assert telegram_typing._loop is None
+    assert telegram_typing.stats()["active_loops"] == 0
+
+
+def test_telegram_webhook_starts_typing_and_reply_stops_before_send(
+    client, workspace, db, telegram_binding, monkeypatch
+):
+    from app.services.telegram_typing import telegram_typing
+
+    _make_agent_online(db, workspace["id"], "agent-alpha")
+    secret = _get_binding_secret(telegram_binding["id"])
+    events_order = []
+
+    def fake_start(b_id, tok, chat_id, **kw):
+        events_order.append(("start", b_id, chat_id, kw.get("channel_name")))
+        return "t1"
+
+    monkeypatch.setattr(telegram_typing, "start", fake_start)
+    monkeypatch.setattr(
+        telegram_typing,
+        "stop",
+        lambda b_id, chat_id, **kw: (events_order.append(("stop", b_id, chat_id)), 1)[1],
+    )
+    monkeypatch.setattr(
+        svc,
+        "_send_telegram",
+        lambda tok, chat_id, sender, content: events_order.append(("send", chat_id, sender, content)),
+    )
+
+    resp = client.post(
+        f"/v1/integrations/telegram/webhook/{telegram_binding['id']}",
+        json=_telegram_update("What is the deploy status?", chat_id=555),
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+    )
+    assert resp.status_code == 200
+    expected_ch = f"ext-telegram-{telegram_binding['id'][:8]}-555"
+    assert events_order == [("start", telegram_binding["id"], "555", expected_ch)]
+
+    # Agent posts final chat reply -> stop MUST run strictly before _send_telegram.
+    reply_resp = client.post(
+        "/v1/events",
+        json={
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": f"channel/{expected_ch}",
+            "network": workspace["id"],
+            "payload": {"content": "All green!", "message_type": "chat"},
+        },
+        headers={"X-Workspace-Token": workspace["token"]},
+    )
+    assert reply_resp.status_code == 200
+    assert events_order[1:] == [
+        ("stop", telegram_binding["id"], "555"),
+        ("send", "555", "agent-alpha", "All green!"),
+    ]
+
+
+def test_telegram_typing_skipped_when_agent_offline_or_unrouted_or_start_cmd(
+    client, workspace, db, telegram_binding, monkeypatch
+):
+    from app.models import WorkspaceMember
+    from app.services.telegram_typing import telegram_typing
+
+    started = []
+    monkeypatch.setattr(telegram_typing, "start", lambda *a, **kw: started.append((a, kw)))
+    monkeypatch.setattr("app.routers.integrations._telegram_greet", lambda *a, **kw: None)
+    secret = _get_binding_secret(telegram_binding["id"])
+
+    # 1) /start greeting never triggers typing
+    r0 = client.post(
+        f"/v1/integrations/telegram/webhook/{telegram_binding['id']}",
+        json=_telegram_update("/start", chat_id=555),
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+    )
+    assert r0.status_code == 200
+    assert started == []
+
+    # 2) Agent offline (stale/missing heartbeat) never triggers typing
+    member = db.get(WorkspaceMember, (workspace["id"], "agent-alpha"))
+    member.status = "offline"
+    member.last_heartbeat = None
+    db.commit()
+    r1 = client.post(
+        f"/v1/integrations/telegram/webhook/{telegram_binding['id']}",
+        json=_telegram_update("Anyone home?", chat_id=555),
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+    )
+    assert r1.status_code == 200
+    assert started == []
+
+    # 3) Unrouted binding (default_agent=None, 0 channel participants -> __no_response__) skips typing
+    _make_agent_online(db, workspace["id"], "agent-alpha")
+    b_unrouted = client.post(
+        f"/v1/workspaces/{workspace['id']}/integrations",
+        json={"platform": "telegram", "bot_token": "456:UNROUTED"},
+        headers={"X-Workspace-Token": workspace["token"]},
+    ).json()["data"]["integration"]
+    r2 = client.post(
+        f"/v1/integrations/telegram/webhook/{b_unrouted['id']}",
+        json=_telegram_update("hello nobody", chat_id=777),
+        headers={"X-Telegram-Bot-Api-Secret-Token": _get_binding_secret(b_unrouted["id"])},
+    )
+    assert r2.status_code == 200
+    assert started == []
+
+
+def test_telegram_status_extends_typing_and_error_message_stops_typing(
+    client, workspace, telegram_binding, monkeypatch
+):
+    from app.services.telegram_typing import telegram_typing
+
+    touched = []
+    stopped = []
+    stopped_channels = []
+    monkeypatch.setattr(telegram_typing, "touch_channel", lambda ch: touched.append(ch) or True)
+    monkeypatch.setattr(telegram_typing, "stop", lambda b_id, chat_id, **kw: (stopped.append((b_id, chat_id)), 1)[1])
+    monkeypatch.setattr(telegram_typing, "stop_channel", lambda ch, **kw: stopped_channels.append(ch))
+    ch = f"ext-telegram-{telegram_binding['id'][:8]}-555"
+
+    for msg_type in ("status", "thinking", "todos"):
+        svc.relay_for_event(
+            workspace["id"],
+            {
+                "type": "workspace.message.posted",
+                "source": "openagents:agent-alpha",
+                "target": f"channel/{ch}",
+                "payload": {"content": "working...", "message_type": msg_type},
+            },
+        )
+    assert touched == [ch, ch, ch]
+    assert stopped == []
+
+    # Slack/Lark status & error events never touch Telegram typing.
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": "channel/ext-slack-deadbeef-C0CHAN",
+            "payload": {"content": "working...", "message_type": "status"},
+        },
+    )
+    assert touched == [ch, ch, ch]
+
+    # Explicit message_type="error" is not relayed to Telegram, but still stops typing.
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": f"channel/{ch}",
+            "payload": {"content": "boom", "message_type": "error"},
+        },
+    )
+    assert stopped == [(telegram_binding["id"], "555")]
+
+    # When binding is already gone, error falls back to stop_channel.
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": "channel/ext-telegram-00000000-555",
+            "payload": {"content": "boom", "message_type": "error"},
+        },
+    )
+    assert stopped_channels == ["ext-telegram-00000000-555"]
+
+
+def test_telegram_handoff_restarts_typing_and_human_or_send_error_does_not(
+    client, workspace, db, telegram_binding, monkeypatch
+):
+    from app.services.telegram_typing import telegram_typing
+
+    _make_agent_online(db, workspace["id"], "agent-alpha")
+    _make_agent_online(db, workspace["id"], "agent-beta")
+    ch = f"ext-telegram-{telegram_binding['id'][:8]}-555"
+    seq = []
+
+    monkeypatch.setattr(telegram_typing, "stop", lambda b_id, chat_id, **kw: (seq.append(("stop", chat_id)), 77)[1])
+    monkeypatch.setattr(
+        svc,
+        "_send_telegram",
+        lambda tok, chat_id, sender, content: seq.append(("send", sender, content)),
+    )
+    monkeypatch.setattr(
+        telegram_typing,
+        "start",
+        lambda b_id, tok, chat_id, **kw: seq.append(("start", chat_id, kw.get("ignore_tombstone_seq"))),
+    )
+
+    # 1) Agent handoff stops before send, then restarts with ignore_tombstone_seq=77.
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "id": "ev-handoff",
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": f"channel/{ch}",
+            "payload": {"content": "@agent-beta please review", "message_type": "chat"},
+            "metadata": {"target_agents": ["agent-beta"]},
+            "timestamp": 123456,
+        },
+    )
+    assert seq == [
+        ("stop", "555"),
+        ("send", "agent-alpha", "@agent-beta please review"),
+        ("start", "555", 77),
+    ]
+
+    # 2) Human web-UI reply stops typing before send and never triggers agent handoff.
+    seq.clear()
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "id": "ev-human",
+            "type": "workspace.message.posted",
+            "source": "human:alice",
+            "target": f"channel/{ch}",
+            "payload": {"content": "Jumping in", "message_type": "chat"},
+            "metadata": {"target_agents": ["agent-beta"]},
+            "timestamp": 123457,
+        },
+    )
+    assert seq == [("stop", "555"), ("send", "alice", "Jumping in")]
+
+    # 3) _send_telegram raising still stops typing, skips handoff, and notifies 429 cooldown.
+    seq.clear()
+    rate_limited = []
+    monkeypatch.setattr(telegram_typing, "note_rate_limit", lambda bid, ra: rate_limited.append((bid, ra)))
+
+    def fail_429(*a, **kw):
+        raise svc._TelegramRateLimitError("telegram sendMessage: Too Many Requests", retry_after=22.0)
+
+    monkeypatch.setattr(svc, "_send_telegram", fail_429)
+    svc.relay_for_event(
+        workspace["id"],
+        {
+            "id": "ev-fail",
+            "type": "workspace.message.posted",
+            "source": "openagents:agent-alpha",
+            "target": f"channel/{ch}",
+            "payload": {"content": "hi", "message_type": "chat"},
+            "metadata": {"target_agents": ["agent-beta"]},
+            "timestamp": 123458,
+        },
+    )
+    assert seq == [("stop", "555")]
+    assert rate_limited == [(telegram_binding["id"], 22.0)]
+
+
+def test_disabling_reenabling_and_deleting_telegram_binding_updates_typing(
+    client, workspace, telegram_binding, monkeypatch
+):
+    from app.services.telegram_typing import telegram_typing
+
+    events = []
+    monkeypatch.setattr(telegram_typing, "stop_binding", lambda bid: events.append(("stop", bid)))
+    monkeypatch.setattr(telegram_typing, "clear_binding_stop", lambda bid: events.append(("clear", bid)))
+    monkeypatch.setattr(svc, "telegram_delete_webhook", lambda tok: None)
+
+    r_disable = client.patch(
+        f"/v1/workspaces/{workspace['id']}/integrations/{telegram_binding['id']}",
+        json={"status": "disabled"},
+        headers={"X-Workspace-Token": workspace["token"]},
+    )
+    assert r_disable.status_code == 200
+    assert events == [("stop", telegram_binding["id"])]
+
+    r_enable = client.patch(
+        f"/v1/workspaces/{workspace['id']}/integrations/{telegram_binding['id']}",
+        json={"status": "active"},
+        headers={"X-Workspace-Token": workspace["token"]},
+    )
+    assert r_enable.status_code == 200
+    assert events == [("stop", telegram_binding["id"]), ("clear", telegram_binding["id"])]
+
+    r_delete = client.delete(
+        f"/v1/workspaces/{workspace['id']}/integrations/{telegram_binding['id']}",
+        headers={"X-Workspace-Token": workspace["token"]},
+    )
+    assert r_delete.status_code == 200
+    assert events == [
+        ("stop", telegram_binding["id"]),
+        ("clear", telegram_binding["id"]),
+        ("stop", telegram_binding["id"]),
+    ]
+
+
+def test_telegram_cloud_agent_silent_return_and_exception_both_stop_typing(
+    client, workspace, db, telegram_binding, monkeypatch
+):
+    from app.services.telegram_typing import telegram_typing
+
+    _make_agent_online(db, workspace["id"], "agent-alpha", agent_type="cloud:openai")
+    secret = _get_binding_secret(telegram_binding["id"])
+    stopped = []
+
+    monkeypatch.setattr(telegram_typing, "start", lambda *a, **kw: "turn-cloud-1")
+    monkeypatch.setattr(
+        telegram_typing,
+        "stop",
+        lambda b_id, chat_id, **kw: (stopped.append((b_id, chat_id, kw.get("turn_id"))), 1)[1],
+    )
+
+    # 1) Silent return (e.g. cloud agent skipped without posting) still cleans up turn.
+    async def silent_noop(*a, **kw):
+        return None
+
+    monkeypatch.setattr("app.services.cloud_agent.invoke_cloud_agents", silent_noop)
+    r1 = client.post(
+        f"/v1/integrations/telegram/webhook/{telegram_binding['id']}",
+        json=_telegram_update("run cloud silent", chat_id=555),
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+    )
+    assert r1.status_code == 200
+    assert stopped == [(telegram_binding["id"], "555", "turn-cloud-1")]
+
+    # 2) Exception in invoke_cloud_agents also cleans up turn.
+    stopped.clear()
+
+    async def boom(*a, **kw):
+        raise RuntimeError("cloud provider down")
+
+    monkeypatch.setattr("app.services.cloud_agent.invoke_cloud_agents", boom)
+    r2 = client.post(
+        f"/v1/integrations/telegram/webhook/{telegram_binding['id']}",
+        json=_telegram_update("run cloud fail", chat_id=555),
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+    )
+    assert r2.status_code == 200
+    assert stopped == [(telegram_binding["id"], "555", "turn-cloud-1")]
+
+
+def test_record_binding_result_redacts_telegram_token_in_last_error(client, workspace, db, telegram_binding):
+    from app.models import IntegrationBinding
+
+    secret = "123456:SECRET_TOKEN_SHOULD_NOT_BE_SAVED"
+    svc._record_binding_result(
+        telegram_binding["id"],
+        f"ConnectError calling https://api.telegram.org/bot{secret}/sendMessage",
+    )
+    db.expire_all()
+    row = db.get(IntegrationBinding, telegram_binding["id"])
+    assert secret not in (row.last_error or "")
+    assert "bot<redacted>/sendMessage" in (row.last_error or "")

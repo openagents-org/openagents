@@ -79,8 +79,12 @@ SessionLocal.configure(bind=engine)
 @pytest.fixture(autouse=True)
 def setup_database():
     """Create all tables before each test, drop after."""
+    from app.services.telegram_typing import telegram_typing
+
+    telegram_typing.reset_for_tests()
     Base.metadata.create_all(bind=engine)
     yield
+    telegram_typing.reset_for_tests()
     Base.metadata.drop_all(bind=engine)
 
 

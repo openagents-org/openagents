@@ -286,6 +286,13 @@ def update_integration(
         binding.status = body.status
     db.commit()
     db.refresh(binding)
+    if binding.platform == "telegram":
+        from app.services.telegram_typing import telegram_typing
+
+        if binding.status != "active":
+            telegram_typing.stop_binding(str(binding.id))
+        else:
+            telegram_typing.clear_binding_stop(str(binding.id))
     return success_response({"integration": _format_binding(binding)})
 
 
@@ -304,11 +311,17 @@ def delete_integration(
     if binding is None or str(binding.workspace_id) != str(workspace.id):
         return json_response(ResponseCode.NOT_FOUND, "Integration not found")
 
-    if binding.platform == "telegram":
+    is_telegram = binding.platform == "telegram"
+    binding_uid = str(binding.id)
+    if is_telegram:
         svc.telegram_delete_webhook(binding.bot_token)  # best effort
 
     db.delete(binding)
     db.commit()
+    if is_telegram:
+        from app.services.telegram_typing import telegram_typing
+
+        telegram_typing.stop_binding(binding_uid)
     # Bridged channels are left in place — they hold conversation history.
     return success_response({"id": binding_id, "removed": True})
 
