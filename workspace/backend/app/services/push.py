@@ -461,6 +461,9 @@ def _fanout_impl(workspace_id: str, event: dict) -> None:
             channel_humans = _channel_human_emails(db, workspace_id, channel_name)
             if sender_email:
                 channel_humans.discard(sender_email)
+            # People who muted this thread hear nothing of its ordinary activity.
+            from app.services.thread_mute import muted_emails
+            channel_humans -= muted_emails(db, workspace_id, channel_name, channel_humans)
             if not channel_humans:
                 logger.info(
                     "push: skipped reason=%s workspace=%s — no channel members",
@@ -558,6 +561,17 @@ def fanout_for_notification(notification: dict) -> None:
         tokens: list[DeviceToken] = db.execute(token_query).scalars().all()
         if not tokens:
             return
+
+        # A thread someone muted stays quiet for them, unless the notification is
+        # addressed to them: a mention, a direct message, something waiting on them.
+        from app.services.thread_mute import ADDRESSED_REASONS, muted_emails
+        thread = str(notification.get("channel_name") or "")
+        if thread and reason not in ADDRESSED_REASONS and notification.get("kind") not in ("mention", "dm"):
+            quiet = muted_emails(db, workspace_id, thread, {t.user_email for t in tokens})
+            tokens = [t for t in tokens if (t.user_email or "").lower() not in quiet]
+            if not tokens:
+                logger.info("push: skipped notification reason=%s workspace=%s — thread muted", reason, workspace_id)
+                return
 
         wanted = [t for t in tokens if _prefs_allow(t.prefs, reason)]
         muted = len(tokens) - len(wanted)

@@ -23,7 +23,7 @@ function notificationsSupported(): boolean {
  * DesktopNotificationPrompt).
  */
 export function useSignalNotifications() {
-  const { workspace, sessions = [], signals, signalsLoaded, notifications, notificationsLoaded, notificationSound, signalSound, currentSessionId, setCurrentSessionId } = useWorkspace();
+  const { workspace, sessions = [], signals, signalsLoaded, notifications, notificationsLoaded, notificationSound, signalSound, currentSessionId, setCurrentSessionId, mutedThreadIds } = useWorkspace();
   const { openView, viewMode, isMobile, openMobileDetail, setPendingIssueId } = useLayout();
 
   useEffect(() => armNotificationAudio(), []);
@@ -32,8 +32,9 @@ export function useSignalNotifications() {
     if (!notificationsLoaded) { inboxSeenRef.current = null; return; }
     const { fresh, seen } = diffNewSignals(inboxSeenRef.current, notifications);
     inboxSeenRef.current = seen;
-    if (notificationSound && fresh.some(item => !item.isRead)) void playNotificationSound();
-  }, [notifications, notificationsLoaded, notificationSound]);
+    // An inbox item from a muted thread arrives without a sound.
+    if (notificationSound && fresh.some(item => !item.isRead && !(item.channelName && mutedThreadIds.has(item.channelName)))) void playNotificationSound();
+  }, [notifications, notificationsLoaded, notificationSound, mutedThreadIds]);
 
   const completionRef = useRef<Map<string, number> | null>(null);
   useEffect(() => { completionRef.current = null; }, [workspace?.workspaceId]);
@@ -45,8 +46,9 @@ export function useSignalNotifications() {
     const context = { hidden: document.visibilityState === 'hidden', focused: document.hasFocus(),
       openSessionId: viewMode === 'threads' ? currentSessionId : null };
     if (sessions.some(session => (session.completionAt || 0) > Math.max(previous.get(session.sessionId) || 0, session.readAt || 0)
+      && !mutedThreadIds.has(session.sessionId)
       && shouldNotify({ channelName: session.sessionId }, context))) void playNotificationSound();
-  }, [sessions, notificationSound, viewMode, currentSessionId]);
+  }, [sessions, notificationSound, viewMode, currentSessionId, mutedThreadIds]);
 
   const seenRef = useRef<Set<string> | null>(null);
   // Read through refs so a notification clicked minutes later opens the

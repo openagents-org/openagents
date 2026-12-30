@@ -2,12 +2,13 @@
 
 import type { ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Archive, ArchiveRestore, Eye, EyeOff, GitFork, Hash, MessageSquare, MoreVertical, Pencil, Pin, PinOff, Star, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Bell, BellOff, Eye, EyeOff, GitFork, Hash, MessageSquare, MoreVertical, Pencil, Pin, PinOff, Star, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useT } from '@/lib/i18n';
 import { useWorkspace } from '@/lib/workspace-context';
 import { ApiError } from '@/lib/api';
 import { useHiddenThreads } from '@/lib/hidden-threads';
+import { useMutedThreads } from '@/lib/muted-threads';
 import type { WorkspaceSession } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,11 +17,13 @@ import {
 import { useConfirm, usePrompt, usePromptWithChoice } from '@/components/ui/dialogs-provider';
 import { FORK_HISTORY_ALL, forkHistoryOptions, readForkHistoryChoice, saveForkHistoryChoice } from './fork-history';
 
-/** The ⋮ menu on a thread row: rename, fork, channel/pin/star/archive, hide here, delete. */
+/** The ⋮ menu on a thread row: rename, fork, channel/pin/mute/star/archive, hide here, delete. */
 export function ThreadRowMenu({ session, projectActions }: { session: WorkspaceSession; projectActions?: ReactNode }) {
   const { workspace, currentUser, currentSessionId, setCurrentSessionId, updateSession, renameSession, forkSession } = useWorkspace();
   const { hidden, setHidden } = useHiddenThreads(workspace?.workspaceId || '', currentUser.id);
   const isHidden = hidden.has(session.sessionId);
+  const { muted, setMuted } = useMutedThreads(workspace?.workspaceId || '', currentUser.id);
+  const isMuted = muted.has(session.sessionId);
   const prompt = usePrompt();
   const promptWithChoice = usePromptWithChoice();
   const confirm = useConfirm();
@@ -129,6 +132,16 @@ export function ThreadRowMenu({ session, projectActions }: { session: WorkspaceS
           }}>
             {session.pinned ? <PinOff /> : <Pin />}
             <span>{t(session.pinned ? 'threads.unpin' : 'threads.pin')}</span>
+          </DropdownMenuItem>
+          {/* For this person only: the thread stops asking for attention; a mention of them still shows. */}
+          <DropdownMenuItem data-thread-mute onClick={(e) => {
+            e.stopPropagation();
+            setMuted(session.sessionId, !isMuted)
+              .then(() => { if (!isMuted) toast.success(t('threads.mutedNow')); })
+              .catch(() => toast.error(t('threads.muteFailed')));
+          }}>
+            {isMuted ? <Bell /> : <BellOff />}
+            <span>{t(isMuted ? 'threads.unmute' : 'threads.mute')}</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={(e) => {
             e.stopPropagation();

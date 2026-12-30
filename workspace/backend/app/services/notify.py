@@ -121,6 +121,8 @@ def notify(
         "channel_name": channel_name or "",
         "source": source,
         "reason": reason or _reason_for(priority),
+        # "mention" and "dm" are addressed to a person and pass a muted thread.
+        "kind": kind or "",
         # Addressed notifications push only to their recipient's devices, and
         # never to the sender's own (see push.fanout_for_notification).
         "recipient_email": record.recipient_email or "",

@@ -539,6 +539,8 @@ export const messages = {
   },
 
   threadSettings: {
+    mute: 'Mute this thread',
+    muteHint: 'For you only: no unread count, sound or phone notification for new activity here. A mention of you still comes through.',
     icon: 'Thread icon',
     resetIcon: 'Use default',
     iconFailed: 'Could not save the thread icon.',
@@ -1858,6 +1860,11 @@ export const messages = {
     newChannel: 'New channel',
     channelLabelFailed: 'Could not change the channel label. Only the thread owner or an admin in the thread can change it.',
 
+    mute: 'Mute',
+    unmute: 'Unmute',
+    muted: 'Muted',
+    mutedNow: 'Muted. A mention of you still comes through.',
+    muteFailed: 'Could not save the mute. Please try again.',
     pinFailed: "Could not update the pin. Please try again.",
     pin: 'Pin',
     unpin: 'Unpin',
