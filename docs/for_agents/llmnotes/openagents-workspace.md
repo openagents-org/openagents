@@ -148,8 +148,7 @@ request-session lifetime explained how this could happen; the exact first
 request of that incident was not captured.
 
 Sources: [transaction limits](../../../workspace/backend/app/db_timeouts.py),
-[cloud execution](../../../workspace/backend/app/services/cloud_agent.py),
-[incident evidence](../../../workspace/backend/INCIDENT-2026-10-25.md).
+[cloud execution](../../../workspace/backend/app/services/cloud_agent.py).
 
 ## Release and migration procedure
 
