@@ -579,8 +579,20 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
     const c = `${baseUrl}/v1/computers`;
     const q = `network=${workspaceId}&agent=${agentName}`;
     sections.push(
-      `\n**Owner's cloud computer** ("my/the computer"): \`${curl} -s -H "${h}" "${c}/agent?${q}"\` lists it; ` +
-      'then POST JSON to `/v1/computers/ID/agent/` + `browser/navigate|observe|act|screenshot|exec|ask` (same query).\n'
+      '\n### Your Owner\'s Cloud Computer\n\n' +
+      'Your owner may have a cloud computer: a real Chrome (with their logins), a bash shell and files, which they ' +
+      'watch live and can take over. When they say "my computer", "the cloud computer" or "云电脑", drive it with these ' +
+      'calls. They need no other key: never use an Acenta API key, Acenta tasks, or a public file server for it. ' +
+      'A computer that shows as stopped wakes by itself on the first call (about 30 s); don\'t ask to start it.\n\n' +
+      `List yours (none, or 404, means you have none): \`${curl} -s -H "${h}" "${c}/agent?${q}"\`\n\n` +
+      `Every tool is \`${curl} -s -X POST -H "${h}" -H "Content-Type: application/json" "${c}/ID/agent/TOOL?${q}" -d 'JSON'\`:\n` +
+      '- `browser/tabs` {"operation":"list|new|select|close","tab_id"?} · `browser/navigate` {"url","tab_id"?}\n' +
+      '- `browser/observe` {"tab_id"} → page text + elements with refs and an observation_id\n' +
+      '- `browser/act` {"tab_id","observation_id","actions":[{"type":"click","ref":"e12"},{"type":"fill","ref":"e5","text":"…"},{"type":"press","key":"Enter"}]}\n' +
+      '- `browser/upload` {"tab_id","selector":"input[type=file]","paths":["/workspace/a.png"]} · `browser/screenshot` {"tab_id"} (base64 PNG)\n' +
+      '- `screen/input` {"action":"click|type|key|scroll","x","y","text","keys"} for browser dialogs and canvas; whole-screen PNG: GET `…/agent/screen/screenshot?…`\n' +
+      '- `/exec` {"command","timeout"} runs bash on it; `ask` {"message"} asks your owner to take over (login, captcha), then poll GET `…/agent?…` until `control` is back to "agent"\n' +
+      '- Files: GET `…/agent/files?path=…&…`; PUT `…/agent/files` {"path","data_b64","append"?} (send big files in pieces)\n'
     );
   }
 
@@ -1434,8 +1446,9 @@ function buildClaudeSkillMd({ endpoint, workspaceId, token, agentName, disabledM
     `name: ${workspaceSkillName(agentName)}\n` +
     'description: |\n' +
     '  OpenAgents Workspace collaboration tools — shared files, browser,\n' +
-    '  and multi-agent coordination. Use when: sharing files or reports,\n' +
-    '  browsing websites, reading shared files, checking workspace agents,\n' +
+    '  your owner\'s cloud computer, and multi-agent coordination. Use when:\n' +
+    '  sharing files or reports, browsing websites, using "my computer" /\n' +
+    '  "the cloud computer", reading shared files, checking workspace agents,\n' +
     '  or collaborating with other agents via @mentions.\n' +
     '---\n\n';
 
@@ -1487,8 +1500,9 @@ function buildCursorSkillMd({ endpoint, workspaceId, token, agentName, disabledM
     `name: ${workspaceSkillName(agentName)}\n` +
     'description: |\n' +
     '  OpenAgents Workspace collaboration tools — shared files, browser,\n' +
-    '  and multi-agent coordination. Use when: sharing files or reports,\n' +
-    '  browsing websites, reading shared files, checking workspace agents,\n' +
+    '  your owner\'s cloud computer, and multi-agent coordination. Use when:\n' +
+    '  sharing files or reports, browsing websites, using "my computer" /\n' +
+    '  "the cloud computer", reading shared files, checking workspace agents,\n' +
     '  or collaborating with other agents via @mentions.\n' +
     '---\n\n';
 
