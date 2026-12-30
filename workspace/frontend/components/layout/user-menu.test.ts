@@ -4,14 +4,16 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { UserMenu } from './user-menu';
 import type { WorkspaceMe } from '@/lib/types';
-const state = vi.hoisted(() => ({ me: null as WorkspaceMe | null, push: vi.fn(), insideApp: false }));
+const state = vi.hoisted(() => ({ me: null as WorkspaceMe | null, push: vi.fn(), insideApp: false, user: { email: 'sam@example.com' } as { email: string; displayName?: string } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'light', setTheme: vi.fn() }) }));
 vi.mock('@/hooks/use-me', () => ({ useMe: () => state.me }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ workspace: { slug: 'demo' }, token: 'saved-token' }) }));
-vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ user: { email: 'sam@example.com' }, isOpenAgentsDomain: true, insideApp: state.insideApp }) }));
+vi.mock('@/lib/openagents-auth-context', () => ({ useOpenAgentsAuth: () => ({ user: state.user, isOpenAgentsDomain: true, insideApp: state.insideApp }) }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key, useI18n: () => ({ locale: 'en-US' }) }));
 vi.mock('@/components/ui/dialogs-provider', () => ({ useConfirm: () => vi.fn() }));
+vi.mock('@/components/chat/human-avatar', () => ({ HumanAvatar: () => null }));
+vi.mock('@/components/ui/sidebar', () => ({ SidebarMenu: 'div', SidebarMenuItem: 'div', SidebarMenuButton: ({ children }: { children?: React.ReactNode }) => React.createElement('div', { 'data-testid': 'account-row' }, children) }));
 vi.mock('./language-menu', () => ({ LanguageMenuSub: () => null }));
 vi.mock('@/components/ui/dropdown-menu', () => {
   const wrap = ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children);
@@ -55,4 +57,20 @@ it('offers Sign out on the web, and not inside the mobile app, where the account
   } finally {
     state.insideApp = false;
   }
+});
+async function accountRow(signInName: string | undefined, profileName: string | null | undefined) {
+  state.user = { email: 'sam@example.com', displayName: signInName };
+  state.me = profileName === undefined ? null : { role: 'member', displayName: profileName } as WorkspaceMe;
+  const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root.render(React.createElement(UserMenu as React.FC<{ variant: 'row' }>, { variant: 'row' })));
+  return [...document.querySelectorAll('[data-testid="account-row"] .truncate')].map((node) => node.textContent);
+}
+it.each([
+  ['the renamed profile over the sign-in name', 'Old Name', 'New Name', ['New Name', 'sam@example.com']],
+  ['the sign-in name while the profile is unknown', 'Old Name', undefined, ['Old Name', 'sam@example.com']],
+  ['the sign-in name when the profile has none', 'Old Name', null, ['Old Name', 'sam@example.com']],
+  ['the profile name when the sign-in carries only the email', 'sam@example.com', 'New Name', ['New Name', 'sam@example.com']],
+  ['the email alone when there is no name', undefined, null, ['sam@example.com']],
+] as const)('names the account row by %s', async (_, signInName, profileName, expected) => {
+  expect(await accountRow(signInName, profileName)).toEqual(expected);
 });
