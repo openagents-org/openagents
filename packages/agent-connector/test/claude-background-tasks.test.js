@@ -131,6 +131,24 @@ describe('stream handling (fake CLI)', () => {
     }
   }
 
+  it('only reports a rate limit when the CLI rejects a request', async () => {
+    const adapter = mkAdapter();
+    const { pp, proc } = attach(adapter);
+    const logs = [];
+    adapter._log = (message) => logs.push(message);
+
+    for (const status of ['allowed', 'allowed_warning']) {
+      proc.emitLine({ type: 'rate_limit_event', rate_limit_info: { status } });
+    }
+    proc.emitLine({ type: 'rate_limit_event' });
+    await settle(pp);
+    assert.equal(logs.some((line) => line.startsWith('Rate limited')), false);
+
+    proc.emitLine({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } });
+    await settle(pp);
+    assert.equal(logs.filter((line) => line.startsWith('Rate limited')).length, 1);
+  });
+
   it('keeps the fork source personal and guest results out of the owner session on normal and stopped turns', async (t) => {
     const fs = require('fs'), path = require('path'), os = require('os');
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-fork-ids-'));
