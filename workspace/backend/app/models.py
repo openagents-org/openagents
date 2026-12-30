@@ -89,6 +89,9 @@ class EventRecord(Base):
               postgresql_include=["visibility"],
               postgresql_where=text("visibility = 'direct' AND type = 'workspace.message.posted'"),
               sqlite_where=text("visibility = 'direct' AND type = 'workspace.message.posted'")),
+        Index("idx_events_human_thread_ts", "network_id", "target", timestamp.desc(),
+              postgresql_where=text("type = 'workspace.message.posted' AND source LIKE 'human:%'"),
+              sqlite_where=text("type = 'workspace.message.posted' AND source LIKE 'human:%'")),
         # Growth analytics: human-sent messages over created_at windows.
         Index("idx_events_human_message_created_at", "created_at",
               postgresql_where=text("type = 'workspace.message.posted' AND source LIKE 'human:%'"),
