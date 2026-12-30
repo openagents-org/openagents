@@ -288,3 +288,18 @@ def test_only_one_discovery_leader_across_workers(type_store):
         results = list(pool.map(claim, range(8)))
     assert results.count(None) == 1
     assert results.count(_USE_LIKE) == 7
+
+
+def test_browser_login_change_does_not_bypass_type_cache(db, type_store):
+    from datetime import datetime, timezone
+    from app.models import User
+    from app.services.poll_queries import workspace_types_matching as match
+    user = User(email='viewer@example.com')
+    db.add(user)
+    add(db)
+    user.last_login_at = datetime.now(timezone.utc)
+    assert user in db.dirty
+    assert match(db, WID, 'workspace.message') == ['workspace.message.posted']
+    db.add(EventRecord(id='pending', network_id=WID, type='workspace.message.new',
+                       timestamp=5, source='a', target='channel/a'))
+    assert match(db, WID, 'workspace.message') is None

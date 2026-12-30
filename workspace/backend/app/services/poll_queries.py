@@ -31,11 +31,13 @@ def _like_prefix_regex(prefix):
     return re.compile(''.join(out), re.S)
 
 
+# Probe the newest end of each (network_id, type, timestamp) range.
+# Old rows awaiting vacuum after retention deletes can make forward probes slow.
 _TYPES_SKIP_SCAN = text(
     "WITH RECURSIVE t(type) AS ("
-    " SELECT min(type) FROM events WHERE network_id = :w"
+    " SELECT max(type) FROM events WHERE network_id = :w"
     " UNION ALL"
-    " SELECT (SELECT min(e.type) FROM events e WHERE e.network_id = :w AND e.type > t.type)"
+    " SELECT (SELECT max(e.type) FROM events e WHERE e.network_id = :w AND e.type < t.type)"
     " FROM t WHERE t.type IS NOT NULL"
     ") SELECT type FROM t WHERE type IS NOT NULL"
 )
@@ -99,7 +101,10 @@ def workspace_types_matching(db, workspace_id, prefix):
     type used to read every heartbeat event in the workspace.
     """
     pattern = _like_prefix_regex(prefix)
-    if db.new or db.dirty or db.deleted:
+    # Browser identity resolution dirties User.last_login_at on every poll.
+    # Only pending event changes can affect the type list.
+    if any(isinstance(row, EventRecord)
+           for group in (db.new, db.dirty, db.deleted) for row in group):
         return None
     pending = str(workspace_id) in db.info.get('poll_head_workspaces', ())
     if not pending:
