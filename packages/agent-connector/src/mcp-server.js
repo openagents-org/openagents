@@ -625,7 +625,7 @@ function buildToolDefs(disabledModules) {
 
 const COMPUTER_ID = { type: 'string', description: 'Which computer (from workspace_computer_list). Default: your owner\'s first computer.' };
 const COMPUTER_TOOL_DEFS = [
-  { name: 'workspace_computer_list', description: 'List the cloud computers you may use (your owner\'s), with their state and who has control. Call this first.',
+  { name: 'workspace_computer_list', description: 'Your owner\'s cloud computer: a real Chrome, a terminal and files that they watch live in the Computers tab and can take over. When they ask you to use "my computer", "the cloud computer" or "the computer", use these workspace_computer_* tools, not the shared browser. Lists the computers you may use, with their state and who has control. Call this first.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'workspace_computer_tabs', description: 'List, create, select or close tabs in the computer\'s Chrome. New tabs start blank; then use workspace_computer_navigate. Select also shows that tab on the live screen.',
     inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, operation: { type: 'string', enum: ['list', 'new', 'select', 'close'] }, tab_id: { type: 'string' } } } },
