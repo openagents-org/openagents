@@ -1047,3 +1047,37 @@ def test_agent_message_dedicated_stop_needs_no_backup(db, multi_agent_workspace,
     event = _make_event('openagents:agent-master', 'channel/session-test', 'All done, thanks!')
     assert _run(_route_with_llm(multi_agent_workspace['channel'], event, db, multi_agent_workspace['workspace'])) == []
     backup.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize('passive', [False, True])
+def test_no_handoff_skips_stop_history(db, multi_agent_workspace, passive):
+    ws = multi_agent_workspace['workspace']
+    ch = multi_agent_workspace['channel']
+    if passive:
+        ch.response_mode = 'passive'
+    else:
+        db.query(ChannelMember).filter_by(channel_id=ch.id, agent_name='agent-worker').delete()
+    db.flush()
+    db.refresh(ch)
+    ctx = PipelineContext(network_id=str(ws.id), agent_address='openagents:agent-master', db=db, workspace=ws)
+    with patch('app.mods.workspace_mod._agent_chat_stopped', return_value=True) as check:
+        event = _make_event('openagents:agent-master', 'channel/session-test', 'Work complete')
+        out = _run(_handle_message_posted(event, ctx))
+        assert out.metadata['target_agents'] == ['__no_response__']
+        check.assert_not_called()
+        event = _make_event('openagents:agent-master', 'channel/session-test', '@agent-worker please review')
+        out = _run(_handle_message_posted(event, ctx))
+        check.assert_called_once()
+        assert out.metadata['target_agents'] == ['__no_response__']
+
+
+
+def test_empty_explicit_handoff_does_not_check_stop(db, multi_agent_workspace):
+    ws = multi_agent_workspace['workspace']
+    event = _make_event('openagents:agent-master', 'channel/session-test', 'Done')
+    event.metadata['explicit_targets'] = []
+    ctx = PipelineContext(network_id=str(ws.id), agent_address=event.source, db=db, workspace=ws)
+    with patch('app.mods.workspace_mod._agent_chat_stopped') as check:
+        out = _run(_handle_message_posted(event, ctx))
+        check.assert_not_called()
+        assert out.metadata['target_agents'] == ['__no_response__']

@@ -42,3 +42,65 @@ def test_flag_and_raw_event_cannot_bypass_settings_permissions(client, workspace
     assert response.status_code == 403
     monkeypatch.setattr(config, 'THREAD_COLLABORATION_ENABLED', False)
     assert update(client, workspace).status_code == 403
+
+
+@pytest.fixture
+def collaboration_cache(monkeypatch):
+    from app import cache
+    store = pytest.importorskip('fakeredis').FakeRedis()
+    monkeypatch.setattr(cache, '_lazy_client', lambda: store)
+    return store
+
+
+def test_cached_settings_follow_commit_and_rollback(db, workspace, collaboration_cache, monkeypatch):
+    from app.services import thread_collaboration as tc
+    from unittest.mock import Mock
+    read = Mock(wraps=tc._read_settings)
+    monkeypatch.setattr(tc, '_read_settings', read)
+    wid = workspace['id']
+    assert settings(db, wid, 'one') == settings(db, wid, 'one') == {}
+    assert read.call_count == 1
+    save(db, wid, 'one', 'scout', 'First', None, 'me@example.com')
+    db.flush()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'First'
+    db.commit()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'First'
+    read.reset_mock()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'First'
+    assert not read.called
+    assert settings(db, wid, 'two') == settings(db, 'other', 'one') == {}
+    save(db, wid, 'one', 'scout', 'Discard', None, 'me@example.com')
+    db.flush()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'Discard'
+    db.rollback()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'First'
+    save(db, wid, 'one', 'scout', 'Second', None, 'me@example.com')
+    db.commit()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'Second'
+
+
+def test_late_fill_cannot_overwrite_new_settings(db, workspace, collaboration_cache, monkeypatch):
+    from app.services import thread_collaboration as tc
+    wid = workspace['id']
+    original = tc._read_settings
+
+    def racing_read(*args):
+        old = original(*args)
+        monkeypatch.setattr(tc, '_read_settings', original)
+        save(db, wid, 'one', 'scout', 'New', None, 'me@example.com')
+        db.commit()
+        return old
+
+    monkeypatch.setattr(tc, '_read_settings', racing_read)
+    assert settings(db, wid, 'one') == {}
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'New'
+
+
+def test_collaboration_without_redis(db, workspace, monkeypatch):
+    from app import cache
+    monkeypatch.setattr(cache, '_lazy_client', lambda: object())
+    wid = workspace['id']
+    save(db, wid, 'one', 'scout', 'New', None, 'me@example.com')
+    db.commit()
+    assert settings(db, wid, 'one')['scout']['instructions'] == 'New'
+    assert instruction_blocks(None, wid, 'one', ['__no_response__']) == {}
