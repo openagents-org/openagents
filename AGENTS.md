@@ -11,8 +11,8 @@ Never push directly to `release`; a ruleset blocks it.
 
 The hosted openagents.org product is no longer built from this repo. Since 2026-12-22 it lives in a separate
 repository, `acenta-ai/openagents-cloud`, that pulls from `develop`. That repository is public but is not the
-open-source project: hosted-only code stays there and is not copied back here. The old `openagents-release` branch here is frozen and will be removed;
-don't open PRs into it.
+open-source project: hosted-only code stays there and is not copied back here. The old `openagents-release` branch
+here was removed on 2026-12-30.
 
 ## What belongs where
 
