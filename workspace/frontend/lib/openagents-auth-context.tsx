@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { AppNotReadyError, appSession, callApp, inMobileApp, onAppReady, type AppSession } from './app-host';
 import { desktopHost } from './desktop-host';
 import { workspaceApi } from './api';
+import { SELF_HOSTED, SELF_HOSTED_ACCOUNTS } from './deployment';
 import {
   clearWorkspaceSession, loadWorkspaceSession, renewWorkspaceSession, sessionNeedsRenewal, type WorkspaceSession,
 } from './workspace-session';
@@ -46,10 +47,9 @@ interface OpenAgentsAuthContextValue {
 // must get the login gate, not the third-party landing page.
 //
 // NEXT_PUBLIC_SELF_HOSTED=1 (build-time; the docker-compose files set it) is a
-// build for your own server: no host is ours unless listed above, so
-// `localhost` opens the workspace token form instead of the openagents.org
-// sign-in, which a self-hosted server cannot use.
-const SELF_HOSTED = process.env.NEXT_PUBLIC_SELF_HOSTED === '1';
+// build for your own server. The hostname no longer decides anything there:
+// with accounts set up (lib/deployment.ts) every address shows the sign-in,
+// and without them every address opens the workspace token form.
 const OPENAGENTS_HOSTNAMES = [
   ...(SELF_HOSTED ? [] : ['workspace.openagents.org', 'workspace-preview.openagents.org', 'localhost', 'workspace']),
   ...(process.env.NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES || '')
@@ -80,7 +80,7 @@ export function OpenAgentsAuthProvider({ children }: { children: React.ReactNode
 
   useEffect(() => {
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-    const isDomain = OPENAGENTS_HOSTNAMES.includes(hostname);
+    const isDomain = SELF_HOSTED_ACCOUNTS || OPENAGENTS_HOSTNAMES.includes(hostname);
     setIsOpenAgentsDomain(isDomain);
 
     // Inside the mobile app (one of its mini-apps): the app holds the sign-in and hands it over.

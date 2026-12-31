@@ -26,6 +26,9 @@ services:
       CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       # Create or update the tables before the server starts.
       RUN_MIGRATIONS: "1"
+      # Accounts (README, "Accounts"): the Firebase project whose sign-ins this
+      # server accepts. Empty = no accounts, workspace tokens only.
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
     ports:
       - "8000:8000"
     depends_on:
@@ -41,14 +44,17 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000
         NEXT_PUBLIC_SELF_HOSTED: "1"
+        NEXT_PUBLIC_FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+        NEXT_PUBLIC_FIREBASE_API_KEY: ${FIREBASE_API_KEY:-}
+        NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
+        NEXT_PUBLIC_FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
     ports:
       - "3000:3000"
     depends_on:
       - backend
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+    # No source mount: the image holds a finished build (settings above are
+    # baked in), so `docker compose up --build` after a change or an update
+    # always serves the new one. For hot reload run `npm run dev` in frontend/.
 
 volumes:
   pgdata:

@@ -27,6 +27,9 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-${API_URL},openagents://workspace}
       # Create or update the tables before the server starts.
       RUN_MIGRATIONS: "1"
+      # Accounts (README, "Accounts"): the Firebase project whose sign-ins this
+      # server accepts. Empty = no accounts, workspace tokens only.
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
     depends_on:
       db:
         condition: service_healthy
@@ -39,6 +42,10 @@ services:
         # It is baked into the web app at build time, so rebuild after changing it.
         NEXT_PUBLIC_API_URL: ${API_URL:?Set API_URL to the address this server is reached at, e.g. API_URL=http://192.168.1.10}
         NEXT_PUBLIC_SELF_HOSTED: "1"
+        NEXT_PUBLIC_FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+        NEXT_PUBLIC_FIREBASE_API_KEY: ${FIREBASE_API_KEY:-}
+        NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
+        NEXT_PUBLIC_FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
     depends_on:
       - backend
 
