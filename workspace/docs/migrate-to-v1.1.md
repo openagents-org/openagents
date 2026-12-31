@@ -120,7 +120,7 @@ After successful migration:
 4. Validate a pilot workspace with its owner and a teammate before reopening normal traffic and automation.
 5. Check connected agents. Use a tested connector compatible with this branch, including per-agent `X-Agent-Name` identity on API/tool calls. Record installed connector versions and roll out any necessary updates separately; do not assume every connected device has already updated.
 
-**Deployment-specific notes:** Railway's checked-in `preDeployCommand` runs `alembic upgrade head`. If an owner mapping is needed, run the reviewed one-off migration first, or supply the mapping in that migration job before the automatic predeploy step. The backend container entrypoint does not run migrations. Self-hosted Compose therefore needs a separate migration job; restarting containers alone is insufficient. SQLite's startup `create_all` is not an upgrade strategy for an existing production PostgreSQL database.
+**Deployment-specific notes:** The backend container runs `alembic upgrade head` on start only when `RUN_MIGRATIONS=1` is set; the bundled Compose files set it. If an owner mapping is needed, run the reviewed one-off migration first, with `RUN_MIGRATIONS` unset, and start the backend afterwards. With several replicas, leave it unset and run the migration once from your deploy step. SQLite's startup `create_all` is not an upgrade strategy for an existing production PostgreSQL database.
 
 ## 5. Acceptance checks
 
@@ -145,4 +145,4 @@ For a full rollback, stop writes and automated jobs, preserve a copy of the fail
 
 The migration graph was checked locally and has one head at `081`. Run the focused backend compatibility, private-device, access, routing and network suites, the full frontend suite, and frontend type checking against the exact rollout commit. Record actual results in the deployment report. These checks do **not** constitute a production PostgreSQL migration rehearsal. No production migration is performed by writing this note.
 
-Source references: [migration files](../backend/alembic/versions/), [backend configuration](../backend/app/config.py), [Railway deployment](../backend/railway.toml), [container entrypoint](../backend/entrypoint.sh), [personal file paths](../backend/app/services/personal_files.py), [connector identity](../../packages/agent-connector/src/workspace-client.js).
+Source references: [migration files](../backend/alembic/versions/), [backend configuration](../backend/app/config.py), [container entrypoint](../backend/entrypoint.sh), [personal file paths](../backend/app/services/personal_files.py), [connector identity](../../packages/agent-connector/src/workspace-client.js).
