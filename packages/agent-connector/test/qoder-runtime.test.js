@@ -293,6 +293,18 @@ describe('qoder run classification', () => {
     assert.ok(!v.userMessage.includes('sk-abcdefghijklmnop'));
   });
 
+  it('reads a coloured "Not logged in" with no result as signed out', () => {
+    const v = classifyQoderRun({ code: 1, stderr: '\x1b[31mNot logged in · Please run /login\x1b[0m\n' }, EDITIONS.cn);
+    assert.equal(v.kind, 'auth');
+    assert.match(v.userMessage, /qoderclicn login/);
+    assert.equal(qoderErrorLine('\x1b[31mboom\x1b[0m'), 'boom');
+  });
+
+  it('reads a model whose provider this session lacks as a model problem', () => {
+    const v = run({ result: result({ is_error: true, errors: ['Main model "xiaomi-china/mimo-v2.6-pro-tp" belongs to provider "xiaomi-china", which is not available in this session.'] }) });
+    assert.equal(v.kind, 'model');
+  });
+
   it('reports a signal with no result as interrupted', () => {
     assert.equal(run({ signal: 'SIGTERM' }).kind, 'interrupted');
   });

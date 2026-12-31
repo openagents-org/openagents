@@ -37,7 +37,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { spawn } = require('../wsl');
 
-const { AcpClient, AcpRpcError, AcpClosedError, AcpTimeoutError } = require('./acp-client');
+const { AcpClient, AcpRpcError, AcpTimeoutError } = require('./acp-client');
 const { formatAttachmentsForPrompt, redactSecrets } = require('./utils');
 const { buildOpenCodeSystemPrompt } = require('./workspace-prompt');
 const { rememberWorkspaceSessions } = require('../session-origins');
@@ -71,7 +71,16 @@ const WATCHDOG_MAX = 20;
 const STOP_GRACE_MS = 3000;
 const CANCEL_GRACE_MS = 1500;
 const STDERR_CAP = 8000;
+// How long OpenCode gets to load its model list before the one retry.
+const CATALOG_RETRY_MS = 3000;
 const THINKING_PREVIEW = 600;
+
+/** What a failed turn's error says, whichever way the ACP client raised it. */
+function errorText(e) {
+  if (e instanceof AcpRpcError) return rpcErrorText(e.rpcError);
+  if (e instanceof AcpTimeoutError) return `${e.message} (timed out)`;
+  return (e && e.message) || '';
+}
 
 /** Where the wording for OpenCode 2.x differs from the 1.x messages. */
 const V2_FAILURE_MESSAGES = {
@@ -278,6 +287,10 @@ class OpenCodeAcpRunner {
 
     // One retry: a remembered session OpenCode no longer has is replaced by a
     // new one, seeded from the channel recap, rather than failing the message.
+    let catalogWaited = false;
+    // Read once: _seedTranscript hands an imported conversation over only the
+    // first time it is asked, and the catalog retry below needs it again.
+    let seed;
     for (let attempt = 0; attempt < 2; attempt++) {
       const resumable = attempt === 0 && !fresh ? this._resumable(channel, cwd) : null;
       const blocks = [];
@@ -287,12 +300,12 @@ class OpenCodeAcpRunner {
       // Every turn, not only a new session's: a guest's turn takes the file away.
       a._ensureWorkspaceSkill(channel);
       if (!resumable) {
-        const seed = a._seedTranscript(channel, {
+        if (seed === undefined) seed = a._seedTranscript(channel, {
           known: this._sessions,
           binary: bin,
           exportArgs: (id) => ['session', 'export', id],
           env,
-        });
+        }) || '';
         if (seed) blocks.push({ type: 'text', text: seed });
         const recap = await this._channelRecap(channel, content);
         if (recap) blocks.push({ type: 'text', text: recap });
@@ -340,6 +353,22 @@ class OpenCodeAcpRunner {
         return;
       }
       if (run.error) {
+        // OpenCode was still loading its model list, so nothing was sent:
+        // `No models are available: {"errorName":"CatalogNotReady"}` (daily
+        // errors dashboard, 2026-12-30). Give it a moment and ask once more.
+        if (!catalogWaited && !run.anyOutput && /CatalogNotReady/.test(errorText(run.error))) {
+          catalogWaited = true;
+          a._log(`OpenCode's model list is not ready yet in ${channel}; trying again`, 'warn');
+          await new Promise((r) => setTimeout(r, this._catalogRetryMs ?? CATALOG_RETRY_MS));
+          // The agent was stopped meanwhile. No process was registered for
+          // stop() to end and report on, so say it here.
+          if (a.wasStopRequested()) {
+            await a.sendStatus(channel, 'Task interrupted — daemon restarting. Send another message to continue.');
+            return;
+          }
+          attempt--;
+          continue;
+        }
         // A failure after the model answered still delivers the answer.
         if (record && run.anyOutput) this._remember(channel, record);
         const verdict = this._classify(run, secrets);
@@ -373,12 +402,7 @@ class OpenCodeAcpRunner {
 
   /** A failed turn → OpenCode's failure taxonomy, with what OpenCode said the cause was. */
   _classify(run, secrets) {
-    const e = run.error;
-    let text = '';
-    if (e instanceof AcpRpcError) text = rpcErrorText(e.rpcError);
-    else if (e instanceof AcpTimeoutError) text = `${e.message} (timed out)`;
-    else if (e instanceof AcpClosedError) text = e.message;
-    else text = (e && e.message) || '';
+    const text = errorText(run.error);
     const cause = run.providerError ? providerErrorText(run.providerError) : '';
     const hay = [text, cause, run.stderr].filter(Boolean).join('\n');
     const verdict = this.a.constructor._classifyFailure({ code: run.exitCode, stderr: redactSecrets(hay, secrets) });

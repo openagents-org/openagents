@@ -241,7 +241,7 @@ function classifyOutputText(text) {
   // was established" when a local proxy or a firewall drops the handshake.
   // CodeBuddy quotes it behind a "502" of its own, so this stays ahead of the
   // 50x rule below (WorkBuddy, 2026-12-22).
-  if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|disconnected before secure tls connection|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network/.test(text)) return CODE.NETWORK;
+  if (/enotfound|econnrefused|econnreset|etimedout|eai_again|fetch failed|socket hang up|network error|error sending request|request to \S+ timed out|self[- ]signed certificate|unable to get local issuer|connection failed|stream disconnected before completion|failed to lookup address|dns error|tls handshake|disconnected before secure tls connection|failed to refresh available models: request timed out|reconnecting\.{3} waiting for network|cannot connect to api: unable to connect/.test(text)) return CODE.NETWORK;
   // Codex with a custom provider whose env_key is unset says "Missing
   // environment variable: `OPENAI_API_KEY`." (daily errors dashboard,
   // 2026-12-15).
@@ -255,7 +255,7 @@ function classifyOutputText(text) {
   // Ahead of the 401 rule below, which read it as a rejected API key; the
   // fix is signing in again.
   // Only with an auth cause: "Failed to refresh token: 503" is an outage.
-  if (/failed to refresh token.{0,80}(?:\b401\b|unauthori[sz]ed|invalid_grant|expired|revoked|reused)/.test(text)) return CODE.SESSION_EXPIRED;
+  if (/failed to refresh token.{0,80}(?:\b401\b|\b400\b|unauthori[sz]ed|invalid_grant|expired|revoked|reused)/.test(text)) return CODE.SESSION_EXPIRED;
   // "Invalid credential" (singular) and "This API key has expired" (or
   // api_key_expired) are how OpenCode's providers say it; both read as
   // "undetermined".
@@ -651,8 +651,13 @@ function directFailureCode(error, protocol) {
  * "gateway_client_policy_denied","message":"当前分组限制了可用的客户端，你使用的客户端
  * 不在允许范围内。请改用分组允许的官方客户端（Claude Code 终端…）"}}`, and a Claude
  * agent's test read it as a bad key (daily errors dashboard, 2026-12-16).
+ *
+ * Others check that the request looks like Codex's own: "当前请求未通过客户端验证，
+ * 请使用 Codex 官方客户端后重试" (request_not_permitted), and
+ * `codex_session_identity_conflict` for the session headers Codex sends and
+ * this test does not (daily errors dashboard, 2026-12-30).
  */
-const CLIENT_ONLY_REFUSAL = /client_not_allowed|gateway_client_policy_denied|仅支持[^。.\n]{0,24}客户端|客户端不在允许范围/i;
+const CLIENT_ONLY_REFUSAL = /client_not_allowed|gateway_client_policy_denied|codex_session_identity_conflict|未通过客户端验证|仅支持[^。.\n]{0,24}客户端|客户端不在允许范围/i;
 
 /** The start of a refusal, where its code and reason are, scrubbed and capped. */
 function head(text, cap) {
@@ -771,6 +776,11 @@ const PROBE_NOISE = new RegExp([
   // true …" was quoted as why Codex failed its test (2026-12-14).
   /^\(node:\d+\) (?:\[\w+\] )?(?:Deprecation|Experimental)Warning:/,
   /^\(Use `node --trace-(?:deprecation|warnings) /,
+  // The count that ends a Codex transcript, "tokens used" and "10,403" on a
+  // line of its own: read as HTTP 403, it turned a test Codex had answered
+  // into a rejected key (daily errors dashboard, 2026-12-30).
+  /^tokens used$/,
+  /^\d{1,3}(?:,\d{3})+$/,
 ].map((r) => r.source).join('|'), 'i');
 
 /**
