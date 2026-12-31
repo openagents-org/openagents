@@ -69,6 +69,11 @@ const NEEDS_USER_ACTION = new Set([
 // approximate: the sweep runs hourly, and a result just short of its limit
 // waits for the next sweep.
 const PROBE_BACKOFF_MAX_MS = 24 * 3600 * 1000;
+// An agent whose last test passed is tested again once a day. Every test is a
+// real model call (a Codex "hi" is about 20,000 tokens of the user's plan), and
+// hourly tests of a working agent spent some two million tokens a week on one
+// device. A key or sign-in that breaks in between shows in the next chat run.
+const PROBE_PASSED_MAX_AGE_MS = 24 * 3600 * 1000;
 // A reply in chat re-tests a failing agent no sooner than this after its last
 // test, and once per failure: see _noteAgentReplied.
 const REPLY_REPROBE_MIN_AGE_MS = 10 * 60 * 1000;
@@ -108,6 +113,7 @@ function probeMaxAge(last, maxAgeMs) {
   if (SETUP_INCOMPLETE.has(last.code) || NEEDS_USER_ACTION.has(last.code)) {
     return Math.max(maxAgeMs, SETUP_INCOMPLETE_MAX_AGE_MS);
   }
+  if (last.ok === true) return Math.max(maxAgeMs, PROBE_PASSED_MAX_AGE_MS);
   if (!probeFailed(last)) return maxAgeMs;
   const failures = Math.max(1, Math.min(Number(last.failures) || 1, 16));
   return Math.max(maxAgeMs, Math.min(PROBE_BACKOFF_MAX_MS, maxAgeMs * 2 ** (failures - 1)));
@@ -1890,9 +1896,10 @@ async _runNodeCommand(n, cmd) {
     // tiny model call, so: only types with agents, only when the last result
     // is a day old, and a few minutes after startup so install/login churn
     // settles first). Persisted results keep restarts from re-spending calls.
-    // Hourly per-agent sweep — a stale/broken key should surface within the
-    // hour, not the day. Create/reconfigure probe immediately, so the sweep
-    // only tops up agents whose last result has aged out.
+    // Hourly per-agent sweep, but what it tests depends on the last result
+    // (probeMaxAge): a passing agent once a day, a failing one sooner so a
+    // fixed key clears within the hour. Create/reconfigure probe immediately,
+    // so the sweep only tops up agents whose last result has aged out.
     const PROBE_MAX_AGE_MS = 3600 * 1000;
     this._probeStartupTimer = setTimeout(
       () => this._probeConfiguredAgents(PROBE_MAX_AGE_MS).catch(() => {}),
