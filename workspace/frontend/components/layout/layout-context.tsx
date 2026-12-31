@@ -19,7 +19,7 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { FileSortKey, FileTypeFilter } from '@/components/files/file-utils';
 
-export type ViewMode = 'threads' | 'files' | 'knowledge' | 'browser' | 'issues' | 'workflows' | 'routines' | 'inbox' | 'connect' | 'skills' | 'agents';
+export type ViewMode = 'threads' | 'files' | 'knowledge' | 'apps' | 'browser' | 'issues' | 'workflows' | 'routines' | 'inbox' | 'connect' | 'skills' | 'agents';
 
 /** The Files view has two halves the folder panel switches between. */
 export type FilesSection = 'folders' | 'trash';
@@ -209,6 +209,9 @@ interface LayoutState {
   setNewThreadOpen: (v: boolean) => void;
   /** Open the New Thread dialog so the user can pick agents for a new session */
   openNewThread: () => void;
+  /** The same, for a thread that opens with `text` written in its message box */
+  openNewThreadWith: (text: string) => void;
+  newThreadDraft: string;
   /** Open the same dialog with "Make it a channel" already switched on */
   openNewChannel: () => void;
   /** Whether the open dialog started out as a new channel */
@@ -279,8 +282,11 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
   const [newThreadAsChannel, setNewThreadAsChannel] = useState(false);
   // Separate openers rather than a flag argument: `openNewThread` is wired
   // straight to onClick in many places, so it would receive the click event.
-  const openNewThread = () => { setNewThreadAsChannel(false); setNewThreadOpen(true); };
-  const openNewChannel = () => { setNewThreadAsChannel(true); setNewThreadOpen(true); };
+  const [newThreadDraft, setNewThreadDraft] = useState('');
+  const showNewThread = (asChannel: boolean, draft: string) => { setNewThreadAsChannel(asChannel); setNewThreadDraft(draft); setNewThreadOpen(true); };
+  const openNewThread = () => showNewThread(false, '');
+  const openNewThreadWith = (text: string) => showNewThread(false, text);
+  const openNewChannel = () => showNewThread(true, '');
 
   // Read on mount rather than in the initial state, so the server render and the
   // first client render agree before the stored preference is applied.
@@ -451,6 +457,8 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
       newThreadOpen,
       setNewThreadOpen,
       openNewThread,
+      openNewThreadWith,
+      newThreadDraft,
       openNewChannel,
       newThreadAsChannel,
     }}>

@@ -28,6 +28,8 @@ import { FilePreview } from '@/components/files/file-preview';
 import { TrashView } from '@/components/files/trash-view';
 import { BrowserView } from '@/components/browser/browser-view';
 import { ConnectAgentView } from '@/components/connect/connect-agent-view';
+import { OccupationDialog } from '@/components/settings/occupation-dialog';
+import { useOccupation } from '@/lib/occupation';
 import { FirstRunOnboarding } from '@/components/connect/first-run-onboarding';
 import { AgentProfilePanel } from '@/components/agents/agent-profile-panel';
 import { MonitorGrid } from '@/components/monitor/monitor-grid';
@@ -35,6 +37,7 @@ import { IssuesView } from '@/components/issues/issues-view';
 import { WorkflowsView } from '@/components/workflows/workflows-view';
 import { SkillsView } from '@/components/skills/skills-view';
 import { InboxView } from '@/components/inbox/inbox-view';
+import { AppsView } from '@/components/apps/apps-view';
 import { KnowledgeView } from '@/components/knowledge/knowledge-view';
 import { AgentDirectoryView } from '@/components/agents/agent-directory-view';
  // v1.1 M2
@@ -71,6 +74,8 @@ export function Wrapper() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const { workspace, workspaceLoadError, retryWorkspace, monitorMode, agents, loading, sessions, currentSessionId, currentUser, selectedFileId, selectedKnowledgeId } = useWorkspace();
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const job = useOccupation();
+  const [jobSkipped, setJobSkipped] = useState(false);
   const [welcomeActive, setWelcomeActive] = useState(false);
   const [welcomeKey, setWelcomeKey] = useState(0);
   const [forceWelcome, setForceWelcome] = useState(false);
@@ -187,8 +192,17 @@ export function Wrapper() {
     return <WorkspaceLoadError status={workspaceLoadError.status} onRetry={retryWorkspace} />;
   }
 
+  // Everyone is asked once what they do, after Welcome; skipping is an answer
+  // too. Not under automation, where it would sit over the page.
+  const askJob = job.unanswered && !jobSkipped && !(typeof navigator !== 'undefined' && navigator.webdriver);
+  const jobDialog = (
+    <OccupationDialog open={askJob && !(showOnboarding && welcomeActive)} current={job} onClose={() => {}}
+      onSkip={() => { setJobSkipped(true); job.save('skipped').catch(() => { /* asked again next time */ }); }} />
+  );
+
   if (isMobile) {
     return <>
+      {jobDialog}
       <MobileShell showOnboarding={showOnboarding} dismissOnboarding={dismissOnboarding}
         welcomeActive={welcomeActive} onWelcomeChange={setWelcomeActive} previewWelcome={previewWelcome}
         welcomeAvailable={welcomeAvailable} openWelcome={openWelcome} openConnect={openConnect} welcomeKey={welcomeKey}
@@ -303,6 +317,7 @@ export function Wrapper() {
               {visitedViews.current.has('skills') && <Activity mode={viewMode === 'skills' ? 'visible' : 'hidden'}><SkillsView /></Activity>}
               {visitedViews.current.has('agents') && <Activity mode={viewMode === 'agents' ? 'visible' : 'hidden'}><AgentDirectoryView /></Activity>}
               {visitedViews.current.has('knowledge') && <Activity mode={viewMode === 'knowledge' ? 'visible' : 'hidden'}><KnowledgeView /></Activity>}
+              {visitedViews.current.has('apps') && <Activity mode={viewMode === 'apps' ? 'visible' : 'hidden'}><AppsView /></Activity>}
 
               {/* Agent profile slide-over (non-chat views keep the overlay) */}
               {isAgentPanelOpen && viewMode !== 'threads' && <AgentProfilePanel />}
@@ -314,10 +329,11 @@ export function Wrapper() {
       {/* Talking with Yumi: a card over the bottom of the left sidebar; the views stay as they are. */}
       {!showOnboarding && <YumiVoicePanel />}
       <NewThreadDialogHost />
+      {jobDialog}
       <ImportSessionsHost />
       {/* Runs once by itself, on a workspace that is set up: an agent added
           and no first-run setup on screen. The user menu reopens it. */}
-      <WorkspaceTour autoStart={hasAgents && !showOnboarding && viewMode === 'threads'} />
+      <WorkspaceTour autoStart={hasAgents && !job.checking && !askJob && !showOnboarding && viewMode === 'threads'} />
     </SidebarProvider>
     </div>
     </OnboardingSurfaceContext.Provider>

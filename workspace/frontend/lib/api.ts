@@ -2685,6 +2685,17 @@ class WorkspaceApi {
     });
   }
 
+  /** Everything the student apps keep for the signed-in person, by `study.*` key. */
+  async listStudyDocuments(): Promise<{ items: Record<string, unknown>; persisted: boolean }> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    return this.request(`/v1/personal-settings?${params}`);
+  }
+
+  async deleteStudyDocument(key: string): Promise<void> {
+    const params = new URLSearchParams({ network: this.requireWorkspace() });
+    await this.request<unknown>(`/v1/personal-settings/${encodeURIComponent(key)}?${params}`, { method: 'DELETE' });
+  }
+
   /** Mark the caller's unread DM / mention rows for one thread or DM read. */
   async markChannelSignalsRead(channel: string): Promise<number> {
     const params = new URLSearchParams({ network: this.workspaceId, channel });

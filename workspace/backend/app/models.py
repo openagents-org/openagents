@@ -414,6 +414,10 @@ class User(Base):
     # Has this account dismissed the first-run welcome? Per-account (not
     # per-device) so mobile onboarding shows exactly once across devices.
     welcome_seen = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    # What the person does, asked once per account by the app (see
+    # OCCUPATIONS in routers/account.py). NULL = not asked yet.
+    occupation = Column(Text, nullable=True)
+    occupation_other = Column(Text, nullable=True)       # their own words, for "other"
     # Stamped the first time a verified identity token is seen (Google/Apple
     # sign-in, or an email/password account that confirmed its address).
     # Gates API-credit minting/grants — never cleared once set.

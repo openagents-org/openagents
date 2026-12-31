@@ -6,6 +6,7 @@ import { useLayout } from '@/components/layout/layout-context';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useTeamRoster } from '@/hooks/use-team-roster';
 import { useMe } from '@/hooks/use-me';
+import { draftStore } from '@/components/chat/chat-message-cache';
 
 /**
  * Mounts the New Thread dialog once at the app level, driven by shared layout
@@ -14,7 +15,7 @@ import { useMe } from '@/hooks/use-me';
  * `openNewThread()` without each one owning its own dialog instance.
  */
 export function NewThreadDialogHost() {
-  const { newThreadOpen, setNewThreadOpen, newThreadAsChannel, setViewMode, setThreadFilter, isMobile, openMobileDetail } = useLayout();
+  const { newThreadOpen, setNewThreadOpen, newThreadAsChannel, newThreadDraft, setViewMode, setThreadFilter, isMobile, openMobileDetail } = useLayout();
   const { agents, sessions, createSession, updateSession, workspace, currentUser } = useWorkspace();
   const team = useTeamRoster();
   // v1.1 M1: a private thread records who directs it — the person creating it.
@@ -41,6 +42,8 @@ export function NewThreadDialogHost() {
           humanParticipants,
           directorEmail: visibility === 'private' && me?.email ? me.email : undefined,
         });
+        // Before the thread shows: its composer reads the draft as it opens.
+        if (newThreadDraft) draftStore[session.sessionId] = newThreadDraft;
         window.dispatchEvent(new CustomEvent(THREAD_PROJECT_CREATED, { detail: {
           workspace: workspace?.workspaceId || '', viewer: currentUser.id, thread: session.sessionId,
         } }));

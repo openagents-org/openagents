@@ -1,0 +1,28 @@
+{
+  "version": "1.1.24",
+  "date": "2027-01-01",
+  "entries": [
+    {
+      "type": "feature",
+      "title": {
+        "en": "Apps: Course Hub, Study Cards and Exam Simulator",
+        "zh": "应用：课程中心、学习卡片和模拟考试"
+      },
+      "description": {
+        "en": "Add apps from the App market and find them in My apps. They work with your files and your agent, and your courses, cards and scores follow your account across the web, desktop and mobile apps. Remove an app with its delete button or by dragging its card to the bottom-right corner; what you made with it is kept.",
+        "zh": "在“应用市场”添加应用，在“我的应用”中使用。它们共用你的文件和智能体，课程、卡片和成绩随账号在网页端、桌面端和手机端同步。点击删除按钮，或把卡片拖到右下角即可删除应用，其中的内容会保留。"
+      }
+    },
+    {
+      "type": "feature",
+      "title": {
+        "en": "Suggested tasks for what you do",
+        "zh": "根据职业推荐任务"
+      },
+      "description": {
+        "en": "Tell us what you do, or skip it, and the App market suggests tasks to start with. Change it any time from the settings button on the Apps page.",
+        "zh": "选择你的职业（也可以跳过），应用市场会推荐适合你的任务。随时可以在应用页面右上角的设置按钮中更改。"
+      }
+    }
+  ]
+}

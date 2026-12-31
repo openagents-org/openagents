@@ -48,3 +48,46 @@ def test_only_known_keys_and_valid_values(client, workspace, people):
         assert _put(client, workspace, mia, bad).status_code == 400, bad
     huge = {"projects": [{"id": f"p{i}", "name": "x" * 200, "color": 0} for i in range(2000)], "assignments": {}}
     assert _put(client, workspace, mia, huge).status_code == 400
+
+
+def _items(client, ws, headers):
+    return client.get(f"/v1/personal-settings?network={ws['id']}", headers=headers).json()["data"]["items"]
+
+
+def test_apps_are_added_per_person(client, workspace, people):
+    mia, adam = _bearer("mia", workspace), _bearer("adam", workspace)
+    added = {"installed": ["course-hub", "study-cards"]}
+    assert _put(client, workspace, mia, added, key="apps").status_code == 200
+    assert _get(client, workspace, mia, key="apps").json()["data"]["value"] == added
+    assert _get(client, workspace, adam, key="apps").json()["data"]["value"] is None
+    for bad in ({}, {"installed": "x"}, {"installed": [1]}, {"installed": [], "more": 1}):
+        assert _put(client, workspace, mia, bad, key="apps").status_code == 400, bad
+
+
+def test_study_documents_are_private_listed_and_deletable(client, workspace, people):
+    mia, adam = _bearer("mia", workspace), _bearer("adam", workspace)
+    deck, quiz = {"cards": [{"id": "c1"}]}, {"attempts": [{"score": 3}]}
+    assert _put(client, workspace, mia, PROJECTS).status_code == 200
+    assert _put(client, workspace, mia, deck, key="study.deck.d1").status_code == 200
+    assert _put(client, workspace, mia, quiz, key="study.quiz.q1").status_code == 200
+    # Only study documents are listed, and only one's own.
+    assert _items(client, workspace, mia) == {"study.deck.d1": deck, "study.quiz.q1": quiz}
+    assert _items(client, workspace, adam) == {}
+    url = f"/v1/personal-settings/study.deck.d1?network={workspace['id']}"
+    assert client.delete(url, headers=adam).json()["data"]["deleted"] is False
+    assert client.delete(url, headers=mia).json()["data"]["deleted"] is True
+    assert _items(client, workspace, mia) == {"study.quiz.q1": quiz}
+    # Other settings cannot be deleted this way.
+    assert client.delete(f"/v1/personal-settings/thread_projects?network={workspace['id']}", headers=mia).status_code == 404
+
+
+def test_study_document_limits(client, workspace, people, monkeypatch):
+    mia = _bearer("mia", workspace)
+    for key in ("study.", "study.other.x", "study.deck.", "study.deck.a b", "studyXdeck.a"):
+        assert _put(client, workspace, mia, {}, key=key).status_code == 404, key
+    assert _put(client, workspace, mia, ["list"], key="study.deck.d1").status_code == 400
+    assert _put(client, workspace, _tok(workspace), {}, key="study.deck.d1").status_code == 403
+    monkeypatch.setattr("app.routers.personal_settings.MAX_STUDY_DOCUMENTS", 1)
+    assert _put(client, workspace, mia, {}, key="study.deck.d1").status_code == 200
+    assert _put(client, workspace, mia, {}, key="study.deck.d2").status_code == 400
+    assert _put(client, workspace, mia, {"cards": []}, key="study.deck.d1").status_code == 200
