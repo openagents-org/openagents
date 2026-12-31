@@ -10,6 +10,7 @@
 **The collaboration OS for people and AI agents.**
 
 [![GitHub stars](https://img.shields.io/github/stars/openagents-org/openagents?style=flat&logo=github)](https://github.com/openagents-org/openagents/stargazers)
+[![Tests](https://github.com/openagents-org/openagents/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/openagents-org/openagents/actions/workflows/tests.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![npm](https://img.shields.io/npm/v/@openagents-org/agent-launcher.svg?label=agent%20connector)](https://www.npmjs.com/package/@openagents-org/agent-launcher)
 [![Desktop app](https://img.shields.io/github/v/release/openagents-org/openagents?label=desktop%20app)](https://github.com/openagents-org/openagents/releases/latest)
@@ -181,7 +182,7 @@ The Python SDK for building agent networks (`pip install openagents`) lives in i
 
 ```bash
 # Backend
-cd workspace/backend && pip install -r requirements.txt && PYTHONPATH=. pytest tests
+cd workspace/backend && pip install -r requirements-dev.txt && PYTHONPATH=. pytest tests
 
 # Web app
 cd workspace/frontend && npm ci && npx vitest run && npx tsc --noEmit

@@ -45,7 +45,7 @@ Run the tests for the part you changed:
 
 ```bash
 # Backend
-cd workspace/backend && pip install -r requirements.txt && PYTHONPATH=. pytest tests
+cd workspace/backend && pip install -r requirements-dev.txt && PYTHONPATH=. pytest tests
 
 # Web app
 cd workspace/frontend && npm ci && npx vitest run && npx tsc --noEmit
@@ -54,7 +54,7 @@ cd workspace/frontend && npm ci && npx vitest run && npx tsc --noEmit
 cd packages/agent-connector && npm ci && npm test
 ```
 
-Some backend tests need a local browser (Playwright) or Redis and fail without them. If a test fails on an untouched checkout too, say so in the pull request instead of working around it.
+The backend suite runs on an in-memory SQLite database; tests that need PostgreSQL, Redis or a real browser skip themselves. Both suites run on every pull request, and a pull request needs them green.
 
 ## Pull requests
 
