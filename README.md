@@ -161,7 +161,7 @@ flowchart LR
   end
   web & desktop & mobile <--> api
   api --- db
-  connector <-->|events| api
+  api <-->|events| connector
   connector --> a1 & a2 & a3
 ```
 
