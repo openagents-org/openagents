@@ -48,11 +48,13 @@ class TestSettings:
         assert vc.tts_headers() == {"Authorization": "Bearer k"}
 
     def test_speed_stays_within_bounds(self, monkeypatch):
+        assert vc.speed() == 1.0          # the model's own pace unless a speed is set
+        monkeypatch.setenv("VOICE_CHAT_SPEED", "1.2")
         assert vc.speed() == 1.2
         monkeypatch.setenv("VOICE_CHAT_SPEED", "9")
         assert vc.speed() == 1.6
         monkeypatch.setenv("VOICE_CHAT_SPEED", "fast")
-        assert vc.speed() == 1.2
+        assert vc.speed() == 1.0
 
 
 class TestModelGateway:
