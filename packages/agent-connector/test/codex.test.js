@@ -1621,6 +1621,11 @@ describe('Codex — output still in the pipes when codex exits', () => {
     { type: 'item.started', item: { type: 'mcp_tool_call', server: 'mail', tool: 'send' } },
     { type: 'turn.failed', error: { message: "This model's maximum context length is 1048576 tokens." } },
   ]);
+  // How the process codex started is spawned. Detached, as on Windows Node
+  // puts every other child in a job that kills it when its parent exits, so
+  // it would die with codex and never write or hold the pipe (seen on
+  // Windows 10, Node 22.24). Elsewhere it only gets its own session.
+  const HOLDER_OPTS = "{ stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true }";
   // codex exits at once; a process it started writes the events afterwards
   // on the same pipe, so they arrive after 'exit' and before 'close'.
   // untilKilled: codex stays up until the test kills it. A process that
@@ -1631,7 +1636,7 @@ describe('Codex — output still in the pipes when codex exits', () => {
       + `setTimeout(() => {}, ${delayMs + holdMs});`;
     return [
       "const { spawn } = require('child_process');",
-      `const child = spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], { stdio: ['ignore', 'inherit', 'ignore'] });`,
+      `const child = spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], ${HOLDER_OPTS});`,
       "process.stderr.write('held-by ' + child.pid + '\\n');",
       'child.unref();',
       untilKilled ? 'setInterval(() => {}, 1000);' : 'process.exit(1);',
@@ -1643,7 +1648,7 @@ describe('Codex — output still in the pipes when codex exits', () => {
   // exit, so how fast that process starts does not matter.
   const leavesPipeHeld = (output, holdMs) => [
     "const { spawn } = require('child_process');",
-    `const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${holdMs})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
+    `const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${holdMs})'], ${HOLDER_OPTS});`,
     'child.unref();',
     "process.stderr.write('held-by ' + child.pid + '\\n', () => "
       + `process.stdout.write(${JSON.stringify(output)}, () => process.exit(1)));`,
