@@ -15,7 +15,7 @@ import type { MessageKey } from '@/lib/i18n';
 import type { BrowserTab } from '@/lib/types';
 import { NewBrowserTabDialog } from './new-browser-tab-dialog';
 import { actorName, tabHasFreshAgentActivity, useAgentActivity } from './agent-activity';
-import { buildTabEntries, closeRisk, displayUrl, normalizeUrl, type PermanentEntry, type TabEntry } from './tab-model';
+import { buildTabEntries, closeRisk, displayUrl, normalizeUrl, ownTabs, type PermanentEntry, type TabEntry } from './tab-model';
 import { useBrowserControl } from './use-browser-control';
 import { useBrowserSession } from './use-browser-session';
 import { BrowserTabStrip } from './browser-tab-strip';
@@ -62,7 +62,7 @@ export function BrowserView({ artifactTabId }: { artifactTabId?: string } = {}) 
 
   const selectedBrowserTabId = artifactTabId || workspaceBrowserTabId;
   const tab = browserTabs.find((x) => x.id === selectedBrowserTabId);
-  const { permanent, temporary } = buildTabEntries(browserTabs, browserContexts);
+  const { permanent, temporary } = buildTabEntries(ownTabs(browserTabs, selectedBrowserTabId), browserContexts);
   const asleepEntry = !tab && selectedBrowserContextId
     ? permanent.find((e) => e.context.id === selectedBrowserContextId && !e.tab) ?? null
     : null;

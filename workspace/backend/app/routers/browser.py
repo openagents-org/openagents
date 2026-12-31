@@ -50,6 +50,7 @@ from app.database import get_db
 from app.net_security import UnsafeURLError
 from app.models import BrowserContext, BrowserTab, BrowserUsage, Channel, EventRecord, Workspace
 from app.response import ResponseCode, json_response, success_response
+from app.services import browser_access
 from app.routers.network import (
     _emit_event,
     _resolve_workspace,
@@ -403,6 +404,22 @@ def _tab_limit_response(db: Session, workspace, error: Exception, exclude_tab: O
         data.update({"awake": int(limit.group(1)), "limit": int(limit.group(2))})
     return json_response(ResponseCode.TOO_MANY_REQUESTS, message, data=data)
 
+def _tab_denied(db, workspace, tab, token, authorization, source=None, need=browser_access.USE):
+    """The refusal for a caller who may not do this with the tab, or None.
+
+    A tab the caller cannot see answers as if it did not exist."""
+    principal = browser_access.principal_for(db, workspace, token, authorization, source)
+    got = browser_access.tab_access(db, principal, tab)
+    if got is None:
+        return json_response(ResponseCode.NOT_FOUND, "Tab not found")
+    if need == browser_access.USE and got != browser_access.USE:
+        return json_response(
+            ResponseCode.FORBIDDEN,
+            "You can watch this tab (snapshot, screenshot), but only its owner, the owner's agents "
+            "and the people in its thread can use it. Open your own tab instead.")
+    return None
+
+
 def _get_tab(db: Session, tab_id: str) -> Optional[BrowserTab]:
     return db.execute(
         select(BrowserTab).where(BrowserTab.id == tab_id)
@@ -586,7 +603,7 @@ async def _attach_saved_context(tab, db, manager, *, name=None):
         workspace_id=str(tab.workspace_id),
         name=_unique_context_name(db, str(tab.workspace_id), name or _default_context_name(tab.url, tab.title)),
         bb_context_id=context_id, domain=urlparse(tab.url or "").hostname,
-        created_by=tab.created_by, shared_with=[],
+        created_by=tab.created_by, owner_email=browser_access.owner_of(db, tab), shared_with=[],
     )
     with db.begin_nested():
         db.add(context)
@@ -738,6 +755,8 @@ async def open_tab(
     conflict = _live_preview_conflict(db, workspace, body.url, body.source)
     if conflict:
         return conflict
+    principal = browser_access.principal_for(db, workspace, x_workspace_token, authorization, body.source)
+    owner_email = browser_access.person_of(principal)
 
     # Resolve persistent context if requested
     bb_context_id = None
@@ -749,9 +768,11 @@ async def open_tab(
             .where(BrowserContext.workspace_id == str(workspace.id))
             .where(BrowserContext.status == "active")
         ).scalar_one_or_none()
-        if not context_record:
+        if not context_record or browser_access.context_access(db, principal, context_record) is None:
             return json_response(ResponseCode.NOT_FOUND, "Browser context not found")
         bb_context_id = context_record.bb_context_id
+        # A tab on a saved sign-in belongs to whoever the sign-in belongs to.
+        owner_email = browser_access.owner_of(db, context_record)
 
         # Prevent duplicate tabs for the same persistent context
         existing_tab = db.execute(
@@ -803,6 +824,7 @@ async def open_tab(
         url=result.get("url", body.url or "about:blank"),
         title=result.get("title"),
         created_by=body.source or "human:user",
+        owner_email=owner_email,
         shared_with=[],
         context_id=body.context_id,
         session_id=session_id,
@@ -835,7 +857,7 @@ async def open_tab(
                 workspace_id=str(workspace.id),
                 name=_unique_context_name(db, str(workspace.id), body.name or _default_context_name(record.url, record.title)),
                 domain=urlparse(record.url or "").hostname,
-                created_by=body.source or "human:user", shared_with=[],
+                created_by=body.source or "human:user", owner_email=owner_email, shared_with=[],
             )
             db.add(new_context)
             db.flush()
@@ -917,6 +939,19 @@ def _load_tab_list(db, network, status, x_workspace_token, authorization):
             .order_by(BrowserTab.last_active_at.desc())
         ).scalars().all()
 
+        # The quota counts every open tab of the workspace; the list shows the caller's.
+        limits = _tab_limits(rows) if status == "active" else None
+        principal = browser_access.principal_for(db, workspace, x_workspace_token, authorization)
+        person, seen, lookups = browser_access.person_of(principal), [], {}
+        for t in rows:
+            access = browser_access.tab_access(db, principal, t, lookups)
+            if access:
+                owner = browser_access.owner_of(db, t, lookups)
+                seen.append((t, {"access": access, "owner": owner,
+                                 "mine": principal.machine or (owner is not None and owner == person)}))
+        rows = [t for t, _ in seen]
+        extra = {t.id: e for t, e in seen}
+
         context_ids = [t.context_id for t in rows if t.context_id]
         context_names = {}
         if context_ids:
@@ -927,11 +962,11 @@ def _load_tab_list(db, network, status, x_workspace_token, authorization):
             context_names = {c.id: c.name for c in contexts}
 
         data = {
-            "tabs": [_tab_to_dict(t, context_name=context_names.get(t.context_id)) for t in rows],
+            "tabs": [{**_tab_to_dict(t, context_name=context_names.get(t.context_id)), **extra[t.id]} for t in rows],
             "total": len(rows),
         }
-        if status == "active":
-            data["limits"] = _tab_limits(rows)
+        if limits is not None:
+            data["limits"] = limits
         return data
 
 
@@ -1020,6 +1055,9 @@ async def get_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None, need=browser_access.WATCH)
+    if denied is not None:
+        return denied
 
     data = _tab_to_dict(tab)
     if validate and tab.status == "active":
@@ -1063,6 +1101,13 @@ def _lock_control_tab(db, tab_id, token, authorization):
     workspace = _resolve_workspace(db, str(tab.workspace_id))
     if not workspace or not _verify_workspace_access(workspace, token, authorization):
         raise HTTPException(401, "Invalid workspace credentials")
+    principal = browser_access.principal_for(db, workspace, token, authorization)
+    got = browser_access.tab_access(db, principal, tab)
+    if got != browser_access.USE:
+        db.rollback()
+        if got is None:
+            raise HTTPException(404, "Browser tab not found")
+        raise HTTPException(403, "You can watch this tab, but only its owner and the people in its thread can use it.")
     return tab
 
 
@@ -1167,6 +1212,9 @@ async def navigate_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
     conflict = _live_preview_conflict(db, workspace, body.url, body.source)
     if conflict:
         return conflict
@@ -1237,6 +1285,9 @@ async def reactivate_tab(
     workspace = _resolve_workspace(db, str(tab.workspace_id))
     if not workspace or not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization)
+    if denied is not None:
+        return denied
     db.refresh(tab)
     if tab.status != "active":
         raise HTTPException(409, "This browser is no longer open.")
@@ -1299,6 +1350,9 @@ async def reconnect_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None)
+    if denied is not None:
+        return denied
 
     # Resolve/provision credentials before taking a lifecycle lock: provisioning
     # may commit. After the lock, no helper may release this transaction.
@@ -1439,6 +1493,9 @@ async def click_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
 
     try:
         await _ensure_connected(tab, db, workspace)
@@ -1484,6 +1541,9 @@ async def type_in_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
 
     try:
         await _ensure_connected(tab, db, workspace)
@@ -1527,6 +1587,9 @@ async def press_key_in_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
 
     try:
         await _ensure_connected(tab, db, workspace)
@@ -1570,6 +1633,9 @@ async def evaluate_in_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
 
     try:
         await _ensure_connected(tab, db, workspace)
@@ -1671,6 +1737,9 @@ async def upload_to_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, body.source)
+    if denied is not None:
+        return denied
 
     files, err = await run_in_threadpool(
         _resolve_upload_files, db, workspace, body.files, x_workspace_token, authorization,
@@ -1733,6 +1802,9 @@ async def get_screenshot(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, source, need=browser_access.WATCH)
+    if denied is not None:
+        return denied
 
     _release_db(db)
     try:
@@ -1798,6 +1870,9 @@ async def get_snapshot(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, source, need=browser_access.WATCH)
+    if denied is not None:
+        return denied
 
     _release_db(db)
     try:
@@ -1841,6 +1916,9 @@ def share_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None)
+    if denied is not None:
+        return denied
 
     shared = list(tab.shared_with or [])
     if body.agent_name not in shared:
@@ -1878,6 +1956,9 @@ async def persist_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None)
+    if denied is not None:
+        return denied
 
     if tab.context_id:
         return json_response(ResponseCode.BAD_REQUEST, "Tab is already persistent")
@@ -1929,6 +2010,7 @@ async def persist_tab(
         bb_context_id=bb_context_id,
         domain=domain,
         created_by=tab.created_by,
+        owner_email=browser_access.owner_of(db, tab),
         shared_with=tab.shared_with or [],
     )
     db.add(context)
@@ -1976,6 +2058,9 @@ async def unpersist_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None)
+    if denied is not None:
+        return denied
 
     if tab.session_id or BrowserManager.get().is_cloud_for(_stored_bf_key(workspace)):
         return json_response(ResponseCode.BAD_REQUEST, "Cloud browser tabs are always saved. Close the tab to stop using it; delete its saved context only when you want to remove its login state.")
@@ -2034,8 +2119,11 @@ def list_contexts(
         .order_by(BrowserContext.last_used_at.desc())
     ).scalars().all()
 
+    principal = browser_access.principal_for(db, workspace, x_workspace_token, authorization)
+    lookups: dict = {}
+    rows = [c for c in rows if browser_access.context_access(db, principal, c, lookups)]
     return success_response({
-        "contexts": [_context_to_dict(c) for c in rows],
+        "contexts": [{**_context_to_dict(c), "owner": browser_access.owner_of(db, c, lookups)} for c in rows],
         "total": len(rows),
     })
 
@@ -2062,6 +2150,9 @@ async def delete_context(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    if browser_access.context_access(
+            db, browser_access.principal_for(db, workspace, x_workspace_token, authorization), ctx) is None:
+        return json_response(ResponseCode.NOT_FOUND, "Context not found")
 
     # Delete BrowserBase context
     if ctx.bb_context_id:
@@ -2108,6 +2199,9 @@ async def close_tab(
         return json_response(ResponseCode.NOT_FOUND, "Network not found")
     if not _verify_workspace_access(workspace, x_workspace_token, authorization):
         return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    denied = _tab_denied(db, workspace, tab, x_workspace_token, authorization, None)
+    if denied is not None:
+        return denied
 
     result = await close_tab_now(db, workspace, tab_id, x_workspace_token)
     if result is None:

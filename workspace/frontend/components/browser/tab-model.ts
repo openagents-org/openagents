@@ -25,6 +25,14 @@ export interface TemporaryEntry {
 
 export type TabEntry = PermanentEntry | TemporaryEntry;
 
+/**
+ * The tabs that belong in the viewer's own browser: their tabs, plus the one
+ * they have open (a tab from a thread they are in can be opened here too).
+ */
+export function ownTabs(tabs: BrowserTab[], openTabId?: string | null): BrowserTab[] {
+  return tabs.filter((t) => t.mine !== false || t.id === openTabId);
+}
+
 export function buildTabEntries(tabs: BrowserTab[], contexts: BrowserPersistentContext[]): {
   permanent: PermanentEntry[];
   temporary: TemporaryEntry[];

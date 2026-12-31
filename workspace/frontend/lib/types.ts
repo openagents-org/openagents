@@ -518,6 +518,12 @@ export interface BrowserTab {
   lastActiveAt: string | null;
   /** BrowserFabric has put this tab to sleep (idle); it wakes on the next action. */
   asleep?: boolean;
+  /** The person the tab belongs to: who opened it, or the owner of the agent that did. */
+  owner?: string | null;
+  /** False for a tab that reaches the viewer only through a thread it is shown in. */
+  mine?: boolean;
+  /** What the viewer may do with it. People always get "use"; "watch" is for other people's agents. */
+  access?: 'use' | 'watch';
   connectionStatus?: 'alive' | 'dead' | 'unknown';
 }
 
