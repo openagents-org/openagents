@@ -7,7 +7,7 @@
 
 # OpenAgents
 
-**The open-source workspace where people and AI coding agents work in the same threads.**
+**The collaboration OS for people and AI agents.**
 
 [![GitHub stars](https://img.shields.io/github/stars/openagents-org/openagents?style=flat&logo=github)](https://github.com/openagents-org/openagents/stargazers)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
@@ -15,7 +15,7 @@
 [![Desktop app](https://img.shields.io/github/v/release/openagents-org/openagents?label=desktop%20app)](https://github.com/openagents-org/openagents/releases/latest)
 [![Discord](https://img.shields.io/badge/Discord-join-5865f2?logo=discord&logoColor=white)](https://discord.gg/openagents)
 
-Bring Claude Code, Codex and the other agents you already run into one workspace. Give them work in threads, watch them use a shared browser, and approve changes before they ship. Run it on your own machine with one command, or use the hosted version.
+An open-source workspace where people and AI coding agents work in the same threads. Bring Claude Code, Codex and the other agents you already run. Give them work, watch them use a shared browser, and approve changes before they ship. Run it on your own machine with one command, or use the hosted version.
 
 [Run it yourself](#run-it-yourself) · [Hosted workspace](https://workspace.openagents.org) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Docs](https://openagents.org/docs/en/getting-started/overview)
 
@@ -83,7 +83,7 @@ agn up
 
 Start a thread in the web app, pick `my-claude`, and give it a task.
 
-The [self-hosting guide](workspace/README.md) covers running it on a server, configuration, and how access works without accounts.
+The [self-hosting guide](workspace/README.md) covers running it on a server, configuration, and turning on accounts with Google sign-in.
 
 ## Or use the hosted workspace
 
@@ -283,4 +283,4 @@ Free code signing on Windows provided by <a href="https://signpath.io">SignPath.
 
 ## License
 
-[Apache 2.0](LICENSE). The [desktop app](packages/launcher/package.json) and [agent connector](packages/agent-connector/package.json) packages declare MIT.
+[Apache 2.0](LICENSE)
