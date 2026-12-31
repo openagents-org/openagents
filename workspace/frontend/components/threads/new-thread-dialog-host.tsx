@@ -47,7 +47,7 @@ export function NewThreadDialogHost() {
         // The thread exists either way; a failed label only leaves it a thread.
         if (asChannel) {
           await updateSession(session.sessionId, { isChannel: true }).catch(() => {});
-          setThreadFilter('channels');
+          setThreadFilter('all');
         }
         setViewMode('threads');
         // On mobile, jump to the detail pane so the new thread is visible.

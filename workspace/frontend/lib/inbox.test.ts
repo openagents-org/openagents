@@ -106,9 +106,8 @@ describe('threadFilterFor', () => {
   });
 
   it('keeps the tab when it lists the thread, and falls back to All when not', () => {
-    expect(threadFilterFor({ ...thread, isChannel: true }, 'channels')).toBe('channels');
     expect(threadFilterFor({ ...thread, starred: true }, 'starred')).toBe('starred');
-    expect(threadFilterFor(thread, 'channels')).toBe('all');
+    expect(threadFilterFor(thread, 'starred')).toBe('all');
     expect(threadFilterFor(thread, 'dms')).toBe('all');
   });
 

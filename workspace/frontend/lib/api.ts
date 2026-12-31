@@ -423,6 +423,19 @@ class WorkspaceApi {
     });
   }
 
+  /** Sets the workspace's own logo (admins). `imageBase64` is the picture, already shrunk. */
+  async setWorkspaceLogo(imageBase64: string): Promise<Workspace> {
+    return this.request<Workspace>(`/v1/workspaces/${this.requireWorkspace()}/logo`, {
+      method: 'PUT',
+      body: JSON.stringify({ image_base64: imageBase64 }),
+    });
+  }
+
+  /** Goes back to the default mark (admins). */
+  async removeWorkspaceLogo(): Promise<Workspace> {
+    return this.request<Workspace>(`/v1/workspaces/${this.requireWorkspace()}/logo`, { method: 'DELETE' });
+  }
+
   // ---------------------------------------------------------------------------
   // Team — human members (enforced-login v1.0)
   // ---------------------------------------------------------------------------
