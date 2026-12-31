@@ -165,6 +165,13 @@ const CODEX_HARMLESS_RECORD = new RegExp([
   'dropping tool item analytics event: missing item started notification',
 ].join('|'), 'i');
 
+// ERROR records of a tool call codex handed back to the model as failed: a
+// command that could not start, a tool the model made up, a goal it could not
+// create. The model reads the error and goes on, so none of them says why a
+// run stopped, yet "error=unsupported custom tool call: exec" was quoted as
+// the reason (daily errors dashboard, 2026-12-30). Never quoted.
+const CODEX_TOOL_ERROR = /^\S+\s+ERROR\s+codex_core::tools::[\w:]+:\s/;
+
 // What codex says when it cannot resume a thread: it fails at once, before
 // any request to the model.
 const CODEX_THREAD_GONE = /no rollout found for thread id/i;
@@ -188,8 +195,9 @@ function codexStderrLines(stderr) {
   return stripAnsi(stderr).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 }
 
-/** A record that is codex's bookkeeping (CODEX_HARMLESS_RECORD). */
+/** A record that is codex's bookkeeping (CODEX_HARMLESS_RECORD) or a failed tool call (CODEX_TOOL_ERROR). */
 function isHarmlessRecord(line) {
+  if (CODEX_TOOL_ERROR.test(line)) return true;
   const record = CODEX_LOG_RECORD.exec(line);
   return !!record && record[1] === 'WARN' && CODEX_HARMLESS_RECORD.test(record[2]);
 }
@@ -1690,10 +1698,16 @@ class CodexAdapter extends BaseAdapter {
    * and other proxies word it "413 Request Entity Too Large". A turn that
    * replied and then hit the cap (a large tool result) drops the thread at
    * once: that result is now part of it, so the next turn would fail too.
+   *
+   * DeepSeek, vLLM and other OpenAI-compatible servers word it "This model's
+   * maximum context length is 1048576 tokens. However, you requested 1117873
+   * tokens", also behind `Error running remote compact task:` (daily errors
+   * dashboard, 2026-12-29: ten messages of one agent), and the Responses API
+   * "Your input exceeds the context window of this model".
    */
   static _threadTooLarge({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
-    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded|ran out of room in the model.s context window|\b413 (?:Payload|Request Entity) Too Large\b|request body too large/i.test(reason);
+    return /array_above_max_length|context_length_exceeded|ContextWindowExceeded|ran out of room in the model.s context window|maximum context length is \d+|exceeds the context window|\b413 (?:Payload|Request Entity) Too Large\b|request body too large/i.test(reason);
   }
 
   /**
@@ -2035,6 +2049,24 @@ class CodexAdapter extends BaseAdapter {
         'Sign Codex in on this device, from OpenAgents Launcher (Agents → Codex) or with `codex login` in a terminal there, ' +
         'then try again.';
     }
+    // A ChatGPT sign-in that can no longer be renewed: "Failed to refresh
+    // token: 400 Bad Request", or "Your access token could not be refreshed
+    // because your refresh token was already used. Please log out and sign in
+    // again". Every message fails until someone signs in on the device, which
+    // the channel was not told (daily errors dashboard, 2026-12-30). A 5xx or
+    // a lost connection there is an outage, not this.
+    if (/failed to refresh token\b[^\n]{0,40}\b(?:400|401|bad request|unauthori[sz]ed|invalid_grant)\b|access token could not be refreshed/i.test(detail)) {
+      return `${detail}\n\nCodex's ChatGPT sign-in on this device can no longer be renewed. ` +
+        'Sign in again from OpenAgents Launcher (Agents → Codex), or run `codex login` in a terminal there, then try again.';
+    }
+    // The user's own config.toml holding a value this Codex cannot read:
+    // "unknown variant `default`, expected `fast` or `flex`" for service_tier
+    // (daily errors dashboard, 2026-12-28). It is read on every run.
+    if (/\bconfig\.toml\b[\s\S]{0,200}\b(?:unknown variant|unknown field|invalid type|TOML parse error)\b/i.test(detail)) {
+      return `${detail}\n\nCodex could not read its own settings file on this device (~/.codex/config.toml), so every ` +
+        'message fails until that is fixed. Correct or remove the setting named above; if a newer Codex wrote it, ' +
+        'update the Codex CLI from OpenAgents Launcher (Agents → Codex → Update).';
+    }
     // Ahead of the network check: a model that needs a newer Codex can
     // arrive with connection warnings in stderr, and the upgrade is the fix.
     if (/requires a newer version|upgrade to the latest (app|version)/i.test(detail)) {
@@ -2081,7 +2113,7 @@ class CodexAdapter extends BaseAdapter {
     // about why the run failed.
     const logged = codexStderrLines(stderr)
       .filter((l) => {
-        if (/rmcp::/.test(l)) return false;
+        if (/rmcp::/.test(l) || isHarmlessRecord(l)) return false;
         const record = CODEX_LOG_RECORD.exec(l);
         return !record || record[1] === 'ERROR';
       })

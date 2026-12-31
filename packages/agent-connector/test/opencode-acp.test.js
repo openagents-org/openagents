@@ -55,6 +55,11 @@ function prompt(msg) {
     fail(msg.id, -32000, 'Authentication required: provider authentication required', {});
     return;
   }
+  if (scenario === 'catalog' || (scenario === 'catalog_once' && !fs.existsSync(process.env.FAKE_CAPTURE + '.ready'))) {
+    fs.writeFileSync(process.env.FAKE_CAPTURE + '.ready', '');
+    fail(msg.id, -32603, 'Internal error: No models are available', { errorName: 'CatalogNotReady' });
+    return;
+  }
   if (scenario === 'transport') {
     upd(sid, { sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt: 2, error: { type: 'provider.transport', message: 'ECONNREFUSED: Unable to connect. Is the computer able to access the url?' } } } });
     upd(sid, { sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': null } });
@@ -318,6 +323,46 @@ describe('opencode-v2 lookup', () => {
 // ---------------------------------------------------------------------------
 
 describe('OpenCodeAdapter on OpenCode 2.x', () => {
+  it('asks once more when OpenCode has not loaded its model list yet', async () => {
+    fs.rmSync(`${capturePath}.ready`, { force: true });
+    const once = makeAdapter({ scenario: 'catalog_once' });
+    once._acpRunner()._catalogRetryMs = 1;
+    await send(once);
+    assert.equal(requests('session/prompt').length, 2);
+    assert.equal(once._captured.errors.length, 0);
+    assert.equal(once._captured.response.length, 1);
+  });
+
+  it('hands an imported conversation over again on that retry', async () => {
+    fs.rmSync(`${capturePath}.ready`, { force: true });
+    const a = makeAdapter({ scenario: 'catalog_once' });
+    a._acpRunner()._catalogRetryMs = 1;
+    let asked = 0;
+    a._seedTranscript = () => (asked++ ? '' : 'IMPORTED TALK');
+    await send(a);
+    const prompts = requests('session/prompt');
+    assert.equal(prompts.length, 2);
+    for (const p of prompts) assert.match(promptText(p), /IMPORTED TALK/);
+  });
+
+  it('does not start again when the agent is stopped during the wait', async () => {
+    const a = makeAdapter({ scenario: 'catalog' });
+    a._acpRunner()._catalogRetryMs = 1;
+    const log = a._log;
+    a._log = (m) => { log(m); if (/not ready yet/.test(m)) a._stopRequested = true; };
+    await send(a);
+    assert.equal(requests('session/prompt').length, 1);
+    assert.match(a._captured.status.join('\n'), /Task interrupted/);
+  });
+
+  it('gives up on a model list that never loads', async () => {
+    const never = makeAdapter({ scenario: 'catalog' });
+    never._acpRunner()._catalogRetryMs = 1;
+    await send(never);
+    assert.equal(requests('session/prompt').length, 2);
+    assert.equal(never._captured.errors.length, 1);
+  });
+
   it('runs a turn over ACP: workspace tools, the agent\'s model, the reply after the last tool', async () => {
     const a = makeAdapter({ agentEnv: { OPENCODE_MODEL: 'openai/gpt-6.1-terra' } });
     await send(a);

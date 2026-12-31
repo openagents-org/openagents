@@ -1051,6 +1051,20 @@ describe('a relay that only serves the coding CLIs it recognises', () => {
     assert.equal(r.code, CODE.CLIENT_ONLY);
   });
 
+  it('also knows a relay that wants requests to look like Codex\'s own', async () => {
+    // Daily errors dashboard, 2026-12-30.
+    for (const error of [
+      'HTTP 403: {"error":{"code":"request_not_permitted","message":"当前请求未通过客户端验证，请使用 Codex 官方客户端后重试。"}}',
+      'HTTP 400: {"error":{"message":"会话标识、来源或请求类型字段存在冲突，请检查会话元数据后重试。","code":"codex_session_identity_conflict"}}',
+    ]) {
+      const connector = fakeConnector({ entry: OPENCODE, health: { installed: true, ready: true } });
+      const r = await withLLM({ success: false, error }, () => probeAgentType(connector, 'opencode', {
+        agentEnv: { LLM_API_KEY: 'sk-oc-123456', LLM_BASE_URL: 'https://relay.example/v1', LLM_MODEL: 'glm-5' },
+      }));
+      assert.equal(r.code, CODE.CLIENT_ONLY);
+    }
+  });
+
   it('still reads any other 403 as a refused key', () => {
     assert.equal(classifyFailure('HTTP 403: {"error":{"message":"invalid token"}}'), CODE.INVALID_API_KEY);
   });

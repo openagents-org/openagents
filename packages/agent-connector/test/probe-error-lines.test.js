@@ -356,3 +356,38 @@ describe('connection test: Codex approval notice, a proxy answering for Anthropi
     assert.equal(classifyFailure('HTTP 403: {"error":{"message":"Forbidden","code":"403"}}'), CODE.INVALID_API_KEY);
   });
 });
+
+describe('connection test: a token count, permission notices, a sign-in that cannot be renewed (2026-12-31)', () => {
+  const HELD_OPEN = 'user\nhi\ncodex\nHi! How can I help?\ntokens used\n10,403';
+
+  it('does not read a Codex token count as HTTP 403', () => {
+    assert.equal(classifyFailure(HELD_OPEN, { timedOut: true }), CODE.TIMEOUT);
+    assert.equal(msg({ stderr: 'tokens used\n10,403', timedOut: true }, CODE.TIMEOUT), 'Timed out after 120s');
+    assert.equal(classifyFailure('unexpected status 403 Forbidden: denied'), CODE.INVALID_API_KEY);
+  });
+
+  it('passes a Codex that answered and was then held open', async () => {
+    const script = `process.stderr.write(${JSON.stringify(HELD_OPEN)}); setTimeout(() => {}, 30000);`;
+    const connector = {
+      registry: { getEntry: () => ({ name: 'codex', label: 'Codex', probe: { args: ['-e', script] } }) },
+      healthCheck: () => ({ installed: true, ready: true, binary: process.execPath }),
+      getAgentEnv: () => ({}),
+      resolveAgentEnv: (_t, env) => env,
+    };
+    // Any type but codex would skip the transcript; its own -c flags are added
+    // after the script, where Node ignores them.
+    const r = await probeAgentType(connector, 'codex', { timeoutMs: 1500 });
+    assert.equal(r.ok, true, r.message);
+    assert.match(r.message, /did not exit/);
+  });
+
+  it('leaves out Claude Code notices about unknown permission rules', () => {
+    const stderr = 'Permission deny rule "MultiEdit" matches no known tool \u2014 check for typos.\nPermission deny rule "ToolSearch" matches no known tool \u2014 check for typos.';
+    assert.equal(msg({ stderr, timedOut: true }, CODE.TIMEOUT), 'Timed out after 120s');
+  });
+
+  it('reads a refused token refresh as an expired sign-in, an outage as not one', () => {
+    assert.equal(classifyFailure('Failed to refresh token: 400 Bad Request'), CODE.SESSION_EXPIRED);
+    assert.notEqual(classifyFailure('Failed to refresh token: 503 Service Unavailable'), CODE.SESSION_EXPIRED);
+  });
+});

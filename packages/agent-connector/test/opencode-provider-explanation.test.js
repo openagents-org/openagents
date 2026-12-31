@@ -57,4 +57,22 @@ describe('OpenCode — the provider\'s own explanation', () => {
     await adapter._sendClassifiedError('thread', 'quota_exhausted', 'Payment Required', false);
     assert.match(sent[0], /run out of balance or credit[\s\S]*\n\n> Payment Required/);
   });
+
+  // Daily errors dashboard, 2026-12-30.
+  it("says OpenCode's own unexplained error is not the provider's", async () => {
+    const { adapter, sent } = makeAdapter();
+    const cls = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'Error: Unexpected server error. Check server logs for details.' });
+    assert.equal(cls.category, 'provider_server_error');
+    await adapter._sendClassifiedError('thread', cls.category, cls.detail);
+    assert.match(sent[0], /OpenCode hit an internal error/);
+    await adapter._sendClassifiedError('thread', 'provider_server_error', '503 Service Unavailable');
+    assert.match(sent[1], /The provider returned a server error/);
+  });
+
+  it('reads a provider it cannot connect to as a network failure', () => {
+    const cls = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?' });
+    assert.equal(cls.category, 'network_error');
+    const outage = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'MCP server figma: Unable to connect. Is the computer able to access the url?\nError: 503 Service Unavailable' });
+    assert.equal(outage.category, 'provider_server_error');
+  });
 });

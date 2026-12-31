@@ -67,6 +67,9 @@ const TIMEOUT_MS = 300000; // 5 minutes
 // _runViaServer's answer for "the server can't take this message": run it the ordinary way.
 const NO_SERVER = Symbol('no-server');
 
+const INTERNAL_ERROR_MESSAGE = 'OpenCode hit an internal error and did not say why. Retry; if every message fails this way, '
+  + "the reason is in OpenCode's log on the device this agent runs on (~/.local/share/opencode/log).";
+
 // Pinned OpenCode CLI version. Do NOT use @latest anywhere (registry.json /
 // opencode.yaml install commands, install hints below). This adapter parses
 // opencode's `--format json` stream, so an unbounded version floats the event
@@ -199,7 +202,7 @@ const FAILURE_MESSAGES = {
   auth_failed: "OpenCode's provider rejected the credentials (authentication failed). Check the API key or sign-in and retry.",
   provider_not_configured: 'OpenCode has no usable provider configured. Configure a provider and model, then retry.',
   model_not_found: 'The configured model was not found or is not accessible. Check the model name and your access, then retry.',
-  rate_limited: 'The provider is rate-limiting requests. Wait a moment and retry.',
+  rate_limited: 'The provider is rate-limiting requests. Wait a moment and retry; if it names a daily or weekly limit, wait for that to reset, or switch this agent to another model or key.',
   free_usage_exhausted: "OpenCode's free models have reached their usage limit — a limit OpenCode sets on its free tier, not this agent. Try again later, or give this agent your own provider key (or an OpenCode subscription) and pick one of its models, then retry.",
   quota_exhausted: "The provider account has run out of balance or credit. Top it up, or give this agent a key with credit, then retry.",
   request_too_large: 'The provider refused the request as too large — the conversation or its attachments exceed what it accepts. Start a new thread or send less, then retry.',
@@ -2334,7 +2337,12 @@ class OpenCodeAdapter extends BaseAdapter {
   async _sendClassifiedError(channel, category, detail, explained = false, messages = this._failureMessages()) {
     // A run the user stopped reads as "stopped mid-task"; it is not an error.
     if (this._isMuted(channel)) return;
-    const base = messages[category] || messages.unknown_error;
+    // "Unexpected server error. Check server logs for details." is OpenCode's
+    // own server failing without a cause, not an answer from the provider
+    // (daily errors dashboard, 2026-12-30: ten runs, three users).
+    const internal = category === 'provider_server_error' && this._cliLabel() === 'OpenCode'
+      && /^(?:error:\s*)?unexpected server error\. check server logs\b/i.test(String(detail || '').trim());
+    const base = internal ? INTERNAL_ERROR_MESSAGE : messages[category] || messages.unknown_error;
     // The instance redaction: this agent's own secrets by value (whatever their
     // format), then the credential shapes the static pass already took.
     const safe = detail ? this._redact(detail).trim() : '';
@@ -2586,7 +2594,7 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'model_not_found';
     } else if (has(/no provider|provider not configured|not configured|no model configured|no providers|missing provider/)) {
       category = 'provider_not_configured';
-    } else if (has(/econnrefused|enotfound|etimedout|eai_again|network|fetch failed|socket hang|connection (refused|reset|error)|getaddrinfo|\bdns\b/)) {
+    } else if (has(/econnrefused|enotfound|etimedout|eai_again|network|fetch failed|cannot connect to api|socket hang|connection (refused|reset|error)|getaddrinfo|\bdns\b/)) {
       category = 'network_error';
     } else if (has(/\b5\d\d\b|server error|internal server|bad gateway|service unavailable|gateway timeout|server is busy|system is busy|系统繁忙|服务繁忙|đang bận/)
       // A relay that was reached and then cut the reply off: "Upstream

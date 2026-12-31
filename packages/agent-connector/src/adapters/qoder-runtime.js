@@ -29,6 +29,8 @@
 
 'use strict';
 
+const { stripAnsi } = require('./utils');
+
 // Oldest release still published (it is in the install manifest's rollback
 // list) — and it accepts every flag buildQoderArgs passes.
 const QODER_MIN_VERSION = '1.0.45';
@@ -433,7 +435,7 @@ const LOGIN_EXPIRED_CODE = 105;
 
 /** The line of the CLI's stderr worth showing; stack frames are dropped. */
 function qoderErrorLine(stderr) {
-  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const lines = stripAnsi(stderr).split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
     .filter((l) => !/^at\s/.test(l));
   if (!lines.length) return '';
   const critical = lines.find((l) => /unexpected critical error/i.test(l));
@@ -476,7 +478,9 @@ function classifyQoderRun({ result = null, apiErrors = [], code = null, signal =
     if (QUOTA_CODES.has(codeNum) || apiErrors.includes('billing_error') || apiErrors.includes('rate_limit')) {
       return { kind: 'quota', ok: false, userMessage: msg.quota };
     }
-    if (/model.{0,40}(not available|not found|unsupported|invalid)/i.test(text)) {
+    // `Main model "x/y" belongs to provider "x", which is not available in this
+    // session` (daily errors dashboard, 2026-12-30).
+    if (/model.{0,40}(not available|not found|unsupported|invalid)|belongs to provider .{0,80}not available/i.test(text)) {
       return { kind: 'model', ok: false, userMessage: msg.model };
     }
     if (apiErrors.includes('server_error')) return { kind: 'server', ok: false, userMessage: msg.server };
@@ -503,6 +507,12 @@ function classifyQoderRun({ result = null, apiErrors = [], code = null, signal =
   }
   if (/error resuming session|invalid session identifier/i.test(String(stderr))) {
     return { kind: 'stale_session', ok: false, userMessage: msg.staleSession };
+  }
+  // Signed out can come without a result frame too, in red: the channel read
+  // "stopped before answering: \x1b[31mNot logged in · Please run /login"
+  // (daily errors dashboard, 2026-12-30).
+  if (/^not logged in\b|please run \/login/i.test(line)) {
+    return { kind: 'auth', ok: false, userMessage: msg.signedOut };
   }
   if (signal) return { kind: 'interrupted', ok: false, userMessage: 'The run was interrupted.' };
   if (line) {

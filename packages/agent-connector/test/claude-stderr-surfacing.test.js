@@ -108,6 +108,18 @@ describe('ClaudeAdapter._formatClaudeError', () => {
     assert.match(out, /out of credit/);
   });
 
+  test('does not read a request id in a 400 as a 401, nor a max_tokens complaint as a bad key', () => {
+    for (const s of [
+      'API Error: 400 InvokeModelWithResponseStream: operation error Bedrock Runtime: https response error StatusCode: 400, RequestID: 6b401f2e-1403-4a52-9403-c401d2e8f111, ValidationException: The provided model identifier is invalid.',
+      'API Error: 400 {"error":{"type":"invalid_request_error","message":"max_tokens: 64000 is too large"}}',
+    ]) assert.match(adapter._formatClaudeError(s), /^Claude error: /, s);
+    for (const s of ['API Error: 400 Invalid API key', 'API Error: 400 {"error":{"message":"Invalid or expired API key"}}',
+      'API Error: 400 {"error":{"code":"invalid_api_key","message":"Incorrect API key provided"}}', 'API Error: 503 invalid_token',
+      'API Error: 400 Invalid user API key', 'API Error: 500 upstream returned 401 Unauthorized', 'API Error: 401 nope', 'API Error: 500 无效的令牌']) {
+      assert.match(adapter._formatClaudeError(s), /^Claude authentication failed: /, s);
+    }
+  });
+
   test('says a spent relay account is out of credit', () => {
     const out = adapter._formatClaudeError('Failed to authenticate. API Error: 403 organization balance exhausted（CRE-f7e299a8f4）');
     assert.match(out, /out of credit/);

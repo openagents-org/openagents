@@ -618,6 +618,48 @@ describe('Codex — a Responses endpoint that refuses a field Codex sends', () =
  * The run had failed after that line, but any text at all was treated as
  * success, so the error only reached daemon.log.
  */
+describe('Codex — daily errors dashboard, 2026-12-31', () => {
+  const T = '2026-12-30T13:16:00.000Z';
+
+  it('leaves a thread that outgrew an OpenAI-compatible model', () => {
+    const over = "This model's maximum context length is 1048576 tokens. However, you requested 1117873 tokens (1117472 in the messages, 401 in the completion).";
+    for (const errorMessage of [
+      over,
+      `Error running remote compact task: {"error":{"message":"${over}"}}`,
+      'Your input exceeds the context window of this model. Please adjust your input and try again.',
+    ]) assert.match(CodexAdapter._unusableThread({ errorMessage }).status, /continues in a new one/);
+    assert.equal(CodexAdapter._unusableThread({ errorMessage: 'You\u2019ve hit your usage limit.' }), null);
+  });
+
+  it('never quotes a failed tool call as why the run stopped', () => {
+    const tools = `${T} ERROR codex_core::tools::router: error=unsupported custom tool call: exec\n`
+      + `${T} ERROR codex_core::tools::router: error=exec_command failed: 403`;
+    assert.equal(CodexAdapter._failureDetail({ stderr: tools, exitCode: 1 }), 'codex exited with code 1');
+    assert.equal(CodexAdapter._serviceRefused({ stderr: tools }), false);
+    // Nor as evidence of a lost connection.
+    const timedOut = `${T} ERROR codex_core::tools::router: error=exec_command failed: request timed out`;
+    assert.equal(CodexAdapter._failureDetail({ stderr: timedOut, exitCode: 1 }), 'codex exited with code 1');
+    assert.match(CodexAdapter._failureDetail({ stderr: `${T} ERROR codex_core::session: stream broke\n${tools}`, exitCode: 1 }), /^stream broke/);
+  });
+
+  it('says to sign in when the ChatGPT sign-in cannot be renewed', () => {
+    for (const errorMessage of [
+      'Failed to refresh token: 400 Bad Request',
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+    ]) {
+      const out = CodexAdapter._failureDetail({ errorMessage, exitCode: 1 });
+      assert.ok(out.startsWith(errorMessage));
+      assert.match(out, /codex login/);
+    }
+    assert.doesNotMatch(CodexAdapter._failureDetail({ errorMessage: 'Failed to refresh token: 503 Service Unavailable' }), /codex login/);
+  });
+
+  it('names the settings file when Codex cannot read it', () => {
+    const out = CodexAdapter._failureDetail({ stderr: 'Error loading config.toml: unknown variant `default`, expected `fast` or `flex`\nin `service_tier`', exitCode: 1 });
+    assert.match(out, /~\/\.codex\/config\.toml/);
+  });
+});
+
 describe('Codex — partial run that then failed', () => {
   function fakeAdapter(result) {
     const sent = [];

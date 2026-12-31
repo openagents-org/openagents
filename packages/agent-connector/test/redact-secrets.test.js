@@ -92,6 +92,24 @@ describe('redactSecrets — credential shapes', () => {
   });
 });
 
+describe('redactSecrets — a sentence about a credential', () => {
+  it('keeps the words after "token", "bearer" and a key name', () => {
+    for (const s of [
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+      'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header',
+      'Note: Environment variable CODEBUDDY_API_KEY is set.',
+      'Failed to refresh token: 400 Bad Request',
+      'Failed to refresh token status=401 Unauthorized',
+    ]) assert.equal(redactSecrets(s), s);
+  });
+
+  it('still masks a value, listed word or not', () => {
+    for (const s of ['token: could', 'password=is', 'token hunter2', 'API_KEY: 400', 'bearer 40012345', 'token bearer abc123', 'token "or"', 'password is hunter2', 'bearer token is abcdefg12', 'token is "correcthorse"']) {
+      assert.match(redactSecrets(s), /\[REDACTED\]/, s);
+    }
+  });
+});
+
 describe('secretValues — what an agent already knows is secret', () => {
   it('takes the values of variables named like a credential', () => {
     const values = secretValues({

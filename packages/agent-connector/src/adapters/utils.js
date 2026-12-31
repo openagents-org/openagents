@@ -185,6 +185,25 @@ function maskSecretValues(text, secrets) {
   return out;
 }
 
+// Words that follow "token", "bearer" or "API_KEY" in a sentence about one.
+const SENTENCE_WORD = /^(?:is|was|are|were|has|have|had|can|cannot|could|not|or|and|for|to|from|in|on|of)$/;
+// "token: 400 Bad Request", "token status=401 Unauthorized".
+const HTTP_STATUS = /^(?:status[=:])?[1-5]\d\d$/;
+
+/**
+ * Whether what follows a credential's name is part of a sentence, not the
+ * credential. Codex's "Your access token could not be refreshed because your
+ * refresh token was already used" reached the channel as "access token
+ * [REDACTED] not be refreshed because your refresh token [REDACTED] already
+ * used", and "Failed to refresh token: 400 Bad Request" lost its status
+ * (daily errors dashboard, 2026-12-30). A listed word counts only after
+ * plain space: behind ":" or "=" it is a value.
+ */
+function isPlainWord(key, sep, value) {
+  if (/^\s+$/.test(sep) && SENTENCE_WORD.test(value)) return true;
+  return /^token$/i.test(key) && /^:?\s+$/.test(sep) && HTTP_STATUS.test(value);
+}
+
 /**
  * Strip secrets out of anything on its way to a log line or a channel message.
  *
@@ -222,7 +241,11 @@ function redactSecrets(s, secrets) {
     // scheme word is skipped — taking it for the value masked "Bearer" and
     // left the token standing right behind it.
     .replace(/(authorization|api[_-]?key|x-api-key|token|bearer|secret|password|passwd)(["'\s:=]+)(?:(?:bearer|basic|token)[ \t]+)?([^\s"',}]+)/gi,
-      (m, k, sep) => `${k}${sep}[REDACTED]`)
+      (m, k, sep, value) => (isPlainWord(k, sep, value) ? m : `${k}${sep}[REDACTED]`))
+    // "password is hunter2": the word after "is" is the value when it holds a
+    // digit, or is quoted.
+    .replace(/\b(token|secret|password|passwd|api[_-]?key)(\s+(?:is|was)\s+)(["'])[^"'\n]{4,}\3/gi, '$1$2$3[REDACTED]$3')
+    .replace(/\b(token|secret|password|passwd|api[_-]?key)(\s+(?:is|was)\s+)(?=[^\s"',}]*\d)[^\s"',}]{6,}/gi, '$1$2[REDACTED]')
     // A Basic credential quoted without its header name. Base64 has no shape
     // of its own, so this wants padding or some length before it believes it.
     .replace(/\b(basic)[ \t]+(?:[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{4,}={1,2})/gi, '$1 [REDACTED]')
@@ -291,7 +314,7 @@ function decodeConsoleOutput(buf, isWindows = process.platform === 'win32') {
  * Claude Code prints that notice in red, "\x1b[0m\x1b[31mIgnoring 14 …", and
  * the patterns anchored at the start of a line never matched it.
  */
-const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) |^\s*WARNING: This thread is configured to ask a human for approval\b|^\s*- To (?:review requests yourself, run this turn|change the thread's saved reviewer, pass|disable approval prompts for this and future turns, pass) /i;
+const BENIGN_CLI_OUTPUT = /claude\.ai connectors are disabled|doesn't recognize the model|\[claude-code:unrecognized_model\]|assumes a context window|auto-compact keeps this session|CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT|Model metadata for .* not found|Defaulting to fallback metadata|^\s*Reading (prompt|additional input) from stdin|^\s*\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(TRACE|DEBUG|INFO|WARN)\s|^\s*\(node:\d+\) (\[\w+\] )?\w*Warning:|^\s*Warning: Ignoring extra certs from |^\s*\(Use `node --trace-(warnings|deprecation) \.\.\.`|^\s*Note: Git Bash not detected\b|^\s*Git Bash-only features \(|^\s*To enable Git Bash features, install Git for Windows|^\s*or set: CODEBUDDY_CODE_GIT_BASH_PATH=|^\s*Suppress this notice with: CODEBUDDY_SKIP_GIT_BASH_CHECK|^\s*Note: Environment variable CODEBUDDY_API_KEY\b|^\s*Ignoring \d+ [\w.]+ entr(?:y|ies) (?:from|in|and) |^\s*Permission (?:deny|allow|ask) rule "[^"]*" matches no known tool\b|^\s*WARNING: This thread is configured to ask a human for approval\b|^\s*- To (?:review requests yourself, run this turn|change the thread's saved reviewer, pass|disable approval prompts for this and future turns, pass) /i;
 
 /**
  * An account with nothing left to spend, in words that say only that.

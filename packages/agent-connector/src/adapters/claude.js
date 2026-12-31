@@ -1428,7 +1428,14 @@ class ClaudeAdapter extends BaseAdapter {
       return `Claude's provider account is out of credit: ${msg}\n\n` +
         'Add credit to that account, or switch this agent to a different API key or endpoint in the launcher.';
     }
-    if (/401|403|authenticate|invalid.*(token|key|api)|无效的?\s*(令牌|密钥|key)/i.test(raw)) {
+    // "API Error: 400 …" names its own status, so the digits of a request id
+    // further on are not a 401, nor is "invalid_request … API" a bad key: a
+    // Bedrock 400 read as a failed sign-in (daily errors dashboard, 2026-12-29).
+    const status = (/\bAPI Error:\s*(\d{3})\b/i.exec(raw) || [])[1];
+    const refusedKey = status && status !== '401' && status !== '403'
+      ? /authenticate|authentication_error|invalid_(?:x_)?(?:api_?key|token)\b|incorrect api key|api key not valid|\b40[13] (?:unauthorized|forbidden)\b|\binvalid(?!_request)[^\n"]{0,30}\b(?:[a-z-]*api[ _-]?)?(?:token|key)\b|无效的?\s*(令牌|密钥|key)/i
+      : /\b40[13]\b|authenticate|invalid.*(token|key|api)|无效的?\s*(令牌|密钥|key)/i;
+    if (refusedKey.test(raw)) {
       return `Claude authentication failed: ${msg}\n\n` +
         'Check this agent\'s API key and Base URL in the launcher — the key may be invalid or expired.';
     }
@@ -1959,7 +1966,9 @@ class ClaudeAdapter extends BaseAdapter {
             // first JSON event leaves no `result` to read, and "No response
             // generated. Please try again." is what turned those into an
             // unreportable failure.
-            const detail = pp.lastErrorText || this._stderrTail(pp);
+            // A CLI that could not be started or written to has neither, only
+            // the error itself: that read "exit code unknown".
+            const detail = pp.lastErrorText || this._stderrTail(pp) || (result.error && result.error.message);
             if (detail) {
               try { await this.sendError(msgChannel, this._formatClaudeError(detail)); } catch {}
             } else {
