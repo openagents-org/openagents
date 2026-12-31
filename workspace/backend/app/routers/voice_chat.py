@@ -61,6 +61,11 @@ def _who(network, token, authorization):
         db.close()
 
 
+def _on(who) -> bool:
+    """Set up on this server, and switched on for this person."""
+    return vc.enabled() and vc.allowed(who["email"])
+
+
 def _off():
     return json_response(ResponseCode.NOT_FOUND, "Talking with Yumi is not set up on this server")
 
@@ -137,10 +142,11 @@ async def _state(who, fresh=False):
 
 @router.get("/config")
 def chat_config(network: str, x_workspace_token: Optional[str] = Header(None), authorization: Optional[str] = Header(None)):
-    _, err = _who(network, x_workspace_token, authorization)
+    who, err = _who(network, x_workspace_token, authorization)
     if err:
         return err
-    return success_response({"enabled": vc.enabled(), "voices": list(vc.voices()), "languages": ["en", "zh"],
+    on = _on(who)
+    return success_response({"enabled": on, "voices": list(vc.voices()) if on else [], "languages": ["en", "zh"],
                              "rate": vc.tts_rate()})
 
 
@@ -149,7 +155,7 @@ async def chat_state(network: str, x_workspace_token: Optional[str] = Header(Non
     who, err = _who(network, x_workspace_token, authorization)
     if err:
         return err
-    if not vc.enabled():
+    if not _on(who):
         return _off()
     return success_response(await _state(who, fresh=True))
 
@@ -185,7 +191,7 @@ async def chat_hear(file: UploadFile = File(...), network: str = Form(...),
     who, err = _who(network, x_workspace_token, authorization)
     if err:
         return err
-    if not vc.enabled():
+    if not _on(who):
         return _off()
     t0 = time.monotonic()
     text, err = await _hear(who, file, await _state(who))
@@ -203,7 +209,7 @@ async def chat_live(network: str = Form(...), screen: str = Form("{}"), history:
     who, err = _who(network, x_workspace_token, authorization)
     if err:
         return err
-    if not vc.enabled():
+    if not _on(who):
         return _off()
     try:
         seen = json.loads(screen)
@@ -232,13 +238,10 @@ async def chat_live(network: str = Form(...), screen: str = Form("{}"), history:
         if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
             messages.append({"role": h["role"], "content": str(h["content"])[:1200]})
     messages.append({"role": "user", "content": said})
-    try:
-        extra = json.loads(vc.env("VOICE_CHAT_MODEL_EXTRA") or "{}")
-    except ValueError:
-        extra = {}
+    extra = vc.model_extra()
     body = {"model": vc.env("VOICE_CHAT_MODEL") or "auto", "temperature": 0.3, "max_tokens": 500, "messages": messages,
             "stream": True, **extra}
-    key = vc.env("VOICE_CHAT_MODEL_KEY")
+    key = vc.model_key()
 
     async def one(q, tag):
         """One streamed request; puts (tag, text piece) and finally (tag, None) on the queue."""
@@ -359,7 +362,7 @@ async def chat_speak(payload: dict, x_workspace_token: Optional[str] = Header(No
     who, err = _who(str(payload.get("network") or ""), x_workspace_token, authorization)
     if err:
         return err
-    if not vc.enabled():
+    if not _on(who):
         return _off()
     text = str(payload.get("text") or "").strip()[:600]
     if not text:
@@ -469,7 +472,7 @@ async def chat_act(payload: dict, x_workspace_token: Optional[str] = Header(None
     who, err = _who(str(payload.get("network") or ""), x_workspace_token, authorization)
     if err:
         return err
-    if not vc.enabled():
+    if not _on(who):
         return _off()
     source = f"human:{who['email']}" if who["email"] else "human:user"
     kind, text = payload.get("kind"), str(payload.get("text") or "").strip()[:8000]

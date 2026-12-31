@@ -5,9 +5,11 @@ into text, a large model answers as Yumi and chooses actions in the person's thr
 answer. This module holds the parts that do not depend on the web framework: what Yumi is told, how her answer is
 read, the checks on her actions, and the audio helpers.
 
-Settings (all optional; the feature is off unless the first three are set):
+Settings (all optional; the feature is off unless a speech server, a model and a voice server are set):
     VOICE_API_URL            speech server; POST <url>/transcribe  multipart file=<audio>, names=<comma list> -> {"text"}
-    VOICE_CHAT_MODEL_URL     OpenAI-style chat completions base URL for Yumi's answers
+    VOICE_CHAT_MODEL_URL     OpenAI-style chat completions base URL for Yumi's answers; when unset, the gateway the
+                             built-in Yumi uses (YUMI_BASE_URL with YUMI_API_KEY)
+    VOICE_CHAT_EMAILS        the switch: "ann@example.com, @example.org" limits voice chat to those people; unset = everyone
     VOICE_CHAT_TTS_URL       voice server; POST <url>/v1/audio/speech {"input","voice","language","stream":true,
                              "response_format":"pcm"} -> 16-bit mono PCM
     VOICE_API_KEY, VOICE_CHAT_MODEL_KEY          bearer keys for the two servers above
@@ -32,8 +34,50 @@ def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def _yumi_gateway() -> tuple:
+    """The model gateway the built-in Yumi already answers through (server-held key), or ("", "")."""
+    from app.config import config
+    if config.YUMI_API_KEY and config.YUMI_BASE_URL:
+        return config.YUMI_BASE_URL.rstrip("/"), config.YUMI_API_KEY
+    return "", ""
+
+
 def model_url() -> str:
-    return env("VOICE_CHAT_MODEL_URL").rstrip("/")
+    """Where Yumi's answers come from: VOICE_CHAT_MODEL_URL, else the gateway the built-in Yumi uses."""
+    return env("VOICE_CHAT_MODEL_URL").rstrip("/") or _yumi_gateway()[0]
+
+
+def model_key() -> str:
+    """The key for model_url(). Yumi's own key is only ever sent to Yumi's own gateway."""
+    if env("VOICE_CHAT_MODEL_URL"):
+        return env("VOICE_CHAT_MODEL_KEY")
+    return env("VOICE_CHAT_MODEL_KEY") or _yumi_gateway()[1]
+
+
+def model_extra() -> dict:
+    """Extra fields for the model request: VOICE_CHAT_MODEL_EXTRA, else (on Yumi's gateway) the same request to skip
+    hidden thinking that the built-in Yumi makes, since thinking delays her first words."""
+    raw = env("VOICE_CHAT_MODEL_EXTRA")
+    if raw:
+        try:
+            extra = json.loads(raw)
+            return extra if isinstance(extra, dict) else {}
+        except ValueError:
+            return {}
+    from app.config import config
+    if not env("VOICE_CHAT_MODEL_URL") and config.YUMI_THINKING == "off":
+        return {"enable_thinking": False}
+    return {}
+
+
+def allowed(email: Optional[str]) -> bool:
+    """The switch. With VOICE_CHAT_EMAILS set ("ann@example.com, @example.org"), only those people (or anyone at a
+    listed domain) get voice chat; unset, everyone on a server that has it set up does."""
+    listed = [x.strip().lower() for x in env("VOICE_CHAT_EMAILS").split(",") if x.strip()]
+    if not listed:
+        return True
+    email = (email or "").strip().lower()
+    return bool(email) and any(email == x or (x.startswith("@") and email.endswith(x)) for x in listed)
 
 
 def tts_url() -> str:

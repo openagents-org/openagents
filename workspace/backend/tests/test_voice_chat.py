@@ -5,8 +5,10 @@ import pytest
 
 import app.routers.voice_chat as route
 import app.services.voice_chat as vc
+from app.config import config
 
-SETTINGS = ("VOICE_API_URL", "VOICE_CHAT_MODEL_URL", "VOICE_CHAT_TTS_URL", "VOICE_CHAT_VOICES", "VOICE_CHAT_TTS_RATE", "VOICE_CHAT_SPEED")
+SETTINGS = ("VOICE_API_URL", "VOICE_CHAT_MODEL_URL", "VOICE_CHAT_MODEL_KEY", "VOICE_CHAT_TTS_URL", "VOICE_CHAT_VOICES", "VOICE_CHAT_TTS_RATE",
+            "VOICE_CHAT_SPEED", "VOICE_CHAT_EMAILS")
 STATE = {"threads": [{"n": 1, "id": "ch-a", "title": "Billing", "agents": ["ccbot"]},
                      {"n": 2, "id": "ch-b", "title": "Mobile", "agents": ["coder"]}],
          "agents": ["ccbot", "coder"], "focus": None, "pending": None}
@@ -16,6 +18,7 @@ STATE = {"threads": [{"n": 1, "id": "ch-a", "title": "Billing", "agents": ["ccbo
 def unset(monkeypatch):
     for name in SETTINGS:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config, "YUMI_API_KEY", "")
     route._states.clear()
 
 
@@ -45,6 +48,44 @@ class TestSettings:
         assert vc.speed() == 1.6
         monkeypatch.setenv("VOICE_CHAT_SPEED", "fast")
         assert vc.speed() == 1.2
+
+
+class TestModelGateway:
+    def test_without_its_own_model_address_it_answers_through_yumis_gateway(self, monkeypatch):
+        monkeypatch.setenv("VOICE_API_URL", "http://speech.test")
+        monkeypatch.setenv("VOICE_CHAT_TTS_URL", "http://tts.test")
+        assert vc.enabled() is False
+        monkeypatch.setattr(config, "YUMI_API_KEY", "yumi-key")
+        monkeypatch.setattr(config, "YUMI_BASE_URL", "https://gateway.test/v1/")
+        assert vc.enabled() is True
+        assert (vc.model_url(), vc.model_key()) == ("https://gateway.test/v1", "yumi-key")
+
+    def test_yumis_key_is_never_sent_to_another_model_address(self, monkeypatch):
+        monkeypatch.setattr(config, "YUMI_API_KEY", "yumi-key")
+        monkeypatch.setenv("VOICE_CHAT_MODEL_URL", "http://model.test/v1")
+        assert (vc.model_url(), vc.model_key()) == ("http://model.test/v1", "")
+        monkeypatch.setenv("VOICE_CHAT_MODEL_KEY", "own-key")
+        assert vc.model_key() == "own-key"
+
+
+class TestSwitch:
+    def test_everyone_when_no_list_is_set(self):
+        assert vc.allowed("ann@example.com") is True and vc.allowed(None) is True
+
+    def test_only_listed_people_and_domains(self, monkeypatch):
+        monkeypatch.setenv("VOICE_CHAT_EMAILS", "Ann@Example.com, @team.example")
+        assert vc.allowed("ann@example.com") is True
+        assert vc.allowed("bo@team.example") is True
+        assert vc.allowed("bo@example.com") is False
+        assert vc.allowed("x@notteam.example.org") is False
+        assert vc.allowed(None) is False
+
+    def test_a_person_not_listed_sees_it_off_and_is_refused(self, client, workspace, configured, monkeypatch):
+        monkeypatch.setenv("VOICE_CHAT_EMAILS", "someone-else@example.com")
+        headers = {"X-Workspace-Token": workspace["token"]}
+        data = client.get("/v1/voice/chat/config", params={"network": workspace["id"]}, headers=headers).json()["data"]
+        assert data["enabled"] is False and data["voices"] == []
+        assert client.get("/v1/voice/chat/state", params={"network": workspace["id"]}, headers=headers).json()["code"] != 200
 
 
 class TestRoutes:
