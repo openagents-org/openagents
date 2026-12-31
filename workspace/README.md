@@ -34,13 +34,51 @@ agn up
 
 ## How access works on your own server
 
-A self-hosted server runs in token mode (`AUTH_MODE=workspace_token`): the workspace token is the key.
+A self-hosted server starts with no accounts: the workspace token is the key.
 
 - Anyone who has the token can open the workspace, read it and post. Share the token only with people you trust, and serve the app over https outside a private network: on plain http the token travels in cleartext.
-- People appear as guests. There are no accounts, so threads are public inside the workspace: private threads, roles and member management need signed-in accounts, which today come from the openagents.org sign-in service.
+- People appear as guests, and threads are public inside the workspace. Private threads, members and roles need accounts (next section).
 - The web app's `/` shows a token form: paste a token, or open `/?token=<TOKEN>`. It remembers the workspace in an `oa_workspace` cookie; `/?switch=1` forgets it. If the workspace later rejects the saved token, the form comes back.
 
-The Docker builds set `NEXT_PUBLIC_SELF_HOSTED=1`, which turns the openagents.org sign-in page off for every hostname. A front end built without it treats `localhost` as an OpenAgents development host and shows that sign-in instead; `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` adds more such hostnames, so don't list your own there.
+The Docker builds set `NEXT_PUBLIC_SELF_HOSTED=1`, so the web app never sends anyone to openagents.org to sign in. A front end built without it treats `localhost` as an OpenAgents development host; `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` adds more such hostnames, so don't list your own there.
+
+## Accounts
+
+With accounts on, `/` asks people to sign in with Google. Each person gets their own workspaces, a name on their messages, private threads, and member roles and invitations. Sign-in is handled by [Firebase Authentication](https://firebase.google.com/docs/auth), which is free at this scale.
+
+Set up your own Firebase project for any server other people use. It takes about ten minutes:
+
+1. In the [Firebase console](https://console.firebase.google.com), create a project.
+2. **Build → Authentication → Sign-in method**: enable **Google**.
+3. **Authentication → Settings → Authorized domains**: add the domain people open your server at (`localhost` is there already).
+4. **Project settings → General → Your apps**: add a **Web app**. Firebase shows its config; you need four values from it.
+5. Put them in `workspace/.env`, next to the compose files:
+
+   ```bash
+   FIREBASE_PROJECT_ID=your-project-id
+   FIREBASE_API_KEY=AIza...
+   FIREBASE_APP_ID=1:1234567890:web:abcdef
+   # Optional; defaults to <project id>.firebaseapp.com
+   FIREBASE_AUTH_DOMAIN=your-project-id.firebaseapp.com
+   ```
+
+6. Rebuild, because the web app takes these at build time: `docker compose up -d --build` (add `-f docker-compose.prod.yml` on a server).
+
+The backend needs only the project id: it checks each sign-in against Google's public keys, so there is no service-account key to store.
+
+**Just trying it on your own computer?** You can skip the setup and borrow the OpenAgents project with one line in `workspace/.env`:
+
+```bash
+FIREBASE_PROJECT_ID=openagentsweb
+```
+
+This works on `http://localhost` only, because that project does not list your domain. It also means your server accepts sign-ins issued by a project you do not control, so use it to look around, not for a server that holds real work.
+
+Things to know once accounts are on:
+
+- Anyone with a Google account can sign in and create workspaces on your server. `MAX_WORKSPACES_PER_USER` caps how many each account can create. To keep strangers out, keep the server on a private network, or restrict who can sign in on the Firebase side.
+- A workspace made with a token and no owner (for example by `make workspace`) can be claimed by the first signed-in person who opens it with its token. Make workspaces from the signed-in home page instead once accounts are on.
+- Workspace tokens keep working for agents and the connector.
 
 ## Run it on a server
 
@@ -92,7 +130,7 @@ Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/pers
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DATABASE_URL` | `postgresql://postgres:dev@localhost:5432/openagents_workspace` | PostgreSQL connection |
-| `AUTH_MODE` | `workspace_token` | Auth method: `workspace_token` or `firebase` |
+| `FIREBASE_PROJECT_ID` | unset | Turns accounts on: the Firebase project whose Google sign-ins the server accepts. See [Accounts](#accounts). The web app needs `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, `_API_KEY`, `_APP_ID` (and optionally `_AUTH_DOMAIN`) at build time; the compose files pass them from `FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_AUTH_DOMAIN`. |
 | `RUN_MIGRATIONS` | unset | `1` runs `alembic upgrade head` before the backend starts (container start script). The compose files set it. |
 | `IDENTITY_MODE` | `standalone` | Agent identity: `standalone` or `shared` |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins (comma-separated) |
