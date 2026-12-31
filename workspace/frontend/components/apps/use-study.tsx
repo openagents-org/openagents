@@ -27,6 +27,8 @@ interface Study {
   reload: () => Promise<void>;
   installed: string[];
   install: (ids: string[]) => Promise<void>;
+  /** Takes an app out of the workspace; what was made with it stays, for adding it again. */
+  uninstall: (id: string) => Promise<void>;
   selection: Selection;
   select: (change: Partial<Selection>) => void;
   /** Newest first. */
@@ -119,13 +121,13 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       .sort((a, b) => at(b.doc) - at(a.doc));
   }, [docs]);
 
-  const install = useCallback(async (ids: string[]) => {
-    const before = installed;
-    const next = [...new Set([...before, ...ids])];
-    if (next.length === before.length) return;
+  const putInstalled = useCallback(async (next: string[]) => {
+    if (next.length === installed.length) return;
     setInstalled(next);
-    await save(() => workspaceApi.putPersonalSetting('apps', { installed: next })).catch(() => setInstalled(before));
+    await save(() => workspaceApi.putPersonalSetting('apps', { installed: next })).catch(() => setInstalled(installed));
   }, [installed, save]);
+  const install = useCallback((ids: string[]) => putInstalled([...new Set([...installed, ...ids])]), [installed, putInstalled]);
+  const uninstall = useCallback((id: string) => putInstalled(installed.filter((app) => app !== id)), [installed, putInstalled]);
 
   const selection = (docs['study.selection'] as Selection | undefined) ?? EMPTY_SELECTION;
   const select = useCallback((change: Partial<Selection>) => {
@@ -213,8 +215,8 @@ export function StudyProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Study>(() => ({
     loading: state === 'loading', signedIn: state !== 'signedOut', failed: state === 'failed',
-    reload, installed, install, selection, select, list, get, update, remove, request, jobNotes,
-  }), [state, reload, installed, install, selection, select, list, get, update, remove, request, jobNotes]);
+    reload, installed, install, uninstall, selection, select, list, get, update, remove, request, jobNotes,
+  }), [state, reload, installed, install, uninstall, selection, select, list, get, update, remove, request, jobNotes]);
 
   return <StudyContext.Provider value={value}>{children}</StudyContext.Provider>;
 }

@@ -4,6 +4,7 @@ import { useState, type ComponentType } from 'react';
 import { ArrowLeft, Check, ChevronRight, ClipboardCheck, FolderOpen, Layers, Plus, type LucideIcon } from 'lucide-react';
 import { useLayout } from '@/components/layout/layout-context';
 import { OccupationDialog } from '@/components/settings/occupation-dialog';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
@@ -35,7 +36,7 @@ export function AppsView() {
 
 function Apps() {
   const t = useT();
-  const { loading, failed, signedIn, reload, installed, install } = useStudy();
+  const { loading, failed, signedIn, reload, installed, install, uninstall } = useStudy();
   const { openNewThreadWith } = useLayout();
   const job = useOccupation();
   const [changingJob, setChangingJob] = useState(false);
@@ -107,7 +108,13 @@ function Apps() {
               <h3 className="font-semibold">{t(app.name)}</h3>
               <p className="flex-1 text-sm text-muted-foreground">{t(app.purpose)}</p>
               {installed.includes(app.id)
-                ? <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
+                ? (
+                  <div className="flex gap-2">
+                    <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
+                    <Button variant="ghost" aria-label={t('apps.removeApp', { name: t(app.name) })}
+                      onClick={() => { void uninstall(app.id); toast(t('apps.removed', { name: t(app.name) })); }}>{t('common.remove')}</Button>
+                  </div>
+                )
                 : <Button onClick={() => void install([app.id])}><Plus />{t('apps.add')}</Button>}
             </article>
           ))}

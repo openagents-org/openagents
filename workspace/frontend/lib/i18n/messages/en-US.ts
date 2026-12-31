@@ -508,6 +508,8 @@ export const messages = {
     addTemplate: 'Add all',
     added: 'Added',
     add: 'Add',
+    removeApp: 'Remove {name}',
+    removed: '{name} removed. What you made with it is kept.',
     courseHub: 'Course Hub',
     courseHubPurpose: 'Keep a course\'s PDFs and notes together, and have an agent summarize each lecture.',
     studyCards: 'Study Cards',
