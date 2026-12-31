@@ -1,0 +1,24 @@
+name: Support a new agent
+description: Ask for, or offer to add, another coding agent
+labels: ["enhancement"]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: Name and a link to its repository or site.
+    validations:
+      required: true
+  - type: textarea
+    id: cli
+    attributes:
+      label: How it runs
+      description: How it is installed, and whether it has a non-interactive mode (for example a flag that takes a prompt and prints the answer).
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I can open a pull request for the adapter

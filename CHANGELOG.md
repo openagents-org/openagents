@@ -1,15 +1,8 @@
 # Changelog
 
-All notable changes to the OpenAgents project will be documented in this file.
+Changes are recorded with each release:
 
-## [Unreleased]
+- **Workspace server** (self-hosted releases, tagged `workspace-vX.Y.Z`) and **desktop app**: [GitHub Releases](https://github.com/openagents-org/openagents/releases)
+- **Agent connector** (`@openagents-org/agent-launcher`): [versions on npm](https://www.npmjs.com/package/@openagents-org/agent-launcher?activeTab=versions)
 
-### Added
-- Implemented workspace deletion feature in Launcher (UI and IPC) to remove local configurations and perform remote soft-deletion.
-- Added `deleteWorkspace` method to `WorkspaceClient` to handle backend soft-delete API.
-- Added fallback logic in `loadCore` within `AgentManager` to prioritize local source `agent-connector` during development to prevent dependency caching issues.
-
-### Changed
-
-### Fixed
-- Agent start with network id will now use the discovery server to find the network details
+Notes for upgrading a self-hosted server are in the [workspace README](workspace/README.md#upgrading).

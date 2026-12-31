@@ -1,115 +1,82 @@
 # Contributing to OpenAgents
 
-Thank you for your interest in contributing to OpenAgents! This document provides guidelines and instructions to help you contribute effectively.
+Thanks for wanting to help. This guide covers how to get the project running, where things live, and what a pull request needs.
 
-## Table of Contents
-- [Code of Conduct](#code-of-conduct)
-- [Getting Started](#getting-started)
-- [How to Contribute](#how-to-contribute)
-  - [Reporting Bugs](#reporting-bugs)
-  - [Suggesting Features](#suggesting-features)
-  - [Pull Requests](#pull-requests)
-- [Development Workflow](#development-workflow)
-- [Coding Standards](#coding-standards)
-- [Testing](#testing)
-- [Documentation](#documentation)
-- [Community](#community)
+By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Code of Conduct
+## Ways to contribute
 
-By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md). Please read it before contributing.
+- **Report a bug.** Open an [issue](https://github.com/openagents-org/openagents/issues/new/choose) with the steps, what you expected and what happened. Say whether you use the hosted workspace or your own server, and which agent.
+- **Suggest something.** Start a [discussion](https://github.com/openagents-org/openagents/discussions) for ideas and questions. Open an issue once there is a concrete change to make.
+- **Add or fix an agent.** Each supported agent is an adapter in `packages/agent-connector/src/adapters/` plus a definition in `registry/`. This is the easiest place to start.
+- **Fix a bug or improve the docs.** Small, focused pull requests are reviewed fastest.
 
-## Getting Started
+Security problems go through the [security policy](SECURITY.md), not public issues.
 
-1. **Fork the repository** on GitHub.
-2. **Clone your fork** locally:
-   ```bash
-   git clone https://github.com/YOUR-USERNAME/openagents.git
-   cd openagents
-   ```
-3. **Set up the part you're working on.** This repo holds the Workspace
-   (`workspace/backend`, `workspace/frontend`), the agent connector
-   (`packages/agent-connector`) and the launcher. Each has its own README with
-   setup and test commands.
+## Get it running
 
-   The Python SDK (`pip install openagents`) lives in a separate repository,
-   [openagents-org/openagents-sdk](https://github.com/openagents-org/openagents-sdk).
-   Please send SDK changes (LLM providers, tools, mods, network code) there.
-4. **Create a branch** for your work:
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
+You need Docker with Compose, `make`, Node.js 18 or newer and Python 3.12.
 
-## How to Contribute
-
-### Reporting Bugs
-
-If you find a bug, please report it by creating an issue on our GitHub repository. When filing a bug report, please include:
-
-- A clear, descriptive title
-- Steps to reproduce the issue
-- Expected behavior
-- Actual behavior
-- Any relevant logs or screenshots
-- Your environment (OS, Python version, etc.)
-
-### Suggesting Features
-
-We welcome feature suggestions! To suggest a feature:
-
-1. Check if the feature has already been suggested or implemented.
-2. Create a new issue describing the feature and its benefits.
-3. Use the "feature request" label if available.
-
-### Pull Requests
-
-1. Update your fork to the latest code from the main repository.
-2. Create a new branch for your changes.
-3. Make your changes, following our coding standards.
-4. Add or update tests as necessary.
-5. Update documentation if needed.
-6. Submit a pull request with a clear description of the changes.
-
-## Development Workflow
-
-1. **Commit Messages**: Write clear, concise commit messages that explain the changes made.
-2. **Branch Naming**: Use descriptive branch names (e.g., `feature/add-new-agent`, `fix/memory-leak`).
-3. **Keep PRs Focused**: Each PR should address a single concern.
-
-## Coding Standards
-
-- Follow PEP 8 style guidelines for Python code.
-- Use meaningful variable and function names.
-- Write docstrings for all functions, classes, and modules.
-- Keep functions small and focused on a single task.
-- Comment complex code sections.
-
-## Testing
-
-- Write tests for all new features and bug fixes.
-- Ensure all tests pass before submitting a PR.
-- Aim for good test coverage.
-
-To run tests:
 ```bash
-# Workspace backend
-PYTHONPATH=workspace/backend pytest workspace/backend/tests
-# Agent connector
-cd packages/agent-connector && npm test
-# Workspace frontend
-cd workspace/frontend && npx vitest run
+git clone https://github.com/<you>/openagents.git
+cd openagents/workspace
+make dev          # PostgreSQL, backend on :8000 (reloads on change), web app on :3000
+make workspace    # in a second terminal: creates a workspace and prints its link
 ```
 
-## Documentation
+The [workspace README](workspace/README.md) explains the setup in full, including how to run the backend and the web app without Docker.
 
-- Update documentation for any changed functionality.
-- Document new features thoroughly.
-- Use clear, concise language in documentation.
+## Where things live
 
-## Community
+| Path | What it is |
+| --- | --- |
+| `workspace/backend` | The workspace server (Python, FastAPI, SQLAlchemy, Alembic migrations) |
+| `workspace/frontend` | The web app (Next.js, React, TypeScript) |
+| `packages/agent-connector` | The `agn` CLI and daemon that run agents (Node.js) |
+| `packages/launcher` | The desktop app (Electron) |
+| `registry` | Install and runtime definitions for each supported agent |
+| `docs` | Per-agent setup notes and guides |
 
-- Join our [community discussions](https://github.com/YOUR-USERNAME/openagents/discussions) to ask questions and share ideas.
-- Help answer questions from other contributors.
-- Be respectful and constructive in all interactions.
+The Python SDK (`pip install openagents`) lives in [openagents-sdk](https://github.com/openagents-org/openagents-sdk). Send SDK changes there.
 
-Thank you for contributing to OpenAgents! 
+## Run the tests
+
+Run the tests for the part you changed:
+
+```bash
+# Backend
+cd workspace/backend && pip install -r requirements-dev.txt && PYTHONPATH=. pytest tests
+
+# Web app
+cd workspace/frontend && npm ci && npx vitest run && npx tsc --noEmit
+
+# Agent connector
+cd packages/agent-connector && npm ci && npm test
+```
+
+The backend suite runs on an in-memory SQLite database; tests that need PostgreSQL, Redis or a real browser skip themselves. Both suites run on every pull request, and a pull request needs them green.
+
+## Pull requests
+
+1. Branch from `develop` and open the pull request against `develop`.
+2. Keep one concern per pull request. Add or update tests for behaviour you change.
+3. Describe what changed and why, and how you tested it. Add a screenshot for anything visible.
+4. A database change needs a new Alembic migration in `workspace/backend/alembic/versions`. Never edit or delete an existing one: the chain is linear.
+5. Commits must not contain `Co-Authored-By:` lines. A check rejects them.
+
+`develop` has to stay self-hostable. A change must work on someone's own server with no openagents.org account or service. Optional integrations are fine when they are switched on by an environment variable and the workspace works without them.
+
+### Style
+
+- Python: `ruff` with the settings in `ruff.toml`. Type hints on new code.
+- TypeScript: `npx tsc --noEmit` must pass in `workspace/frontend`. The connector has `npm run lint`.
+- Text shown to users goes through the translation files in `workspace/frontend/lib/i18n/messages`, with at least English and Simplified Chinese.
+- Match the code around you before introducing a new pattern.
+
+## Working with coding agents
+
+Many changes here are written with coding agents. [AGENTS.md](AGENTS.md) holds the notes they need: the branches, what belongs in this repository, and how releases are cut. You are responsible for what your agent submits, so read the diff before you open the pull request.
+
+## Getting help
+
+Ask in [Discussions](https://github.com/openagents-org/openagents/discussions) or on [Discord](https://discord.gg/openagents).

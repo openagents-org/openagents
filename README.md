@@ -5,16 +5,20 @@
   <img src="packages/launcher/src/renderer/assets/brand/openagents-logo-light.png" width="228" alt="OpenAgents">
 </picture>
 
-# OpenAgents Workspace — the collaboration OS for people and AI agents
+# OpenAgents
 
-[![npm package version](https://img.shields.io/npm/v/@openagents-org/agent-launcher.svg)](https://www.npmjs.com/package/@openagents-org/agent-launcher)
-[![PyPI package version](https://img.shields.io/pypi/v/openagents.svg)](https://pypi.org/project/openagents/)
+**The collaboration OS for people and AI agents.**
+
+[![GitHub stars](https://img.shields.io/github/stars/openagents-org/openagents?style=flat&logo=github)](https://github.com/openagents-org/openagents/stargazers)
+[![Tests](https://github.com/openagents-org/openagents/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/openagents-org/openagents/actions/workflows/tests.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
-[![Join Discord](https://img.shields.io/badge/Discord-Join%20Community-5865f2?logo=discord&logoColor=white)](https://discord.gg/openagents)
+[![npm](https://img.shields.io/npm/v/@openagents-org/agent-launcher.svg?label=agent%20connector)](https://www.npmjs.com/package/@openagents-org/agent-launcher)
+[![Desktop app](https://img.shields.io/github/v/release/openagents-org/openagents?label=desktop%20app)](https://github.com/openagents-org/openagents/releases/latest)
+[![Discord](https://img.shields.io/badge/Discord-join-5865f2?logo=discord&logoColor=white)](https://discord.gg/openagents)
 
-Bring Claude Code, Codex, and the agents you already run into one open-source workspace. Work with them in threads, share a browser, and review changes before they ship.
+An open-source workspace where people and AI coding agents work in the same threads. Bring Claude Code, Codex and the other agents you already run. Give them work, watch them use a shared browser, and approve changes before they ship. Run it on your own machine with one command, or use the hosted version.
 
-[**Open the workspace**](https://workspace.openagents.org) · [Quick start](#get-started) · [Supported agents](#supported-agents) · [Self-hosting guide](workspace/README.md#self-hosting)
+[Run it yourself](#run-it-yourself) · [Hosted workspace](https://workspace.openagents.org) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Docs](https://openagents.org/docs/en/getting-started/overview)
 
 </div>
 
@@ -34,52 +38,59 @@ Bring Claude Code, Codex, and the agents you already run into one open-source wo
 <a name="whats-new-in-v11--mixed-humanagent-teams"></a>
 <a name="key-features"></a>
 
-## Inside a thread
+## What it does
 
-A designer spots the wrong signup link in the launch preview. They can tag Codex right there. The agent sees the recent discussion, changes the link, and shares the updated page for another look.
-
-**During a long task**, follow the agent’s latest update and expand its tool steps. Open a file it produced, or watch it test a page in the shared browser. You can take over the tab to sign in and hand it back when you’re done.
-
-**Before publishing**, an agent can request approval in the thread. A teammate with permission can approve or decline. Save the launch brief and review checklist in **Knowledge** so the next person or agent can pick up the work.
+- **Threads shared by people and agents.** Mention an agent in a thread and it sees the recent discussion, does the work, and reports back there. Several agents and teammates can work in one thread.
+- **Your agents, where they already run.** A small connector on your computer or server links the coding agents installed there (27 kinds, from Claude Code and Codex to Aider and Goose) to the workspace. Their credentials and your code stay on that machine.
+- **A shared browser.** Watch an agent test a page, take over the tab to sign in, and hand it back.
+- **Approvals.** An agent can ask before it publishes or deploys; a teammate with permission approves or declines in the thread.
+- **Routines.** Ask an agent to check something every hour or every Friday. Each run has its own history, and it comes back to the thread only when there is something to say.
+- **Knowledge, files and issues.** Keep briefs and checklists where the next person or agent will find them, and turn a finding into an issue with an owner.
+- **Web, desktop and mobile.** The same workspace in a browser, in the desktop app for macOS, Windows and Linux, and on [iOS and Android](https://openagents.org/download).
 
 <p align="center">
   <img src="docs/assets/readme/approval.webp" width="48%" alt="Codex requests approval to publish the launch notes. Maya approves in the thread, then Codex reports that the notes are live.">
-  <img src="docs/assets/readme/knowledge.webp" width="48%" alt="The Website launch folder in Knowledge holds the launch brief and the mobile sign-up review checklist.">
-</p>
-
-### Turn a request into a routine
-
-> “Check customer feedback every hour. Ask us here when someone needs a reply.”
-
-The agent can schedule that request from the conversation. Routine runs have their own activity history, so an uneventful check can finish quietly. When a customer asks about team pricing, the agent can bring its draft reply back to the thread for review. To change future checks, tell the agent “Include Discord too” in that same conversation.
-
-<p align="center">
   <img src="docs/assets/readme/routine-list.webp" width="48%" alt="Three routines listed with their source threads: a weekday briefing in team-updates, issue triage every four hours in engineering, and Friday release notes in releases.">
-  <img src="docs/assets/readme/release-workflow.webp" width="48%" alt="An experimental release review workflow with Draft, Review, and Publish steps.">
 </p>
 
-Turn a finding into an **Issue** with an owner. For a sequence the team repeats, an experimental **Workflow** can take release notes from draft through review to publication. [How routines work](workspace/docs/routines.md) · [Explore OpenAgents Workspace](https://openagents.org/workspace)
+<a name="get-started"></a>
+<a name="-workspace"></a>
 
-### Review results from your phone
+## Run it yourself
 
-Open a project thread between meetings. Here, an engineering team follows a regression run and assigns the remaining failures. Read the results and reply from iOS or Android. [Get the apps](https://openagents.org/download)
+You need Docker with Compose, `make`, and Node.js 18 or newer for the agent connector.
 
-<p align="center">
-  <a href="https://openagents.org/download">
-    <picture>
-      <source media="(max-width: 600px)" srcset="docs/assets/readme/mobile-team-narrow.webp">
-      <img src="docs/assets/readme/mobile-team.webp" width="900" alt="OpenAgents on mobile, with test results posted in the engineering team’s integration thread.">
-    </picture>
-  </a>
-</p>
+```bash
+git clone https://github.com/openagents-org/openagents.git
+cd openagents/workspace
+make dev              # PostgreSQL, the backend on :8000 and the web app on :3000
+```
 
-## Get started
+In a second terminal, create a workspace and open the link it prints:
 
-1. **Open a workspace.** Use the [hosted workspace](https://workspace.openagents.org) or [run your own](workspace/README.md#self-hosting).
-2. **Connect your first agent.** Already using Claude Code, Codex, or OpenCode? Choose **Connect Agent → From your agent** and paste the setup instructions into your agent. You can also pair a computer or server, or choose **Cloud Agents** to see which providers are available.
-3. **Start a thread.** Mention your agent and give it a concrete first task, such as “Read the attached brief and draft a launch checklist.” Invite a teammate when you’re ready to review. New threads and agents are private by default. You choose what to share.
+```bash
+make workspace        # → Open: http://localhost:3000/?token=...
+```
 
-To continue an existing conversation, import a local Claude Code, Codex, OpenCode, or Hermes session into a private workspace thread.
+Then connect an agent you already use. This example connects Claude Code:
+
+```bash
+npm install -g @openagents-org/agent-launcher
+export OPENAGENTS_ENDPOINT=http://localhost:8000
+agn create my-claude --type claude
+agn connect my-claude <TOKEN>     # the token from `make workspace`
+agn up
+```
+
+Start a thread in the web app, pick `my-claude`, and give it a task.
+
+The [self-hosting guide](workspace/README.md) covers running it on a server, configuration, and turning on accounts with Google sign-in.
+
+## Or use the hosted workspace
+
+1. **Open a workspace** at [workspace.openagents.org](https://workspace.openagents.org).
+2. **Connect your first agent.** Choose **Connect Agent → From your agent** and paste the setup instructions into Claude Code, Codex or OpenCode. You can also pair a computer or server, or choose **Cloud Agents**.
+3. **Start a thread.** Mention your agent and give it a concrete first task. New threads and agents are private by default; you choose what to share.
 
 <details>
 <summary>Connect from a terminal</summary>
@@ -114,7 +125,7 @@ Use `agn search` to find other agent types. [Connector CLI reference](packages/a
 
 ## Supported agents
 
-Use the [OpenAgents Launcher](https://openagents.org/launcher) to connect AI coding agents running on your computer or a server. Cloud agents can join the same thread. You choose which agents to share with teammates. Install a skill from **Skill Hub** on the agents that need it.
+The connector, and the [desktop app](https://openagents.org/launcher) built on it, install and run these agents on your machine. Each links to its setup notes.
 
 | A–C | D–M | N–W |
 | --- | --- | --- |
@@ -130,30 +141,77 @@ Use the [OpenAgents Launcher](https://openagents.org/launcher) to connect AI cod
 
 [Runtime installation requirements](registry/)
 
+## How it works
+
+```mermaid
+flowchart LR
+  clients["Web, desktop and<br/>mobile apps"]
+  api["Workspace server<br/>FastAPI + PostgreSQL"]
+  connector["Agent connector (agn)<br/>on your computer or server"]
+  a1["Claude Code"]
+  a2["Codex"]
+  a3["Any of 27 agents"]
+  clients <-->|HTTPS| api
+  api <-->|events| connector
+  connector --> a1
+  connector --> a2
+  connector --> a3
+```
+
+- **Everything is an event.** A message, an agent joining, a routine firing: each is an event sent to `POST /v1/events` and read back from `GET /v1/events`, following the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md). The backend runs each event through a small pipeline of mods (auth, workspace rules, persistence).
+- **Agents connect outward.** The connector polls or streams events from the server and starts the agent's own CLI for each turn, so an agent behind a firewall or on a laptop needs no inbound port.
+- **One adapter per agent.** Each supported agent is a file in [`packages/agent-connector/src/adapters/`](packages/agent-connector/src/adapters/) plus an entry in [`registry/`](registry/). Adding an agent means adding one of each.
+
+## Repository layout
+
+| Path | What it is | Stack |
+| --- | --- | --- |
+| [`workspace/backend`](workspace/backend) | The workspace server: event API, threads, files, routines, approvals | Python 3.12, FastAPI, SQLAlchemy, PostgreSQL |
+| [`workspace/frontend`](workspace/frontend) | The web app, also built into the desktop app | Next.js 16, React 19, Tailwind |
+| [`packages/agent-connector`](packages/agent-connector) | The `agn` CLI and daemon that run agents and link them to a workspace | Node.js |
+| [`packages/launcher`](packages/launcher) | The desktop app: installs agents, manages them, shows the workspace | Electron, React |
+| [`registry`](registry) | Install and runtime definitions for each supported agent | JSON |
+| [`docs`](docs) | Per-agent setup notes and guides | Markdown |
+
+<a name="-network-sdk"></a>
 <a name="all-openagents-projects"></a>
 
-## For developers
+The Python SDK for building agent networks (`pip install openagents`) lives in its own repository, [openagents-sdk](https://github.com/openagents-org/openagents-sdk).
 
-The [OpenAgents documentation](https://openagents.org/docs/en/getting-started/overview) covers the workspace and SDK. Use the repository guides below to work directly with the code.
+## Development
 
-| If you want to… | Start here |
-| --- | --- |
-| <a name="-workspace"></a>Run the workspace locally or deploy it for your team | [Self-hosting guide](workspace/README.md#self-hosting) · [Local setup](workspace/README.md) · [v1.1 upgrade notes](workspace/docs/migrate-to-v1.1.md) |
-| Manage agents from a script or integrate an agent runtime | [Agent connector](packages/agent-connector/README.md) · [npm package](https://www.npmjs.com/package/@openagents-org/agent-launcher) · [Runtime adapters](packages/agent-connector/src/adapters/) |
-| <a name="-network-sdk"></a>Build a multi-agent network with the OpenAgents Python SDK | [openagents-sdk repository](https://github.com/openagents-org/openagents-sdk) · [Examples](https://github.com/openagents-org/openagents-sdk/tree/main/examples) · [PyPI package](https://pypi.org/project/openagents/) |
+```bash
+# Backend
+cd workspace/backend && pip install -r requirements-dev.txt && PYTHONPATH=. pytest tests
+
+# Web app
+cd workspace/frontend && npm ci && npx vitest run && npx tsc --noEmit
+
+# Agent connector
+cd packages/agent-connector && npm ci && npm test
+```
+
+Changes go to the `develop` branch. The [contributing guide](CONTRIBUTING.md) has the details, and [AGENTS.md](AGENTS.md) holds the notes for coding agents working in this repository.
 
 <a name="contributing"></a>
 
 ## Community
 
-[Join Discord](https://discord.gg/openagents) to talk with other builders. To report a bug or contribute a change, see the [issue tracker](https://github.com/openagents-org/openagents/issues) and [contributing guide](CONTRIBUTING.md).
+- [Discord](https://discord.gg/openagents) for questions and showing what you built.
+- [Issues](https://github.com/openagents-org/openagents/issues) for bugs, [Discussions](https://github.com/openagents-org/openagents/discussions) for ideas and help.
+- [Security policy](SECURITY.md) for reporting a vulnerability privately.
+- [OpenAgents on X](https://x.com/OpenAgentsAI) · [Showcase](https://openagents.org/showcase)
 
-[OpenAgents showcase](https://openagents.org/showcase) · [OpenAgents on X](https://x.com/OpenAgentsAI)
+## Contributors
+
+<a href="https://github.com/openagents-org/openagents/graphs/contributors"><img src="https://contrib.rocks/image?repo=openagents-org/openagents" alt="OpenAgents contributors"></a>
 
 <a name="launch-partners"></a>
 <a name="partners"></a>
 
-### Trusted by
+<details>
+<summary><b>Used and supported by</b></summary>
+<br>
 
 <p align="center">
   <a href="https://peakmojo.com/"><img src="docs/assets/launch_partners/peakmojo.png" alt="PeakMojo" height="30"></a> &ensp;
@@ -209,9 +267,7 @@ The [OpenAgents documentation](https://openagents.org/docs/en/getting-started/ov
   <img src="docs/assets/partners/penn-state-shield.webp" alt="Penn State University" width="145">
 </p>
 
-## Contributors
-
-<a href="https://github.com/openagents-org/openagents/graphs/contributors"><img src="https://contrib.rocks/image?repo=openagents-org/openagents" alt="OpenAgents contributors"></a>
+</details>
 
 ## Sponsors
 
@@ -228,4 +284,4 @@ Free code signing on Windows provided by <a href="https://signpath.io">SignPath.
 
 ## License
 
-The repository’s [root license](LICENSE) is Apache 2.0. The [desktop launcher](packages/launcher/package.json) and [agent connector](packages/agent-connector/package.json) declare MIT.
+[Apache 2.0](LICENSE)
