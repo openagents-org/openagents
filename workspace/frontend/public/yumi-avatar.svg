@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Yumi">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f6fe8"/><stop offset="1" stop-color="#10c9bb"/></linearGradient>
+    <clipPath id="c"><rect width="256" height="256"/></clipPath>
+  </defs>
+  <rect width="256" height="256" fill="url(#g)"/>
+  <g clip-path="url(#c)">
+    <path d="M128 66 204 196H52Z" fill="#fff" stroke="#fff" stroke-width="44" stroke-linejoin="round"/>
+    <circle cx="106" cy="146" r="9" fill="#12305c"/>
+    <circle cx="150" cy="146" r="9" fill="#12305c"/>
+    <rect x="116" y="169" width="24" height="6" rx="3" fill="#12305c"/>
+  </g>
+</svg>

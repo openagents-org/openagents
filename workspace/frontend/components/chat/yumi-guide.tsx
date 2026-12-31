@@ -53,7 +53,7 @@ export function YumiGuide({ showSetup, canStartThread, onSetupChoice }: {
       {collapsed && (
         <CollapsibleTrigger asChild>
           <Button variant="ghost" size="sm" className="w-full justify-start rounded-none px-4 text-xs font-normal text-muted-foreground lg:px-8">
-            <img src="/yumi-avatar.png" alt="" className="size-4 rounded-full object-cover" draggable={false} />
+            <img src="/yumi-avatar.svg" alt="" className="size-4 rounded-full object-cover" draggable={false} />
             <span className="truncate">{t('yumiGuide.collapsedHint')}</span>
             <ChevronDown className="ml-auto" />
           </Button>
@@ -62,7 +62,7 @@ export function YumiGuide({ showSetup, canStartThread, onSetupChoice }: {
       <CollapsibleContent>
         <div className="mx-auto w-full max-w-3xl px-4 py-3 lg:px-8 xl:max-w-4xl 2xl:max-w-6xl">
           <div className="flex items-center gap-2">
-            <img src="/yumi-avatar.png" alt="" className="size-5 rounded-full object-cover" draggable={false} />
+            <img src="/yumi-avatar.svg" alt="" className="size-5 rounded-full object-cover" draggable={false} />
             <p className="min-w-0 flex-1 text-sm font-medium">{t('yumiGuide.title')}</p>
             <CollapsibleTrigger asChild>
               <Button variant="ghost" size="xs" className="shrink-0 text-muted-foreground">
