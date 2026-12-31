@@ -114,6 +114,7 @@ describe('ClaudeAdapter._formatClaudeError', () => {
       'API Error: 400 {"error":{"type":"invalid_request_error","message":"max_tokens: 64000 is too large"}}',
     ]) assert.match(adapter._formatClaudeError(s), /^Claude error: /, s);
     for (const s of ['API Error: 400 Invalid API key', 'API Error: 400 {"error":{"message":"Invalid or expired API key"}}',
+      'API Error: 400 {"error":{"code":"invalid_api_key","message":"Incorrect API key provided"}}', 'API Error: 503 invalid_token',
       'API Error: 400 Invalid user API key', 'API Error: 500 upstream returned 401 Unauthorized', 'API Error: 401 nope', 'API Error: 500 无效的令牌']) {
       assert.match(adapter._formatClaudeError(s), /^Claude authentication failed: /, s);
     }

@@ -2113,7 +2113,7 @@ class CodexAdapter extends BaseAdapter {
     // about why the run failed.
     const logged = codexStderrLines(stderr)
       .filter((l) => {
-        if (/rmcp::/.test(l)) return false;
+        if (/rmcp::/.test(l) || isHarmlessRecord(l)) return false;
         const record = CODEX_LOG_RECORD.exec(l);
         return !record || record[1] === 'ERROR';
       })

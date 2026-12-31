@@ -2594,7 +2594,7 @@ class OpenCodeAdapter extends BaseAdapter {
       category = 'model_not_found';
     } else if (has(/no provider|provider not configured|not configured|no model configured|no providers|missing provider/)) {
       category = 'provider_not_configured';
-    } else if (has(/econnrefused|enotfound|etimedout|eai_again|network|fetch failed|cannot connect to api|unable to connect\. is the computer able to access|socket hang|connection (refused|reset|error)|getaddrinfo|\bdns\b/)) {
+    } else if (has(/econnrefused|enotfound|etimedout|eai_again|network|fetch failed|cannot connect to api|socket hang|connection (refused|reset|error)|getaddrinfo|\bdns\b/)) {
       category = 'network_error';
     } else if (has(/\b5\d\d\b|server error|internal server|bad gateway|service unavailable|gateway timeout|server is busy|system is busy|系统繁忙|服务繁忙|đang bận/)
       // A relay that was reached and then cut the reply off: "Upstream

@@ -1433,7 +1433,7 @@ class ClaudeAdapter extends BaseAdapter {
     // Bedrock 400 read as a failed sign-in (daily errors dashboard, 2026-12-29).
     const status = (/\bAPI Error:\s*(\d{3})\b/i.exec(raw) || [])[1];
     const refusedKey = status && status !== '401' && status !== '403'
-      ? /authenticate|\b40[13] (?:unauthorized|forbidden)\b|\binvalid(?!_request)[^\n"]{0,30}\b(?:[a-z-]*api[ _-]?)?(?:token|key)\b|无效的?\s*(令牌|密钥|key)/i
+      ? /authenticate|authentication_error|invalid_(?:x_)?(?:api_?key|token)\b|incorrect api key|api key not valid|\b40[13] (?:unauthorized|forbidden)\b|\binvalid(?!_request)[^\n"]{0,30}\b(?:[a-z-]*api[ _-]?)?(?:token|key)\b|无效的?\s*(令牌|密钥|key)/i
       : /\b40[13]\b|authenticate|invalid.*(token|key|api)|无效的?\s*(令牌|密钥|key)/i;
     if (refusedKey.test(raw)) {
       return `Claude authentication failed: ${msg}\n\n` +

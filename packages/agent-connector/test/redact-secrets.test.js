@@ -104,7 +104,7 @@ describe('redactSecrets — a sentence about a credential', () => {
   });
 
   it('still masks a value, listed word or not', () => {
-    for (const s of ['token: could', 'password=is', 'token hunter2', 'API_KEY: 400', 'bearer 40012345', 'token bearer abc123', 'token "or"', 'password is hunter2', 'bearer token is abcdefg12']) {
+    for (const s of ['token: could', 'password=is', 'token hunter2', 'API_KEY: 400', 'bearer 40012345', 'token bearer abc123', 'token "or"', 'password is hunter2', 'bearer token is abcdefg12', 'token is "correcthorse"']) {
       assert.match(redactSecrets(s), /\[REDACTED\]/, s);
     }
   });

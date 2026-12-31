@@ -72,7 +72,7 @@ describe('OpenCode — the provider\'s own explanation', () => {
   it('reads a provider it cannot connect to as a network failure', () => {
     const cls = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?' });
     assert.equal(cls.category, 'network_error');
-    const outage = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'MCP server figma: Unable to connect\nError: 503 Service Unavailable' });
+    const outage = OpenCodeAdapter._classifyFailure({ code: 1, stderr: 'MCP server figma: Unable to connect. Is the computer able to access the url?\nError: 503 Service Unavailable' });
     assert.equal(outage.category, 'provider_server_error');
   });
 });

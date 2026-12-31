@@ -636,6 +636,9 @@ describe('Codex — daily errors dashboard, 2026-12-31', () => {
       + `${T} ERROR codex_core::tools::router: error=exec_command failed: 403`;
     assert.equal(CodexAdapter._failureDetail({ stderr: tools, exitCode: 1 }), 'codex exited with code 1');
     assert.equal(CodexAdapter._serviceRefused({ stderr: tools }), false);
+    // Nor as evidence of a lost connection.
+    const timedOut = `${T} ERROR codex_core::tools::router: error=exec_command failed: request timed out`;
+    assert.equal(CodexAdapter._failureDetail({ stderr: timedOut, exitCode: 1 }), 'codex exited with code 1');
     assert.match(CodexAdapter._failureDetail({ stderr: `${T} ERROR codex_core::session: stream broke\n${tools}`, exitCode: 1 }), /^stream broke/);
   });
 

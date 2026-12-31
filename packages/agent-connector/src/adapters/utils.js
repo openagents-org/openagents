@@ -243,7 +243,8 @@ function redactSecrets(s, secrets) {
     .replace(/(authorization|api[_-]?key|x-api-key|token|bearer|secret|password|passwd)(["'\s:=]+)(?:(?:bearer|basic|token)[ \t]+)?([^\s"',}]+)/gi,
       (m, k, sep, value) => (isPlainWord(k, sep, value) ? m : `${k}${sep}[REDACTED]`))
     // "password is hunter2": the word after "is" is the value when it holds a
-    // digit.
+    // digit, or is quoted.
+    .replace(/\b(token|secret|password|passwd|api[_-]?key)(\s+(?:is|was)\s+)(["'])[^"'\n]{4,}\3/gi, '$1$2$3[REDACTED]$3')
     .replace(/\b(token|secret|password|passwd|api[_-]?key)(\s+(?:is|was)\s+)(?=[^\s"',}]*\d)[^\s"',}]{6,}/gi, '$1$2[REDACTED]')
     // A Basic credential quoted without its header name. Base64 has no shape
     // of its own, so this wants padding or some length before it believes it.
