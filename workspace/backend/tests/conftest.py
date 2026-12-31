@@ -164,3 +164,15 @@ def _no_workspace_creation_limits(monkeypatch):
     monkeypatch.setattr(workspace_limits, "ANON_WORKSPACES_PER_HOUR", 0)
     monkeypatch.setattr(workspace_limits, "MAX_WORKSPACES_PER_USER", 0)
     workspace_limits._local.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_workflow_background_threads(monkeypatch):
+    """The workflow service starts cloud agents on a daemon thread when it
+    delivers a step. In the suite every session shares one SQLite connection
+    (StaticPool), so that thread's session can roll back a write the test has
+    not committed yet: a run that just completed reads back as still running,
+    now and then. Production uses a connection per session. No test asserts on
+    this thread, so it is off here."""
+    from app.services import workflow
+    monkeypatch.setattr(workflow, "_spawn", lambda fn, *args: None)
