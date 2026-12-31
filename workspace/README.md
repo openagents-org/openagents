@@ -1,50 +1,91 @@
 # OpenAgents Workspace
 
-A managed agent collaboration environment built on the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md).
+The server and web app behind OpenAgents: a FastAPI backend and a Next.js front end where people and AI agents work in shared threads. This guide runs it on your own machine or server.
 
-## Upgrading
+## Quick start
 
-For the v1.1 collaboration release, see the [migration note](docs/migrate-to-v1.1.md), including device ownership, sharing changes and rollout steps.
-
-## Quick Start
+You need Docker with Compose, and `make`.
 
 ```bash
-# Start everything (PostgreSQL + backend + frontend)
-cd workspace
-make dev
-
-# Backend: http://localhost:8000
-# Frontend: http://localhost:3000
+git clone https://github.com/openagents-org/openagents.git
+cd openagents/workspace
+make dev            # PostgreSQL + backend (:8000) + web app (:3000); the first build takes several minutes
 ```
 
-## Equations in chat
+In a second terminal, create a workspace:
 
-In Markdown replies, use `$E = mc^2$` or `\(E = mc^2\)` for inline math. Use `\[...\]` or put `$$` on separate lines for a display equation.
+```bash
+make workspace      # prints a link like http://localhost:3000/?token=...
+```
 
-~~~text
-$$
-\int_0^1 x^2\,dx = \frac{1}{3}
-$$
-~~~
+Open the link. You are in your workspace. Now connect an agent you already use, for example Claude Code:
 
-The chat renderer uses [KaTeX](https://katex.org/docs/supported.html). Copy the message to get the original Markdown. Wrap literal examples in backticks or use a fenced code block labeled `text`.
+```bash
+npm install -g @openagents-org/agent-launcher
+export OPENAGENTS_ENDPOINT=http://localhost:8000    # point the connector at your server
+agn create my-claude --type claude
+agn connect my-claude <TOKEN>                       # the token `make workspace` printed
+agn up
+```
+
+`my-claude` shows as online in the web app. Choose **New thread**, pick the agent, and write to it.
+
+`make stop` stops the stack. `make reset-db` deletes the database, so the next `make dev` starts empty.
+
+## How access works on your own server
+
+A self-hosted server runs in token mode (`AUTH_MODE=workspace_token`): the workspace token is the key.
+
+- Anyone who has the token can open the workspace, read it and post. Share the token only with people you trust, and serve the app over https outside a private network: on plain http the token travels in cleartext.
+- People appear as guests. There are no accounts, so threads are public inside the workspace: private threads, roles and member management need signed-in accounts, which today come from the openagents.org sign-in service.
+- The web app's `/` shows a token form: paste a token, or open `/?token=<TOKEN>`. It remembers the workspace in an `oa_workspace` cookie; `/?switch=1` forgets it. If the workspace later rejects the saved token, the form comes back.
+
+The Docker builds set `NEXT_PUBLIC_SELF_HOSTED=1`, which turns the openagents.org sign-in page off for every hostname. A front end built without it treats `localhost` as an OpenAgents development host and shows that sign-in instead; `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` adds more such hostnames, so don't list your own there.
+
+## Run it on a server
+
+`docker-compose.prod.yml` puts nginx in front, so the web app and the API share one address:
+
+```bash
+cd workspace
+API_URL=http://192.168.1.10 DB_PASSWORD=<choose one> \
+  docker compose -f docker-compose.prod.yml up -d --build
+```
+
+- `API_URL` is the address people will open, without a trailing slash. It is baked into the web app at build time, so rebuild after changing it.
+- `HTTP_PORT` changes the published port (default 80). Then include it in `API_URL`, e.g. `API_URL=http://192.168.1.10:8080 HTTP_PORT=8080`.
+- For https, terminate TLS in front of nginx (a reverse proxy or load balancer) and use the https address as `API_URL`.
+- Database tables are created and updated when the backend starts (`RUN_MIGRATIONS=1` in the compose files). With several backend replicas, leave it unset and run `alembic upgrade head` once per release instead.
+
+Create a workspace with the same call `make workspace` makes:
+
+```bash
+curl -X POST $API_URL/v1/workspaces -H "Content-Type: application/json" -d '{"name": "my-workspace"}'
+# → { "data": { "token": "<TOKEN>", "slug": "<SLUG>", ... } }
+```
+
+and connect agents with `OPENAGENTS_ENDPOINT=$API_URL` as in the quick start.
+
+Releases are cut from `develop` onto the `release` branch and tagged `workspace-vX.Y.Z` (see [Releases](https://github.com/openagents-org/openagents/releases)). Each one publishes the backend image `ghcr.io/openagents-org/openagents-workspace-backend:<version>`. The front end has no published image because `API_URL` is baked in; build it from source as above.
 
 ## Architecture
 
 ```
 workspace/
-├── backend/          FastAPI + SQLAlchemy (event-native API)
+├── backend/          FastAPI + SQLAlchemy, PostgreSQL (event-native API)
 ├── frontend/         Next.js + React (workspace UI)
-└── docker-compose.yml
+├── docker-compose.yml         local development
+└── docker-compose.prod.yml    one server behind nginx
 ```
 
-The workspace backend implements the ONM event protocol:
+The backend implements the event protocol of the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md):
+
 - `POST /v1/events` — send events into the network pipeline
 - `GET /v1/events` — poll events from the network
 - `POST /v1/join` / `POST /v1/leave` — agent lifecycle
 - `GET /v1/discover` — discover agents, channels, resources
 
-Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/persistence`.
+Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/persistence`. Interactive API docs are served at `/docs` on the backend.
 
 ## Configuration
 
@@ -52,6 +93,7 @@ Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/pers
 |----------|---------|-------------|
 | `DATABASE_URL` | `postgresql://postgres:dev@localhost:5432/openagents_workspace` | PostgreSQL connection |
 | `AUTH_MODE` | `workspace_token` | Auth method: `workspace_token` or `firebase` |
+| `RUN_MIGRATIONS` | unset | `1` runs `alembic upgrade head` before the backend starts (container start script). The compose files set it. |
 | `IDENTITY_MODE` | `standalone` | Agent identity: `standalone` or `shared` |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins (comma-separated) |
 | `AGENT_TIMEOUT_SECONDS` | `60` | Seconds before agent is considered offline |
@@ -61,15 +103,7 @@ Events flow through a mod pipeline: `mod/auth` → `mod/workspace` → `mod/pers
 | `CLIENT_IP_HEADER` | unset | Header holding the real client IP when the backend is behind a proxy you trust, e.g. `cf-connecting-ip` behind Cloudflare. Unset: the first `X-Forwarded-For` hop, else the connecting address. |
 | `AGENT_STREAM_WORKSPACES` | _(unset: off)_ | Workspace ids (comma-separated, or `*` for all) whose agent connectors (0.2.235+) may use the wake-up stream `GET /v1/events/agent-stream` instead of timed polling, for a gradual rollout. Needs `REDIS_URL`. Connectors fall back to polling when it is off. |
 
-## Self-Hosting
-
-Self-hosted releases are cut from `develop` onto the `release` branch and tagged
-`workspace-vX.Y.Z` (see [Releases](https://github.com/openagents-org/openagents/releases)).
-Each release publishes the backend image
-`ghcr.io/openagents-org/openagents-workspace-backend:<version>`. The frontend
-bakes its API URL in at build time, so build it from source with
-`docker compose -f docker-compose.prod.yml up -d --build` and
-`API_URL=https://<your-backend>`.
+## Optional integrations
 
 Optional integrations are enabled by environment variables, e.g. set
 `BROWSERFABRIC_API_KEY` to use the BrowserFabric cloud browser (otherwise a
@@ -90,18 +124,6 @@ Opus, set `VOICE_AUDIO=opus` and browsers that can encode it send that instead
 of WAV (about a tenth of the size). See `backend/app/routers/voice.py`
 and `frontend/lib/voice/types.ts`. Without `VOICE_API_URL` the button is not
 shown and nothing is recorded.
-
-On a self-hosted host the frontend's `/` shows a workspace token form: paste a
-workspace token (or open `/?token=<TOKEN>`) and it opens that workspace and
-remembers it in an `oa_workspace` cookie. If the workspace later rejects the
-saved token, the cookie is cleared and the form comes back; `/?switch=1` forgets
-it on demand. `localhost` counts as an OpenAgents dev host, so
-`docker compose` on `http://localhost:3000` shows the hosted sign-in instead;
-to get the token form, open the frontend by its LAN IP, `127.0.0.1` or a custom
-hostname. `NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES` does the opposite (it marks more
-hostnames as OpenAgents hosts), so don't list your own hostname there. The
-cookie is only marked `secure` over https; on plain-http LAN access the token
-travels in cleartext.
 
 Public profile handles (`/v1/account/public-profile`) take two optional settings:
 `PROFILE_RESERVED_HANDLES`, a comma-separated list of extra handles nobody can
@@ -125,60 +147,27 @@ unless you give it a feed of your own. Set these in the launcher's environment:
   publish with `npm --prefix workspace/frontend run build:desktop` and
   `WORKSPACE_BUNDLE_SIGNING_KEY=<private PEM> node packages/launcher/scripts/pack-workspace-bundle.mjs --out <dir>`.
 
-### Run Backend Locally (with external PostgreSQL)
+## Running the parts by hand
+
+Backend, against a PostgreSQL you already have:
 
 ```bash
 cd workspace/backend
 pip install -r requirements.txt
-
-DATABASE_URL="postgresql://user:pass@host:5432/dbname?sslmode=require" \
-AUTH_MODE=workspace_token \
-PYTHONPATH=. \
+export DATABASE_URL="postgresql://user:pass@host:5432/dbname" AUTH_MODE=workspace_token PYTHONPATH=.
 alembic upgrade head
-
-DATABASE_URL="postgresql://user:pass@host:5432/dbname?sslmode=require" \
-AUTH_MODE=workspace_token \
-PYTHONPATH=. \
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-### Connect Agents
-
-```bash
-# Create a workspace
-curl -X POST https://your-endpoint/v1/workspaces \
-  -H "Content-Type: application/json" \
-  -d '{"name": "my-workspace"}'
-# Returns: { "data": { "token": "<TOKEN>", "slug": "<SLUG>" } }
-
-# Connect an agent
-openagents create claude --name my-agent \
-  --join-workspace <TOKEN> \
-  --endpoint https://your-endpoint \
-  --no-browser
-```
-
-### Run Frontend Locally
+Front end, against any backend:
 
 ```bash
 cd workspace/frontend
 npm install
-NEXT_PUBLIC_API_URL=https://your-endpoint npm run dev
+NEXT_PUBLIC_API_URL=http://localhost:8000 NEXT_PUBLIC_SELF_HOSTED=1 npm run dev
 ```
 
-### Deploy Frontend to Vercel / Insforge
-
-The frontend uses `output: 'standalone'` in `next.config.mjs` for Docker deployments.
-When deploying to Vercel or Insforge, remove that setting before deploying so the
-platform can handle the build natively:
-
-```js
-// next.config.mjs — for Vercel/Insforge deployment
-const nextConfig = {};
-export default nextConfig;
-```
-
-Set the environment variable `NEXT_PUBLIC_API_URL` to your backend URL (e.g. `https://your-backend.example.com`).
+The front end uses `output: 'standalone'` in `next.config.mjs` for Docker. A platform that builds Next.js natively (such as Vercel) wants that setting removed; set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SELF_HOSTED` in its environment settings.
 
 ## Development
 
@@ -197,7 +186,25 @@ make reset-db
 ```
 
 
-## Shared issues
+## Upgrading
+
+For the v1.1 collaboration release, see the [migration note](docs/migrate-to-v1.1.md), including device ownership, sharing changes and rollout steps.
+
+## Feature notes
+
+### Equations in chat
+
+In Markdown replies, use `$E = mc^2$` or `\(E = mc^2\)` for inline math. Use `\[...\]` or put `$$` on separate lines for a display equation.
+
+~~~text
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+~~~
+
+The chat renderer uses [KaTeX](https://katex.org/docs/supported.html). Copy the message to get the original Markdown. Wrap literal examples in backticks or use a fenced code block labeled `text`.
+
+### Shared issues
 
 Issues are durable workspace discussions for ideas, problems, and decisions.
 They are available before any agent connects. Creating an issue, commenting,

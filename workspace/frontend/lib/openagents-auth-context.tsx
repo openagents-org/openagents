@@ -44,8 +44,14 @@ interface OpenAgentsAuthContextValue {
 // NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES (comma-separated, build-time) adds more —
 // a preview or staging deployment on its own domain is still *our* app and
 // must get the login gate, not the third-party landing page.
+//
+// NEXT_PUBLIC_SELF_HOSTED=1 (build-time; the docker-compose files set it) is a
+// build for your own server: no host is ours unless listed above, so
+// `localhost` opens the workspace token form instead of the openagents.org
+// sign-in, which a self-hosted server cannot use.
+const SELF_HOSTED = process.env.NEXT_PUBLIC_SELF_HOSTED === '1';
 const OPENAGENTS_HOSTNAMES = [
-  'workspace.openagents.org', 'workspace-preview.openagents.org', 'localhost', 'workspace',
+  ...(SELF_HOSTED ? [] : ['workspace.openagents.org', 'workspace-preview.openagents.org', 'localhost', 'workspace']),
   ...(process.env.NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES || '')
     .split(',').map((h) => h.trim()).filter(Boolean),
 ];
