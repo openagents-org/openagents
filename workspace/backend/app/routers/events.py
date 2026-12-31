@@ -29,6 +29,7 @@ from app.pipeline_factory import pipeline
 from app.response import ResponseCode, json_response, success_response
 from app.routers.network import _verify_workspace_access, _workspace_filter
 from app.services.unread_window import unread_cutoff_ms
+from app.services import user_presence
 from app.services.read_state import stream_allows as read_state_stream_allows
 from app.services.poll_queries import POLL_PREFIXES, dm_generation, event_type_filter, poll_generation, resume_cursor, stream_head, workspace_types_matching
 from openagents.core.onm_events import Event
@@ -521,6 +522,10 @@ def send_event(
         "visibility": getattr(getattr(result, "visibility", None), "value", None)
         or str(getattr(result, "visibility", None) or body.visibility or "channel"),
     }
+    if result.type in user_presence.TYPES:
+        user_presence.record(str(workspace.id), event_snapshot)
+    if result.type == user_presence.HEARTBEAT:
+        return success_response(event_snapshot)
     background_tasks.add_task(fanout_for_event, str(workspace.id), event_snapshot)
 
     # Slack-like person notifications: a DM to a person, or an @mention of a
@@ -930,6 +935,12 @@ def poll_events(
     workspace_id, err, legacy_machine, resolved_workspace = _resolve_and_auth_cached(db, network, x_workspace_token, authorization)
     if err is not None:
         return err
+
+    # The browser requests a current snapshot, never a history cursor.
+    if (type == "workspace.user" and sort == "desc"
+            and not any((after, before, channel, target, target_agents, member,
+                         conversation, search, exclude_message_types))):
+        return success_response(user_presence.snapshot(workspace_id, limit))
 
     # `search` is a substring match over the payload with no usable index, so
     # it is only served inside one thread or conversation. Across a whole

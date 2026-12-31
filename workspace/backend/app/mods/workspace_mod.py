@@ -536,6 +536,12 @@ async def _handle_channel_create(event: Event, ctx: PipelineContext) -> Optional
     _owner = (payload.get("owner_email") or "").strip().lower() or None
     if _owner and "@" not in _owner:
         _owner = None
+    # A private thread admits people by account. Someone who opened the
+    # workspace with its token alone (a self-hosted server without sign-in)
+    # has none, so a private thread they asked for would refuse their own
+    # first message. It is created public instead.
+    if _vis == "private" and event.source.startswith("human:") and not _creator_email and not _owner:
+        _vis = "public"
     if _owner is None and _human_creator:
         _owner = _creator_email
     _pci = payload.get("participants_can_invite")
@@ -2702,7 +2708,18 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
     conversation_targets = director_targets if director_targets is not None else await _conversation_targets(
         event, channel, db, workspace, [n for n in known_agents if n not in protected]
     )
-    stopped = event.source.startswith("openagents:") and _agent_chat_stopped(db, workspace, channel)
+    # A passive reply with no lead mention already has no targets. Likewise a
+    # lone sender cannot hand off unless it names someone or a different
+    # master/participant could receive the fallback. Reviewers must be participants.
+    from_agent = event.source.startswith("openagents:")
+    if (from_agent and conversation_targets is None and explicit is None
+            and len(real_participants) < 2
+            and all(p.agent_name == event.source.removeprefix("openagents:") for p in real_participants)
+            and not _fallback_targets(event, channel, mentions, online_names, active_agents)):
+        conversation_targets = []
+    # An explicit empty list (e.g. all recipients excluded) also ends the turn.
+    can_handoff = bool(conversation_targets) if conversation_targets is not None else explicit != []
+    stopped = from_agent and can_handoff and _agent_chat_stopped(db, workspace, channel)
     completion_routed = (
         event.source.startswith("openagents:")
         and config.COMPLETION_ROUTING_ENABLED and len(real_participants) >= 2

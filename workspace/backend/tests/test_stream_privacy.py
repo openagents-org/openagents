@@ -128,6 +128,9 @@ def _live(client, workspace, monkeypatch, published, headers):
     monkeypatch.setattr(events_mod, "LIVE_STREAM_KEEPALIVE_SECONDS", 0.05)
     monkeypatch.setattr(agent_stream.hub, "_task", None)
     agent_stream.configure_allowlist(workspace["id"])
+    # The live stream is on wherever Redis is configured; the suite has none
+    # and feeds the hub by hand below, so switch it on for this request.
+    monkeypatch.setattr(agent_stream, "_live_override", True)
     real = agent_stream.hub.subscribe_live
 
     def subscribe_live(workspace_id):

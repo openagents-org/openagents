@@ -24,7 +24,7 @@ vi.mock('@/components/agents/agent-avatar', () => ({ AgentAvatar: () => null }))
 vi.mock('./thread-privacy-control', () => ({ ThreadPrivacyControl: () => null }));
 vi.mock('./add-thread-participants', () => ({ AddThreadParticipants: () => null }));
 
-const session = { sessionId: 'thread-1', title: 'Thread', icon: '🚀', ownerEmail: 'alice@example.com' } as unknown as WorkspaceSession;
+const session = { sessionId: 'thread-1', title: 'Thread', icon: 'oa:rocket:blue', ownerEmail: 'alice@example.com' } as unknown as WorkspaceSession;
 let root: Root;
 const show = (next: WorkspaceSession) => root.render(React.createElement(ThreadSettings, { session: next }));
 beforeEach(async () => {
@@ -48,29 +48,33 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 
-const icon = (value: string) => [...document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label') === value)!;
+// The icon picker opens from the icon beside the thread title.
+const openIconPicker = () => act(async () => document.querySelector<HTMLButtonElement>('[data-testid="thread-icon-button"]')!.click());
+const glyph = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="thread-icon-${name}"]`)!;
 
 it('shows a saved icon at once and stays usable while the workspace reloads', async () => {
-  expect(icon('🚀').getAttribute('data-state')).toBe('on');
-  await act(async () => icon('💡').click());
-  expect(state.workspace.setSessionIcon).toHaveBeenCalledWith('thread-1', '💡');
+  await openIconPicker();
+  expect(glyph('rocket').getAttribute('aria-checked')).toBe('true');
+  await act(async () => glyph('idea').click());
+  expect(state.workspace.setSessionIcon).toHaveBeenCalledWith('thread-1', 'oa:idea:blue');
   expect(state.workspace.refreshAgents).toHaveBeenCalledTimes(1);
-  expect(icon('💡').getAttribute('data-state')).toBe('on');
-  expect(document.querySelector<HTMLInputElement>('#thread-icon')!.value).toBe('💡');
-  expect(icon('🚀').disabled).toBe(false);
+  expect(glyph('idea').getAttribute('aria-checked')).toBe('true');
+  expect(glyph('rocket').disabled).toBe(false);
 });
 
 it('does not carry a just-saved icon over to the next thread', async () => {
-  await act(async () => icon('💡').click());
+  await openIconPicker();
+  await act(async () => glyph('idea').click());
   await act(async () => show({ ...session, sessionId: 'thread-2' }));
-  expect(icon('💡').getAttribute('data-state')).toBe('off');
-  expect(icon('🚀').getAttribute('data-state')).toBe('on');
+  expect(glyph('idea').getAttribute('aria-checked')).toBe('false');
+  expect(glyph('rocket').getAttribute('aria-checked')).toBe('true');
 });
 
 it('keeps the old icon when saving fails', async () => {
   state.workspace.setSessionIcon.mockRejectedValueOnce(new Error('Forbidden'));
-  await act(async () => icon('💡').click());
-  expect(icon('🚀').getAttribute('data-state')).toBe('on');
+  await openIconPicker();
+  await act(async () => glyph('idea').click());
+  expect(glyph('rocket').getAttribute('aria-checked')).toBe('true');
   expect(state.workspace.refreshAgents).not.toHaveBeenCalled();
 });
 

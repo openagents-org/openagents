@@ -49,7 +49,7 @@ export function inboxDestination(
   return { kind: 'thread', channel };
 }
 
-type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidden';
+type ThreadFilter = 'all' | 'starred' | 'archived' | 'dms' | 'hidden';
 
 /**
  * The thread-list tab to show beside a thread opened from the inbox: keep the
@@ -58,13 +58,12 @@ type ThreadFilter = 'all' | 'channels' | 'starred' | 'archived' | 'dms' | 'hidde
  * hidden on this device is listed only under Hidden.
  */
 export function threadFilterFor(
-  session: Pick<WorkspaceSession, 'status' | 'starred' | 'isChannel'>,
+  session: Pick<WorkspaceSession, 'status' | 'starred'>,
   current: ThreadFilter,
   hiddenHere = false,
 ): ThreadFilter {
   if (hiddenHere) return 'hidden';
   if (session.status === 'archived') return 'archived';
-  if (current === 'channels' && session.isChannel) return current;
   if (current === 'starred' && session.starred) return current;
   return 'all';
 }

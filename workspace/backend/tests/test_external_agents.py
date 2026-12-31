@@ -23,6 +23,21 @@ def session_secret(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_push_thread(monkeypatch):
+    """Keep the phone-push thread out of these tests.
+
+    A message to a person files a notification, and its push is sent from a
+    separate thread with its own session. The suite's sessions all share one
+    in-memory SQLite connection, so that thread closing its session could roll
+    back a write the request thread had not committed yet: the reply's
+    "handled" mark was lost in roughly one run in six. PostgreSQL gives every
+    session its own connection, so this is a property of the test database.
+    """
+    import app.services.notify as notify_mod
+    monkeypatch.setattr(notify_mod, "_dispatch", lambda snapshot: None)
+
+
+@pytest.fixture(autouse=True)
 def no_cloud_dispatch():
     with patch("app.services.cloud_agent.invoke_cloud_agents", new_callable=AsyncMock):
         yield

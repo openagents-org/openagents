@@ -12,6 +12,8 @@ export type DictationPhase = 'idle' | 'starting' | 'hearing' | 'working';
 export interface DictationHeard {
   transcript: string;
   at: number;
+  /** Nothing was written because no sound came from the microphone at all. */
+  noSound?: boolean;
 }
 
 export type DictationProblem = 'microphone' | 'server' | 'short' | 'long';
@@ -53,6 +55,8 @@ export function useDictation({ context, onText, onProblem }: {
   // Between the switch going off and the recording being handed over (its last quarter second): already "working".
   const [closing, setClosing] = useState(false);
   const [heard, setHeard] = useState<DictationHeard | null>(null);
+  // Recording for a few seconds with no sound coming in (a muted or wrong microphone).
+  const [noSound, setNoSound] = useState(false);
 
   const contextRef = useRef(context); contextRef.current = context;
   const textRef = useRef(onText); textRef.current = onText;
@@ -66,6 +70,7 @@ export function useDictation({ context, onText, onProblem }: {
   const leanRef = useRef<Promise<'en' | 'zh' | undefined>>(Promise.resolve(undefined));
   // Text of the current recording that waits for the next piece before it is written (see pieces.ts).
   const heldRef = useRef('');
+  const saidRef = useRef('');                // the last text this recording wrote, for the result line
   const idleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -88,7 +93,7 @@ export function useDictation({ context, onText, onProblem }: {
     idleRef.current = setTimeout(() => { if (!onRef.current) letGo(); }, KEEP_OPEN_MS);
   }, [letGo]);
 
-  const handle = useCallback((audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number }) => {
+  const handle = useCallback((audio: Promise<Blob>, seconds: number, at: { first: boolean; last: boolean; overlap: number; sound: boolean }) => {
     const first = at.first;
     setPending((n) => n + 1);
     // Every piece is sent as soon as it exists; only the writing out waits its turn. A later piece of the same
@@ -102,7 +107,7 @@ export function useDictation({ context, onText, onProblem }: {
     if (first) leanRef.current = answer.then((r) => (r.language === 'Chinese' ? 'zh' : r.language === 'English' ? 'en' : undefined), () => undefined);
     answer.catch(() => {});                    // reported below, in its turn
     chainRef.current = chainRef.current.then(async () => {
-      if (first) heldRef.current = '';
+      if (first) { heldRef.current = ''; saidRef.current = ''; }
       let write = '';
       try {
         const result = await answer;
@@ -115,8 +120,9 @@ export function useDictation({ context, onText, onProblem }: {
         problemRef.current('server');
       } finally {
         if (at.last) { write = glue(write, heldRef.current); heldRef.current = ''; }
-        if (write) textRef.current(write);
-        setHeard({ transcript: write, at: Date.now() });
+        if (write) { textRef.current(write); saidRef.current = write; }
+        // The result line speaks for the whole recording: a silent last piece does not make it "nothing was heard".
+        if (write || at.last) setHeard({ transcript: write || saidRef.current, at: Date.now(), noSound: !write && !saidRef.current && !at.sound });
         setPending((n) => Math.max(0, n - 1));
       }
     });
@@ -154,6 +160,13 @@ export function useDictation({ context, onText, onProblem }: {
     if (readyRef.current) { setClosing(true); captureRef.current?.end(); }
   }, []);
 
+  // While recording, look twice a second whether any sound is coming in.
+  useEffect(() => {
+    if (!recording) { setNoSound(false); return; }
+    const timer = setInterval(() => setNoSound(!!captureRef.current?.noSound), 500);
+    return () => clearInterval(timer);
+  }, [recording]);
+
   /** One click or key press: starts recording, or ends it and has it written out. */
   const toggle = useCallback(() => { if (onRef.current) stop(); else void start(); }, [start, stop]);
 
@@ -164,5 +177,5 @@ export function useDictation({ context, onText, onProblem }: {
   const level = useCallback(() => captureRef.current?.level ?? 0, []);
 
   const phase: DictationPhase = recording ? 'hearing' : starting ? 'starting' : pending > 0 || closing ? 'working' : 'idle';
-  return { available, phase, heard, toggle, level };
+  return { available, phase, heard, noSound, toggle, level };
 }

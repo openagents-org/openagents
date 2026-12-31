@@ -2,8 +2,7 @@
 
 import { toast } from 'sonner';
 import { useState, useMemo } from 'react';
-import { Plus } from 'lucide-react';
-import { mergeConversationRows, rowsInProject, type ConversationRow } from '@/lib/conversation-list';
+import { mergeConversationRows, rowsInProject, sortChannels, type ConversationRow } from '@/lib/conversation-list';
 import { useThreadListSessions } from './use-thread-list-sessions';
 import { agentLabel } from '@/lib/helpers';
 import { useWorkspace } from '@/lib/workspace-context';
@@ -15,8 +14,8 @@ import { onlineMemberNames } from '@/lib/sidebar-members';
 import { useHumanNames, useTeamRoster } from '@/hooks/use-team-roster';
 import { filterMentionPeople } from '@/lib/people-mentions';
 import type { DMConversation, WorkspaceSession } from '@/lib/types';
-import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { ChannelGroup } from './channel-section';
 import { DmRow } from './dm-row';
 import { NewDmMenu } from './new-dm-menu';
 import { ThreadListEmpty, ThreadSearchFooter, type ThreadSearchState } from './thread-list-empty';
@@ -53,6 +52,14 @@ export function ThreadList() {
   const { sortedSessions, shownSessions, hiddenSessions, activeSessions, channels, starredSessions, archivedSessions } =
     useThreadListSessions(sessions, sortOrder, workspace?.workspaceId || '', currentUser.id);
 
+  // Channels have their own section above the list, so the conversation rows
+  // and the project groups hold everything else.
+  const channelIds = useMemo(() => new Set(channels.map(s => s.sessionId)), [channels]);
+  const listedSessions = useMemo(() => sortedSessions.filter(s => !channelIds.has(s.sessionId)), [sortedSessions, channelIds]);
+  const conversations = useMemo(() => activeSessions.filter(s => !channelIds.has(s.sessionId)), [activeSessions, channelIds]);
+  // Channels belong to the workspace, not to a project: choosing one project hides the group.
+  const listedChannels = useMemo(() => sortChannels(channels), [channels]);
+
   // Keep the viewer's DM history even when the counterpart is offline.
   const visibleDMs = useMemo(() => {
     const filtered = [...dmConversations]
@@ -70,7 +77,7 @@ export function ThreadList() {
   const { projectModel, projectCounts, createProject, renameProject, removeProject } = useThreadProjectActions({
     workspaceId: workspace?.workspaceId || '',
     userId: currentUser.id,
-    sessions: sortedSessions,
+    sessions: listedSessions,
     dmIds: visibleDMs.map(c => dmRowId(c.agents)),
     setFilter,
     setSearchQuery,
@@ -84,11 +91,10 @@ export function ThreadList() {
   // While searching, the query spans every thread regardless of the active tab
   const tabSessions = isSearching
     ? shownSessions.filter((s) => s.title?.toLowerCase().includes(searchQuery.toLowerCase()) || hitsByChannel.has(s.sessionId))
-    : filter === 'channels' ? channels
     : filter === 'starred' ? starredSessions
     : filter === 'archived' ? archivedSessions
     : filter === 'hidden' ? hiddenSessions
-    : activeSessions;
+    : conversations;
   const visibleSessions = isSearching || projectModel.selected === 'all' ? tabSessions
     : tabSessions.filter(s => projectOf(s.sessionId) === projectModel.selected);
 
@@ -112,7 +118,8 @@ export function ThreadList() {
     : filter === 'dms' ? sortedDMRows.map(r => r.id) : filter === 'starred' ? starredRows.map(r => r.id) : visibleSessions.map(s => s.sessionId);
 
   const inProject = (s: WorkspaceSession) => projectModel.selected === 'all' || projectOf(s.sessionId) === projectModel.selected;
-  const unreadThreadCount = activeSessions.filter((s) => inProject(s) && unreadSessionIds.has(s.sessionId)).length;
+  const unreadThreadCount = conversations.filter((s) => inProject(s) && unreadSessionIds.has(s.sessionId)).length
+    + (projectModel.selected === 'all' ? channels.filter((s) => unreadSessionIds.has(s.sessionId)).length : 0);
   const unreadDmCount = visibleDMs.filter((c) => dmInProject(c) && unreadDmSessionIds.has(dmRowId(c.agents))).length;
   const unreadCount = unreadThreadCount + unreadDmCount;
 
@@ -120,7 +127,6 @@ export function ThreadList() {
   // Archived keep their totals.
   const tabCount: Record<FilterTab, number | undefined> = {
     all: unreadCount,
-    channels: channels.filter((s) => inProject(s) && unreadSessionIds.has(s.sessionId)).length,
     starred: starredSessions.filter(inProject).length + (projectModel.selected === 'all' ? visibleDMs : []).filter(dm => dm.starred).length,
     archived: archivedSessions.filter(inProject).length,
     dms: unreadDmCount,
@@ -137,13 +143,14 @@ export function ThreadList() {
 
   const previewContext = { isSearching, searchQuery, hitsByChannel, lastMessageBySession, agents, humanNames, t };
 
-  const renderSessionRows = (rows: WorkspaceSession[], muted = false, offset = 0) =>
+  // Channel rows are not filed into projects, so they neither drag nor offer the move menu.
+  const renderSessionRows = (rows: WorkspaceSession[], muted = false, offset = 0, channel = false) =>
     rows.map((session, idx) => {
       const { node, isStatus } = buildThreadPreview(session.sessionId, previewContext);
       const activityMs = session.lastEventAt;
       return (
         // Hovering a thread reads its roster, so the header opens complete.
-        <div key={session.sessionId} draggable onDragStart={event => startThreadDrag(event, session.sessionId)} onPointerEnter={() => { if (threadPrivacyApplies(session.sessionId)) prefetchChannelParticipants(session.sessionId); }}>
+        <div key={session.sessionId} draggable={!channel} onDragStart={channel ? undefined : event => startThreadDrag(event, session.sessionId)} onPointerEnter={() => { if (threadPrivacyApplies(session.sessionId)) prefetchChannelParticipants(session.sessionId); }}>
         <ThreadRow
           session={session}
           agents={agents}
@@ -158,12 +165,12 @@ export function ThreadList() {
           displayTime={activityMs ? timeAgo(new Date(activityMs).toISOString()) : session.createdAt ? timeAgo(session.createdAt) : ''}
           // Hidden while searching: the rendered list reorders but the 1-9
           // handler still operates on activeSessions.
-          shortcutKey={!isSearching && !grouped && !muted && idx + offset < 9 ? idx + offset + 1 : null}
+          shortcutKey={!channel && !isSearching && !grouped && !muted && idx + offset < 9 ? idx + offset + 1 : null}
           title={isSearching ? highlightMatch(session.title || t('threads.untitled'), searchQuery) : (session.title || t('threads.untitled'))}
           muted={muted}
           silenced={mutedThreadIds.has(session.sessionId)}
           onSelect={() => selectSession(session.sessionId)}
-          actions={<ThreadRowMenu session={session} projectActions={<MoveToProjectMenu model={projectModel} threadId={session.sessionId} onCreate={() => void createProject(session.sessionId)} />} />}
+          actions={<ThreadRowMenu session={session} projectActions={channel ? undefined : <MoveToProjectMenu model={projectModel} threadId={session.sessionId} onCreate={() => void createProject(session.sessionId)} />} />}
         />
         </div>
       );
@@ -222,6 +229,8 @@ export function ThreadList() {
     </>;
   };
 
+  const showChannels = !isSearching && projectModel.selected === 'all' && listedChannels.length > 0;
+
   const emptyState = (tab: FilterTab) => (
     <ThreadListEmpty
       tab={tab}
@@ -229,7 +238,6 @@ export function ThreadList() {
       search={searchState}
       onClearSearch={() => setSearchQuery('')}
       onNewThread={openNewThread}
-      onNewChannel={openNewChannel}
     />
   );
 
@@ -266,7 +274,12 @@ export function ThreadList() {
                 collided with the scrollbar. */}
             <ScrollArea className="h-full" viewportClassName="px-2 [&>div]:flex! [&>div]:min-h-full [&>div]:flex-col">
               {tab.id === 'all' ? (
-                allRows.length === 0 && !(grouped && projectModel.projects.length) ? emptyState('all') : <>
+                allRows.length === 0 && !(grouped && projectModel.projects.length) && !showChannels ? emptyState('all') : <>
+                  {showChannels && (
+                    <ChannelGroup workspaceId={workspace?.workspaceId || ''} count={listedChannels.length} unread={listedChannels.filter(s => unreadSessionIds.has(s.sessionId)).length} onNew={openNewChannel}>
+                      {renderSessionRows(listedChannels, false, 0, true)}
+                    </ChannelGroup>
+                  )}
                   {renderConversations(allRows)}
                   {isSearching && <ThreadSearchFooter search={searchState} />}
                 </>
@@ -277,16 +290,6 @@ export function ThreadList() {
                 </>
               ) : tab.id === 'starred' ? (
                 starredRows.length === 0 ? emptyState('starred') : renderConversations(starredRows)
-              ) : tab.id === 'channels' && visibleSessions.length > 0 && !isSearching ? (
-                <>
-                  <div className="flex px-1 py-2">
-                    <Button variant="outline" size="sm" onClick={openNewChannel}>
-                      <Plus data-icon="inline-start" />
-                      {t('threads.newChannel')}
-                    </Button>
-                  </div>
-                  {renderConversations(mergeConversationRows(visibleSessions, [], sortOrder, dmTitle))}
-                </>
               ) : visibleSessions.length === 0 ? (
                 emptyState(tab.id)
               ) : (

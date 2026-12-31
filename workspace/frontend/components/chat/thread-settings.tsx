@@ -10,12 +10,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { Input } from '@/components/ui/input';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldSeparator, FieldTitle } from '@/components/ui/field';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/responsive-dialog';
 import { useWorkspace } from '@/lib/workspace-context';
 import { useMutedThreads } from '@/lib/muted-threads';
@@ -28,8 +26,8 @@ import type { ChannelParticipants, WorkspaceSession } from '@/lib/types';
 import { useThreadAccess } from '@/hooks/use-thread-access';
 import { WithTooltip } from '@/components/ui/with-tooltip';
 import { destructiveIconClass } from '@/lib/destructive-icon';
+import { ThreadIconButton } from './thread-icon-picker';
 
-const THREAD_ICONS = ['💬', '👥', '🤝', '🚀', '💡', '🛠️', '📊', '🎯', '🎨', '📚'];
 
 function ParticipantList({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -54,9 +52,6 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   const [addKind, setAddKind] = useState<'human' | 'agent' | null>(null);
   const { refreshAgents, setSessionIcon, currentUser, workspace } = useWorkspace();
   const { muted, setMuted } = useMutedThreads(workspace?.workspaceId || '', currentUser.id);
-  const icon = session.icon || '';
-  const [iconDraft, setIconDraft] = useState(icon);
-  useEffect(() => { setIconDraft(icon); }, [icon, open]);
   // Rereads the whole workspace, which can take seconds: never keep the controls waiting for it.
   const refreshInBackground = () => { void refreshAgents().catch(() => {}); };
   const owner = participants?.owner_email || threadOwnerEmail(session);
@@ -105,7 +100,7 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
   const saveIcon = async (next: string | null) => {
     if (busy) return;
     setBusy(true);
-    try { await setSessionIcon(session.sessionId, next); setIconDraft(next || ''); refreshInBackground(); }
+    try { await setSessionIcon(session.sessionId, next); refreshInBackground(); }
     catch { toast.error(t('threadSettings.iconFailed')); }
     finally { setBusy(false); }
   };
@@ -168,18 +163,12 @@ export function ThreadSettings({ session }: { session: WorkspaceSession }) {
           </DialogHeader>
           <DialogBody>
             <FieldGroup>
-              <p className="truncate text-sm font-medium">{session.title}</p>
-              {owner && currentUser.id.toLowerCase() === owner.toLowerCase() && <Field>
-                <FieldLabel htmlFor="thread-icon">{t('threadSettings.icon')}</FieldLabel>
-                <ToggleGroup type="single" variant="outline" size="lg" spacing={1} className="flex-wrap" value={icon} disabled={busy} onValueChange={value => { if (value) void saveIcon(value); }}>
-                  {THREAD_ICONS.map(value => <ToggleGroupItem key={value} value={value} aria-label={value} className="text-lg">{value}</ToggleGroupItem>)}
-                </ToggleGroup>
-                <div className="flex gap-2">
-                  <Input id="thread-icon" aria-label={t('threadSettings.icon')} maxLength={32} value={iconDraft} onChange={e => setIconDraft(e.target.value)} className="min-w-0 flex-1" />
-                  <Button disabled={busy || !iconDraft.trim()} onClick={() => void saveIcon(iconDraft.trim())}>{t('common.save')}</Button>
-                  <Button variant="outline" disabled={busy || !icon} onClick={() => void saveIcon(null)}>{t('threadSettings.resetIcon')}</Button>
-                </div>
-              </Field>}
+              {/* The icon sits beside the title; its owner changes it from there. */}
+              <div className="flex min-w-0 items-center gap-3">
+                <ThreadIconButton value={session.icon || null} busy={busy} onSave={saveIcon}
+                  editable={!!owner && currentUser.id.toLowerCase() === owner.toLowerCase()} />
+                <p className="truncate text-sm font-medium">{session.title}</p>
+              </div>
               <Field orientation="horizontal" className="justify-between">
                 <FieldTitle>{t('threadSettings.owner')}</FieldTitle>
                 {owner ? <div className="flex min-w-0 items-center gap-2" title={owner}>

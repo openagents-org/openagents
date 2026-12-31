@@ -71,7 +71,8 @@ export function MonitorTile({ session, tileData, isActive, isCompleted, agents, 
       onClick={onClick}
       className={cn(
         'group/tile relative flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card p-3.5 text-left text-card-foreground ring-1 ring-foreground/10 transition-[background-color,box-shadow] outline-none hover:bg-muted/50 hover:ring-foreground/25 focus-visible:ring-3 focus-visible:ring-ring/50',
-        working && 'ring-foreground/20',
+        // At work: a soft blue halo, so the busy tiles stand out on the wall.
+        working && 'monitor-tile-working',
         // Finished and not yet opened: glow green, as the thread list does, so
         // a wall of tiles shows at a glance which ones are done. Opening the
         // tile acknowledges it and the glow stops.

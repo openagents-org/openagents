@@ -7,10 +7,12 @@ import { toast } from 'sonner';
 import { playNotificationSound } from '@/lib/notification-audio';
 import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { useAdminSettings } from '@/components/settings/admin-context';
 import { SectionHeader } from '@/components/settings/section-chrome';
 import { SettingsCard, SettingsRow } from '@/components/settings/settings-card';
 import { LOCALES, LOCALE_LABELS, isLocale, useI18n } from '@/lib/i18n';
 import { desktopHost } from '@/lib/desktop-host';
+import { setYumiVoiceSwitch, useVoiceChatAvailable, useYumiVoiceSwitch } from '@/lib/voice/yumi-voice-switch';
 
 /**
  * This-browser-only preferences. They live in localStorage under the same keys
@@ -28,6 +30,9 @@ export default function PreferencesSettingsPage() {
   const [sound, setSound] = useState(true);
   const [signalSound, setSignalSound] = useState(true);
   const [split, setSplit] = useState(false);
+  // Talking with Yumi is offered only where this server has it set up for the person.
+  const voiceAvailable = useVoiceChatAvailable(useAdminSettings().workspaceId) === true;
+  const voice = useYumiVoiceSwitch();
 
   useEffect(() => {
     try {
@@ -102,6 +107,11 @@ export default function PreferencesSettingsPage() {
         <SettingsRow label={t('settings.splitBrowser')} description={t('settings.splitBrowserHint')} htmlFor="pref-split-browser">
           <Switch id="pref-split-browser" checked={split} onCheckedChange={toggleSplit} />
         </SettingsRow>
+        {voiceAvailable && (
+          <SettingsRow label={t('settings.talkToYumi')} description={t('settings.talkToYumiHint')} htmlFor="pref-talk-to-yumi">
+            <Switch id="pref-talk-to-yumi" checked={voice} onCheckedChange={setYumiVoiceSwitch} />
+          </SettingsRow>
+        )}
       </SettingsCard>
     </div>
   );

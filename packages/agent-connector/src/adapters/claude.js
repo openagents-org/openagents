@@ -791,6 +791,14 @@ class ClaudeAdapter extends BaseAdapter {
         `${pfx}workspace_browser_close`
       );
     }
+    if (!this.disabledModules.has('computer')) {
+      // Listed by the tools server only when the agent's owner has a cloud computer.
+      mcpTools.push(`${pfx}workspace_computer_list`, `${pfx}workspace_computer_observe`, `${pfx}workspace_computer_screenshot`,
+        `${pfx}workspace_computer_read_file`);
+      mcpWriteTools.push(`${pfx}workspace_computer_tabs`, `${pfx}workspace_computer_navigate`, `${pfx}workspace_computer_act`,
+        `${pfx}workspace_computer_screen_input`, `${pfx}workspace_computer_run`, `${pfx}workspace_computer_write_file`,
+        `${pfx}workspace_computer_upload`, `${pfx}workspace_computer_ask_human`);
+    }
     if (!this.disabledModules.has('tunnel')) {
       mcpTools.push(`${pfx}tunnel_list`);
       mcpWriteTools.push(`${pfx}tunnel_expose`, `${pfx}tunnel_close`);

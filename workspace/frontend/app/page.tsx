@@ -2,6 +2,7 @@
 
 import { SelfHostedEntry } from '@/components/self-hosted-entry';
 import { desktopHost, hintTabTitle } from '@/lib/desktop-host';
+import { SELF_HOSTED } from '@/lib/deployment';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
@@ -378,7 +379,7 @@ function MembershipHome({
     // Also end the central openagents.org session — otherwise the login
     // redirect immediately re-authenticates and bounces back here. On localhost
     // there's no central login, so just fall through to the inline sign-in gate.
-    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && !desktopHost()) {
+    if (typeof window !== 'undefined' && !SELF_HOSTED && window.location.hostname !== 'localhost' && !desktopHost()) {
       window.location.href = 'https://openagents.org/logout';
     }
   };
@@ -548,7 +549,7 @@ const LOGIN_BOUNCE_KEY = 'oa_login_bounce_at';
 
 function SignInGate({ signIn }: { signIn: () => Promise<void> }) {
   const t = useT();
-  const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || !!desktopHost());
+  const isLocal = SELF_HOSTED || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || !!desktopHost()));
   const [showInline, setShowInline] = useState(false);
 
   useEffect(() => {

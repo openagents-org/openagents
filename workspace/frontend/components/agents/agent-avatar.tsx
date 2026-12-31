@@ -7,7 +7,7 @@ const OA_PALETTE = ['#6366F1', '#8B5CF6', '#06B6D4', '#10B981', '#F59E0B'];
 // The built-in Yumi assistant has a fixed brand avatar instead of a generated
 // one. Its agent name is reserved/unique (provider "openagents"), so matching
 // on the name is sufficient to identify it wherever an avatar is rendered.
-const YUMI_AVATAR_SRC = '/yumi-avatar.png';
+const YUMI_AVATAR_SRC = '/yumi-avatar.svg';
 const isYumi = (name: string) => (name || '').toLowerCase() === 'yumi';
 
 interface AgentAvatarProps {

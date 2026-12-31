@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { channelSessions, mergeConversationRows, rowsInProject, searchMenuThreads } from './conversation-list';
+import { channelSessions, mergeConversationRows, rowsInProject, searchMenuThreads, sortChannels } from './conversation-list';
 import type { WorkspaceSession, DMConversation } from './types';
 const thread = { sessionId: 'thread', title: 'Bravo', lastEventAt: 20 } as WorkspaceSession;
 const dm = { agents: ['human:me', 'human:sam'], lastMessage: { timestamp: 30 } } as DMConversation;
@@ -75,4 +75,15 @@ it('lists search-menu threads by latest activity, archived last, without deleted
   expect(searchMenuThreads(sessions).map((s) => s.sessionId))
     .toEqual(['newest', 'never-used', 'old', 'pinned-but-quiet', 'archived-recent']);
   expect(sessions.map((s) => s.sessionId)).toEqual(before);
+});
+
+it('lists channels by name, whatever their last activity', () => {
+  const channels = [
+    { sessionId: 'c3', title: 'random', lastEventAt: 300 },
+    { sessionId: 'c1', title: 'general', lastEventAt: 100 },
+    { sessionId: 'c2', title: 'Engineering', lastEventAt: 200 },
+    { sessionId: 'c0', title: 'general', lastEventAt: 50 },
+  ];
+  expect(sortChannels(channels).map(c => c.sessionId)).toEqual(['c2', 'c0', 'c1', 'c3']);
+  expect(channels[0].sessionId).toBe('c3');
 });

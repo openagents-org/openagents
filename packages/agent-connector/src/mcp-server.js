@@ -618,6 +618,43 @@ function buildToolDefs(disabledModules) {
   return tools;
 }
 
+// ── Computers ───────────────────────────────────────────────────────────────
+// In a cloud workspace an agent can use its owner's cloud computers (Acenta): a real Chrome the
+// person watches live and can take over, plus a shell and files. These tools are listed only
+// when the workspace says this agent has a computer (self-hosted workspaces never do).
+
+const COMPUTER_ID = { type: 'string', description: 'Which computer (from workspace_computer_list). Default: your owner\'s first computer.' };
+const COMPUTER_TOOL_DEFS = [
+  { name: 'workspace_computer_list', description: 'Your owner\'s cloud computer: a real Chrome, a terminal and files that they watch live in the Computers tab and can take over. When they ask you to use "my computer", "the cloud computer" or "the computer", use these workspace_computer_* tools, not the shared browser. Lists the computers you may use, with their state and who has control. Call this first.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'workspace_computer_tabs', description: 'List, create, select or close tabs in the computer\'s Chrome. New tabs start blank; then use workspace_computer_navigate. Select also shows that tab on the live screen.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, operation: { type: 'string', enum: ['list', 'new', 'select', 'close'] }, tab_id: { type: 'string' } } } },
+  { name: 'workspace_computer_navigate', description: 'Open a URL in a tab of the computer\'s Chrome (the current tab if tab_id is omitted). Returns tab_id, final URL, title and HTTP status.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, url: { type: 'string' }, tab_id: { type: 'string' } }, required: ['url'] } },
+  { name: 'workspace_computer_observe', description: 'Read the page in a tab: compact text and actionable elements with refs, valid only with the returned observation_id. Pass since=<observation_id> for a diff.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, tab_id: { type: 'string' }, since: { type: 'string' }, max_elements: { type: 'integer' }, text_limit: { type: 'integer' } } } },
+  { name: 'workspace_computer_act', description: 'Do up to 20 actions in a tab using refs from workspace_computer_observe, then get fresh state. Types: click, fill (text), check (checked), select (value), press (key), scroll (delta_x/delta_y). Stops at navigation, pop-up or dialog. Optional wait_for: {text}, {selector} or {url: "**/checkout*"}.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, tab_id: { type: 'string' }, observation_id: { type: 'string' },
+      actions: { type: 'array', items: { type: 'object', properties: { type: { type: 'string', enum: ['click', 'fill', 'check', 'select', 'press', 'scroll'] }, ref: { type: 'string' }, text: { type: 'string' }, checked: { type: 'boolean' }, value: { type: 'string' }, key: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, delta_x: { type: 'number' }, delta_y: { type: 'number' } }, required: ['type'] } },
+      wait_for: { type: 'object', properties: { text: { type: 'string' }, url: { type: 'string' }, selector: { type: 'string' }, state: { type: 'string' } } },
+      screenshot: { type: 'string', enum: ['never', 'on_error', 'always'] } }, required: ['tab_id', 'observation_id', 'actions'] } },
+  { name: 'workspace_computer_screenshot', description: 'Screenshot of the computer. With tab_id: that tab\'s page. Without: the whole screen (1920x1080), including Chrome\'s own dialogs and pop-ups; workspace_computer_screen_input uses these pixel coordinates.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, tab_id: { type: 'string' } } } },
+  { name: 'workspace_computer_screen_input', description: 'Pixel-level input on the whole screen, for what page tools can\'t reach (browser dialogs, permission prompts, canvas). action: click (x, y, button, count), move (x, y), type (text), key (keys, e.g. "ctrl+l" or "Return"), scroll (dy, positive = down).',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, action: { type: 'string', enum: ['click', 'move', 'type', 'key', 'scroll'] }, x: { type: 'number' }, y: { type: 'number' }, button: { type: 'string', enum: ['left', 'middle', 'right'] }, count: { type: 'integer' }, text: { type: 'string' }, keys: { type: 'string' }, dy: { type: 'integer' } }, required: ['action'] } },
+  { name: 'workspace_computer_run', description: 'Run a bash command on the computer (in /workspace; files there persist). Output is capped at 200 KB.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, command: { type: 'string' }, timeout: { type: 'integer', description: 'seconds, up to 600' } }, required: ['command'] } },
+  { name: 'workspace_computer_read_file', description: 'Read a file (or list a folder) under /workspace or /home/node on the computer.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, path: { type: 'string' } }, required: ['path'] } },
+  { name: 'workspace_computer_write_file', description: 'Write a text file under /workspace or /home/node on the computer.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } },
+  { name: 'workspace_computer_upload', description: 'Attach files to a page\'s upload field in the computer\'s Chrome (up to 100 MB). Point at it with ref + observation_id from workspace_computer_observe, or a CSS selector ("input[type=file]" also reaches hidden fields). paths: files already on the computer; local_paths: files on this machine, copied to /workspace/uploads/ first.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, tab_id: { type: 'string' }, observation_id: { type: 'string' }, ref: { type: 'string' }, selector: { type: 'string' }, frame_selector: { type: 'string' },
+      paths: { type: 'array', items: { type: 'string' } }, local_paths: { type: 'array', items: { type: 'string' } } } } },
+  { name: 'workspace_computer_ask_human', description: 'Ask your owner to take over the computer: a login, a captcha, a payment, a decision. They see your message on the computer\'s live screen. Waits (up to wait_seconds, default 600) until they hand control back.',
+    inputSchema: { type: 'object', properties: { computer_id: COMPUTER_ID, message: { type: 'string' }, wait_seconds: { type: 'integer' } }, required: ['message'] } },
+];
+
 // ── Approvals ───────────────────────────────────────────────────────────────
 
 /**
@@ -747,13 +784,115 @@ class McpServer {
         }));
         break;
       case 'tools/list':
-        this._write(jsonRpcResponse(id, { tools: this.tools }));
+        this._write(jsonRpcResponse(id, { tools: (await this._hasComputer()) ? [...this.tools, ...COMPUTER_TOOL_DEFS] : this.tools }));
         break;
       case 'tools/call':
         await this._handleToolCall(id, params || {});
         break;
       default:
         this._write(jsonRpcError(id, -32601, `Unknown method: ${method}`));
+    }
+  }
+
+  /** Whether this agent may use a cloud computer (asked once; a self-hosted workspace answers 404). */
+  async _hasComputer() {
+    if (this.disabledModules.has('computer')) return false;
+    if (!this._computerCheck) {
+      this._computerCheck = this.ws.computersForAgent(this.workspaceId, this.token, this.agentName, 4000)
+        .then((d) => Boolean(d && d.available && (d.computers || []).length))
+        .catch(() => false);
+    }
+    return this._computerCheck;
+  }
+
+  /** The computer a call is for: the one named, else the owner's first own computer (not another agent's). */
+  async _computerId(args) {
+    if (args.computer_id) return args.computer_id;
+    const d = await this.ws.computersForAgent(this.workspaceId, this.token, this.agentName);
+    const list = (d && d.computers) || [];
+    const pick = list.find((c) => !c.ofAgent) || list[0];
+    if (!pick) throw new Error('You have no cloud computer to use.' + (d && d.getOneUrl ? ` Your owner can get one at ${d.getOneUrl}.` : ''));
+    return pick.id;
+  }
+
+  async _computerTool(name, args) {
+    const text = (t) => ({ content: [{ type: 'text', text: typeof t === 'string' ? t : JSON.stringify(t, null, 1) }] });
+    const png = (b64, note) => ({ content: [{ type: 'image', data: b64, mimeType: 'image/png' }, ...(note ? [{ type: 'text', text: note }] : [])] });
+    if (name === 'workspace_computer_list') {
+      const d = await this.ws.computersForAgent(this.workspaceId, this.token, this.agentName);
+      const list = (d && d.computers) || [];
+      if (!list.length) return text('You have no cloud computer to use.' + (d && d.getOneUrl ? ` Your owner can get one at ${d.getOneUrl}.` : ''));
+      return text(list.map((c) => `- ${c.id}: ${c.name}${c.ofAgent ? ` (the computer of agent ${c.ofAgent})` : ''} — ${c.online ? 'on' : c.state}` +
+        `, control: ${c.control}${c.attention ? `, waiting for the person: ${c.attention}` : ''}${c.notPaid ? ', not paid yet' : ''}`).join('\n') +
+        '\nYour owner watches the screen live in the workspace\'s Computers tab and can take over at any time.');
+    }
+    const id = await this._computerId(args);
+    const { computer_id, ...rest } = args;
+    const call = (method, path, body, opts) => this.ws.computerCall(this.workspaceId, this.token, this.agentName, id, method, path, body, opts);
+    switch (name) {
+      case 'workspace_computer_tabs': return text(await call('POST', 'browser/tabs', rest));
+      case 'workspace_computer_navigate': return text(await call('POST', 'browser/navigate', rest));
+      case 'workspace_computer_observe': return text(await call('POST', 'browser/observe', rest));
+      case 'workspace_computer_act': {
+        const r = await call('POST', 'browser/act', rest);
+        const shot = r && (r.screenshot || (r.image && r.image.screenshot));
+        if (!shot) return text(r);
+        const { screenshot, image, ...state } = r;
+        return { content: [{ type: 'text', text: JSON.stringify(state, null, 1) }, { type: 'image', data: shot, mimeType: 'image/png' }] };
+      }
+      case 'workspace_computer_screenshot': {
+        if (rest.tab_id) { const r = await call('POST', 'browser/screenshot', { tab_id: rest.tab_id }); return png(r.screenshot, `tab ${r.tab_id || rest.tab_id}`); }
+        const buf = await call('GET', 'screen/screenshot', undefined, { raw: true, timeout: 120000 });
+        return png(Buffer.from(buf).toString('base64'), 'The whole screen, 1920x1080. workspace_computer_screen_input uses these pixel coordinates.');
+      }
+      case 'workspace_computer_screen_input': return text(await call('POST', 'screen/input', rest));
+      case 'workspace_computer_run': return text(await call('POST', 'exec', { command: rest.command, timeout: rest.timeout || 60 }, { timeout: ((rest.timeout || 60) + 60) * 1000 }));
+      case 'workspace_computer_read_file': {
+        const r = await call('GET', 'files', undefined, { query: { path: rest.path } });
+        if (r.directory) return text((r.entries || []).map((e) => e.name + (e.dir ? '/' : '')).join('\n') || '(empty)');
+        return text(Buffer.from(r.data_b64 || '', 'base64').toString('utf8'));
+      }
+      case 'workspace_computer_write_file':
+        return text(await call('PUT', 'files', { path: rest.path, data_b64: Buffer.from(String(rest.content ?? ''), 'utf8').toString('base64') }));
+      case 'workspace_computer_upload': {
+        const pathMod = require('path');
+        const local = rest.local_paths || [], paths = [...(rest.paths || [])];
+        if (!local.length && !paths.length) throw new Error('Give paths (files on the computer) or local_paths (files on this machine).');
+        let total = 0;
+        for (const f of local) { const st = fs.statSync(f); if (!st.isFile()) throw new Error(`${f} is not a file`); total += st.size; }
+        if (total > 100 * 1024 * 1024) throw new Error('The local files are over 100 MB together.');
+        const CHUNK = 8 * 1024 * 1024;  // large files go up in pieces
+        for (const f of local) {
+          const target = `/workspace/uploads/${pathMod.basename(f)}`;
+          const handle = fs.openSync(f, 'r'), buf = Buffer.alloc(CHUNK);
+          try {
+            for (let offset = 0, first = true; ; first = false) {
+              const n = fs.readSync(handle, buf, 0, CHUNK, offset);
+              if (!n && !first) break;
+              await call('PUT', 'files', { path: target, data_b64: buf.subarray(0, n).toString('base64'), append: !first }, { timeout: 120000 });
+              offset += n;
+              if (n < CHUNK) break;
+            }
+          } finally { fs.closeSync(handle); }
+          paths.push(target);
+        }
+        const { local_paths, ...fields } = rest;
+        return text(await call('POST', 'browser/upload', { ...fields, paths }));
+      }
+      case 'workspace_computer_ask_human': {
+        await call('POST', 'ask', { message: rest.message });
+        const deadline = Date.now() + Math.min(Math.max(rest.wait_seconds ?? 600, 0), 3600) * 1000;
+        let took = false;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const c = await call('GET', '', undefined);
+          if (c.control === 'person') took = true;
+          else if (took) return text('The person took over and handed control back. Check the screen (workspace_computer_screenshot or workspace_computer_observe) before you continue.');
+          else if (!c.attention) return text('The request was cleared without a take-over. Check the screen before you continue.');
+        }
+        return text('No hand-back yet. Your owner sees the request in the Computers tab. Ask again later or carry on with something else.');
+      }
+      default: throw new Error(`Unknown tool ${name}`);
     }
   }
 
@@ -772,6 +911,8 @@ class McpServer {
   async _dispatch(name, args) {
     const text = (t) => ({ content: [{ type: 'text', text: t }] });
     const image = (data, mime) => ({ content: [{ type: 'image', data, mimeType: mime }] });
+
+    if (name.startsWith('workspace_computer_')) return this._computerTool(name, args);
 
     switch (name) {
 

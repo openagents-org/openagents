@@ -423,6 +423,19 @@ class WorkspaceApi {
     });
   }
 
+  /** Sets the workspace's own logo (admins). `imageBase64` is the picture, already shrunk. */
+  async setWorkspaceLogo(imageBase64: string): Promise<Workspace> {
+    return this.request<Workspace>(`/v1/workspaces/${this.requireWorkspace()}/logo`, {
+      method: 'PUT',
+      body: JSON.stringify({ image_base64: imageBase64 }),
+    });
+  }
+
+  /** Goes back to the default mark (admins). */
+  async removeWorkspaceLogo(): Promise<Workspace> {
+    return this.request<Workspace>(`/v1/workspaces/${this.requireWorkspace()}/logo`, { method: 'DELETE' });
+  }
+
   // ---------------------------------------------------------------------------
   // Team — human members (enforced-login v1.0)
   // ---------------------------------------------------------------------------
@@ -932,6 +945,19 @@ class WorkspaceApi {
   // ---------------------------------------------------------------------------
   // Dictation — optional; off unless the server has a speech server set up
   // ---------------------------------------------------------------------------
+
+  /** Talking with Yumi by voice: is it set up on this server? */
+  async getVoiceChatConfig(): Promise<{ enabled: boolean; voices: string[] }> {
+    return this.request<{ enabled: boolean; voices: string[] }>(`/v1/voice/chat/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** Where the voice chat routes are and the caller's credentials, for the requests the voice engine makes itself (streams). */
+  voiceChatAccess(): { api: string; network: string; headers: Record<string, string> } {
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    return { api: API_URL, network: this.requireWorkspace(), headers };
+  }
 
   async getVoiceConfig(): Promise<{ enabled: boolean; audio?: 'wav' | 'opus' }> {
     return this.request<{ enabled: boolean; audio?: 'wav' | 'opus' }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);

@@ -1,0 +1,12 @@
+# What the test suite needs on top of the runtime requirements.
+#
+#   pip install -r requirements-dev.txt
+#   PYTHONPATH=. pytest tests -q
+#
+# The suite runs on an in-memory SQLite database and needs no Redis, browser or
+# network. Tests that need more skip themselves: the ones marked `postgres`
+# without TEST_DATABASE_URL, the real-browser ones without a Chromium that can
+# start (`playwright install --with-deps chromium`).
+-r requirements.txt
+pytest>=8.0
+pytest-asyncio>=0.23

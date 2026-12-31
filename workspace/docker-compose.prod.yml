@@ -21,9 +21,15 @@ services:
       DATABASE_URL: postgresql://postgres:${DB_PASSWORD:-changeme}@db:5432/openagents_workspace
       AUTH_MODE: workspace_token
       IDENTITY_MODE: standalone
-      # openagents://workspace is the Workspace bundled into the desktop
-      # launcher (packages/launcher/src/main/workspace-bundle.ts).
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://workspace.openagents.org,openagents://workspace}
+      # The web app is served from the same address as the API (nginx below),
+      # so only the desktop launcher's built-in Workspace needs listing:
+      # openagents://workspace (packages/launcher/src/main/workspace-bundle.ts).
+      CORS_ORIGINS: ${CORS_ORIGINS:-${API_URL},openagents://workspace}
+      # Create or update the tables before the server starts.
+      RUN_MIGRATIONS: "1"
+      # Accounts (README, "Accounts"): the Firebase project whose sign-ins this
+      # server accepts. Empty = no accounts, workspace tokens only.
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
     depends_on:
       db:
         condition: service_healthy
@@ -32,14 +38,21 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: ${API_URL:-https://workspace-endpoint.openagents.org}
+        # The address people open this server at, e.g. https://agents.example.com.
+        # It is baked into the web app at build time, so rebuild after changing it.
+        NEXT_PUBLIC_API_URL: ${API_URL:?Set API_URL to the address this server is reached at, e.g. API_URL=http://192.168.1.10}
+        NEXT_PUBLIC_SELF_HOSTED: "1"
+        NEXT_PUBLIC_FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+        NEXT_PUBLIC_FIREBASE_API_KEY: ${FIREBASE_API_KEY:-}
+        NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
+        NEXT_PUBLIC_FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
     depends_on:
       - backend
 
   nginx:
     image: nginx:alpine
     ports:
-      - "80:80"
+      - "${HTTP_PORT:-80}:80"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:

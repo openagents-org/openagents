@@ -522,18 +522,31 @@ class TestRedirectCookies:
 # ---------------------------------------------------------------------------
 
 def _chromium_available() -> bool:
+    """True only when Chromium actually starts here.
+
+    A downloaded binary is not enough: on a machine without its system
+    libraries (libnss3 and friends) the file exists and every launch fails,
+    which is a missing dependency, not a broken egress policy.
+    """
     try:
         import os
 
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            return os.path.exists(p.chromium.executable_path)
+            if not os.path.exists(p.chromium.executable_path):
+                return False
+            p.chromium.launch(headless=True).close()
+            return True
     except Exception:
         return False
 
 
+CHROMIUM_AVAILABLE = _chromium_available()
+
 CHROMIUM = pytest.mark.skipif(
-    not _chromium_available(), reason="no Chromium binary installed (production image ships none)"
+    not CHROMIUM_AVAILABLE,
+    reason="no Chromium that can start here (binary or its system libraries "
+           "missing; the production image ships none)",
 )
 
 INTERNAL = "169.254.169.254"
@@ -802,8 +815,8 @@ class TestLocalBrowserLaunchWiring:
         import os
         import sys
 
-        if not _chromium_available():
-            pytest.skip("no Chromium binary installed")
+        if not CHROMIUM_AVAILABLE:
+            pytest.skip("no Chromium that can start here")
         if not sys.platform.startswith("linux"):
             pytest.skip("reads /proc to inspect the launched process")
 
@@ -891,11 +904,16 @@ class TestSharedBrowserRouterRejectsInternal:
         assert opened.status_code == 200
         tab_id = opened.json()["data"]["id"]
 
-        resp = client.post(f"/v1/browser/tabs/{tab_id}/navigate", json={
-            "url": url,
-            "network": workspace["id"],
-            "source": "openagents:agent-ssrf",
-        }, headers={"X-Workspace-Token": workspace["token"]})
+        # The tab above has no real page behind it. Navigate first checks the
+        # browser is reachable (503 otherwise), so report it alive: the URL
+        # guard under test is the one that runs for a working browser.
+        with patch("app.browser.BrowserManager.probe_session",
+                   new=AsyncMock(return_value={"status": "alive"})):
+            resp = client.post(f"/v1/browser/tabs/{tab_id}/navigate", json={
+                "url": url,
+                "network": workspace["id"],
+                "source": "openagents:agent-ssrf",
+            }, headers={"X-Workspace-Token": workspace["token"]})
         assert resp.status_code == 400
         assert resp.json()["data"]["error_code"] in (
             "BLOCKED_PRIVATE_ADDRESS", "UNSUPPORTED_SCHEME", "BLOCKED_PORT",

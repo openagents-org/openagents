@@ -2273,6 +2273,9 @@ class BaseAdapter {
 
   async sendStatus(channel, content, extraMeta) {
     if (this._isMuted(channel)) return;
+    // Status lines quote tool calls ("Bash › export API_KEY='…' curl -H 'Authorization: Bearer …'"),
+    // which everyone in the channel sees: mask credentials on the way out, for every adapter.
+    if (typeof content === 'string') content = this._redact(content);
     try {
       await this.client.sendMessage(this.workspaceId, channel, this.token, content, {
         senderType: 'agent',

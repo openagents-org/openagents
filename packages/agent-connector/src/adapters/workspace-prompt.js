@@ -339,7 +339,7 @@ function buildPowershellJsonNote({ baseUrl, token }) {
  *
  * In plan mode, only read-only operations are documented.
  */
-function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, powershell = false }) {
+function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channelName, disabledModules, mode = 'execute', isWindows = process.platform === 'win32', execTool = 'exec', publicShare = true, computer = true, powershell = false }) {
   const disabled = disabledModules || new Set();
   const baseUrl = endpoint.replace(/\/+$/, '');
   const isPlan = mode === 'plan';
@@ -572,6 +572,43 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
     }
 
     sections.push(s);
+  }
+
+  // The owner's cloud computer (cloud workspaces only; a self-hosted workspace answers 404).
+  if (computer && !disabled.has('computer') && !isPlan) {
+    const c = `${baseUrl}/v1/computers`;
+    const q = `network=${workspaceId}&agent=${agentName}`;
+    sections.push(
+      '\n### Your Owner\'s Cloud Computer\n\n' +
+      'Your owner may have a cloud computer: a real Chrome (with their logins), a bash shell and files, which they ' +
+      'watch live and can take over. When they say "my computer", "the cloud computer" or "云电脑", drive it with these ' +
+      'calls. They need no other key: never use an Acenta API key, Acenta tasks, or a public file server for it. ' +
+      'A computer that shows as stopped wakes by itself on the first call (about 30 s); don\'t ask to start it.\n\n' +
+      `List yours (none, or 404, means you have none): \`${curl} -s -H "${h}" "${c}/agent?${q}"\`\n\n` +
+      `Every tool is \`${curl} -s -X POST -H "${h}" -H "Content-Type: application/json" "${c}/ID/agent/TOOL?${q}" -d 'JSON'\`:\n` +
+      '- `browser/tabs` {"operation":"list|new|select|close","tab_id"?} · `browser/navigate` {"url","tab_id"?}\n' +
+      '- `browser/observe` {"tab_id"} → page text + elements with refs and an observation_id\n' +
+      '- `browser/act` {"tab_id","observation_id","actions":[{"type":"click","ref":"e12"},{"type":"fill","ref":"e5","text":"…"},{"type":"press","key":"Enter"}]}\n' +
+      '- `browser/upload` {"tab_id","selector":"input[type=file]","paths":["/workspace/a.png"]} · `browser/screenshot` {"tab_id"} (base64 PNG)\n' +
+      '- `screen/input` {"action":"click|type|key|scroll","x","y","text","keys"} for browser dialogs and canvas; whole-screen PNG: GET `…/agent/screen/screenshot?…`\n' +
+      '- `/exec` {"command","timeout"} runs bash on it; `ask` {"message"} asks your owner to take over (login, captcha), then poll GET `…/agent?…` until `control` is back to "agent"\n' +
+      '- Files (under /workspace or /home/node): GET `…/agent/files?path=…&…`; PUT `…/agent/files` {"path","data_b64","append"?} (send big files in pieces)\n\n' +
+      '**How to work on it without getting stuck:**\n' +
+      '- Use your own tab: `browser/tabs` {"operation":"new"}, then pass that tab_id everywhere. Never close your owner\'s tabs.\n' +
+      '- Observe replies are long: print only the observation_id, each element\'s ref/role/name/in_viewport and the start of the text. ' +
+      'A page often lists the same label more than once (hidden copies): prefer elements with in_viewport true. ' +
+      'Every act reply carries a fresh `observation` with a new observation_id; use that one next.\n' +
+      '- If act answers `action_failed`, try the other element with the same name, or take a whole-screen screenshot and click by pixel with `screen/input`.\n' +
+      '- Look instead of guessing: save screenshots as PNG files and open them with your image/file reading tool. ' +
+      'browser/screenshot gives JSON: pipe it to `python3 -c \'import sys,json,base64;open("/tmp/page.png","wb").write(base64.b64decode(json.load(sys.stdin)["screenshot"]))\'`; ' +
+      'the whole screen comes as raw PNG: GET `…/agent/screen/screenshot?…` with `-o /tmp/screen.png`.\n' +
+      '- To copy a local file (image, PDF) onto it, the JSON is too big for `-d \'…\'`: write it to a file, then PUT with `--data-binary @/tmp/up.json`: ' +
+      '`python3 -c \'import sys,json,base64;print(json.dumps({"path":"/workspace/"+sys.argv[1].split("/")[-1],"data_b64":base64.b64encode(open(sys.argv[1],"rb").read()).decode()}))\' a.png > /tmp/up.json`\n' +
+      '- Uploads: first open the part of the page that takes them (e.g. a site\'s image-post tab, not its video tab); a page can have several file fields. ' +
+      'Point `browser/upload` at a ref from observe ({"ref","observation_id"}) or a unique selector. "takes one file" means you hit a single-file field.\n' +
+      '- In editors, typing # or @ opens a suggestion list: close it with `press` Escape, not Enter (Enter picks a suggestion).\n' +
+      '- Before anything that can\'t be undone (publish, send, pay, delete), take a screenshot and check it, and do it only if your owner asked for that step.\n'
+    );
   }
 
   // Message history
@@ -1058,8 +1095,10 @@ function buildOpenclawSystemPrompt({ agentName, workspaceId, channelName, endpoi
     endpoint, workspaceId, token, agentName, channelName, disabledModules, mode,
     // Copilot passes this prompt on its command line, and on Windows it sits
     // just under the length that fits (promptFitsArgv); the SKILL.md files,
-    // read from disk, carry the public-link section instead.
+    // read from disk, carry the public-link section instead. The cloud
+    // computer section is left out for the same reason.
     publicShare: false,
+    computer: false,
   }));
   parts.push(buildGuardrails());
   return parts.join('\n');
@@ -1422,8 +1461,9 @@ function buildClaudeSkillMd({ endpoint, workspaceId, token, agentName, disabledM
     `name: ${workspaceSkillName(agentName)}\n` +
     'description: |\n' +
     '  OpenAgents Workspace collaboration tools — shared files, browser,\n' +
-    '  and multi-agent coordination. Use when: sharing files or reports,\n' +
-    '  browsing websites, reading shared files, checking workspace agents,\n' +
+    '  your owner\'s cloud computer, and multi-agent coordination. Use when:\n' +
+    '  sharing files or reports, browsing websites, using "my computer" /\n' +
+    '  "the cloud computer", reading shared files, checking workspace agents,\n' +
     '  or collaborating with other agents via @mentions.\n' +
     '---\n\n';
 
@@ -1475,8 +1515,9 @@ function buildCursorSkillMd({ endpoint, workspaceId, token, agentName, disabledM
     `name: ${workspaceSkillName(agentName)}\n` +
     'description: |\n' +
     '  OpenAgents Workspace collaboration tools — shared files, browser,\n' +
-    '  and multi-agent coordination. Use when: sharing files or reports,\n' +
-    '  browsing websites, reading shared files, checking workspace agents,\n' +
+    '  your owner\'s cloud computer, and multi-agent coordination. Use when:\n' +
+    '  sharing files or reports, browsing websites, using "my computer" /\n' +
+    '  "the cloud computer", reading shared files, checking workspace agents,\n' +
     '  or collaborating with other agents via @mentions.\n' +
     '---\n\n';
 
