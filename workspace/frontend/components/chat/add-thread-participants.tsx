@@ -92,7 +92,8 @@ export function AddThreadParticipants({ channelName, kind, open: controlledOpen,
       if (result.added.length) {
         toast.success(t('threadAccess.addedParticipants', { count: result.added.length }));
         window.dispatchEvent(new CustomEvent(THREAD_PARTICIPANTS_CHANGED, { detail: channelName }));
-        await refreshAgents().catch(() => {});
+        // Rereads the whole workspace, which can take seconds; nothing here waits on it.
+        void refreshAgents().catch(() => {});
       }
       if (!result.failed.length && !result.invites.length && !invites.length) setOpen(false);
       else setAttempt((n) => n + 1);

@@ -69,6 +69,24 @@ it('shows the roster immediately, lists existing members greyed out, and adds se
   expect(workspaceApi.inviteHumanToChannel).toHaveBeenCalledWith('thread-1', 'sam@example.com');
   expect(workspaceApi.addChannelParticipant).toHaveBeenCalledWith('thread-1', 'helper');
 });
+it('closes as soon as people are added, without waiting for the workspace to reload', async () => {
+  state.refreshAgents.mockReturnValueOnce(new Promise(() => {}));
+  await open();
+  await act(async () => button('Sam').click());
+  await act(async () => button('threadAccess.addParticipantsButton').click());
+  expect(state.refreshAgents).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it('stays open with the people who could not be added, ready to retry', async () => {
+  vi.mocked(workspaceApi.inviteHumanToChannel).mockRejectedValueOnce(new Error('Forbidden'));
+  await open();
+  await act(async () => button('Sam').click());
+  await act(async () => button('helper').click());
+  await act(async () => button('threadAccess.addParticipantsButton').click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(button('newThread.selected').textContent).toBe('newThread.selected 1');
+  expect(button('threadAccess.addParticipantsButton').disabled).toBe(false);
+});
 it('only offers agents when the member cannot add people', async () => {
   state.access.can_add_people = false;
   await open();

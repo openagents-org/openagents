@@ -22,7 +22,7 @@ import { sidebarAgents } from '@/lib/sidebar-agents';
 import { IssueComments } from './issue-comments';
 import { IssueCommentForm, type CommentDraft } from './issue-comment-form';
 import { IssueDetailHeader } from './issue-detail-header';
-import { useIssueDetail } from './use-issue-detail';
+import { useIssueDetail, withSavedFields } from './use-issue-detail';
 import { ErrorNotice, IssueSkeleton } from './issue-ui';
 
 function EmbeddedHeader({ title, children }: { title: React.ReactNode; children?: React.ReactNode; titleInHeader?: boolean }) {
@@ -46,7 +46,7 @@ export function IssueDiscussion({
   const Header = embedded ? EmbeddedHeader : DetailHeader;
   const t = useT();
   const { currentUser, refreshAgents, workspace, agents } = useWorkspace();
-  const { issue, error, setError, loadError, busy, busyRef, refresh, mutate, removeIssue } = useIssueDetail(id, { onBack, onChanged });
+  const { issue, error, setError, loadError, busy, busyRef, refresh, patch, mutate, removeIssue } = useIssueDetail(id, { onBack, onChanged });
   const [comment, setComment] = useState('');
   const [replyTo, setReplyTo] = useState<{ eventId: string; name: string } | null>(null);
   const [commentFiles, setCommentFiles] = useState<string[]>([]);
@@ -209,8 +209,9 @@ export function IssueDiscussion({
           open={edit}
           onOpenChange={setEdit}
           issue={issue}
-          onSaved={() => {
+          onSaved={(saved) => {
             setEdit(false);
+            patch(current => withSavedFields(current, saved));
             void refresh();
             onChanged();
           }}

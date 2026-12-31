@@ -22,6 +22,17 @@ def pending_request(db, workspace_id, channel, agent, email, *, thread_only=Fals
     )).scalars().first()
 
 
+def pending_requests(db, workspace_id, channel, email):
+    """{(agent, KIND | THREAD_KIND)} this person has already asked for in the thread."""
+    return {(agent, kind) for agent, kind in db.execute(select(ApprovalRequest.requested_by, ApprovalRequest.kind).where(
+        ApprovalRequest.workspace_id == workspace_id,
+        ApprovalRequest.channel_name == channel,
+        ApprovalRequest.kind.in_((KIND, THREAD_KIND)),
+        ApprovalRequest.status == "pending",
+        ApprovalRequest.policy_requirements["share_requester"].as_string() == email,
+    ))}
+
+
 def create_request(db, workspace, channel, member, requester, requester_label, *, thread_only=False):
     existing = pending_request(db, str(workspace.id), channel.name, member.agent_name, requester, thread_only=thread_only)
     if existing:

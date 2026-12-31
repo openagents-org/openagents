@@ -265,6 +265,20 @@ def role_for_email(db: Session, workspace: Workspace, email: Optional[str]) -> O
     return None
 
 
+def workspace_member_emails(db: Session, workspace: Workspace, emails: Iterable[str]) -> Set[str]:
+    """Which of these addresses belong to the workspace: those role_for_email
+    gives a role, for any number of people in one query."""
+    emails = {_norm(e) for e in emails} - {None}
+    if not emails:
+        return set()
+    joined = set(db.execute(
+        select(User.email)
+        .join(WorkspaceMembership, WorkspaceMembership.user_id == User.id)
+        .where(WorkspaceMembership.workspace_id == workspace.id, User.email.in_(emails))
+    ).scalars().all())
+    return joined | (emails & {_norm(workspace.creator_email), *(c.email for c in workspace.collaborators or [])})
+
+
 def can_manage_thread_settings(db, principal, channel):
     """Normal thread controls require ownership or an admin who has joined."""
     if principal.machine:
@@ -1107,6 +1121,26 @@ def _hidden_channel_names(db: Session, workspace_id: str, principal: Principal) 
 
 def can_start_agent_thread(db, workspace_id, principal, member):
     return explain(db, principal, resource_for_agent(member), "act", workspace_id, include_thread_sharing=False).allowed
+
+
+def directly_usable_agents(db: Session, workspace_id: str, principal: Principal,
+                           members: Iterable[WorkspaceMember]) -> Set[str]:
+    """The agents a person may ask for work in any thread: their own, and those
+    granted to them or to a group of theirs.
+
+    can_start_agent_thread for many agents with a fixed number of queries. The
+    built-in assistant follows its own rules; leave it out of `members`."""
+    owned, others = set(), []
+    for m in members:
+        if _owner_matches(db, workspace_id, principal, resource_for_agent(m).owner):
+            owned.add(m.agent_name)
+        else:
+            others.append(m.agent_name)
+    if not others:
+        return owned
+    pairs = _identity_pairs(db, workspace_id, principal)
+    return owned | {g.resource_id for g in grants_for_pairs(db, workspace_id, pairs, "agent", others)
+                    if _has_right(g.rights, "act")}
 
 
 def can_use_agent(db: Session, workspace_id: str, principal: Principal, member: WorkspaceMember) -> bool:

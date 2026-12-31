@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspace } from '@/lib/workspace-context';
 import { workspaceApi } from '@/lib/api';
 import { issueSignalChannel } from '@/lib/signals';
-import type { IssueDetail } from '@/lib/types';
+import type { IssueDetail, WorkspaceIssue } from '@/lib/types';
 import { errorMessage, useConfirmIssueDelete } from './issue-ui';
 
 /** Signals arriving while the tab is hidden or unfocused stay unread until the
@@ -28,6 +28,18 @@ function useMarkIssueSignalsRead(id: string) {
       document.removeEventListener('visibilitychange', onReturn);
     };
   }, [hasUnreadMention, signalChannel, markChannelSignalsRead]);
+}
+
+/**
+ * The open issue with the fields an update just saved.
+ *
+ * Only these fields: the response also carries `participants` as they are
+ * stored, without the creator, commenters, thread agents or access details
+ * the detail adds, so spreading it would make people vanish until the reread.
+ */
+export function withSavedFields(issue: IssueDetail, saved: WorkspaceIssue): IssueDetail {
+  const { title, description, status, assignee, assignee_name, labels, due_date, board_id, updated_at } = saved;
+  return { ...issue, title, description, status, assignee, assignee_name, labels, due_date, board_id, updated_at };
 }
 
 /**
@@ -72,15 +84,31 @@ export function useIssueDetail(id: string, { onBack, onChanged }: { onBack: () =
     };
   }, [refresh]);
 
-  async function mutate(work: () => Promise<unknown>, onSuccess?: () => void) {
+  /** Show a saved change ahead of the reread. */
+  const patch = (change: (issue: IssueDetail) => IssueDetail) => setIssue(current => current && change(current));
+
+  /**
+   * `apply` puts the saved result on the issue. With it, the controls are free
+   * as soon as the change is saved and the reread runs in the background;
+   * without it they stay busy until the reread shows the change.
+   */
+  async function mutate<T>(work: () => Promise<T>, { apply, onSuccess }: {
+    apply?: (issue: IssueDetail, saved: T) => IssueDetail;
+    onSuccess?: () => void;
+  } = {}) {
     if (busyRef.current) return;
+    let shown = false;
     busyRef.current = true;
     ++version.current;
     setBusy(true);
     setError('');
     try {
-      await work();
+      const saved = await work();
       if (mounted.current) {
+        if (apply) {
+          patch(current => apply(current, saved));
+          shown = true;
+        }
         onSuccess?.();
         onChanged();
       }
@@ -88,7 +116,9 @@ export function useIssueDetail(id: string, { onBack, onChanged }: { onBack: () =
       if (mounted.current) setError(errorMessage(e));
     } finally {
       // Also refresh after a partial failure, so a created thread stays visible.
-      if (mounted.current) await refresh();
+      // A later change or poll supersedes a reread still on its way.
+      const reread = mounted.current ? refresh() : undefined;
+      if (!shown) await reread;
       busyRef.current = false;
       if (mounted.current) setBusy(false);
     }
@@ -116,7 +146,7 @@ export function useIssueDetail(id: string, { onBack, onChanged }: { onBack: () =
     }
   }
 
-  return { issue, error, setError, loadError, busy, busyRef, refresh, mutate, removeIssue };
+  return { issue, error, setError, loadError, busy, busyRef, refresh, patch, mutate, removeIssue };
 }
 
 export type IssueMutate = ReturnType<typeof useIssueDetail>['mutate'];

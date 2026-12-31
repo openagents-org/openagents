@@ -209,6 +209,8 @@ interface WorkspaceContextValue {
   requestFirstThread: (agentName: string, onReady?: () => void) => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   updateSession: (sessionId: string, updates: { starred?: boolean; pinned?: boolean; isChannel?: boolean; status?: string }) => Promise<void>;
+  /** Save a thread's icon; null goes back to the default one. */
+  setSessionIcon: (sessionId: string, icon: string | null) => Promise<void>;
   addParticipant: (sessionId: string, agentName: string) => Promise<void>;
   removeParticipant: (sessionId: string, agentName: string) => Promise<void>;
   setSessionMaster: (sessionId: string, agentName: string) => Promise<void>;
@@ -1871,6 +1873,7 @@ export function WorkspaceProvider({
           if (cancelled) return;
           setLoading(false);
         }
+        const seq = ++discoverySeqRef.current.started;
         const [ws, discovery] = await Promise.all([
           workspaceApi.getWorkspace(),
           // Read markers trigger historical unread aggregation. Fetch only
@@ -1879,6 +1882,14 @@ export function WorkspaceProvider({
         ]);
         if (cancelled) return;
         writeWorkspaceSnapshot(key, { workspace: ws, discovery });
+        // Behind a snapshot the page is already in use: as in refreshDiscovery,
+        // a roster older than the one it shows would undo a change just saved.
+        // Nothing else rereads the workspace itself, so that part still counts.
+        if (snapshot && seq < discoverySeqRef.current.applied) {
+          setWorkspace(ws);
+          return;
+        }
+        discoverySeqRef.current.applied = Math.max(discoverySeqRef.current.applied, seq);
         const channelSessions = applyRoster({ workspace: ws, discovery });
         if (!snapshot) await openWith(channelSessions);
       } catch (e) {
@@ -2361,6 +2372,13 @@ export function WorkspaceProvider({
     });
   }, [markSessionRead]);
 
+  const setSessionIcon = useCallback(async (sessionId: string, icon: string | null) => {
+    await workspaceApi.updateChannelAccess(sessionId, { icon });
+    // As in updateSession: a discovery read already out still has the icon before this one.
+    discoverySeqRef.current.applied = discoverySeqRef.current.started + 1;
+    setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? { ...s, icon: icon || '' } : s)));
+  }, []);
+
   // ── v1.1 M1/M2 ──────────────────────────────────────────────────────────────
   // Thread privacy. Optimistic like updateSession; on failure the previous
   // visibility comes back and the error propagates so the control can say why
@@ -2435,6 +2453,7 @@ export function WorkspaceProvider({
         requestFirstThread,
         renameSession,
         updateSession,
+        setSessionIcon,
         addParticipant,
         removeParticipant,
         setSessionMaster,
