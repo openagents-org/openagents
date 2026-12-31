@@ -1484,6 +1484,8 @@ export const messages = {
     soundBlocked: 'Sound could not play. Check your browser audio permission and device volume.',
     splitBrowser: 'Split Browser View',
     splitBrowserHint: 'Show browser tab side-by-side with chat when viewing threads.',
+    talkToYumi: 'Talk to Yumi',
+    talkToYumiHint: 'Talk with Yumi by voice. Adds “Talk to Yumi” to the sidebar; she answers aloud and can open threads and send messages for you.',
     collaborators: 'Collaborators',
     collaboratorsHint: 'Add people by email. They can access this workspace by signing in.',
     collaboratorPlaceholder: 'colleague@example.com',

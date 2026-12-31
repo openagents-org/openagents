@@ -111,8 +111,10 @@ answers (`VOICE_CHAT_MODEL_URL`, with `VOICE_CHAT_MODEL` and
 only, list them in `VOICE_CHAT_EMAILS` (`ann@example.com, @example.org`). The
 browser only ever talks to the backend, never to the three servers. All
 settings are listed at the top of
-`backend/app/services/voice_chat.py`. Without the three addresses the entry is
-not shown and the microphone is never opened.
+`backend/app/services/voice_chat.py`. It is an experiment each person turns on
+for themselves: Settings → Preferences → Experimental → Talk to Yumi, and only
+then is the entry shown. Without the three addresses neither the switch nor
+the entry is shown, and the microphone is never opened.
 
 On a self-hosted host the frontend's `/` shows a workspace token form: paste a
 workspace token (or open `/?token=<TOKEN>`) and it opens that workspace and

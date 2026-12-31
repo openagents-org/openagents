@@ -24,6 +24,7 @@ import { useLayout } from '@/components/layout/layout-context';
 import { useI18n, useT, type TranslateFn } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { YumiVoiceEngine, type YumiLang, type YumiLine, type YumiNote, type YumiVoiceView } from '@/lib/voice/yumi-voice-engine';
+import { useVoiceChatAvailable, useYumiVoiceSwitch } from '@/lib/voice/yumi-voice-switch';
 import { YumiFace } from './yumi-face';
 
 // Whether the card is open: one value shared by the rail entry and the card.
@@ -41,24 +42,15 @@ function usePanelOpen(): boolean {
   );
 }
 
-/** Is voice chat set up on this server? Asked once per workspace. */
-function useVoiceChatEnabled(): boolean {
-  const { workspace } = useWorkspace();
-  const workspaceId = workspace?.workspaceId;
-  const [enabled, setEnabled] = React.useState(false);
-  React.useEffect(() => {
-    let active = true;
-    if (!workspaceId || !workspaceApi.isConfigured()) return;
-    workspaceApi.getVoiceChatConfig().then((c) => { if (active) setEnabled(!!c.enabled); }).catch(() => { if (active) setEnabled(false); });
-    return () => { active = false; };
-  }, [workspaceId]);
-  return enabled;
-}
-
 export function YumiVoiceButton({ showLabels }: { showLabels: boolean }) {
   const t = useT();
-  const enabled = useVoiceChatEnabled();
+  // Shown to those who turned the experiment on in Settings, where the server has voice chat for them.
+  const switchedOn = useYumiVoiceSwitch();
+  const { workspace } = useWorkspace();
+  const available = useVoiceChatAvailable(workspace?.workspaceId);
+  const enabled = switchedOn && available === true;
   const open = usePanelOpen();
+  React.useEffect(() => { if (!enabled && panelOpen) setPanelOpen(false); }, [enabled]);   // switched off: the card goes too
   if (!enabled) return null;
   const label = t('nav.talkToYumi');
   return (

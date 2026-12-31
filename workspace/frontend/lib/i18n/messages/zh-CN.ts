@@ -1468,6 +1468,8 @@ export const messages: Messages = {
     soundBlocked: '无法播放提示音，请检查浏览器的音频权限和设备音量。',
     splitBrowser: '分屏浏览器视图',
     splitBrowserHint: '查看会话时,将浏览器标签页与聊天并排显示。',
+    talkToYumi: '和 Yumi 说话',
+    talkToYumiHint: '用语音和 Yumi 交谈。开启后侧边栏会出现“和 Yumi 说话”；她会出声回答，还能帮你打开会话、发送消息。',
     collaborators: '协作者',
     collaboratorsHint: '通过邮箱添加成员,他们登录后即可访问该工作区。',
     collaboratorPlaceholder: 'colleague@example.com',
