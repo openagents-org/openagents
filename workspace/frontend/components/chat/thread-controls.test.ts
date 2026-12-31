@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ access: { can_manage: false, can_add_people: false, can_add_agents: false, is_participant: false } }));
 vi.mock('@/hooks/use-thread-access', () => ({ useThreadAccess: () => state.access }));
-vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ workflows: [], refreshAgents: vi.fn() }) }));
+vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => ({ workflows: [], refreshAgents: vi.fn(), currentUser: { id: 'me@example.com', name: 'Me' }, workspace: { workspaceId: 'ws' } }) }));
 vi.mock('@/lib/i18n', () => ({ useT: () => (key: string) => key }));
 import { ResponseModeControl } from './response-mode-control';
 import { AddThreadParticipants } from './add-thread-participants';

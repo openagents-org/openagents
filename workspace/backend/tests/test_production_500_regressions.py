@@ -100,7 +100,9 @@ def dead_browser(db, workspace, monkeypatch):
 
     async def open_checked(_tab, url, **kwargs):
         await guard_browser_url(url)
-        return {"url": url, "title": "", "warnings": []}
+        # The router saves the session from the creation response.
+        return {"url": url, "title": "", "warnings": [],
+                "session_id": "replacement-session", "live_url": "https://example.com/live"}
 
     mgr.open_tab = AsyncMock(side_effect=open_checked)
     mgr.screenshot = AsyncMock(return_value=b"png-test")
@@ -111,15 +113,21 @@ def dead_browser(db, workspace, monkeypatch):
     return tab, mgr
 
 
-@pytest.mark.parametrize("operation", ["screenshot", "reconnect"])
-def test_browser_recovers_chromium_error_page(client, db, workspace, dead_browser, operation):
-    tab, mgr = dead_browser
-    request = client.get if operation == "screenshot" else client.post
-    response = request(f"/v1/browser/tabs/{tab.id}/{operation}",
+# Since "preserve browser sessions during recovery" (2026-10-27) a read such as
+# a screenshot never replaces a dead session: it answers 503 and leaves the
+# session alone (covered in test_browser_session_recovery.py). Only a reconnect
+# that confirms the replacement and names the current session reopens the tab,
+# so that is the path these two regressions are checked on.
+def _confirmed_reconnect(client, workspace, tab):
+    return client.post(f"/v1/browser/tabs/{tab.id}/reconnect",
+                       params={"confirm_replace": True, "expected_session_id": "dead-session"},
                        headers={"X-Workspace-Token": workspace["token"]})
+
+
+def test_browser_recovers_chromium_error_page(client, db, workspace, dead_browser):
+    tab, mgr = dead_browser
+    response = _confirmed_reconnect(client, workspace, tab)
     assert response.status_code == 200
-    if operation == "screenshot":
-        assert response.content == b"png-test"
     mgr.open_tab.assert_awaited_once_with(tab.id, "about:blank", bb_context_id="saved-cookies", api_key="test-key")
     db.refresh(tab)
     assert tab.session_id == "replacement-session"
@@ -127,13 +135,23 @@ def test_browser_recovers_chromium_error_page(client, db, workspace, dead_browse
     assert "previous page failed" in tab.last_error
 
 
+def test_dead_browser_is_not_replaced_by_a_screenshot(client, db, workspace, dead_browser):
+    tab, mgr = dead_browser
+    response = client.get(f"/v1/browser/tabs/{tab.id}/screenshot",
+                          headers={"X-Workspace-Token": workspace["token"]})
+    assert response.status_code == 503
+    mgr.open_tab.assert_not_awaited()
+    mgr.screenshot.assert_not_awaited()
+    db.refresh(tab)
+    assert tab.session_id == "dead-session"
+
+
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings/", "http://127.0.0.1/"])
 def test_unsafe_saved_target_returns_400(client, db, workspace, dead_browser, url):
     tab, mgr = dead_browser
     tab.url = url
     db.commit()
-    response = client.get(f"/v1/browser/tabs/{tab.id}/screenshot",
-                          headers={"X-Workspace-Token": workspace["token"]})
+    response = _confirmed_reconnect(client, workspace, tab)
     assert response.status_code == 400
     assert response.json()["data"]["error_code"]
     mgr.screenshot.assert_not_awaited()

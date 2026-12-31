@@ -286,7 +286,10 @@ def test_web_projects_can_be_shared_and_render_on_the_share_domain(client, works
     # The sandboxed page has an opaque origin: its own fetch() of a sibling file is cross-origin.
     assert js.headers["access-control-allow-origin"] == "*"
     fetched = client.get(f"/v1/public/shares/{token}/site/app.js", headers={"Host": "oa-share.test", "Origin": "null"})
-    assert fetched.status_code == 200 and fetched.headers["access-control-allow-origin"] == "*"
+    # With an Origin header the CORS middleware may replace "*" by the origin
+    # itself (newer Starlette does whenever credentials are allowed). "null" is
+    # what a sandboxed page sends, so either value lets its fetch() through.
+    assert fetched.status_code == 200 and fetched.headers["access-control-allow-origin"] in ("*", "null")
     assert client.get(f"/v1/public/shares/{token}/site/__openagents_project__.json", headers={"Host": "oa-share.test"}).status_code == 404
 
 

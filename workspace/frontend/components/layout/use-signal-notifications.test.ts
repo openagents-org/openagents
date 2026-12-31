@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ play: vi.fn(), state: { sessions: [] as any[], signals: [] as any[], notifications: [] as any[], signalsLoaded: false, notificationsLoaded: false, notificationSound: true, signalSound: true, currentSessionId: 'thread', setCurrentSessionId: vi.fn() }, layout: { viewMode: 'files', openView: vi.fn(), isMobile: false, openMobileDetail: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ play: vi.fn(), state: { sessions: [] as any[], signals: [] as any[], notifications: [] as any[], signalsLoaded: false, notificationsLoaded: false, notificationSound: true, signalSound: true, currentSessionId: 'thread', setCurrentSessionId: vi.fn(), mutedThreadIds: new Set<string>() }, layout: { viewMode: 'files', openView: vi.fn(), isMobile: false, openMobileDetail: vi.fn() } }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspace: () => mocks.state }));
 vi.mock('./layout-context', () => ({ useLayout: () => mocks.layout }));
 vi.mock('@/lib/notification-audio', () => ({ armNotificationAudio: () => () => {}, playNotificationSound: mocks.play }));

@@ -8,11 +8,23 @@ from app.models import Channel, ChannelHumanMember, ChannelMember, EventRecord
 from tests.test_visibility import _bearer, _create_thread, _post, people, no_push  # noqa: F401
 
 
+_last_timestamp = 0
+
+
+def _next_timestamp():
+    """Millisecond timestamps that never repeat. Two events seeded within the
+    same millisecond would be ordered by their random ids, and a test that
+    reads them back in order would fail now and then on a fast machine."""
+    global _last_timestamp
+    _last_timestamp = max(int(time.time() * 1000), _last_timestamp) + 1
+    return _last_timestamp
+
+
 def _add_event(db, ws, channel, *, source, content, message_type="chat", metadata=None):
     record = EventRecord(
         id=str(uuid.uuid4()), network_id=ws["id"], type="workspace.message.posted", source=source,
         target=f"channel/{channel}", payload={"content": content, "message_type": message_type},
-        metadata_=metadata or {}, timestamp=int(time.time() * 1000),
+        metadata_=metadata or {}, timestamp=_next_timestamp(),
     )
     db.add(record)
     db.commit()

@@ -11,7 +11,27 @@ _verify_workspace_access grants that email full access.
 """
 
 import importlib
-import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _restore_reloaded_modules():
+    """Put app.config and app.firebase_auth back as they were.
+
+    Reloading app.config builds a new `config` object. Modules imported before
+    the reload keep the old one, so without this the rest of the run is split
+    in two: a later test patches a setting on one object while the router
+    under test reads the other (the Slack, thread-collaboration and
+    public-share tests failed that way, but only in a full run).
+    """
+    import app.config as config_module
+    import app.firebase_auth as firebase_auth
+    saved = [(module, dict(vars(module))) for module in (config_module, firebase_auth)]
+    yield
+    for module, namespace in saved:
+        vars(module).clear()
+        vars(module).update(namespace)
 
 
 def _fresh_config(monkeypatch, **env):

@@ -112,17 +112,28 @@ def test_saved_key_is_masked_and_lists_live_models_server_side(client, workspace
 
 
 @pytest.mark.parametrize("agent_type, base_url", [("claude", tokenpay.ANTHROPIC_BASE_URL), ("codex", tokenpay.BASE_URL)])
-def test_saved_access_delivers_protocol_specific_endpoint_to_node(client, workspace, agent_type, base_url):
+def test_saved_access_delivers_protocol_specific_endpoint_to_node(client, workspace, agent_type, base_url, monkeypatch):
     access_id = _save(client, workspace)
-    headers = {"X-Workspace-Token": workspace["token"]}
-    code = client.post(f"/v1/workspaces/{workspace['id']}/pairing-codes", headers=headers).json()["data"]["code"]
-    node_id = client.post("/v1/nodes/redeem", json={"code": code, "node_key": "tokenpay-node"}).json()["data"]["nodeId"]
-    response = client.post(f"/v1/nodes/{node_id}/commands", headers=headers, json={
+    # A pairing code belongs to a signed-in member (the device's owner); the
+    # workspace token alone has not been enough since v1.1.
+    import app.access as access
+    monkeypatch.setattr(access, "verify_identity_claims", lambda token: {
+        "provider": "firebase", "email": "test@example.com", "firebase_uid": "test@example.com",
+        "apple_sub": None, "display_name": "Owner",
+    } if token == "owner" else None)
+    owner = {"Authorization": "Bearer owner"}
+    code = client.post(f"/v1/workspaces/{workspace['id']}/pairing-codes", headers=owner).json()["data"]["code"]
+    node = client.post("/v1/nodes/redeem", json={"code": code, "node_key": "tokenpay-node"}).json()["data"]
+    node_id = node["nodeId"]
+    # Only the connection's owner may manage its agents.
+    response = client.post(f"/v1/nodes/{node_id}/commands", headers=owner, json={
         "action": "create_agent", "args": {"name": "wallet-agent", "type": agent_type, "modelAccessId": access_id, "model": "dual"},
     })
     assert response.status_code == 200, response.text
     assert KEY not in response.text
-    heartbeat = client.post("/v1/nodes/heartbeat", headers=headers, json={"node_id": node_id})
+    # The node collects its commands with the token it was issued on redeem.
+    heartbeat = client.post("/v1/nodes/heartbeat", headers={"X-Workspace-Token": node["token"]},
+                            json={"node_id": node_id})
     args = heartbeat.json()["data"]["commands"][0]["args"]
     assert args["apiKey"] == KEY and args["baseUrl"] == base_url
     assert "modelAccessId" not in args

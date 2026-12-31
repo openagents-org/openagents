@@ -130,6 +130,10 @@ def _note_for(db, workspace, approval_id):
 
 class TestOwnerRouting:
     def test_unowned_agent_pages_the_workspace(self, client, workspace, db, people):
+        # The starter agent belongs to whoever created the workspace; a
+        # workspace agent with no owner is the case under test.
+        _member_row(db, workspace).owner_email = None
+        db.commit()
         a = _create(client, workspace).json()["data"]
         n = _note_for(db, workspace, a["id"])
         assert n.recipient_email is None

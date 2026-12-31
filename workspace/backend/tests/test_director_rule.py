@@ -157,7 +157,13 @@ class TestDirectorRule:
         meta = _post(client, workspace, channel=ch, by="ned", content="notes from the call")
         assert meta.get("informational") is True
         meta = _post(client, workspace, channel=ch, by="mia", content="kick it off")
-        assert meta.get("target_agents") == ["agent-alpha"]
+        # Mia directs, so hers is a request, not information. Two people have
+        # now written here, and a plain message in a shared thread goes through
+        # the router; the suite has no router model, so the sender is offered
+        # the choice of agent instead of an automatic pick.
+        assert not meta.get("informational") and not meta.get("from_non_director")
+        assert meta.get("routing_choice", {}).get("candidates") == ["agent-alpha"]
+        assert meta["routing_choice"]["requester_email"] == "mia@acme.test"
 
     def test_agent_messages_are_not_affected(self, client, workspace, people):
         ch = _create_thread(client, workspace, name="launch", by="mia")
