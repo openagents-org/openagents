@@ -10,6 +10,7 @@ import { WithTooltip } from '@/components/ui/with-tooltip';
 import { SectionHeader } from '@/components/settings/section-chrome';
 import { PublicProfileCard } from '@/components/settings/public-profile-card';
 import { SettingsCard } from '@/components/settings/settings-card';
+import { OccupationDialog } from '@/components/settings/occupation-dialog';
 import { SaveButton } from '@/components/settings/save-button';
 import {
   getAccountProfile, updateAccountProfile, type AccountProfile,
@@ -17,6 +18,7 @@ import {
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { goToCentralLogin } from '@/lib/auth-redirects';
 import { useT } from '@/lib/i18n';
+import { useOccupation } from '@/lib/occupation';
 
 const AVATAR_SIZE = 256;
 
@@ -52,6 +54,8 @@ export default function ProfileSettingsPage() {
   const t = useT();
   const { user, idToken, loading: authLoading, signIn } = useOpenAgentsAuth();
   const fileInput = useRef<HTMLInputElement>(null);
+  const job = useOccupation();
+  const [jobOpen, setJobOpen] = useState(false);
 
   const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [name, setName] = useState('');
@@ -210,6 +214,15 @@ export default function ProfileSettingsPage() {
           className="max-w-sm"
         />
       </SettingsCard>
+
+      <SettingsCard
+        title={t('occupation.title')}
+        description={t('occupation.settingsHint')}
+        action={<Button size="sm" variant="outline" onClick={() => setJobOpen(true)}>{t(job.chosen ? 'occupation.change' : 'occupation.choose')}</Button>}
+      >
+        <p className="text-sm">{job.chosen ? (job.occupation.id === 'other' && job.other) || t(job.occupation.label) : t('occupation.notSet')}</p>
+      </SettingsCard>
+      <OccupationDialog open={jobOpen} onClose={() => setJobOpen(false)} current={job} />
 
       <SettingsCard title={t('profile.emailTitle')} description={t('profile.emailHint')}>
         <Input aria-label={t('profile.emailTitle')} value={profile.email} readOnly disabled className="max-w-sm" />

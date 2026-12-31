@@ -68,6 +68,10 @@ export interface AccountProfile {
   avatarUrl: string | null;
   /** Whether this account has watched (or skipped) the welcome intro. */
   welcomeSeen?: boolean;
+  /** What the person does; null = never asked. Older servers leave it out. */
+  occupation?: string | null;
+  /** Their own words, with occupation "other". */
+  occupationOther?: string | null;
 }
 
 export function getAccountProfile(idToken: string): Promise<AccountProfile> {
@@ -77,7 +81,7 @@ export function getAccountProfile(idToken: string): Promise<AccountProfile> {
 /** Omitted fields are left untouched; an empty-string avatarUrl clears it. */
 export function updateAccountProfile(
   idToken: string,
-  updates: { displayName?: string; avatarUrl?: string; welcomeSeen?: boolean },
+  updates: { displayName?: string; avatarUrl?: string; welcomeSeen?: boolean; occupation?: string; occupationOther?: string },
 ): Promise<AccountProfile> {
   return bearerFetch<AccountProfile>('/v1/account/profile', idToken, {
     method: 'PATCH',
@@ -85,6 +89,7 @@ export function updateAccountProfile(
       ...(updates.displayName !== undefined ? { display_name: updates.displayName } : {}),
       ...(updates.avatarUrl !== undefined ? { avatar_url: updates.avatarUrl } : {}),
       ...(updates.welcomeSeen !== undefined ? { welcome_seen: updates.welcomeSeen } : {}),
+      ...(updates.occupation !== undefined ? { occupation: updates.occupation, occupation_other: updates.occupationOther } : {}),
     }),
   });
 }

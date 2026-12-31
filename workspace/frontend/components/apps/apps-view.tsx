@@ -1,11 +1,14 @@
 'use client';
 
 import { useState, type ComponentType } from 'react';
-import { ArrowLeft, Check, ClipboardCheck, FolderOpen, GraduationCap, Layers, Plus, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, ClipboardCheck, FolderOpen, Layers, Plus, type LucideIcon } from 'lucide-react';
+import { useLayout } from '@/components/layout/layout-context';
+import { OccupationDialog } from '@/components/settings/occupation-dialog';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
 import { useT, type MessageKey } from '@/lib/i18n';
+import { useOccupation } from '@/lib/occupation';
 import { cn } from '@/lib/utils';
 import { CourseHub } from './course-hub';
 import { ExamSimulator } from './exam-simulator';
@@ -33,6 +36,9 @@ export function AppsView() {
 function Apps() {
   const t = useT();
   const { loading, failed, signedIn, reload, installed, install } = useStudy();
+  const { openNewThreadWith } = useLayout();
+  const job = useOccupation();
+  const [changingJob, setChangingJob] = useState(false);
   const [openId, setOpenId] = useState<AppId | null>(null);
 
   if (loading) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
@@ -63,6 +69,7 @@ function Apps() {
     </div>
   );
 
+  const { id: jobId, icon: JobIcon, label, starters } = job.occupation;
   const missing = APPS.filter((app) => !installed.includes(app.id));
   return (
     <div className="h-full overflow-y-auto">
@@ -71,16 +78,28 @@ function Apps() {
           <h1 className="text-xl font-semibold">{t('apps.title')}</h1>
           <p className="text-sm text-muted-foreground">{t('apps.description')}</p>
         </div>
-        <section className="flex flex-wrap items-center gap-3 rounded-xl bg-muted p-4">
-          <GraduationCap className="size-6 shrink-0" />
-          <div className="min-w-48 flex-1">
-            <h2 className="text-sm font-semibold">{t('apps.studentTemplate')}</h2>
-            <p className="text-sm text-muted-foreground">{t('apps.studentTemplateHint')}</p>
+        <section className="flex flex-col gap-3 rounded-xl bg-muted p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <JobIcon className="size-6 shrink-0" />
+            <div className="min-w-48 flex-1">
+              <h2 className="text-sm font-semibold">{t('occupation.template', { occupation: t(label) })}</h2>
+              {jobId === 'student' && <p className="text-sm text-muted-foreground">{t('apps.studentTemplateHint')}</p>}
+            </div>
+            <Button variant="ghost" onClick={() => setChangingJob(true)}>{t(job.chosen ? 'occupation.change' : 'occupation.choose')}</Button>
+            {jobId === 'student' && (
+              <Button disabled={!missing.length} onClick={() => void install(missing.map((app) => app.id))}>
+                {missing.length ? <><Plus />{t('apps.addTemplate')}</> : <><Check />{t('apps.added')}</>}
+              </Button>
+            )}
           </div>
-          <Button disabled={!missing.length} onClick={() => void install(missing.map((app) => app.id))}>
-            {missing.length ? <><Plus />{t('apps.addTemplate')}</> : <><Check />{t('apps.added')}</>}
-          </Button>
+          {t(starters).split('\n').map((text) => (
+            <Button key={text} variant="outline" className="h-auto min-h-9 justify-between py-2 text-start whitespace-normal"
+              onClick={() => openNewThreadWith(text)}>
+              {text}<ChevronRight className="text-muted-foreground" />
+            </Button>
+          ))}
         </section>
+        <OccupationDialog open={changingJob} onClose={() => setChangingJob(false)} current={job} />
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {APPS.map((app) => (
             <article key={app.id} className="flex flex-col items-start gap-2 rounded-xl border p-4">
