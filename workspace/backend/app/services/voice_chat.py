@@ -17,7 +17,7 @@ Settings (all optional; the feature is off unless a speech server, a model and a
     VOICE_CHAT_MODEL_EXTRA   JSON merged into the request, e.g. how this provider switches thinking off
     VOICE_CHAT_VOICES        "aria=aria-trim:qing,ethan=ethan-trim:ming": name shown = voice for English : voice for Chinese
     VOICE_CHAT_TTS_RATE      sample rate of the voice server's PCM (default 48000)
-    VOICE_CHAT_SPEED         speaking speed, 1.0 = as the model speaks (default 1.2; needs numpy)
+    VOICE_CHAT_SPEED         speaking speed, 1.0 = as the model speaks (the default); up to 1.6 speeds it up (needs numpy)
 """
 import json
 import os
@@ -106,9 +106,9 @@ def tts_rate() -> int:
 
 def speed() -> float:
     try:
-        return min(1.6, max(1.0, float(env("VOICE_CHAT_SPEED") or 1.2)))
+        return min(1.6, max(1.0, float(env("VOICE_CHAT_SPEED") or 1.0)))
     except ValueError:
-        return 1.2
+        return 1.0
 
 
 def voices() -> dict:
