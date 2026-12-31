@@ -38,6 +38,7 @@ import { UserMenu } from './user-menu';
 import { SidebarMembers } from './sidebar-members';
 import { RailEdge } from './rail-edge';
 import { RailAgents } from './rail-agents';
+import { YumiVoiceAnchor, YumiVoiceButton } from '@/components/voice/yumi-voice';
 
 interface RailItem {
   mode: ViewMode;
@@ -264,6 +265,7 @@ export function NavRail() {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
+              <YumiVoiceButton showLabels={showLabels} />
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -275,6 +277,7 @@ export function NavRail() {
 
       {/* Notification permission stays inside the rail, above the global tools. */}
       <SidebarFooter className={cn('gap-1 px-1.5 pb-3', !showLabels && 'items-center')}>
+        <YumiVoiceAnchor />
         <DesktopNotificationPrompt hidden={!showLabels} />
         {/* dashboard-01's footer: secondary nav (the desktop app offer, then
             Search) above the NavUser row — avatar, name and email, opening the

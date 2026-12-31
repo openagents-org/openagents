@@ -946,6 +946,19 @@ class WorkspaceApi {
   // Dictation — optional; off unless the server has a speech server set up
   // ---------------------------------------------------------------------------
 
+  /** Talking with Yumi by voice: is it set up on this server? */
+  async getVoiceChatConfig(): Promise<{ enabled: boolean; voices: string[] }> {
+    return this.request<{ enabled: boolean; voices: string[] }>(`/v1/voice/chat/config?network=${encodeURIComponent(this.requireWorkspace())}`);
+  }
+
+  /** Where the voice chat routes are and the caller's credentials, for the requests the voice engine makes itself (streams). */
+  voiceChatAccess(): { api: string; network: string; headers: Record<string, string> } {
+    const headers: Record<string, string> = {};
+    if (this.token) headers['X-Workspace-Token'] = this.token;
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    return { api: API_URL, network: this.requireWorkspace(), headers };
+  }
+
   async getVoiceConfig(): Promise<{ enabled: boolean; audio?: 'wav' | 'opus' }> {
     return this.request<{ enabled: boolean; audio?: 'wav' | 'opus' }>(`/v1/voice/config?network=${encodeURIComponent(this.requireWorkspace())}`);
   }

@@ -163,6 +163,31 @@ of WAV (about a tenth of the size). See `backend/app/routers/voice.py`
 and `frontend/lib/voice/types.ts`. Without `VOICE_API_URL` the button is not
 shown and nothing is recorded.
 
+Talking with Yumi by voice is optional too. With `VOICE_API_URL`,
+`VOICE_CHAT_MODEL_URL` and `VOICE_CHAT_TTS_URL` set on the backend (the model
+address may be left out where the built-in Yumi has a key: her answers then come
+through the same gateway), a
+"Talk to Yumi" entry appears in the left rail. It opens a small card over the
+bottom of the sidebar: one click on Yumi opens the microphone, and from then on
+the person just talks. Yumi answers aloud, opens the thread she talks about,
+and can post a message (it waits ten seconds on the card first, and can be
+cancelled) or propose a new thread (which needs a yes). She reads and writes
+threads through the workspace's own API as the person who is talking. The three
+servers: a speech server (`POST <VOICE_API_URL>/transcribe`, multipart `file`
+plus `names` → `{"text"}`), an OpenAI-style chat completions endpoint for her
+answers (`VOICE_CHAT_MODEL_URL`, with `VOICE_CHAT_MODEL` and
+`VOICE_CHAT_MODEL_KEY`), and a voice server (`POST
+<VOICE_CHAT_TTS_URL>/v1/audio/speech` → streamed 16-bit mono PCM).
+`VOICE_CHAT_VOICES` names the voices to choose from, e.g.
+`aria=voice-en:voice-zh,ethan=voice-en2`. To switch it on for some people
+only, list them in `VOICE_CHAT_EMAILS` (`ann@example.com, @example.org`). The
+browser only ever talks to the backend, never to the three servers. All
+settings are listed at the top of
+`backend/app/services/voice_chat.py`. It is an experiment each person turns on
+for themselves: Settings → Preferences → Experimental → Talk to Yumi, and only
+then is the entry shown. Without the three addresses neither the switch nor
+the entry is shown, and the microphone is never opened.
+
 Public profile handles (`/v1/account/public-profile`) take two optional settings:
 `PROFILE_RESERVED_HANDLES`, a comma-separated list of extra handles nobody can
 claim (for example your staff's names), and `GITHUB_API_TOKEN`, which raises

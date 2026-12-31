@@ -12,6 +12,7 @@ import { useLandingNote } from './use-landing-note';
 import { useDesktopThreadLinks } from './use-desktop-thread-links';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { AppSidebar } from './app-sidebar';
+import { YumiVoicePanel } from '@/components/voice/yumi-voice';
 import { ArtifactSplitView } from './artifact-split-view';
 import { AppHeader } from './app-header';
 import { OnboardingSurfaceContext } from './onboarding-surface';
@@ -310,6 +311,8 @@ export function Wrapper() {
         </div>
       </SidebarInset>
 
+      {/* Talking with Yumi: a card over the bottom of the left sidebar; the views stay as they are. */}
+      {!showOnboarding && <YumiVoicePanel />}
       <NewThreadDialogHost />
       <ImportSessionsHost />
       {/* Runs once by itself, on a workspace that is set up: an agent added
