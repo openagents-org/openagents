@@ -16,7 +16,7 @@ export function YumiDmIntro({ agentLabel, showSetup, onQuick }: {
     <div className="flex-1 overflow-y-auto px-4 py-6 lg:px-8">
       <div className="mx-auto w-full max-w-3xl xl:max-w-4xl 2xl:max-w-6xl">
         <div className="flex items-start gap-3">
-          <img src="/yumi-avatar.png" alt="" className="size-8 shrink-0 rounded-full object-cover mt-0.5" draggable={false} />
+          <img src="/yumi-avatar.svg" alt="" className="size-8 shrink-0 rounded-full object-cover mt-0.5" draggable={false} />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold leading-tight">{agentLabel}</div>
             <p className="mt-1.5 text-sm leading-relaxed">{t(showSetup ? 'yumiOnboarding.greeting' : 'yumiDmIntro.greeting')}</p>
