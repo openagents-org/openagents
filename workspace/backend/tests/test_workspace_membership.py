@@ -365,6 +365,7 @@ class TestProfile:
         assert p == {
             "email": "al@x.com", "displayName": "Test User",
             "avatarUrl": None, "welcomeSeen": False,
+            "occupation": None, "occupationOther": None,
         }
 
         r = client.patch(
@@ -376,6 +377,7 @@ class TestProfile:
         assert r.json()["data"] == {
             "email": "al@x.com", "displayName": "Ada L.",
             "avatarUrl": "data:image/jpeg;base64,abc123", "welcomeSeen": False,
+            "occupation": None, "occupationOther": None,
         }
 
         # Empty string clears the avatar; omitted fields stay untouched.
@@ -383,6 +385,7 @@ class TestProfile:
         assert r.json()["data"] == {
             "email": "al@x.com", "displayName": "Ada L.",
             "avatarUrl": None, "welcomeSeen": False,
+            "occupation": None, "occupationOther": None,
         }
 
         # welcomeSeen (camelCase wire name) persists; other fields untouched.
@@ -390,9 +393,31 @@ class TestProfile:
         assert r.json()["data"] == {
             "email": "al@x.com", "displayName": "Ada L.",
             "avatarUrl": None, "welcomeSeen": True,
+            "occupation": None, "occupationOther": None,
         }
         p = client.get("/v1/account/profile", headers=_auth("al")).json()["data"]
         assert p["welcomeSeen"] is True
+
+    def test_occupation_is_answered_once_per_account(self, client, monkeypatch):
+        _stub_identity(monkeypatch, {"al": _claims("al@x.com")})
+
+        def patch(**body):
+            return client.patch("/v1/account/profile", json=body, headers=_auth("al"))
+
+        assert patch(occupation="astronaut").status_code == 400
+        data = patch(occupation="other", occupationOther=" Nurse ").json()["data"]
+        assert (data["occupation"], data["occupationOther"]) == ("other", "Nurse")
+        # Other updates leave it; a new answer drops the old free text.
+        assert patch(display_name="Ada").json()["data"]["occupation"] == "other"
+        data = patch(occupation="student", occupationOther="ignored").json()["data"]
+        assert (data["occupation"], data["occupationOther"]) == ("student", None)
+
+        # Deleting the account's data takes the answer with it.
+        import app.routers.account as account
+        monkeypatch.setattr(account, "verify_identity_token", lambda tok: "al@x.com")
+        assert client.delete("/v1/account", headers=_auth("al")).status_code == 200
+        profile = client.get("/v1/account/profile", headers=_auth("al")).json()["data"]
+        assert profile["occupation"] is None
 
     def test_profile_name_shows_in_team_and_invites(self, client, monkeypatch):
         _stub_identity(monkeypatch, {"al": _claims("al@x.com")})
