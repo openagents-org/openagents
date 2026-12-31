@@ -192,6 +192,12 @@ def _format_workspace(ws: Workspace, members: list, now: datetime, token=None, a
     # per-workspace toggle; older clients still read it from here.
     from app.services import agent_stream
     public_settings["realtime_stream"] = agent_stream.live_stream_enabled()
+    # The workspace's own logo: clients get its version and fetch the picture
+    # from /logo/{version} (see services/workspace_logo).
+    from app.services import workspace_logo
+    logo = workspace_logo.version(settings)
+    if logo:
+        public_settings["logo"] = logo
     return {
         "workspaceId": str(ws.id),
         "slug": ws.slug,
@@ -556,6 +562,119 @@ def update_workspace(
 
     now = datetime.now(timezone.utc)
     return success_response(_format_workspace(workspace, members, now, x_workspace_token, authorization))
+
+
+# ---------------------------------------------------------------------------
+# /v1/workspaces/{workspace_id}/logo — the workspace's own logo
+# ---------------------------------------------------------------------------
+
+class WorkspaceLogoRequest(BaseModel):
+    image_base64: str
+
+
+def _logo_admin(db, workspace_id, x_workspace_token, authorization):
+    workspace = db.execute(select(Workspace).where(_workspace_filter(workspace_id))).scalar_one_or_none()
+    if not workspace:
+        return None, json_response(ResponseCode.NOT_FOUND, "Workspace not found")
+    if not _verify_workspace_access(workspace, x_workspace_token, authorization):
+        return None, json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
+    from app.access import verify_workspace_access
+    if not verify_workspace_access(workspace, x_workspace_token, authorization, db=db, min_role="admin"):
+        return None, json_response(ResponseCode.FORBIDDEN, "Admin role required to change the workspace logo")
+    return workspace, None
+
+
+def _set_logo(db, workspace, entry, x_workspace_token, authorization):
+    """Stores the new entry (None removes the logo) and drops the old picture."""
+    from app.services import workspace_logo
+    from app.storage import get_file_store
+    previous = workspace_logo.stored(workspace.settings)
+    current = dict(workspace.settings or {})
+    if entry is None:
+        current.pop(workspace_logo.SETTING, None)
+    else:
+        current[workspace_logo.SETTING] = entry
+    workspace.settings = current
+    db.commit()
+    db.refresh(workspace)
+    if previous and (entry is None or previous["key"] != entry["key"]):
+        try:
+            get_file_store().delete(previous["key"])
+        except Exception:
+            logger.warning("workspace logo: could not delete the old picture of %s", workspace.id, exc_info=True)
+    members = db.execute(select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace.id)).scalars().all()
+    return success_response(_format_workspace(workspace, members, datetime.now(timezone.utc), x_workspace_token, authorization))
+
+
+@router.put("/{workspace_id}/logo")
+def put_workspace_logo(
+    workspace_id: str,
+    body: WorkspaceLogoRequest,
+    db: Session = Depends(get_db),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Set the workspace's logo (admins). The body carries the picture as base64."""
+    import base64
+    import binascii
+    from app.services import workspace_logo
+    from app.storage import get_file_store
+    workspace, error = _logo_admin(db, workspace_id, x_workspace_token, authorization)
+    if error is not None:
+        return error
+    # Checked on the text first, so an oversized body is never decoded.
+    if len(body.image_base64) > workspace_logo.MAX_BYTES * 4 // 3 + 8:
+        return json_response(ResponseCode.BAD_REQUEST, "The logo is too large")
+    try:
+        data = base64.b64decode(body.image_base64, validate=True)
+    except (binascii.Error, ValueError):
+        return json_response(ResponseCode.BAD_REQUEST, "The logo is not valid base64")
+    kind = workspace_logo.kind_of(data)
+    if kind is None:
+        return json_response(ResponseCode.BAD_REQUEST, "The logo must be a PNG, JPEG, WebP or GIF picture")
+    if len(data) > workspace_logo.MAX_BYTES:
+        return json_response(ResponseCode.BAD_REQUEST, "The logo is too large")
+    content_type, filename = kind
+    v = workspace_logo.new_version()
+    key = get_file_store().save(str(workspace.id), f"workspace-logo-{v}", filename, data)
+    return _set_logo(db, workspace, {"key": key, "type": content_type, "v": v}, x_workspace_token, authorization)
+
+
+@router.delete("/{workspace_id}/logo")
+def delete_workspace_logo(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    x_workspace_token: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Go back to the default mark (admins)."""
+    workspace, error = _logo_admin(db, workspace_id, x_workspace_token, authorization)
+    if error is not None:
+        return error
+    return _set_logo(db, workspace, None, x_workspace_token, authorization)
+
+
+@router.get("/{workspace_id}/logo/{version}")
+def get_workspace_logo(workspace_id: str, version: str, db: Session = Depends(get_db)):
+    """The picture. No credentials: an <img> cannot send them, and the long
+    random version in the address is what lets someone see it."""
+    import secrets as _secrets
+    from fastapi.responses import Response
+    from app.services import workspace_logo
+    from app.storage import get_file_store
+    settings = db.execute(select(Workspace.settings).where(_workspace_filter(workspace_id))).scalar_one_or_none()
+    entry = workspace_logo.stored(settings)
+    if entry is None or not _secrets.compare_digest(entry["v"], version):
+        return json_response(ResponseCode.NOT_FOUND, "No such logo")
+    try:
+        data = get_file_store().read(entry["key"])
+    except Exception:
+        return json_response(ResponseCode.NOT_FOUND, "No such logo")
+    return Response(content=data, media_type=entry["type"], headers={
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
 
 
 # ---------------------------------------------------------------------------

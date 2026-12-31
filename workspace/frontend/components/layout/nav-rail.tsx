@@ -2,7 +2,7 @@
 import { useOnboardingSurface, useDismissOnboarding, useWelcomeSurface, useWelcomeNavigation, useOpenConnect } from './onboarding-surface';
 import { ConnectAgentButton } from './connect-agent-button';
 import * as React from 'react';
-import Image from 'next/image';
+import { WorkspaceLogo } from './workspace-logo';
 import {
 BookOpen,Bot,CircleDot,CalendarClock,FileText,Globe,
 Inbox,Mail,MessageSquare,Sparkles,Waypoints
@@ -151,20 +151,7 @@ export function NavRail() {
             className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
             title={workspaceLabel}
           >
-            <Image
-              src="/logo-black.png"
-              alt=""
-              width={20}
-              height={20}
-              className="size-full object-contain dark:hidden"
-            />
-            <Image
-              src="/logo-white.png"
-              alt=""
-              width={20}
-              height={20}
-              className="hidden size-full object-contain dark:block"
-            />
+            <WorkspaceLogo workspace={workspace} />
           </span>
 
           {showLabels && (
