@@ -176,3 +176,13 @@ def _no_workflow_background_threads(monkeypatch):
     this thread, so it is off here."""
     from app.services import workflow
     monkeypatch.setattr(workflow, "_spawn", lambda fn, *args: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_notification_push_thread(monkeypatch):
+    """notify() hands the phone push to a daemon thread that opens its own
+    session. On the suite's single shared SQLite connection that session can
+    roll back what the test has flushed but not committed: a workflow that just
+    completed read back as still running, now and then on a clean runner. Tests of the push itself call notify._send directly."""
+    from app.services import notify
+    monkeypatch.setattr(notify, "_dispatch", lambda snapshot: None)

@@ -103,29 +103,6 @@ export function createAccountWorkspace(
   });
 }
 
-/**
- * "Add this workspace to my account" — when a signed-in user opens a workspace
- * via a shared ?token= link, persist them as a member so it appears on their
- * Membership Home next time. Idempotent and best-effort; failures are ignored.
- */
-export async function joinWorkspaceSelf(
-  workspaceId: string,
-  idToken: string,
-  workspaceToken: string,
-): Promise<void> {
-  try {
-    await fetch(`${API_URL}/v1/workspaces/${workspaceId}/team/self`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'X-Workspace-Token': workspaceToken,
-      },
-    });
-  } catch {
-    /* best-effort */
-  }
-}
-
 // ── Agent hub: personal API keys and connected apps (OAuth) ────────────────
 
 export interface HubApiKey { id: string; name: string; prefix: string; created_at: string | null; last_used_at: string | null }

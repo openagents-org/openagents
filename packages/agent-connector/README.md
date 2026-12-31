@@ -137,4 +137,4 @@ before. Set `OPENAGENTS_AGENT_STREAM=0` to always poll.
 
 ## License
 
-MIT
+[Apache 2.0](../../LICENSE)

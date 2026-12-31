@@ -2834,46 +2834,6 @@ def remove_team_member(
     return success_response({"email": email_lower, "removed": True})
 
 
-@router.post("/{workspace_id}/team/self")
-def join_team_self(
-    workspace_id: str,
-    db: Session = Depends(get_db),
-    x_workspace_token: Optional[str] = Header(None),
-    authorization: Optional[str] = Header(None),
-):
-    """Add the signed-in caller to the workspace as a member.
-
-    The "add this workspace to my account" nudge: a logged-in user who reached
-    a workspace via a shared ?token= link becomes a first-class member so it
-    shows up on their Membership Home. Requires both a valid identity bearer and
-    existing access (token or membership). No-op (returns current role) if
-    already a member."""
-    workspace = db.execute(
-        select(Workspace).where(_workspace_filter(workspace_id))
-    ).scalar_one_or_none()
-    if not workspace or workspace.status == "deleted":
-        return json_response(ResponseCode.NOT_FOUND, "Workspace not found")
-
-    if not verify_workspace_access(workspace, x_workspace_token, authorization, db=db):
-        return json_response(ResponseCode.UNAUTHORIZED, "Invalid workspace credentials")
-
-    user = resolve_current_user(db, authorization)
-    if not user:
-        return json_response(ResponseCode.UNAUTHORIZED, "Identity required to join")
-
-    membership = db.execute(
-        select(WorkspaceMembership).where(
-            WorkspaceMembership.workspace_id == workspace.id,
-            WorkspaceMembership.user_id == user.id,
-        )
-    ).scalar_one_or_none()
-    if membership is None:
-        membership = WorkspaceMembership(workspace_id=workspace.id, user_id=user.id, role="member")
-        db.add(membership)
-        db.commit()
-    return success_response({"email": user.email, "role": membership.role})
-
-
 @router.get("/{workspace_id}/me")
 def get_me(
     workspace_id: str,

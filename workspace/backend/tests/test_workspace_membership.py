@@ -355,29 +355,6 @@ class TestTeamApi:
         r = client.delete(f"/v1/workspaces/{wid}/team/al@x.com", headers=_auth("al"))
         assert r.status_code == 400
 
-    def test_token_link_does_not_make_a_signed_in_stranger_a_member(self, client, monkeypatch):
-        """Until v1.1 a signed-in person holding the workspace token could add
-        themselves here. Since v1.1 a presented identity is authoritative even
-        next to a workspace token (app/access.py), so a non-member is refused
-        and gets no membership; people join through invites."""
-        _stub_identity(monkeypatch, {"bob": _claims("bob@x.com")})
-        data = client.post("/v1/workspaces", json={"name": "WS", "creator_email": "a@x.com"}).json()["data"]
-        wid, tok = data["workspaceId"], data["token"]
-        r = client.post(
-            f"/v1/workspaces/{wid}/team/self",
-            headers={**_auth("bob"), "X-Workspace-Token": tok},
-        )
-        assert r.status_code == 401
-        mine = client.get("/v1/account/workspaces", headers=_auth("bob")).json()["data"]
-        assert not any(w["workspaceId"] == wid for w in mine)
-
-    def test_self_join_is_a_no_op_for_a_member(self, client, monkeypatch):
-        _stub_identity(monkeypatch, {"al": _claims("al@x.com")})
-        wid = client.post("/v1/workspaces", json={"name": "WS"}, headers=_auth("al")).json()["data"]["workspaceId"]
-        r = client.post(f"/v1/workspaces/{wid}/team/self", headers=_auth("al"))
-        assert r.status_code == 200
-        assert r.json()["data"] == {"email": "al@x.com", "role": "owner"}
-
 
 class TestProfile:
     """GET/PATCH /v1/account/profile — the signed-in user's name + avatar."""
