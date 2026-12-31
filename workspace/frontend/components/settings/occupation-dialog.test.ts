@@ -89,7 +89,9 @@ it.each([['student'], ['skipped'], [undefined]])('does not ask when the account 
 it('has three requests for every occupation in both languages', () => {
   for (const catalogue of [messages, chinese]) {
     for (const { starters } of OCCUPATIONS) {
-      expect(translate(catalogue, catalogue, 'en-US', starters).split('\n')).toHaveLength(3);
+      const lines = translate(catalogue, catalogue, 'en-US', starters).split('\n');
+      expect(lines).toHaveLength(3);
+      for (const line of lines) expect(line).toMatch(/^[^|]+\|[^|]+$/);
     }
   }
 });

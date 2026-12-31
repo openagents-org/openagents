@@ -1,7 +1,8 @@
 'use client';
 
 import { useRef, useState, type ComponentType } from 'react';
-import { ArrowLeft, Check, ChevronRight, ClipboardCheck, FolderOpen, Layers, Plus, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, ClipboardCheck, FolderOpen, Layers, Plus, Settings, type LucideIcon } from 'lucide-react';
+import { DetailHeader } from '@/components/layout/app-header';
 import { useLayout } from '@/components/layout/layout-context';
 import { OccupationDialog } from '@/components/settings/occupation-dialog';
 import { motion } from 'motion/react';
@@ -33,7 +34,7 @@ const APPS: { id: AppId; name: MessageKey; purpose: MessageKey; icon: LucideIcon
     tint: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' },
 ];
 
-const GRID = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3';
+const GRID = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-4';
 const CARD = 'relative flex flex-col items-start gap-2 rounded-xl border bg-background p-4';
 
 /** The App Center, and the app opened from it. */
@@ -78,10 +79,12 @@ function Apps() {
   const openApp = (id: AppId) => { void install([id]); setOpenId(id); };
   if (open) return (
     <div className="flex h-full flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        <Button size="sm" variant="ghost" onClick={() => setOpenId(null)}><ArrowLeft />{t('views.apps')}</Button>
-        <h2 className="truncate text-sm font-semibold">{t(open.name)}</h2>
-      </div>
+      <DetailHeader titleInHeader title={(
+        <>
+          <Button size="icon-sm" variant="ghost" aria-label={t('common.back')} onClick={() => setOpenId(null)}><ArrowLeft /></Button>
+          <h1 className="truncate text-sm font-semibold">{t(open.name)}</h1>
+        </>
+      )} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* Keyed: each app starts on its own first page. */}
         <div key={open.id} className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 sm:p-6"><open.view openApp={openApp} /></div>
@@ -98,84 +101,73 @@ function Apps() {
   const mine = APPS.filter((app) => installed.includes(app.id));
   const missing = APPS.filter((app) => !installed.includes(app.id));
   return (
-    <div className="relative h-full">
-      <div className={cn('h-full overflow-x-hidden', drag === 'off' ? 'overflow-y-auto' : 'overflow-y-hidden')}>
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 sm:p-6">
-          <div>
-            <h1 className="text-xl font-semibold">{t('apps.title')}</h1>
-            <p className="text-sm text-muted-foreground">{t('apps.description')}</p>
-          </div>
-          <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="gap-4">
-            <TabsList>
-              <TabsTrigger value="mine">{t('apps.mine')}</TabsTrigger>
-              <TabsTrigger value="market">{t('apps.market')}</TabsTrigger>
-            </TabsList>
-            <TabsContent value="mine" className="flex flex-col gap-4">
-              {mine.length === 0 && (
-                <Empty>
-                  <EmptyHeader><EmptyTitle>{t('apps.mineEmpty')}</EmptyTitle></EmptyHeader>
-                  <EmptyContent><Button onClick={() => setTab('market')}>{t('apps.browseMarket')}</Button></EmptyContent>
-                </Empty>
-              )}
-              <div className={GRID}>
-                {mine.map((app) => (
-                  <motion.article key={app.id} drag={canDrag} dragSnapToOrigin dragMomentum={false}
-                    whileDrag={{ scale: 1.03, zIndex: 10, cursor: 'grabbing' }}
-                    onPointerDownCapture={() => { dragged.current = false; }}
-                    onDragStart={() => { dragged.current = true; setDrag('away'); }}
-                    onDrag={(_, { point }) => setDrag(overBin(point) ? 'over' : 'away')}
-                    onDragEnd={() => { if (drag === 'over') void askRemove(app); setDrag('off'); }}
-                    // A drag that began on a button is not a press of it.
-                    onClickCapture={(event) => { if (dragged.current) event.stopPropagation(); dragged.current = false; }}
-                    className={cn(CARD, canDrag && 'cursor-grab select-none')}>
-                    <AppInfo app={app} />
-                    <div className="flex w-full items-center justify-between">
-                      <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
-                      <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-destructive"
-                        aria-label={`${t('apps.remove')} ${t(app.name)}`} onClick={() => void askRemove(app)}><DeleteIcon className="size-4" /></Button>
-                    </div>
-                  </motion.article>
-                ))}
-              </div>
-              {canDrag && mine.length > 0 && <p className="text-xs text-muted-foreground">{t('apps.dragHint')}</p>}
-            </TabsContent>
-            <TabsContent value="market" className="flex flex-col gap-4">
-              <section className="flex flex-col gap-3 rounded-xl bg-muted p-4">
-                <div className="flex flex-wrap items-center gap-3">
-                  <JobIcon className="size-6 shrink-0" />
-                  <div className="min-w-48 flex-1">
-                    <h2 className="text-sm font-semibold">{t('occupation.template', { occupation: t(label) })}</h2>
-                    {jobId === 'student' && <p className="text-sm text-muted-foreground">{t('apps.studentTemplateHint')}</p>}
-                  </div>
-                  <Button variant="ghost" onClick={() => setChangingJob(true)}>{t(job.chosen ? 'occupation.change' : 'occupation.choose')}</Button>
-                  {jobId === 'student' && (
-                    <Button disabled={!missing.length} onClick={() => void install(missing.map((app) => app.id))}>
-                      {missing.length ? <><Plus />{t('apps.addTemplate')}</> : <><Check />{t('apps.added')}</>}
-                    </Button>
-                  )}
+    <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="relative h-full gap-0">
+      <DetailHeader titleInHeader title={(
+        <TabsList>
+          <TabsTrigger value="mine">{t('apps.mine')}</TabsTrigger>
+          <TabsTrigger value="market">{t('apps.market')}</TabsTrigger>
+        </TabsList>
+      )}>
+        {tab === 'market' && jobId === 'student' && missing.length > 0 && (
+          <Button size="sm" variant="ghost" onClick={() => void install(missing.map((app) => app.id))}><Plus />{t('apps.addTemplate')}</Button>
+        )}
+        <Button size="icon-sm" variant="ghost" aria-label={t('occupation.title')} title={`${t('occupation.title')}: ${t(label)}`}
+          onClick={() => setChangingJob(true)}><Settings /></Button>
+      </DetailHeader>
+      <div className={cn('min-h-0 flex-1 overflow-x-hidden p-4', drag === 'off' ? 'overflow-y-auto' : 'overflow-y-hidden')}>
+        <TabsContent value="mine" className="flex flex-col gap-4">
+          {mine.length === 0 && (
+            <Empty>
+              <EmptyHeader><EmptyTitle>{t('apps.mineEmpty')}</EmptyTitle></EmptyHeader>
+              <EmptyContent><Button onClick={() => setTab('market')}>{t('apps.browseMarket')}</Button></EmptyContent>
+            </Empty>
+          )}
+          <div className={GRID}>
+            {mine.map((app) => (
+              <motion.article key={app.id} drag={canDrag} dragSnapToOrigin dragMomentum={false}
+                whileDrag={{ scale: 1.03, zIndex: 10, cursor: 'grabbing' }}
+                onPointerDownCapture={() => { dragged.current = false; }}
+                onDragStart={() => { dragged.current = true; setDrag('away'); }}
+                onDrag={(_, { point }) => setDrag(overBin(point) ? 'over' : 'away')}
+                onDragEnd={() => { if (drag === 'over') void askRemove(app); setDrag('off'); }}
+                // A drag that began on a button is not a press of it.
+                onClickCapture={(event) => { if (dragged.current) event.stopPropagation(); dragged.current = false; }}
+                className={cn(CARD, canDrag && 'cursor-grab select-none')}>
+                <AppInfo app={app} />
+                <div className="flex w-full items-center justify-between">
+                  <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
+                  <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-destructive"
+                    aria-label={`${t('apps.remove')} ${t(app.name)}`} onClick={() => void askRemove(app)}><DeleteIcon className="size-4" /></Button>
                 </div>
-                {t(starters).split('\n').map((text) => (
-                  <Button key={text} variant="outline" className="h-auto min-h-9 justify-between py-2 text-start whitespace-normal"
-                    onClick={() => openNewThreadWith(text)}>
-                    {text}<ChevronRight className="text-muted-foreground" />
-                  </Button>
-                ))}
-              </section>
-              <div className={GRID}>
-                {APPS.map((app) => (
-                  <article key={app.id} className={CARD}>
-                    <AppInfo app={app} />
-                    {installed.includes(app.id)
-                      ? <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
-                      : <Button onClick={() => void install([app.id])}><Plus />{t('apps.add')}</Button>}
-                  </article>
-                ))}
-              </div>
-            </TabsContent>
-          </Tabs>
-          <OccupationDialog open={changingJob} onClose={() => setChangingJob(false)} current={job} />
-        </div>
+              </motion.article>
+            ))}
+          </div>
+          {canDrag && mine.length > 0 && <p className="text-xs text-muted-foreground">{t('apps.dragHint')}</p>}
+        </TabsContent>
+        <TabsContent value="market" className="flex flex-col gap-4">
+          <div className={GRID}>
+            {APPS.map((app) => (
+              <article key={app.id} className={CARD}>
+                <AppInfo app={app} />
+                {installed.includes(app.id)
+                  ? <Button variant="outline" onClick={() => setOpenId(app.id)}>{t('common.open')}</Button>
+                  : <Button onClick={() => void install([app.id])}><Plus />{t('apps.add')}</Button>}
+              </article>
+            ))}
+          </div>
+          <section className="flex flex-col gap-2 pt-2">
+            <h2 className="text-sm text-muted-foreground">{t('occupation.template')}</h2>
+            <div className="flex flex-wrap gap-2">
+              {t(starters).split('\n').map((line) => line.split('|')).map(([name, text]) => (
+                <Button key={name} variant="outline" className="rounded-full" title={text} onClick={() => openNewThreadWith(text)}>
+                  <JobIcon className="text-muted-foreground" />{name}
+                </Button>
+              ))}
+            </div>
+          </section>
+        </TabsContent>
       </div>
+      <OccupationDialog open={changingJob} onClose={() => setChangingJob(false)} current={job} />
       {drag !== 'off' && (
         <div ref={bin} aria-hidden className={cn(
           'pointer-events-none absolute right-6 bottom-6 z-20 flex size-16 origin-bottom-right items-center justify-center rounded-full border shadow-lg transition duration-150 animate-in fade-in zoom-in-75',
@@ -184,7 +176,7 @@ function Apps() {
           <DeleteIcon className="size-6" />
         </div>
       )}
-    </div>
+    </Tabs>
   );
 }
 
