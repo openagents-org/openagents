@@ -20,7 +20,7 @@ You need Docker with Compose, `make`, Node.js 18 or newer and Python 3.12.
 ```bash
 git clone https://github.com/<you>/openagents.git
 cd openagents/workspace
-make dev          # PostgreSQL, backend on :8000, web app on :3000, both with hot reload
+make dev          # PostgreSQL, backend on :8000 (reloads on change), web app on :3000
 make workspace    # in a second terminal: creates a workspace and prints its link
 ```
 
