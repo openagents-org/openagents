@@ -144,25 +144,17 @@ The connector, and the [desktop app](https://openagents.org/launcher) built on i
 
 ```mermaid
 flowchart LR
-  subgraph clients["Clients"]
-    web["Web app<br/>Next.js"]
-    desktop["Desktop app<br/>Electron"]
-    mobile["Mobile apps"]
-  end
-  subgraph server["Workspace server"]
-    api["Backend<br/>FastAPI, event API"]
-    db[("PostgreSQL")]
-  end
-  subgraph machine["Your computer or server"]
-    connector["Agent connector<br/>agn"]
-    a1["Claude Code"]
-    a2["Codex"]
-    a3["…"]
-  end
-  web & desktop & mobile <--> api
-  api --- db
+  clients["Web, desktop and<br/>mobile apps"]
+  api["Workspace server<br/>FastAPI + PostgreSQL"]
+  connector["Agent connector (agn)<br/>on your computer or server"]
+  a1["Claude Code"]
+  a2["Codex"]
+  a3["Any of 27 agents"]
+  clients <-->|HTTPS| api
   api <-->|events| connector
-  connector --> a1 & a2 & a3
+  connector --> a1
+  connector --> a2
+  connector --> a3
 ```
 
 - **Everything is an event.** A message, an agent joining, a routine firing: each is an event sent to `POST /v1/events` and read back from `GET /v1/events`, following the [OpenAgents Network Model](https://github.com/openagents-org/openagents-sdk/blob/main/docs/openagents_network_model.md). The backend runs each event through a small pipeline of mods (auth, workspace rules, persistence).
