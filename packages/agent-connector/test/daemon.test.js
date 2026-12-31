@@ -2602,14 +2602,17 @@ describe('Daemon — probe sweep for agents whose setup is unfinished', () => {
     return { daemon, probed };
   }
 
-  it('re-runs a finished setup hourly but an unfinished one only daily', async () => {
+  it('re-runs a working agent and an unfinished setup daily, a failing one hourly', async () => {
     const { daemon, probed } = setup({
+      // Passed two hours ago: another test would only spend the user's tokens.
       'claude-fine': { ok: true, code: 'ok', at: hoursAgo(2) },
+      'codex-fine': { ok: true, code: 'ok', at: hoursAgo(25) },
+      'codex-down': { ok: false, code: 'network', failures: 1, at: hoursAgo(2) },
       'claude-nologin': { ok: false, code: 'not_logged_in', at: hoursAgo(2) },
       'openclaw-nokey': { ok: false, code: 'not_ready', at: hoursAgo(25) },
     });
     await daemon._probeConfiguredAgents(3600 * 1000);
-    assert.deepEqual(probed, ['claude-fine', 'openclaw-nokey']);
+    assert.deepEqual(probed, ['codex-fine', 'codex-down', 'openclaw-nokey']);
   });
 
   it('re-runs a failure only the user can fix daily, not hourly', async () => {
@@ -2740,7 +2743,11 @@ describe('Daemon — failure streak on probe results', () => {
 
   it('never waits longer than a day, nor less than the sweep', () => {
     assert.equal(probeMaxAge(null, HOUR), HOUR);
-    assert.equal(probeMaxAge({ ok: true, code: 'ok' }, HOUR), HOUR);
+    // A working agent is tested once a day: each test is a model call on the user's plan.
+    assert.equal(probeMaxAge({ ok: true, code: 'ok' }, HOUR), 24 * HOUR);
+    // No test exists for the type (nothing is spent): still hourly.
+    assert.equal(probeMaxAge({ ok: false, code: 'static_only' }, HOUR), HOUR);
+    assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 1 }, HOUR), HOUR);
     assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 3 }, HOUR), 4 * HOUR);
     assert.equal(probeMaxAge({ ok: false, code: 'network', failures: 99 }, HOUR), 24 * HOUR);
     assert.equal(probeMaxAge({ ok: false, code: 'bad_model', failures: 1 }, HOUR), 24 * HOUR);
