@@ -1064,6 +1064,73 @@ describe('Codex — what counts as a stale thread', () => {
     assert.ok(!sent.some((s) => s.kind === 'status'), JSON.stringify(sent));
   });
 
+  // A Codex agent on deepseek-flash behind a relay (2026-12-30): every message
+  // resumed a thread past the model's window and failed the same way.
+  const OVER = "This model's maximum context length is 1048576 tokens. However, you requested 1113147 tokens "
+    + '(1112746 in the messages, 401 in the completion). Please reduce the length of the messages or completion. '
+    + '(request_id: 41d20ae7-098e-4b70-affe-c4e12af07e66)';
+
+  it("a thread past an OpenAI-compatible model's context length is dropped, said so, and the turn run fresh", async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, errorMessage: OVER },
+      { exitCode: 0, responseText: 'fresh answer', turnStarted: true },
+    ]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].includes('resume'));
+    assert.ok(!calls[1].includes('resume'));
+    assert.deepEqual(sent.map((s) => s.kind), ['status', 'response'], JSON.stringify(sent));
+    assert.match(sent[0].m, /continues in a new one/);
+    assert.doesNotMatch(sent[0].m, /not run again/);
+  });
+
+  it('a turn that crossed the limit after it acted is not run again, and the next message starts a new thread', async () => {
+    const { fake, calls, sent } = fakeAdapter([
+      { exitCode: 1, responseText: '', turnStarted: true, turnFailed: true, ranTools: true, acted: true, errorMessage: OVER },
+    ]);
+    await fake._handleViaSubprocess('send the weekly report', 'general');
+    assert.equal(calls.length, 1);
+    assert.equal(fake._channelThreads.general, undefined);
+    assert.deepEqual(sent.map((s) => s.kind), ['error', 'status'], JSON.stringify(sent));
+    assert.match(sent[0].m, /stopped partway/);
+    assert.match(sent[0].m, /maximum context length/);
+    assert.match(sent[1].m, /continues in a new one/);
+    assert.match(sent[1].m, /not run again/);
+    assert.match(sent[1].m, /next message starts a new Codex thread/);
+  });
+
+  it('what a turn did before it failed decides whether it may run again', () => {
+    for (const item of [
+      { type: 'command_execution', command: 'git push' },
+      { type: 'file_change', changes: [{ path: 'a.js' }] },
+      { type: 'mcp_tool_call', server: 'mail', tool: 'send' },
+      { type: 'collab_tool_call', tool: 'spawn_agent' },
+      { type: 'collab_tool_call', tool: 'send_message' },
+      // codex reports resuming an agent as `wait` too.
+      { type: 'collab_tool_call', tool: 'wait' },
+      { type: 'collab_tool_call', tool: 'interrupt_agent' },
+      // A message to a sub-agent shows as nothing else (codex's own JSONL test).
+      { type: 'sub_agent_activity', kind: 'interacted' },
+      { type: 'sub_agent_activity', kind: 'interrupted' },
+      { type: 'tool_call', tool: 'exec' },
+      { type: 'tool_call', tool: 'send_message_to_user_async' },
+    ]) assert.equal(CodexAdapter._itemActs(item), true, JSON.stringify(item));
+    for (const item of [
+      { type: 'tool_call', tool: 'view_image' },
+      { type: 'tool_call', tool: 'sleep' },
+      { type: 'tool_call', tool: 'tool_search' },
+      { type: 'collab_tool_call', tool: 'list_agents' },
+      // Multi-agent v2, codex-cli 0.180.0.
+      { type: 'tool_call', tool: 'collaborationlist_agents' },
+      { type: 'sub_agent_activity', kind: 'completed' },
+      { type: 'web_search', query: 'deepseek context length' },
+      { type: 'reasoning', text: '...' },
+      { type: 'agent_message', text: 'Checking' },
+      { type: 'todo_list', items: [] },
+      null,
+    ]) assert.equal(CodexAdapter._itemActs(item), false, JSON.stringify(item));
+  });
+
   it('only the run error or the stderr reason counts as a too-large thread', () => {
     assert.equal(CodexAdapter._threadTooLarge({ errorMessage: 'context_length_exceeded: input too long' }), true);
     assert.equal(CodexAdapter._threadTooLarge({ stderr: 'Error: array_above_max_length' }), true);
@@ -1165,6 +1232,18 @@ describe('Codex — what counts as a stale thread', () => {
     assert.ok(calls[1].includes('resume'));
     assert.equal(fake._channelThreads.general, 'old-thread');
     assert.deepEqual(sent, [{ kind: 'response', m: 'same thread' }]);
+  });
+
+  it('a run that acted is not resumed again for a busy thread, nor run in a new one', async () => {
+    // codex reports a busy thread before the turn starts; this keeps it so if
+    // a run that acted ever says so.
+    const { fake, calls, sent } = fakeAdapter([{ ...BUSY, acted: true }]);
+    await fake._handleViaSubprocess('hi', 'general');
+    assert.equal(calls.length, 1);
+    assert.equal(fake._channelThreads.general, undefined);
+    assert.deepEqual(sent.map((s) => s.kind), ['error', 'status'], JSON.stringify(sent));
+    assert.match(sent[1].m, /Another Codex process/);
+    assert.match(sent[1].m, /not run again/);
   });
 
   it('a thread another codex process keeps holding is left to it, and the turn runs in a new one', async () => {
@@ -1464,6 +1543,33 @@ describe('Codex — a clean exit with no reply', () => {
     assert.match(msg, /empty response \(0 output tokens\)/);
   });
 
+  it('marks a run that acted, from a tool that only started, but not one that only looked', async () => {
+    const failed = { type: 'turn.failed', error: { message: "This model's maximum context length is 1048576 tokens." } };
+    const { result: acted } = await run([
+      { type: 'turn.started' },
+      { type: 'item.started', item: { type: 'mcp_tool_call', server: 'mail', tool: 'send' } },
+      failed,
+    ]);
+    assert.strictEqual(acted.acted, true);
+    assert.strictEqual(acted.ranTools, false);
+    const { result: told } = await run([
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { id: 'item_4', type: 'sub_agent_activity', kind: 'interacted' } },
+      failed,
+    ]);
+    assert.strictEqual(told.acted, true);
+    const { result: looked } = await run([
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'tool_call', tool: 'view_image' } },
+      { type: 'item.completed', item: { type: 'tool_call', tool: 'tool_search' } },
+      { type: 'item.completed', item: { type: 'collab_tool_call', tool: 'list_agents', status: 'completed' } },
+      { type: 'item.completed', item: { type: 'sub_agent_activity', kind: 'completed' } },
+      { type: 'item.completed', item: { type: 'web_search', query: 'x' } },
+      failed,
+    ]);
+    assert.strictEqual(looked.acted, false);
+  });
+
   it('says commands ran with no reply after them', async () => {
     const msg = await failure({ ranTools: true, usage: { output_tokens: 500 } });
     assert.match(msg, /ran commands, then the model ended its turn/);
@@ -1487,5 +1593,141 @@ describe('Codex — a clean exit with no reply', () => {
     const msg = await failure({ exitCode: 1, errorMessage: 'stream disconnected before completion', reasoningChars: 10 });
     assert.match(msg, /failed to complete this run/);
     assert.doesNotMatch(msg, /reasoned about the task/);
+  });
+});
+
+/**
+ * Second review of the no-rerun guard (2026-12-31): the run was settled on
+ * 'exit', which can fire with events still in the pipes. A tool call read
+ * after it made a run that had acted look as if it had not, and it was run
+ * again in a new thread (10 of 96 runs in a stress simulation).
+ */
+describe('Codex — output still in the pipes when codex exits', () => {
+  const adapter = (drainWaitMs, extra = {}) => Object.assign(new CodexAdapter({
+    workspaceId: 'ws-drain-test', channelName: 'general', agentName: 'codex', token: 'test',
+    workingDir: os.tmpdir(), agentEnv: {},
+  }), {
+    _log() {}, _saveSessions() {}, sendThinking: async () => {}, sendStatus: async () => {},
+    ...(drainWaitMs ? { _drainWaitMs: drainWaitMs } : {}),
+    ...extra,
+  });
+  const release = (result) => {
+    const held = /held-by (\d+)/.exec(result.stderr);
+    if (held) try { process.kill(Number(held[1])); } catch {}
+  };
+  const jsonl = (events) => events.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  const ACTED_THEN_OVER = jsonl([
+    { type: 'turn.started' },
+    { type: 'item.started', item: { type: 'mcp_tool_call', server: 'mail', tool: 'send' } },
+    { type: 'turn.failed', error: { message: "This model's maximum context length is 1048576 tokens." } },
+  ]);
+  // codex exits at once; a process it started writes the events afterwards
+  // on the same pipe, so they arrive after 'exit' and before 'close'.
+  // untilKilled: codex stays up until the test kills it. A process that
+  // signals itself exits with code 1 and no signal on Windows; only a kill
+  // from its parent is reported as the signal.
+  const writesAfterExit = (output, { delayMs, holdMs = 0, untilKilled = false }) => {
+    const writer = `setTimeout(() => process.stdout.write(${JSON.stringify(output)}), ${delayMs}); `
+      + `setTimeout(() => {}, ${delayMs + holdMs});`;
+    return [
+      "const { spawn } = require('child_process');",
+      `const child = spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], { stdio: ['ignore', 'inherit', 'ignore'] });`,
+      "process.stderr.write('held-by ' + child.pid + '\\n');",
+      'child.unref();',
+      untilKilled ? 'setInterval(() => {}, 1000);' : 'process.exit(1);',
+    ].join('\n');
+  };
+
+  // codex writes its events and exits; a process it started keeps the pipe
+  // open, so 'close' does not come. The events are in the pipe before the
+  // exit, so how fast that process starts does not matter.
+  const leavesPipeHeld = (output, holdMs) => [
+    "const { spawn } = require('child_process');",
+    `const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${holdMs})'], { stdio: ['ignore', 'inherit', 'ignore'] });`,
+    'child.unref();',
+    "process.stderr.write('held-by ' + child.pid + '\\n', () => "
+      + `process.stdout.write(${JSON.stringify(output)}, () => process.exit(1)));`,
+  ].join('\n');
+
+  it('reads the events that arrive after exit before deciding whether the run acted', async () => {
+    const result = await adapter()._spawnCodex(
+      [process.execPath, '-e', writesAfterExit(ACTED_THEN_OVER, { delayMs: 50 })], process.env, 'general', 'hello');
+    assert.strictEqual(result.exitCode, 1);
+    assert.strictEqual(result.acted, true);
+    assert.match(result.errorMessage, /maximum context length/);
+  });
+
+  it('does not wait for a process codex left holding the pipe', { timeout: 10000 }, async () => {
+    const started = Date.now();
+    const result = await adapter(200)._spawnCodex(
+      [process.execPath, '-e', leavesPipeHeld(ACTED_THEN_OVER, 30000)], process.env, 'general', 'hello');
+    release(result);
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    assert.strictEqual(result.acted, true);
+  });
+
+  it('is no longer a run to stop once it has exited, while its pipes drain', { timeout: 10000 }, async () => {
+    // A stop pressed in that window waited 5 s on an exit that had already
+    // come (a signal leaves exitCode null) and then dropped the next run's
+    // registration.
+    const a = adapter(300);
+    const running = a._spawnCodex(
+      [process.execPath, '-e', writesAfterExit('', { delayMs: 0, holdMs: 30000, untilKilled: true })],
+      process.env, 'general', 'hello');
+    const proc = a._channelProcesses.general;
+    assert.ok(proc);
+    let err = '';
+    await new Promise((r) => proc.stderr.on('data', (c) => { err += c; if (/held-by \d+\n/.test(err)) r(); }));
+    const exited = new Promise((r) => proc.once('exit', r));
+    proc.kill('SIGTERM');
+    await exited;
+    assert.strictEqual(proc.signalCode, 'SIGTERM');
+    assert.strictEqual(a._channelProcesses.general, undefined);
+    const result = await running;
+    release(result);
+    assert.strictEqual(result.signal, 'SIGTERM');
+  });
+
+  it('takes no output after its result is read', { timeout: 10000 }, async () => {
+    const statuses = [];
+    const a = adapter(100, { sendStatus: async (_, m) => { statuses.push(m); } });
+    a._channelThreads.general = 'next-thread';
+    const late = jsonl([
+      { type: 'thread.started', thread_id: 'late-thread' },
+      { type: 'item.completed', item: { type: 'command_execution', command: 'ls', exit_code: 0 } },
+    ]);
+    const result = await a._spawnCodex(
+      [process.execPath, '-e', writesAfterExit(late, { delayMs: 400, holdMs: 400 })], process.env, 'general', 'hello');
+    await new Promise((r) => setTimeout(r, 800));
+    release(result);
+    assert.strictEqual(result.acted, false);
+    assert.strictEqual(a._channelThreads.general, 'next-thread');
+    assert.deepStrictEqual(statuses, []);
+  });
+
+  it('takes the thread from the first thread.started only, also after the reply', { timeout: 10000 }, async () => {
+    // The reply returns at turn.completed while the process is still up; the
+    // next run moves the channel on, and a second thread.started from this
+    // one must not point it back.
+    const a = adapter();
+    const head = jsonl([
+      { type: 'thread.started', thread_id: 'this-thread' },
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'agent_message', text: 'done' } },
+      { type: 'turn.completed', usage: { output_tokens: 1 } },
+    ]);
+    const tail = jsonl([{ type: 'thread.started', thread_id: 'this-thread' }]);
+    const script = `process.stdout.write(${JSON.stringify(head)}); `
+      + `setTimeout(() => { process.stdout.write(${JSON.stringify(tail)}); setTimeout(() => process.exit(0), 50); }, 200);`;
+    const running = a._spawnCodex([process.execPath, '-e', script], process.env, 'general', 'hello');
+    const proc = a._channelProcesses.general;
+    const closed = new Promise((r) => proc.once('close', r));
+    const result = await running;
+    assert.strictEqual(result.responseText, 'done');
+    assert.strictEqual(a._channelThreads.general, 'this-thread');
+    a._channelThreads.general = 'next-thread';
+    await closed;
+    await new Promise((r) => setTimeout(r, 100));
+    assert.strictEqual(a._channelThreads.general, 'next-thread');
   });
 });

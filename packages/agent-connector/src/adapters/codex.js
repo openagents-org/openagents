@@ -185,6 +185,25 @@ const REFERENCE_REFRESH_TURNS = 20;
 // How long the next run of a channel waits for the previous codex process,
 // whose reply is already posted, to finish exiting before ending it.
 const EXIT_WAIT_MS = 10000;
+// How long a run that has exited waits for its output pipes to drain before
+// its result is read (see the 'exit' handler in _spawnCodex).
+const EXIT_DRAIN_MS = 1000;
+// `codex exec --json` items that act outside the conversation: running the
+// request again would do them a second time. A `tool_call` is any other tool
+// codex names only (code mode's exec, a dynamic tool), so it counts too,
+// except the ones that only look, wait or search for tools. A collab tool
+// acts unless it only lists the agents (`wait` also stands for resuming one).
+// A message sent to a sub-agent shows only as `sub_agent_activity` with kind
+// `interacted`, an agent stopped as `interrupted`; `completed` is the
+// sub-agent's own notice. Read off codex-rs exec_events.rs, its JSONL event
+// processor and that processor's tests (openai/codex main, 2026-12-28).
+const ACTING_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call']);
+// Multi-agent v2 tools arrive as a `tool_call` named with their namespace
+// glued on (`collaboration` unless configured): `collaborationlist_agents`,
+// seen from codex-cli 0.180.0.
+const PASSIVE_TOOL_CALLS = new Set(['view_image', 'sleep', 'tool_search', 'collaborationlist_agents']);
+const PASSIVE_COLLAB_TOOLS = new Set(['list_agents']);
+const ACTING_SUB_AGENT_ACTIVITY = new Set(['interacted', 'interrupted']);
 
 /**
  * codex's stderr as trimmed, non-empty lines, without colour. With colour on
@@ -1163,15 +1182,32 @@ class CodexAdapter extends BaseAdapter {
           } catch {}
           attempt--;
           continue;
-        } else if (unusable && unusable.busy && !busyWaited) {
+        } else if (unusable && unusable.busy && !busyWaited && !result.acted) {
           // The writer may be our own previous run of this channel, still
           // shutting down. Give it a moment before giving the thread up.
+          // codex says so before the turn starts, so nothing has acted yet;
+          // a run that did act goes to the branch below all the same.
           busyWaited = true;
           const wait = this._busyRetryMs ?? THREAD_BUSY_RETRY_MS;
           this._log(`Thread ${threadId} for ${msgChannel} is held by another Codex process; resuming again in ${wait}ms`);
           await new Promise((r) => setTimeout(r, wait));
           attempt--;
           continue;
+        } else if (unusable && result.acted) {
+          // The thread became unusable partway through the task (it crossed
+          // the limit, or the endpoint refused its compacted state), after it
+          // had already run a command, changed a file, called a tool or told
+          // a sub-agent something: running the request again in a new thread
+          // would do all of that a second time (a second email, a second
+          // push). Say it stopped; the next message starts the new thread.
+          await this._sendRunFailure(msgChannel, result, { partial: true });
+          await this._dropThread(msgChannel, {
+            ...unusable,
+            status: `${unusable.status} This request was not run again, because it had already started commands `
+              + 'or tools and running it again would repeat them. Check what was done before asking again. '
+              + 'Your next message starts a new Codex thread.',
+          });
+          return;
         } else if (unusable) {
           // The thread holds something the service will no longer take (an
           // item over an API limit, compacted state the endpoint cannot
@@ -1294,6 +1330,8 @@ class CodexAdapter extends BaseAdapter {
       let turnFailed = false;
       let turnStarted = false;
       let ranTools = false;
+      // Did something running the request again would repeat (_itemActs).
+      let acted = false;
       let reconnectNoted = false;
       // What a run that ends with no reply did leave behind (see
       // _emptyRunReason): codex exits 0 then, so nothing else says why.
@@ -1301,9 +1339,18 @@ class CodexAdapter extends BaseAdapter {
       let usage = null;
       const warnings = [];
       const itemCounts = {};
+      // Set once the result is read (settle, below): output after that is
+      // dropped, or a late thread.started would point the channel back at
+      // this run's thread and its statuses would follow the next reply.
+      let settled = false;
+      // codex exec sends one thread.started per process, before the turn
+      // (codex-rs exec, 2026-12-28). Only that one names this run's thread: a
+      // later one, read after the reply has gone, would point the channel
+      // back here once the next run has moved it on.
+      let threadSeen = false;
 
       if (proc.stderr) {
-        proc.stderr.on('data', (chunk) => { stderrChunks.push(chunk); });
+        proc.stderr.on('data', (chunk) => { if (!settled) stderrChunks.push(chunk); });
       }
 
       if (proc.stdin) {
@@ -1313,13 +1360,18 @@ class CodexAdapter extends BaseAdapter {
 
       const events = createCliEventQueue(async (event, next) => {
         const eventType = event.type;
+        // Started counts: a tool cut off before it finished may still have acted.
+        if ((eventType === 'item.started' || eventType === 'item.completed') && CodexAdapter._itemActs(event.item)) {
+          acted = true;
+        }
 
         if (eventType === 'thread.started') {
-          if (event.thread_id && this._effectiveMode(msgChannel) !== 'guest') {
+          if (event.thread_id && !threadSeen && this._effectiveMode(msgChannel) !== 'guest') {
             this._channelThreads[msgChannel] = event.thread_id;
             this._saveSessions();
             this._log(`Thread started: ${event.thread_id}`);
           }
+          if (event.thread_id) threadSeen = true;
         } else if (eventType === 'turn.started') {
           turnStarted = true;
         } else if (eventType === 'turn.completed') {
@@ -1335,7 +1387,7 @@ class CodexAdapter extends BaseAdapter {
             if (this._channelProcesses[msgChannel] === proc) delete this._channelProcesses[msgChannel];
             resolve({
               responseText: text, exitCode: 0, signal: null, stderr: '',
-              errorMessage: lastErrorMessage, turnFailed, turnStarted, ranTools,
+              errorMessage: lastErrorMessage, turnFailed, turnStarted, ranTools, acted,
               reasoningChars, usage, warnings,
             });
           }
@@ -1404,13 +1456,23 @@ class CodexAdapter extends BaseAdapter {
       });
 
       proc.stdout.on('data', (chunk) => {
-        events.write(chunk);
+        if (!settled) events.write(chunk);
       });
 
-      proc.on('exit', async (code, signal) => {
+      // 'exit' can fire with events still in the pipes. Settled on it, a run
+      // whose tool call came in after it read as one that had not acted, and
+      // was run again in a new thread; its turn.failed reason was lost too.
+      // 'close' means the pipes are drained, but it never comes while a
+      // process codex left running holds them, so it is waited for only
+      // briefly (as in the Hermes adapter).
+      let code = null;
+      let signal = null;
+      let drain = null;
+      const settle = async () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(drain);
         await events.finish();
-
-        if (this._channelProcesses[msgChannel] === proc) delete this._channelProcesses[msgChannel];
 
         const stderrBuf = CodexAdapter._decodeOutput(Buffer.concat(stderrChunks));
         const responseText = CodexAdapter._replyOrLeadIn(responseTexts.join('\n').trim(), hasToolUseSinceLastText);
@@ -1437,10 +1499,25 @@ class CodexAdapter extends BaseAdapter {
           turnFailed,
           turnStarted,
           ranTools,
+          acted,
           reasoningChars,
           usage,
           warnings,
         });
+      };
+      proc.on('exit', (c, s) => {
+        code = c;
+        signal = s;
+        // Not a run to stop any more. Left registered while the pipes drain,
+        // a stop pressed then waited 5 s on an exit that had already come
+        // (_stopProcess reads only exitCode, which a signal leaves null) and
+        // then dropped the next run's registration.
+        if (this._channelProcesses[msgChannel] === proc) delete this._channelProcesses[msgChannel];
+        drain = setTimeout(settle, this._drainWaitMs ?? EXIT_DRAIN_MS);
+      });
+      proc.on('close', (c, s) => {
+        if (code === null && signal === null) { code = c; signal = s; }
+        settle();
       });
 
       proc.on('error', (err) => {
@@ -1746,6 +1823,19 @@ class CodexAdapter extends BaseAdapter {
   static _threadUnsupported({ errorMessage, stderr } = {}) {
     const reason = String(errorMessage || '').trim() || CodexAdapter._stderrReason(stderr);
     return /thread\/resume failed:[^\n]*\bis not supported yet\b/i.test(reason);
+  }
+
+  /**
+   * True when a `codex exec --json` item did something outside the
+   * conversation (ACTING_ITEMS): a turn that failed after one is not run
+   * again in a new thread, which would do it twice.
+   */
+  static _itemActs(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.type === 'tool_call') return !PASSIVE_TOOL_CALLS.has(String(item.tool || ''));
+    if (item.type === 'collab_tool_call') return !PASSIVE_COLLAB_TOOLS.has(String(item.tool || ''));
+    if (item.type === 'sub_agent_activity') return ACTING_SUB_AGENT_ACTIVITY.has(String(item.kind || ''));
+    return ACTING_ITEMS.has(item.type);
   }
 
   /**
