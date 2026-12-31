@@ -114,3 +114,14 @@ it('excludes the built-in assistant from new thread participants', async () => {
   })));
   expect(document.body.textContent).not.toContain('yumi');
 });
+
+it('offers only a public thread to someone with no account', async () => {
+  const created = vi.fn(async () => {});
+  const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root.render(React.createElement(NewThreadDialog, { open: true, onOpenChange: vi.fn(), agents: [agent], teammates: [], canBePrivate: false, onCreateThread: created })));
+  expect((document.getElementById('new-thread-visibility-private') as HTMLButtonElement).disabled).toBe(true);
+  expect(document.getElementById('new-thread-visibility-public')?.getAttribute('aria-checked')).toBe('true');
+  expect(document.body.textContent).toContain('threadAccess.newThreadPrivateNeedsAccount');
+  await act(async () => button('newThread.start').click());
+  expect(created).toHaveBeenCalledWith(expect.objectContaining({ visibility: 'public' }));
+});

@@ -8,6 +8,10 @@ ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 # lib/openagents-auth-context.tsx and lib/auth-redirects.ts).
 ARG NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES=
 ENV NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES=${NEXT_PUBLIC_FIRST_PARTY_HOSTNAMES}
+# 1 = a build for your own server: every host, localhost included, opens the
+# workspace token form instead of the openagents.org sign-in.
+ARG NEXT_PUBLIC_SELF_HOSTED=
+ENV NEXT_PUBLIC_SELF_HOSTED=${NEXT_PUBLIC_SELF_HOSTED}
 ARG NEXT_PUBLIC_INLINE_LOGIN=
 ENV NEXT_PUBLIC_INLINE_LOGIN=${NEXT_PUBLIC_INLINE_LOGIN}
 # The user guide the Help menu opens; blank means the public guide.

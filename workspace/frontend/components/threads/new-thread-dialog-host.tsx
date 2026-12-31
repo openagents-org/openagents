@@ -30,6 +30,7 @@ export function NewThreadDialogHost() {
       sessions={sessions}
       teammates={team.filter((person) => person.email.toLowerCase() !== (me?.email || currentUser.id).toLowerCase())}
       defaultAsChannel={newThreadAsChannel}
+      canBePrivate={currentUser.isAuthenticated || Boolean(me?.email)}
       onCreateThread={async ({ title, participants, humanParticipants, resumeFrom, visibility, asChannel }) => {
         const session = await createSession({
           title,

@@ -23,7 +23,9 @@ services:
       DATABASE_URL: postgresql://postgres:dev@db:5432/openagents_workspace
       AUTH_MODE: workspace_token
       IDENTITY_MODE: standalone
-      CORS_ORIGINS: http://localhost:3000
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      # Create or update the tables before the server starts.
+      RUN_MIGRATIONS: "1"
     ports:
       - "8000:8000"
     depends_on:
@@ -38,6 +40,7 @@ services:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_SELF_HOSTED: "1"
     ports:
       - "3000:3000"
     depends_on:

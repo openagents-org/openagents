@@ -3827,6 +3827,7 @@ export const messages = {
     notJoinedHint: 'You can read this public thread. Join it to take part.',
     newThreadVisibility: 'Who can see this thread',
     newThreadPrivateHint: 'Only you and the teammates and agents you select. You can make it public later.',
+    newThreadPrivateNeedsAccount: 'Needs a signed-in account. You opened this workspace with its token, so your threads are public.',
     newThreadPublicHint: 'Everyone in the workspace can see and join.',
     shareWithGroups: 'Share with groups',
     shareWithGroupsHint: 'Optional — these groups get access as soon as the thread exists.',
