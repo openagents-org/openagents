@@ -12,7 +12,7 @@ Settings (all optional; the feature is off unless a speech server, a model and a
     VOICE_CHAT_EMAILS        the switch: "ann@example.com, @example.org" limits voice chat to those people; unset = everyone
     VOICE_CHAT_TTS_URL       voice server; POST <url>/v1/audio/speech {"input","voice","language","stream":true,
                              "response_format":"pcm"} -> 16-bit mono PCM
-    VOICE_API_KEY, VOICE_CHAT_MODEL_KEY          bearer keys for the two servers above
+    VOICE_API_KEY, VOICE_CHAT_MODEL_KEY, VOICE_CHAT_TTS_KEY   bearer keys for the three servers above
     VOICE_CHAT_MODEL         model name (default "auto")
     VOICE_CHAT_MODEL_EXTRA   JSON merged into the request, e.g. how this provider switches thinking off
     VOICE_CHAT_VOICES        "aria=aria-trim:qing,ethan=ethan-trim:ming": name shown = voice for English : voice for Chinese
@@ -82,6 +82,11 @@ def allowed(email: Optional[str]) -> bool:
 
 def tts_url() -> str:
     return env("VOICE_CHAT_TTS_URL").rstrip("/")
+
+
+def tts_headers() -> dict:
+    key = env("VOICE_CHAT_TTS_KEY")
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 def speech_url() -> str:

@@ -8,7 +8,7 @@ import app.services.voice_chat as vc
 from app.config import config
 
 SETTINGS = ("VOICE_API_URL", "VOICE_CHAT_MODEL_URL", "VOICE_CHAT_MODEL_KEY", "VOICE_CHAT_TTS_URL", "VOICE_CHAT_VOICES", "VOICE_CHAT_TTS_RATE",
-            "VOICE_CHAT_SPEED", "VOICE_CHAT_EMAILS")
+            "VOICE_CHAT_SPEED", "VOICE_CHAT_EMAILS", "VOICE_CHAT_TTS_KEY")
 STATE = {"threads": [{"n": 1, "id": "ch-a", "title": "Billing", "agents": ["ccbot"]},
                      {"n": 2, "id": "ch-b", "title": "Mobile", "agents": ["coder"]}],
          "agents": ["ccbot", "coder"], "focus": None, "pending": None}
@@ -41,6 +41,11 @@ class TestSettings:
 
     def test_a_voice_may_have_its_own_voice_for_chinese(self, configured):
         assert vc.voices() == {"aria": {"en": "aria-en", "zh": "qing"}, "ethan": {"en": "ethan-en", "zh": "ethan-en"}}
+
+    def test_the_voice_server_gets_its_key_when_one_is_set(self, monkeypatch):
+        assert vc.tts_headers() == {}
+        monkeypatch.setenv("VOICE_CHAT_TTS_KEY", "k")
+        assert vc.tts_headers() == {"Authorization": "Bearer k"}
 
     def test_speed_stays_within_bounds(self, monkeypatch):
         assert vc.speed() == 1.2

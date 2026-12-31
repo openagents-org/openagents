@@ -343,7 +343,7 @@ async def _usual_pitch(voice: str, zh: bool):
 
         async def measure():
             try:
-                r = await _http.post(vc.tts_url() + "/v1/audio/speech", json={
+                r = await _http.post(vc.tts_url() + "/v1/audio/speech", headers=vc.tts_headers(), json={
                     "input": _PLAIN[zh], "voice": voice, "language": "Chinese" if zh else "English", "response_format": "pcm"})
                 hz, voiced = vc.pitch(r.content, vc.tts_rate())
                 if r.status_code == 200 and voiced:
@@ -388,7 +388,8 @@ async def chat_speak(payload: dict, x_workspace_token: Optional[str] = Header(No
     async def take(seed, q):
         """One take from the voice server, chunk by chunk into q; None when it ends."""
         try:
-            async with _http.stream("POST", vc.tts_url() + "/v1/audio/speech", json={**body, **({"seed": seed} if seed else {})}) as r:
+            async with _http.stream("POST", vc.tts_url() + "/v1/audio/speech", headers=vc.tts_headers(),
+                                    json={**body, **({"seed": seed} if seed else {})}) as r:
                 if r.status_code == 200:
                     async for chunk in r.aiter_bytes():
                         if chunk:
