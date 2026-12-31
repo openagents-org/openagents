@@ -11,6 +11,7 @@ import { FilePreview } from '@/components/files/file-preview';
 import { TrashView } from '@/components/files/trash-view';
 import { InboxView } from '@/components/inbox/inbox-view';
 import { IssuesView } from '@/components/issues/issues-view';
+import { AppsView } from '@/components/apps/apps-view';
 import { KnowledgeList } from '@/components/knowledge/knowledge-list';
 import { KnowledgeView } from '@/components/knowledge/knowledge-view';
 import { RoutineList } from '@/components/routines/routine-list';
@@ -84,6 +85,8 @@ export function MobileShell({
             <div className="h-full bg-background overflow-hidden">
               <SkillsView />
             </div>
+          ) : viewMode === 'apps' ? (
+            <div className="h-full bg-background overflow-hidden"><AppsView /></div>
           ) : viewMode === 'agents' ? (
             <div className="h-full bg-background overflow-hidden">
               <AgentDirectoryView />
