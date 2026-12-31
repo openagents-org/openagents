@@ -175,12 +175,107 @@ class TestThreadStatus:
     def test_a_question_from_an_agent_needs_the_person(self):
         assert vc.thread_status([{"human": False, "text": "Merge now or wait？"}], self.NOW - 90 * 24 * self.HOUR, self.NOW) == "needs"
 
-    def test_the_persons_message_is_being_worked_on_for_a_day(self):
+    def test_a_run_the_agents_report_is_working_whatever_the_last_message_says(self):
+        done = [{"human": False, "text": "Done, tests pass."}]
+        assert vc.thread_status(done, self.NOW - 80 * self.HOUR, self.NOW, busy=True) == "working"
+        assert vc.thread_status([], None, self.NOW, busy=True) == "working"
+
+    def test_the_persons_message_with_no_run_reported_is_waiting_not_working(self):
         log = [{"human": True, "text": "fix it"}]
-        assert vc.thread_status(log, self.NOW - self.HOUR, self.NOW) == "working"
+        assert vc.thread_status(log, self.NOW - 60 * 1000, self.NOW) == "working"      # an agent is still picking it up
+        assert vc.thread_status(log, self.NOW - self.HOUR, self.NOW) == "waiting"
         assert vc.thread_status(log, self.NOW - 30 * self.HOUR, self.NOW) == "idle"
+
+    def test_a_question_before_the_closing_words_still_needs_the_person(self):
+        log = [{"human": False, "text": "Keep this wording, soften it, or add a note? Next: the remaining pages."}]
+        assert vc.thread_status(log, self.NOW - self.HOUR, self.NOW) == "needs"
 
     def test_an_agents_report_is_done_for_three_days(self):
         log = [{"human": False, "text": "Done, tests pass."}]
         assert vc.thread_status(log, self.NOW - self.HOUR, self.NOW) == "done"
         assert vc.thread_status(log, self.NOW - 80 * self.HOUR, self.NOW) == "idle"
+
+
+class TestManyThreads:
+    """A workspace with far more threads than Yumi reads in full."""
+    TITLES = ["OA JAM", "OA JAM mkt", "OA mkt video", "OA PM", "OA JAM web", "OA new feature", "OA Dev Mobile", "OA routing",
+              "OA product", "OA PR Review", "OA JAM UI", "ACENTA dev", "ACENTA dev2", "OA Bug 4", "deepfox", "CUA", "FD arch", "FD arch ft"]
+    THREADS = [{"n": i + 1, "id": f"ch-{i}", "title": t, "agents": ["ccbot"], "status": "idle", "at": None, "log": None}
+               for i, t in enumerate(TITLES)]
+
+    def named(self, text):
+        return [t["title"] for t in vc.named_threads(self.THREADS, text)]
+
+    def test_a_misheard_title_is_found_by_its_rare_words(self):
+        assert self.named("Um no, this uh like dedicated OA, uh gem mkt like conversation.") == ["OA JAM mkt"]
+
+    def test_plain_names(self):
+        assert self.named("what is deepfox doing") == ["deepfox"]
+        assert self.named("How about the Acenta Dev?") == ["ACENTA dev"]
+        assert self.named("the OA jam thread")[0] == "OA JAM"
+
+    def test_small_talk_names_nothing(self):
+        assert self.named("hello there, how are you") == []
+        assert self.named("") == []
+
+    def test_threads_without_messages_are_listed_by_title_with_their_state(self):
+        now = 1_800_000_000_000
+        state = {"agents": ["ccbot"], "threads": [
+            {"n": 1, "id": "a", "title": "ACENTA dev", "agents": ["ccbot"], "status": "working", "at": now - 60_000,
+             "log": [{"who": "you", "text": "benchmark the latency"}]},
+            {"n": 2, "id": "b", "title": "OA JAM mkt", "agents": ["openagents-coder"], "status": "done", "at": now - 5 * 86400_000, "log": None}]}
+        text = vc.context(state, now)
+        assert "## Thread 1: ACENTA dev | agents: ccbot | state: working (an agent is RUNNING here right now) | last activity: just now" in text
+        assert "- you: benchmark the latency" in text
+        other = text.split("# OTHER THREADS")[1]
+        assert "- Thread 2: OA JAM mkt | agents: openagents-coder | state: done | last activity: 5 days ago" in other
+
+    def test_a_running_thread_is_marked_and_a_question_in_an_older_thread_is_quoted(self):
+        now = 1_800_000_000_000
+        state = {"agents": ["ccbot"], "threads": [
+            {"n": 1, "id": "a", "title": "ACENTA dev", "agents": ["ccbot"], "status": "working", "at": now, "full": True,
+             "log": [{"who": "ccbot", "text": "Done."}], "last": "Done."},
+            {"n": 2, "id": "b", "title": "OA Bug 4", "agents": ["coder"], "status": "needs", "at": now - 3600_000, "full": False,
+             "log": [{"who": "coder", "text": "Add the column?"}], "last": "Add the column?"},
+            {"n": 3, "id": "c", "title": "Old notes", "agents": [], "status": "idle", "at": None, "full": False, "log": [], "last": ""}]}
+        text = vc.context(state, now)
+        assert "state: working (an agent is RUNNING here right now)" in text
+        other = text.split("# OTHER THREADS")[1]
+        assert "Thread 2: OA Bug 4 | agents: coder | state: needs | last activity: 60 minutes ago | last message: Add the column?" in other
+        assert "- coder: Add the column?" not in text            # one line, not the conversation
+        assert ("Asking the person something (state needs): thread 2 (OA Bug 4). An agent is running right now (state working): "
+                "thread 1 (ACENTA dev). The person's message has no reply yet (state waiting): none.") in text
+        assert "Thread 3: Old notes | agents: none | state: idle | last activity: never\n" in other + "\n"
+        # she can still act on it
+        assert vc.to_actions(state, [{"a": "show", "t": 2}]) == [{"action": "show", "target": "b"}]
+
+    def test_ago(self):
+        now = 1_800_000_000_000
+        assert vc.ago(None, now) == "never"
+        assert vc.ago(now - 30_000, now) == "just now"
+        assert vc.ago(now - 55 * 60_000, now) == "55 minutes ago"
+        assert vc.ago(now - 9 * 3600_000, now) == "9 hours ago"
+        assert vc.ago(now - 5 * 86400_000, now) == "5 days ago"
+
+    def test_the_thread_on_screen_is_named_again_at_the_end(self):
+        state = {"agents": [], "focus": "b", "threads": [
+            {"n": 1, "id": "a", "title": "OA Dev Mobile", "agents": [], "status": "done", "at": None, "full": True, "log": []},
+            {"n": 2, "id": "b", "title": "OA Bug 4", "agents": [], "status": "needs", "at": None, "full": True, "log": []}]}
+        text = vc.system_prompt(state, "en")
+        assert text.rstrip().endswith("Name it by that title.")
+        assert 'The thread ON SCREEN right now is thread 2, "OA Bug 4".' in text
+        assert "ON SCREEN right now" not in vc.system_prompt({**state, "focus": None}, "en")
+
+    def test_a_thread_is_found_by_what_its_messages_are_about(self):
+        log = lambda text: [{"who": "ccbot", "text": text}]   # noqa: E731
+        threads = [
+            {"id": "a", "title": "FD arch", "log": log("The two-stream version of the full duplex model is training, epoch 3 of 5.")},
+            {"id": "b", "title": "OA Bug 4", "log": log("Read state is stored per device. Add a last_read_at column?")},
+            {"id": "c", "title": "Billing export", "log": log("Step 1 is finished and the notes are in the thread.")},
+            {"id": "d", "title": "Docs refresh", "log": log("Step 2 is finished and the notes are in the thread.")},
+            {"id": "e", "title": "Old", "log": None}]
+        about = lambda text: [t["title"] for t in vc.about_threads(threads, text)]   # noqa: E731
+        assert about("How is the full duplex model training going?") == ["FD arch"]
+        assert about("did we decide about that read state column") == ["OA Bug 4"]
+        assert about("what is the status of the thread, is it finished") == []      # words every thread uses
+        assert about("") == []

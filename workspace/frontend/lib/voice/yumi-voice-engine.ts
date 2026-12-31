@@ -604,7 +604,7 @@ export class YumiVoiceEngine {
         if (dropped) return;
         if (d.said !== undefined) {
           said = d.said; fl.said = said; this.heardPieces = [];
-          if (!said) { this.note({ code: 'nothingHeard' }); return; }
+          if (!said) { this.log('nothing_heard'); return; }   // a noise, not speech: no line on the card for it
           if (info.barge && BARE_STOP.test(said.trim())) { dropped = true; fl.dead = true; fl.ctl.abort(); this.note({ code: 'stoppedByWord', detail: said.trim() }); this.log('stopped_only', { text: said }); return; }
           if (info.barge && info.barge.withOut >= 3 && heardOwnWords(said, this.herNow())) { this.learnEcho(info.barge); dropped = true; this.log('barge_dropped', { why: 'echo (late)', text: said }); this.note({ code: 'ownVoice' }); return; }
           mine = this.addLine({ kind: 'you', text: said });

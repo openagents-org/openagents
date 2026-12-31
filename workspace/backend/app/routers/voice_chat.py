@@ -29,9 +29,12 @@ from app.services import voice_chat as vc
 router = APIRouter(prefix="/v1/voice/chat", tags=["Voice"])
 logger = logging.getLogger(__name__)
 
-MAX_THREADS = 14            # the most recently active threads are what Yumi reads before each answer
+MAX_THREADS = 14            # the most recently active threads have their messages read before each answer
+MAX_KNOWN = 300             # every other thread is known to Yumi by title, agents and state (most recent first)
+MAX_NAMED = 3               # older threads the person names in a sentence get their messages read for that answer
 MESSAGES_PER_THREAD = 12
-STATE_SECONDS = 4           # the same person's threads are not read again within this time
+STATE_SECONDS = 8           # the same person's threads are not read again within this time; the open card asks every 5 s,
+                            # so a spoken turn finds them already read instead of waiting for the read
 _http = httpx.AsyncClient(timeout=httpx.Timeout(40, connect=8),
                           limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=90))
 _states: dict = {}          # caller -> (read at, state)
@@ -106,10 +109,45 @@ async def _thread_log(who, name):
     return log
 
 
+_logs: dict = {}            # (caller, thread) -> (the thread's last_event_at when read, its latest messages)
+_reading: set = set()       # callers whose older threads are being read in the background
+_read_slots = asyncio.Semaphore(6)
+
+
+def _thread(i, name, c, log, full, busy, now):
+    agents = [p for p in (c.get("participants") or []) if p != "__no_response__"]
+    at = (log[-1]["at"] if log else None) or c.get("last_event_at") or None
+    return {
+        "n": i + 1, "id": name, "title": c.get("title") or name, "agents": agents,
+        # "unread" = its messages have not been read yet (a large workspace is read in the background)
+        "status": "working" if name in busy else "unread" if log is None else vc.thread_status(log, at, now),
+        "last": log[-1]["text"][:160] if log else "",
+        "at": at,
+        "log": log,
+        "full": full,           # its messages are given to Yumi in full; the others only as a line each
+    }
+
+
+async def _read_rest(who, todo):
+    """Read the older threads' latest messages into the cache, a few at a time."""
+    async def one(at, name):
+        async with _read_slots:
+            _logs[(who["key"], name)] = (at, await _thread_log(who, name))
+    try:
+        await asyncio.gather(*(one(at, name) for at, name in todo))
+    except Exception:                           # the next look at the threads tries again
+        logger.debug("voice chat: reading older threads failed", exc_info=True)
+    finally:
+        _reading.discard(who["key"])
+        _states.pop(who["key"], None)
+
+
 async def _state(who, fresh=False):
-    """The person's threads, newest activity first, each with its latest messages."""
+    """The person's threads, newest activity first, each with its latest messages. A thread is read again only when
+    something happened in it. The most recent ones are read at once; in a large workspace the rest follow in the
+    background, and until then such a thread is listed as "unread"."""
     kept = _states.get(who["key"])
-    if kept and not fresh and time.monotonic() - kept[0] < STATE_SECONDS:
+    if kept and time.monotonic() - kept[0] < (2 if fresh else STATE_SECONDS):
         return kept[1]
     data, err = await _inner(who, "GET", "/v1/discover", params={"network": who["wid"]})
     if err:
@@ -121,23 +159,65 @@ async def _state(who, fresh=False):
             continue
         channels.append((c.get("last_event_at") or c.get("created_at") or 0, name, c))
     channels.sort(key=lambda x: -x[0])
-    channels = channels[:MAX_THREADS]
-    logs = await asyncio.gather(*(_thread_log(who, name) for _, name, _c in channels))
+    channels = channels[:MAX_KNOWN]
+    # A run in progress, as the agents report it: the signal behind the thread list's own "working" mark.
+    busy = set()
+    for a in (data or {}).get("agents") or []:
+        if (a.get("status") or "online") != "offline":
+            busy.update(a.get("busy_channels") or [])
+    key = who["key"]
+    stale = [(at, name) for at, name, _c in channels if (_logs.get((key, name)) or (None,))[0] != at]
+    recent = {name for _at, name, _c in channels[:MAX_THREADS]}
+    now_names = [(at, name) for at, name in stale if name in recent]
+    for (at, name), log in zip(now_names, await asyncio.gather(*(_thread_log(who, name) for _at, name in now_names))):
+        _logs[(key, name)] = (at, log)
+    later = [(at, name) for at, name in stale if name not in recent]
+    if later and key not in _reading:
+        _reading.add(key)
+        asyncio.create_task(_read_rest(who, later))
+    known = {name for _at, name, _c in channels}
+    for k in [k for k in _logs if k[0] == key and k[1] not in known]:
+        del _logs[k]
     now = int(time.time() * 1000)
-    threads = []
-    for i, ((_at, name, c), log) in enumerate(zip(channels, logs)):
-        agents = [p for p in (c.get("participants") or []) if p != "__no_response__"]
-        threads.append({
-            "n": i + 1, "id": name, "title": c.get("title") or name, "agents": agents,
-            "status": vc.thread_status(log, log[-1]["at"] if log else None, now),
-            "last": log[-1]["text"][:160] if log else "",
-            "at": log[-1]["at"] if log else None,
-            "log": [{"who": m["who"], "text": m["text"], "at": m["at"]} for m in log],
-        })
+    threads = [_thread(i, name, c, (_logs.get((key, name)) or (None, None))[1], name in recent, busy, now)
+               for i, (_at, name, c) in enumerate(channels)]
     agents = [(a.get("address") or "").removeprefix("openagents:") for a in (data or {}).get("agents") or []]
-    state = {"threads": threads, "agents": [a for a in agents if a and a != "yumi"]}
-    _states[who["key"]] = (time.monotonic(), state)
+    state = {"threads": threads, "agents": [a for a in agents if a and a != "yumi"], "busy": sorted(busy)}
+    _states[key] = (time.monotonic(), state)
+    if len(_states) > 400:                      # people who closed the card long ago
+        for old in sorted(_states, key=lambda k: _states[k][0])[:100]:
+            _states.pop(old, None)
+            for k in [k for k in _logs if k[0] == old]:
+                del _logs[k]
     return state
+
+
+async def _with_named(who, state, texts, also=()):
+    """A copy of the state in which the older threads this turn is about are given in full too: the one on screen,
+    the one a waiting message goes to, the ones the person names (vc.named_threads) and the ones that are about what
+    was just said (vc.about_threads)."""
+    brief = [t for t in state["threads"] if not t["full"]]
+    if not brief:
+        return state
+    want = [t for t in brief if t["id"] in also]
+    for t in vc.named_threads(state["threads"], " ".join(x for x in texts if x), limit=MAX_NAMED + 2):
+        if not t["full"] and t not in want and len(want) < MAX_NAMED + len(also):
+            want.append(t)
+    # ... and the ones whose messages are about what the person just said, when no title says it
+    for t in vc.about_threads(state["threads"], texts[0] if texts else "", limit=2):
+        if not t["full"] and t not in want:
+            want.append(t)
+    if not want:
+        return state
+    unread = [t for t in want if t["log"] is None]
+    logs = dict(zip((t["id"] for t in unread), await asyncio.gather(*(_thread_log(who, t["id"]) for t in unread))))
+    now, busy, filled = int(time.time() * 1000), set(state.get("busy") or []), {}
+    for t in want:
+        log = t["log"] if t["log"] is not None else logs[t["id"]]
+        at = (log[-1]["at"] if log else None) or t.get("at")
+        filled[t["id"]] = {**t, "log": log, "full": True, "at": at, "last": log[-1]["text"][:160] if log else "",
+                           "status": vc.thread_status(log, at, now, busy=t["id"] in busy)}
+    return {**state, "threads": [filled.get(t["id"], t) for t in state["threads"]]}
 
 
 @router.get("/config")
@@ -157,7 +237,10 @@ async def chat_state(network: str, x_workspace_token: Optional[str] = Header(Non
         return err
     if not _on(who):
         return _off()
-    return success_response(await _state(who, fresh=True))
+    state = await _state(who, fresh=True)
+    # The card needs the threads' names and state, not their messages.
+    return success_response({"threads": [{k: v for k, v in t.items() if k not in ("log", "full")} for t in state["threads"]],
+                             "agents": state["agents"]})
 
 
 async def _hear(who, file: UploadFile, state: dict):
@@ -168,7 +251,7 @@ async def _hear(who, file: UploadFile, state: dict):
     if _too_many(who["key"]):
         return None, json_response(ResponseCode.TOO_MANY_REQUESTS, "Too many voice requests; wait a moment")
     # Names on screen help the recogniser with thread titles and agent names.
-    names = [t["title"] for t in state["threads"]] + state["agents"]
+    names = state["agents"] + [t["title"] for t in state["threads"]]
     key = vc.env("VOICE_API_KEY")
     upload = (file.filename or "speech.ogg", audio, file.content_type or "audio/ogg")
     small = await asyncio.to_thread(vc.to_opus, audio)
@@ -218,8 +301,14 @@ async def chat_live(network: str = Form(...), screen: str = Form("{}"), history:
             raise ValueError
     except ValueError:
         return json_response(ResponseCode.BAD_REQUEST, "screen must be a JSON object and history a JSON list")
+    await _state(who)
+    for _ in range(20):                          # the card was only just opened: give the first read of a large
+        if who["key"] not in _reading:           # workspace up to two seconds, so the answer covers every thread
+            break
+        await asyncio.sleep(0.1)
     state = dict(await _state(who))
     state["focus"], state["pending"] = seen.get("focus"), seen.get("pending")
+    on_screen = [x for x in (state["focus"], (state["pending"] or {}).get("target") if isinstance(state["pending"], dict) else None) if x]
     ms = {}
     said = text.strip()[:2000]
     if file is not None and not said:
@@ -233,6 +322,10 @@ async def chat_live(network: str = Form(...), screen: str = Form("{}"), history:
     elif _too_many(who["key"]):
         return json_response(ResponseCode.TOO_MANY_REQUESTS, "Too many voice requests; wait a moment")
 
+    # Older threads this turn is about are read now: the one on screen, and the ones named in this sentence or the last
+    # (her own last answer counts: "that's the OA JAM mkt thread" names it for the follow-up question)
+    earlier = [str(h.get("content") or "") for h in past[-2:] if isinstance(h, dict)]
+    state = await _with_named(who, state, [said] + earlier, also=on_screen)
     messages = [{"role": "system", "content": vc.system_prompt(state, "zh" if lang == "zh" else "en", cut)}]
     for h in past[-16:]:
         if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):

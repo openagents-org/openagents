@@ -165,6 +165,17 @@ A thread is the right one only when its subject is what the person names; \
 a thread about another project is wrong even if it also has a training run, a build or a test in it. If no thread clearly is about what they \
 name, do not answer from the nearest one: say you do not see it and name the one or two closest, as a question. When the person corrects you \
 ("that is the wrong one, X is where we discuss Y"), take X for Y from then on, and carry out what they had asked there.
+STATE OF A THREAD. "working" means an agent is running in that thread right now (the agents report it themselves); trust it over \
+your reading of the messages, and never call such a thread idle or finished. Say that the agent is running there now and what the \
+thread last reported; you do not know how long it has been running, so do not say. "needs" means the agent's last message asks the person something. \
+"waiting" means the person's last message has no reply yet and no agent reports running there (say that plainly, do not call it working). \
+"done" means the agent answered and nothing is running; "idle" means nothing has happened there for a while. A routine that reports every hour \
+or so is still going even when its thread is not "working" at this second: say when it last reported. Use "last activity" when you say how things stand.
+OTHER THREADS. The workspace can hold many more threads than the ones whose messages you were given. Before you say that a thread does not \
+exist, look through OTHER THREADS too: the person may name one of them, perhaps misheard. For such a thread you know the title, agents, state, \
+last activity and at most its last message, not the conversation: open it with show and say what you do know; do not invent the rest. \
+They count like any other thread when the person asks what needs them or what is running. State "unread" means it has not been read yet. \
+You can still post to it or stop it. Once it is on screen its messages are read for your next answer.
 "Go back", "back to the list", "show me everything" mean the overview: {"a":"overview","which":"all"}, and one short sentence, not the last answer again.
 "Can you / can we / could you ask (tell, get) it to ..." is a request to do it, not a question about the state of things: post it.
 WHERE WORK GOES. When the person gives you work or a message and does not name a thread, do not decide in a hurry between a new thread and an old one. \
@@ -203,13 +214,57 @@ The unread bug wants your OK to add a column. I've opened it for you.
 If you take no action, end with @@[] . If you say nothing, answer only @@[] ."""
 
 
-def context(state: dict) -> str:
-    """The workspace as Yumi reads it before every answer: each thread with its latest messages, what is on screen and
+_COMMON = frozenset("""the and for that this with you your are was were have has had not but can could would should will what when
+where which who how why there here about into from they them their then than just like also still some any all one out over more
+most been being does did doing done going get got let make made need needs want wants tell told ask asked say said show give know
+think thread threads agent agents message messages conversation please okay yeah yes work working status update one two now today""".split())
+
+
+def about_threads(threads: list, text: str, limit: int = 2) -> list:
+    """The threads whose messages are about what the words say, best first: "the full duplex training" finds "FD arch",
+    whose title says nothing of the kind. Only words that few threads use count, and a thread needs either two of
+    them or one that almost no other thread has."""
+    said = {w for w in _words(text) if len(w) > 2 and w not in _COMMON}
+    if not said or len(threads) < 2:
+        return []
+    texts = [(t, set(_words(t.get("title")) + [w for m in (t.get("log") or []) for w in _words(m.get("text"))])) for t in threads]
+    seen = {w: sum(1 for _t, words in texts if w in words) for w in said}
+    rare = {w: 1 / n for w, n in seen.items() if 0 < n <= min(5, max(1, len(threads) // 8))}
+    scored = []
+    for t, words in texts:
+        hits = [w for w in rare if w in words]
+        score = sum(rare[w] for w in hits)
+        if len(hits) >= 2 or score >= 0.5:
+            scored.append((score, t))
+    scored.sort(key=lambda x: -x[0])
+    return [t for _score, t in scored[:limit]]
+
+
+def context(state: dict, now_ms: Optional[int] = None) -> str:
+    """The workspace as Yumi reads it before every answer: the threads whose messages were read (the most recently
+    active ones, the one on screen and any the person just named), every other thread by title, what is on screen and
     what is waiting to be sent."""
+    import time
+    now = now_ms or int(time.time() * 1000)
+    running = " (an agent is RUNNING here right now)"
+    head = lambda t: (f"Thread {t['n']}: {t['title']} | agents: {', '.join(t['agents']) or 'none'} | state: {t['status']}"   # noqa: E731
+                      f"{running if t['status'] == 'working' else ''} | last activity: {ago(t.get('at'), now)}")
+    # For a thread given as one line: its last message when the thread is one the person may be asked about by state.
+    tail = lambda t: (f" | last message: {t['last']}" if t.get("last") and t["status"] in ("needs", "working", "waiting") else "")   # noqa: E731
     lines = ["# Workspace right now"]
-    for t in state["threads"]:
-        lines.append(f"## Thread {t['n']}: {t['title']} | agents: {', '.join(t['agents']) or 'none'} | state: {t['status']}")
-        lines += [f"- {m['who']}: {m['text']}" for m in t.get("log", [])[-12:]] or ["- (no messages yet)"]
+    read = [t for t in state["threads"] if t.get("full", True) and t.get("log") is not None]
+    rest = [t for t in state["threads"] if not (t.get("full", True) and t.get("log") is not None)]
+    for t in read:
+        lines.append("## " + head(t))
+        lines += [f"- {m['who']}: {m['text']}" for m in t["log"][-12:]] or ["- (no messages yet)"]
+    if rest:
+        lines.append("# OTHER THREADS (older; one line each, their messages are NOT given to you here)")
+        lines += ["- " + head(t) + tail(t) for t in rest]
+    # Counted here, not left to the model: with a long list it overlooked the older threads.
+    by = lambda status: ", ".join(f"thread {t['n']} ({t['title']})" for t in state["threads"] if t["status"] == status) or "none"   # noqa: E731
+    lines.append("SUMMARY OF ALL THREADS ABOVE (both lists). Asking the person something (state needs): " + by("needs")
+                 + ". An agent is running right now (state working): " + by("working")
+                 + ". The person's message has no reply yet (state waiting): " + by("waiting") + ".")
     lines.append("AGENTS: " + ", ".join(state["agents"]))
     focus = next((t for t in state["threads"] if t["id"] == state.get("focus")), None)
     lines.append("ON SCREEN: " + (f"thread {focus['n']} ({focus['title']})" if focus else "the overview"))
@@ -230,6 +285,11 @@ def system_prompt(state: dict, lang: str, cut: str = "") -> str:
     # The person chooses the language themselves; Yumi does not guess it sentence by sentence.
     out += "\n\nThe person has chosen " + ("Chinese: say your words in Chinese (简体中文), and write messages you post in Chinese."
                                            if lang == "zh" else "English: say your words in English.")
+    # Said once more at the very end: after talking about another thread, "this one" drifted to that thread.
+    focus = next((t for t in state["threads"] if t["id"] == state.get("focus")), None)
+    if focus:
+        out += (f"\n\nThe thread ON SCREEN right now is thread {focus['n']}, \"{focus['title']}\". \"This one\", \"this thread\", "
+                "\"here\" and \"it\" with nothing else to go on mean that thread, whatever was talked about before. Name it by that title.")
     if cut.strip():
         out += ("\n\nYou were still speaking your last reply when the person talked over you, and you stopped. They heard only this "
                 "much of it: \"" + cut.strip()[:300] + "\". Answer what they say now. Do not start that reply again unless they ask "
@@ -288,17 +348,70 @@ def read_reply(state: dict, full: str, said: str) -> tuple:
     return full[:cut].strip(), acts
 
 
-def thread_status(log: list, last_at_ms: Optional[int], now_ms: int) -> str:
-    """needs | working | done | idle, read off the last message. A stand-in until voice mode shares the thread list's
-    own activity state: an agent's question needs the person, a person's message is being worked on."""
+WAIT_FOR_PICKUP_MS = 2 * 60 * 1000        # how long a person's message counts as "being picked up" with no run reported yet
+
+
+def thread_status(log: list, last_at_ms: Optional[int], now_ms: int, busy: bool = False) -> str:
+    """needs | working | waiting | done | idle. `busy` is what the agents themselves report (a run in progress in this
+    thread), the same signal the thread list shows; it decides "working". The rest is read off the last message: an
+    agent's question needs the person, an agent's recent answer is done, and a person's message that no agent reports
+    working on is "waiting" (for a day) once the short time an agent needs to pick it up is over."""
+    if busy:
+        return "working"
     if not log:
         return "idle"
     last = log[-1]
     if last.get("human"):
-        return "working" if last_at_ms and now_ms - last_at_ms < 24 * 3600 * 1000 else "idle"
-    if (last.get("text") or "").rstrip().endswith(("?", "？")):
+        age = now_ms - last_at_ms if last_at_ms else None
+        return "idle" if age is None or age > 24 * 3600 * 1000 else "working" if age < WAIT_FOR_PICKUP_MS else "waiting"
+    if "?" in (last.get("text") or "")[-300:] or "？" in (last.get("text") or "")[-300:]:
         return "needs"
     return "done" if last_at_ms and now_ms - last_at_ms < 3 * 86400 * 1000 else "idle"
+
+
+def ago(at_ms: Optional[int], now_ms: int) -> str:
+    """"5 minutes ago", for the model: it cannot tell a thread from this morning from one from last month otherwise."""
+    if not at_ms:
+        return "never"
+    minutes = max(0, (now_ms - at_ms) // 60000)
+    if minutes < 2:
+        return "just now"
+    if minutes < 90:
+        return f"{minutes} minutes ago"
+    if minutes < 36 * 60:
+        return f"{round(minutes / 60)} hours ago"
+    return f"{round(minutes / 1440)} days ago"
+
+
+_WORD = re.compile(r"[a-z0-9]{2,}|[㐀-鿿]")
+
+
+def _words(text: str) -> list:
+    return _WORD.findall((text or "").lower())
+
+
+def named_threads(threads: list, text: str, limit: int = 3) -> list:
+    """The threads whose titles the words name, best first. A word counts for more the fewer titles carry it, so
+    "OA ... mkt" finds "OA JAM mkt" among twenty titles that start with OA even when the recogniser wrote "gem" for
+    "JAM". Used to read the messages of threads outside the most recent ones before Yumi answers about them."""
+    said = set(_words(text))
+    if not said or not threads:
+        return []
+    titles = [(t, set(_words(t.get("title")))) for t in threads]
+    seen: dict = {}
+    for _t, words in titles:
+        for w in words:
+            seen[w] = seen.get(w, 0) + 1
+    scored = []
+    for t, words in titles:
+        if not words:
+            continue
+        total = sum(1 / seen[w] for w in words)
+        hit = sum(1 / seen[w] for w in words if w in said)
+        if hit and hit / total >= 0.5:
+            scored.append((hit / total, hit, t))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [t for _score, _hit, t in scored[:limit]]
 
 
 class Stretch:
