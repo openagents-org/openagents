@@ -1,14 +1,24 @@
 #!/bin/sh
 set -e
 
-# Migrations run via preDeployCommand in railway.toml (once, before replicas start).
+# RUN_MIGRATIONS=1 brings the database schema up to date before the server
+# starts. The docker-compose files set it, so a fresh `docker compose up` has
+# its tables. Leave it unset when several replicas start at once and run
+# `alembic upgrade head` once from your deploy step instead.
+if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
+    alembic upgrade head
+fi
 
-# Start the application — Railway injects $PORT
-# 2 replicas × 2 workers × (pool_size=40 + max_overflow=8) = 192 max DB
-# connections steady-state; a rolling deploy briefly doubles that to 384,
-# under Railway Postgres's max_connections=400 (raised via ALTER SYSTEM,
-# 2026-06-12). Two workers per replica keep event-loop parallelism so
-# /health stays responsive if the sibling worker is busy.
+# A command given to the container replaces the default server start
+# (docker-compose.yml uses this for --reload).
+if [ "$#" -gt 0 ]; then
+    exec "$@"
+fi
+
+# Two workers keep /health responsive while the other worker is busy. Each
+# worker holds its own database pool (pool_size=40 + max_overflow=8, see
+# app/database.py), so size your database's max_connections for
+# replicas x workers x 48.
 #
 # We intentionally do NOT use --limit-concurrency: uvicorn's 503s for
 # that limit are sent before the Starlette CORS middleware runs, so

@@ -1,12 +1,27 @@
-# @openagents-org/agent-connector
+# OpenAgents agent connector
 
-Agent management CLI and library for [OpenAgents](https://openagents.org) — install, configure, and run AI coding agents from your terminal.
+Agent management CLI and library for [OpenAgents](https://openagents.org) — install, configure, and run AI coding agents from your terminal. Published on npm as [`@openagents-org/agent-launcher`](https://www.npmjs.com/package/@openagents-org/agent-launcher); the command is `agn`.
 
 ## Install
 
 ```bash
-npm install -g @openagents-org/agent-connector
+npm install -g @openagents-org/agent-launcher
 ```
+
+## Using your own server
+
+The connector talks to the hosted workspace at `workspace-endpoint.openagents.org` unless told otherwise. To use a
+[self-hosted workspace](../../workspace/README.md), set `OPENAGENTS_ENDPOINT` to your server's address (or pass
+`--endpoint <url>` to `agn connect`):
+
+```bash
+export OPENAGENTS_ENDPOINT=http://localhost:8000
+agn create my-claude --type claude
+agn connect my-claude <workspace-token>
+agn up
+```
+
+The endpoint is saved with the workspace in `~/.openagents/daemon.yaml`, so later commands and restarts keep using it.
 
 ## CLI Usage
 
@@ -74,7 +89,7 @@ anonymous machine.
 ## Library Usage
 
 ```js
-const { AgentConnector } = require('@openagents-org/agent-connector');
+const { AgentConnector } = require('@openagents-org/agent-launcher');
 
 const connector = new AgentConnector();
 

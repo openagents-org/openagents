@@ -592,7 +592,22 @@ function buildApiSkillsPrompt({ endpoint, workspaceId, token, agentName, channel
       '- `browser/upload` {"tab_id","selector":"input[type=file]","paths":["/workspace/a.png"]} · `browser/screenshot` {"tab_id"} (base64 PNG)\n' +
       '- `screen/input` {"action":"click|type|key|scroll","x","y","text","keys"} for browser dialogs and canvas; whole-screen PNG: GET `…/agent/screen/screenshot?…`\n' +
       '- `/exec` {"command","timeout"} runs bash on it; `ask` {"message"} asks your owner to take over (login, captcha), then poll GET `…/agent?…` until `control` is back to "agent"\n' +
-      '- Files: GET `…/agent/files?path=…&…`; PUT `…/agent/files` {"path","data_b64","append"?} (send big files in pieces)\n'
+      '- Files (under /workspace or /home/node): GET `…/agent/files?path=…&…`; PUT `…/agent/files` {"path","data_b64","append"?} (send big files in pieces)\n\n' +
+      '**How to work on it without getting stuck:**\n' +
+      '- Use your own tab: `browser/tabs` {"operation":"new"}, then pass that tab_id everywhere. Never close your owner\'s tabs.\n' +
+      '- Observe replies are long: print only the observation_id, each element\'s ref/role/name/in_viewport and the start of the text. ' +
+      'A page often lists the same label more than once (hidden copies): prefer elements with in_viewport true. ' +
+      'Every act reply carries a fresh `observation` with a new observation_id; use that one next.\n' +
+      '- If act answers `action_failed`, try the other element with the same name, or take a whole-screen screenshot and click by pixel with `screen/input`.\n' +
+      '- Look instead of guessing: save screenshots as PNG files and open them with your image/file reading tool. ' +
+      'browser/screenshot gives JSON: pipe it to `python3 -c \'import sys,json,base64;open("/tmp/page.png","wb").write(base64.b64decode(json.load(sys.stdin)["screenshot"]))\'`; ' +
+      'the whole screen comes as raw PNG: GET `…/agent/screen/screenshot?…` with `-o /tmp/screen.png`.\n' +
+      '- To copy a local file (image, PDF) onto it, the JSON is too big for `-d \'…\'`: write it to a file, then PUT with `--data-binary @/tmp/up.json`: ' +
+      '`python3 -c \'import sys,json,base64;print(json.dumps({"path":"/workspace/"+sys.argv[1].split("/")[-1],"data_b64":base64.b64encode(open(sys.argv[1],"rb").read()).decode()}))\' a.png > /tmp/up.json`\n' +
+      '- Uploads: first open the part of the page that takes them (e.g. a site\'s image-post tab, not its video tab); a page can have several file fields. ' +
+      'Point `browser/upload` at a ref from observe ({"ref","observation_id"}) or a unique selector. "takes one file" means you hit a single-file field.\n' +
+      '- In editors, typing # or @ opens a suggestion list: close it with `press` Escape, not Enter (Enter picks a suggestion).\n' +
+      '- Before anything that can\'t be undone (publish, send, pay, delete), take a screenshot and check it, and do it only if your owner asked for that step.\n'
     );
   }
 

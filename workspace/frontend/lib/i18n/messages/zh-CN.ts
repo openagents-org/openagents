@@ -3827,6 +3827,7 @@ export const messages: Messages = {
     notJoinedHint: '你可以阅读这个公开线程。加入后即可参与。',
     newThreadVisibility: '谁可以看到此线程',
     newThreadPrivateHint: '只有你以及你选择的团队成员和智能体。之后可以改为公开。',
+    newThreadPrivateNeedsAccount: '需要登录账号。你是用工作区令牌打开的，所以你创建的会话都是公开的。',
     newThreadPublicHint: '工作区中的所有人都可以查看并加入。',
     shareWithGroups: '与安全组共享',
     shareWithGroupsHint: '可选 — 线程创建后这些安全组即可访问。',

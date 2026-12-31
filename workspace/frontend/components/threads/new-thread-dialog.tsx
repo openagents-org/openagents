@@ -50,10 +50,15 @@ interface NewThreadDialogProps {
   teammates?: TeamMember[];
   /** Start with "Make it a channel" switched on (opened from a New channel button). */
   defaultAsChannel?: boolean;
+  /**
+   * False for someone with no account (they opened the workspace with its
+   * token): a private thread admits people by account, so theirs are public.
+   */
+  canBePrivate?: boolean;
   onCreateThread: (opts: { title?: string; participants: string[]; humanParticipants: string[]; resumeFrom?: string; visibility: ThreadVisibility; asChannel: boolean }) => Promise<void>;
 }
 
-export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammates = [], defaultAsChannel = false, onCreateThread }: NewThreadDialogProps) {
+export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammates = [], defaultAsChannel = false, canBePrivate = true, onCreateThread }: NewThreadDialogProps) {
   const t = useT();
   // Only show online agents in the picker
   const availableAgents = agents.filter(a => !a.builtin && a.canStartThread !== false);
@@ -66,7 +71,7 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [resumeFrom, setResumeFrom] = useState<string>(NO_RESUME);
   // v1.1 permission model: threads are private by default; Public is opt-in.
-  const [visibility, setVisibility] = useState<ThreadVisibility>('private');
+  const [visibility, setVisibility] = useState<ThreadVisibility>(canBePrivate ? 'private' : 'public');
   const [selectedPeople, setSelectedPeople] = useState<Set<string>>(new Set());
   const [asChannel, setAsChannel] = useState(defaultAsChannel);
   const [title, setTitle] = useState('');
@@ -101,7 +106,7 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
     if (open) {
       setSelected(onlineAgents.length === 1 ? new Set([onlineAgents[0].agentName]) : new Set());
       setResumeFrom(NO_RESUME);
-      setVisibility('private');
+      setVisibility(canBePrivate ? 'private' : 'public');
       setSelectedPeople(new Set());
       setAsChannel(defaultAsChannel);
       setTitle('');
@@ -218,14 +223,15 @@ export function NewThreadDialog({ open, onOpenChange, agents, sessions, teammate
               {(['private', 'public'] as const).map((v) => (
                 <FieldLabel key={v} htmlFor={`new-thread-visibility-${v}`}>
                   <Field orientation="horizontal">
-                    <RadioGroupItem value={v} id={`new-thread-visibility-${v}`} />
+                    <RadioGroupItem value={v} id={`new-thread-visibility-${v}`} disabled={v === 'private' && !canBePrivate} />
                     <FieldContent>
                       <FieldTitle>
                         {v === 'private' ? <Lock className="size-3.5 text-muted-foreground" /> : <Globe className="size-3.5 text-muted-foreground" />}
                         {v === 'private' ? t('threadAccess.private') : t('threadAccess.public')}
                       </FieldTitle>
                       <FieldDescription>
-                        {v === 'private' ? t('threadAccess.newThreadPrivateHint') : t('threadAccess.newThreadPublicHint')}
+                        {v === 'public' ? t('threadAccess.newThreadPublicHint')
+                          : canBePrivate ? t('threadAccess.newThreadPrivateHint') : t('threadAccess.newThreadPrivateNeedsAccount')}
                       </FieldDescription>
                     </FieldContent>
                   </Field>
