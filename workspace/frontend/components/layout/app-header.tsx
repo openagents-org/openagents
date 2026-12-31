@@ -118,6 +118,7 @@ export const VIEW_TITLE_KEYS: Record<ViewMode, MessageKey> = {
   threads: "views.threads",
   files: "views.files",
   knowledge: "views.knowledge",
+  apps: "views.apps",
   browser: "views.browser",
   issues: "views.issues",
   workflows: "views.workflows",

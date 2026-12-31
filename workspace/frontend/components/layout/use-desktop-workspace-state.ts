@@ -5,9 +5,8 @@ import { useParams } from 'next/navigation';
 import { desktopHost } from '@/lib/desktop-host';
 import { useOpenAgentsAuth } from '@/lib/openagents-auth-context';
 import { useWorkspace } from '@/lib/workspace-context';
-import { useLayout, type ViewMode } from './layout-context';
-
-const VIEWS: ViewMode[] = ['threads', 'files', 'knowledge', 'browser', 'issues', 'workflows', 'routines', 'inbox', 'connect', 'skills', 'agents'];
+import { VIEW_TITLE_KEYS } from './app-header';
+import { useLayout } from './layout-context';
 
 /** Desktop restore state only; web layout, data loading, and UI stay shared. */
 export function useDesktopWorkspaceState(): void {
@@ -23,7 +22,7 @@ export function useDesktopWorkspaceState(): void {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || 'null');
       if (new URLSearchParams(window.location.search).has('issue')) openView('issues');
-      else if (saved && VIEWS.includes(saved.view)) openView(saved.view);
+      else if (saved && Object.hasOwn(VIEW_TITLE_KEYS, saved.view)) openView(saved.view);
       if (typeof saved?.thread === 'string' && sessions.some(s => s.sessionId === saved.thread)) {
         setCurrentSessionId(saved.thread, { skipFocus: true });
       }

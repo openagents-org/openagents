@@ -1,12 +1,7 @@
 'use client';
 import { useOnboardingSurface, useDismissOnboarding, useWelcomeSurface, useWelcomeNavigation } from './onboarding-surface';
 
-import { isRoutineSession, isIssueWorkSession } from '@/lib/conversation-list';
-
-import {
-  BookOpen, Bot, CircleDot, CalendarClock, FileText, Globe, Inbox, MessageSquare, Sparkles, Waypoints,
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Sparkles } from 'lucide-react';
 import { UnreadBadge } from '@/components/ui/unread-badge';
 import {
   SidebarGroup,
@@ -19,85 +14,27 @@ import {
 } from '@/components/ui/sidebar';
 import { useWorkspace } from '@/lib/workspace-context';
 import { isRecentAgent } from '@/lib/helpers';
-import { countFiles } from '@/components/files/file-utils';
-import { latestUnreadIssueId, unreadIssueCounts } from '@/lib/signals';
 import { useT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { KeyboardEvent } from 'react';
-import { useLayout, type ViewMode } from './layout-context';
-
-interface NavItem {
-  mode: ViewMode;
-  label: string;
-  icon: React.ReactNode;
-  count?: number;
-  /** Render the count as a red attention badge (something needs the user). */
-  urgent?: boolean;
-  /** Attention dot beside the label (unread threads, mentions, DMs). */
-  unread?: boolean;
-}
+import { useLayout } from './layout-context';
+import { useNavItems } from './nav-items';
 
 /** `onNavigate` lets the mobile drawer close itself once a view is picked. */
 export function NavMain({ onNavigate }: { onNavigate?: () => void }) {
-  const { viewMode, openView, setThreadFilter, setPendingIssueId } = useLayout();
+  const { viewMode, openView, setThreadFilter } = useLayout();
   const onboarding = useOnboardingSurface();
   const welcome = useWelcomeSurface();
   const welcomeNavigation = useWelcomeNavigation();
   const dismissOnboarding = useDismissOnboarding();
-  const { workspace, agents, sessions, files, browserTabs, workflows, routines, knowledge, unreadNotificationCount, unreadThreadsTotal, unreadSignals } = useWorkspace();
+  const { agents } = useWorkspace();
   const t = useT();
-  const unreadIssues = Object.values(unreadIssueCounts(unreadSignals)).reduce((sum, n) => sum + n, 0);
-  // The issues badge opens the newest unread issue; the row itself still opens the list.
-  const openLatestUnreadIssue = () => {
-    const issueId = latestUnreadIssueId(unreadSignals);
-    openView('issues');
-    if (issueId) setPendingIssueId(issueId);
-    onNavigate?.();
-  };
+  const nav = useNavItems();
+  const openLatestUnreadIssue = () => { nav.openLatestUnreadIssue(); onNavigate?.(); };
 
-  const hasAgents = agents.filter((a) => isRecentAgent(a) && !a.builtin).length > 0;
-  const items: NavItem[] = [
-    {
-          mode: 'threads',
-          label: t('views.threads'),
-          icon: <MessageSquare />,
-          count: unreadThreadsTotal,
-        },
-    {
-      mode: 'issues',
-      label: t('views.issues'),
-      icon: <CircleDot />,
-      count: unreadIssues,
-      urgent: true,
-    },
-    ...(hasAgents
-      ? ([
-          { mode: 'files', label: t('views.files'), icon: <FileText /> },
-          { mode: 'browser', label: t('views.browser'), icon: <Globe /> },
-          {
-            mode: 'routines',
-            label: t('views.routines'),
-            icon: <CalendarClock />,
-          },
-          { mode: 'knowledge', label: t('views.knowledge'), icon: <BookOpen /> },
-
-          {
-            mode: 'inbox',
-            label: t('views.inbox'),
-            icon: <Inbox />,
-            count: unreadNotificationCount > 0 ? unreadNotificationCount : undefined,
-          },
-          { mode: 'skills', label: t('views.skills'), icon: <Sparkles /> },
-          {
-            mode: 'workflows',
-            label: t('views.workflows'),
-            icon: <Waypoints />,
-          },
-          // v1.1 M2: team specialists directory
-          { mode: 'agents', label: t('collab.viewAgents'), icon: <Bot /> },
-        ] as NavItem[])
-      : []),
-  ];
+  // Before the first agent joins there is nothing in the other views yet.
+  const hasAgents = agents.some((a) => isRecentAgent(a) && !a.builtin);
+  const items = hasAgents ? nav.items : nav.items.filter(({ mode }) => mode === 'threads' || mode === 'issues');
 
   return (
     <SidebarGroup>
@@ -112,7 +49,7 @@ export function NavMain({ onNavigate }: { onNavigate?: () => void }) {
               <Sparkles /><span>{t('nav.welcome')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>}
-          {items.filter((item) => item.mode !== 'agents' || workspace?.settings?.services_enabled === true).map((item) => (
+          {items.map((item) => (
             <SidebarMenuItem key={item.mode}>
               <SidebarMenuButton
                 tooltip={item.label}
@@ -139,13 +76,7 @@ export function NavMain({ onNavigate }: { onNavigate?: () => void }) {
                     onKeyDown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLatestUnreadIssue(); } },
                   } : {})}
                 >
-                  {item.urgent || item.mode === 'inbox' || item.mode === 'threads' ? (
-                    <UnreadBadge count={item.count} />
-                  ) : (
-                    <Badge variant="secondary" className="h-4 min-w-4 justify-center px-1 tabular-nums">
-                      {item.count > 99 ? '99+' : item.count}
-                    </Badge>
-                  )}
+                  <UnreadBadge count={item.count} />
                 </SidebarMenuBadge>
               )}
             </SidebarMenuItem>

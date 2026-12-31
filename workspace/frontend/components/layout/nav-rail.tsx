@@ -3,10 +3,7 @@ import { useOnboardingSurface, useDismissOnboarding, useWelcomeSurface, useWelco
 import { ConnectAgentButton } from './connect-agent-button';
 import * as React from 'react';
 import { WorkspaceLogo } from './workspace-logo';
-import {
-BookOpen,Bot,CircleDot,CalendarClock,FileText,Globe,
-Inbox,Mail,MessageSquare,Sparkles,Waypoints
-} from 'lucide-react';
+import { Mail, Sparkles } from 'lucide-react';
 import {
 Sidebar,
 SidebarContent,
@@ -20,17 +17,14 @@ SidebarMenuButton,
 SidebarMenuItem,
 } from '@/components/ui/sidebar';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { UnreadBadge } from '@/components/ui/unread-badge';
 import { WithTooltip } from '@/components/ui/with-tooltip';
  // v1.1 M1
 import { cn } from '@/lib/utils';
 import { useWorkspace } from '@/lib/workspace-context';
-import { latestUnreadIssueId, unreadIssueCounts } from '@/lib/signals';
 import { useT } from '@/lib/i18n';
-import {
-useLayout,type ViewMode
-} from './layout-context';
+import { useLayout } from './layout-context';
+import { useNavItems } from './nav-items';
 import { DesktopNotificationPrompt } from '@/components/threads/desktop-notification-prompt';
 import { SearchMenu } from './search-menu';
 import { DesktopAppOffer } from './desktop-app-offer';
@@ -40,76 +34,21 @@ import { RailEdge } from './rail-edge';
 import { RailAgents } from './rail-agents';
 import { YumiVoiceAnchor, YumiVoiceButton } from '@/components/voice/yumi-voice';
 
-interface RailItem {
-  mode: ViewMode;
-  label: string;
-  icon: React.ReactNode;
-  /** Show an attention dot — unread threads, unread notifications */
-  count?: number;
-  /** Render the count in red (something needs the user). */
-  urgent?: boolean;
-}
-
 /**
  * The icon rail: the app-shell-4 first inner sidebar. It always fills
  * `--sidebar-width-icon`, and that width follows the rail's own expanded state
  * — collapsed it is icon-only with forced tooltips, expanded it shows labels.
  */
 export function NavRail() {
-  const {
-    viewMode, railViewMode, openView, setSelectedAgentName, isRailExpanded, setThreadFilter, openMobileDetail,
-    setPendingIssueId,
-  } = useLayout();
-  const {
-    workspace, agents, unreadThreadsTotal, unreadNotificationCount, pendingApprovalsByAgent,
-    onlineUsers, currentUser, setCurrentSessionId, unreadDmCounts, dmConversations, unreadSignals,
-  } = useWorkspace();
-  const unreadIssues = Object.values(unreadIssueCounts(unreadSignals)).reduce((sum, n) => sum + n, 0);
-  // The issues badge opens the newest unread issue; the row itself still opens the list.
-  const openLatestUnreadIssue = (event: React.MouseEvent) => {
-    event.stopPropagation();
-    const issueId = latestUnreadIssueId(unreadSignals);
-    openView('issues');
-    if (issueId) setPendingIssueId(issueId);
-  };
+  const { viewMode, railViewMode, openView, isRailExpanded, setThreadFilter } = useLayout();
+  const { workspace, agents, unreadNotificationCount } = useWorkspace();
   const t = useT();
 
   // Yumi (built-in) still appears in the roster, but does not satisfy the
   // "connect your first agent" call to action.
   const hasConnectedAgents = agents.some((a) => !a.builtin);
 
-  // Unread threads, @mentions and DMs — only what the Threads view lists.
-
-  const items: RailItem[] = [
-    {
-      mode: 'threads',
-      label: t('views.threads'),
-      icon: <MessageSquare />,
-      count: unreadThreadsTotal,
-    },
-    {
-      mode: 'issues',
-      label: t('views.issues'),
-      icon: <CircleDot />,
-      count: unreadIssues,
-      urgent: true,
-    },
-    { mode: 'files', label: t('views.files'), icon: <FileText /> },
-    { mode: 'browser', label: t('views.browser'), icon: <Globe /> },
-    { mode: 'routines', label: t('views.routines'), icon: <CalendarClock /> },
-    { mode: 'knowledge', label: t('views.knowledge'), icon: <BookOpen /> },
-
-    {
-      mode: 'inbox',
-      label: t('views.inbox'),
-      icon: <Inbox />,
-      count: unreadNotificationCount,
-    },
-    { mode: 'skills', label: t('views.skills'), icon: <Sparkles /> },
-    { mode: 'workflows', label: t('views.workflows'), icon: <Waypoints /> },
-    // v1.1 M2: team specialists directory
-    { mode: 'agents', label: t('collab.viewAgents'), icon: <Bot /> },
-  ];
+  const { items, openLatestUnreadIssue } = useNavItems();
 
   const onboarding = useOnboardingSurface();
   const welcome = useWelcomeSurface();
@@ -229,7 +168,7 @@ export function NavRail() {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
-              {navItems.filter((item) => item.mode !== 'agents' || workspace?.settings?.services_enabled === true).map((item) => (
+              {navItems.map((item) => (
                 <SidebarMenuItem key={item.mode} data-tour={`view-${item.mode}`}>
                   <SidebarMenuButton
                     className={cn('relative', !showLabels && 'justify-center!')}
@@ -243,24 +182,15 @@ export function NavRail() {
                     {/* Collapsed, the badge sits inside the button's corner: the button
                         (and the scrolling rail) clip overflow, so a negative
                         offset cut it in half. */}
-                    {!!item.count && ((item.urgent || item.mode === 'inbox' || item.mode === 'threads') ? (
+                    {!!item.count && (
                       <UnreadBadge
                         count={item.count}
                         size={showLabels ? 'default' : 'corner'}
                         className={cn(showLabels ? 'ml-auto' : 'absolute right-0 top-0', item.mode === 'issues' && 'cursor-pointer hover:ring-2 hover:ring-destructive/30')}
                         aria-label={t('nav.unreadCount', { count: item.count })}
-                        {...(item.mode === 'issues' ? { title: t('nav.openLatestUnreadIssue'), onClick: openLatestUnreadIssue } : {})}
+                        {...(item.mode === 'issues' ? { title: t('nav.openLatestUnreadIssue'), onClick: (event: React.MouseEvent) => { event.stopPropagation(); openLatestUnreadIssue(); } } : {})}
                       />
-                    ) : (
-                      <Badge
-                        variant="secondary"
-                        className={cn('justify-center tabular-nums', showLabels ? 'ml-auto h-4 min-w-4 px-1' : 'absolute right-0 top-0 h-3.5 min-w-3.5 px-0.5 leading-none', item.mode === 'issues' && 'cursor-pointer hover:ring-2 hover:ring-destructive/30')}
-                        aria-label={t('nav.unreadCount', { count: item.count })}
-                        {...(item.mode === 'issues' ? { title: t('nav.openLatestUnreadIssue'), onClick: openLatestUnreadIssue } : {})}
-                      >
-                        {item.count > 99 ? '99+' : item.count}
-                      </Badge>
-                    ))}
+                    )}
 
                   </SidebarMenuButton>
                 </SidebarMenuItem>
