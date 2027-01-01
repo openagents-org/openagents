@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_martllm_provider_in_catalog():
+    """MartLLM is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    martllm = PROVIDERS["martllm"]
+    assert martllm.base_url == "https://api.martllm.com/v1"
+    assert martllm.key_url and martllm.key_url.startswith("https://martllm.com/")
+    assert martllm.models and all(m.category == "chat" for m in martllm.models)
+    assert any(m.id == "deepseek/deepseek-v4.1-flash" for m in martllm.models)
