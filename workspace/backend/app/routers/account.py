@@ -64,6 +64,9 @@ def _authed_email(authorization: Optional[str]) -> Optional[str]:
     return email.strip().lower() if email else None
 
 
+# Shown by older front ends on the workspace list when the sign-in is refused.
+SIGN_IN_AGAIN_MESSAGE = "Your sign-in is no longer valid. Please sign out (top right) and sign in again."
+
 @router.get("/account/workspaces")
 def list_account_workspaces(
     db: Session = Depends(get_db),
@@ -84,7 +87,10 @@ def list_account_workspaces(
     """
     user = resolve_current_user(db, authorization)
     if not user:
-        return json_response(ResponseCode.UNAUTHORIZED, "Invalid identity token")
+        # Front ends released before 2027-01-01 (still running in desktop apps that have not
+        # restarted) print this message as it is, next to a Retry that cannot help. So it
+        # says what to do. Newer front ends sign the person out on the 401 and never show it.
+        return json_response(ResponseCode.UNAUTHORIZED, SIGN_IN_AGAIN_MESSAGE)
 
     # A returning, fully migrated user (the common case on every sign-in) has
     # nothing to reconcile or provision: skip the row lock and those writes.
