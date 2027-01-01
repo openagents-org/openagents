@@ -79,6 +79,7 @@ type BearerState =
 
 function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToken: string }) {
   const t = useT();
+  const { endRejectedSession } = useOpenAgentsAuth();
   // A token this page already resolved opens the workspace straight away; the
   // lookup below still runs and only replaces it if the account says otherwise.
   const [state, setState] = useState<BearerState>(() => {
@@ -119,14 +120,22 @@ function BearerWorkspace({ workspaceId, idToken }: { workspaceId: string; idToke
         const res = await fetch(`${apiUrl}/v1/workspaces/${encodeURIComponent(workspaceId)}`, { cache: 'no-store', signal: AbortSignal.timeout(8_000) });
         if (cancelled) return;
         setState(res.status === 404 ? { kind: 'not_found' } : { kind: 'no_access' });
-      } catch {
+      } catch (error) {
+        if (cancelled) return;
+        // The server refused the sign-in itself, so nothing in the workspace would load
+        // either: ask the person to sign in again instead of offering a Retry.
+        const { SignInRejectedError } = await import('@/lib/account-api');
+        if (error instanceof SignInRejectedError) {
+          if (!cancelled) endRejectedSession(idToken);
+          return;
+        }
         // Already open on a known token: a failed re-check is not worth
         // tearing the workspace down for.
         if (!cancelled && known === null) setState({ kind: 'error' });
       }
     })();
     return () => { cancelled = true; };
-  }, [workspaceId, idToken, attempt]);
+  }, [workspaceId, idToken, attempt, endRejectedSession]);
 
   if (state.kind === 'loading') return <WorkspaceLoadingSplash />;
 
