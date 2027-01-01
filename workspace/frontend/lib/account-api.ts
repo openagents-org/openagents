@@ -29,6 +29,18 @@ export interface AccountWorkspace {
   untouched?: boolean | null;
 }
 
+/**
+ * The server no longer accepts this sign-in (HTTP 401), for example after its
+ * session keys were replaced. Asking again with the same credential cannot
+ * work: the person has to sign in again (see `endRejectedSession`).
+ */
+export class SignInRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SignInRejectedError';
+  }
+}
+
 async function bearerFetch<T>(path: string, idToken: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -40,7 +52,9 @@ async function bearerFetch<T>(path: string, idToken: string, options: RequestIni
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(body?.message || body?.detail || `API error (${res.status})`);
+    const message = body?.message || body?.detail || `API error (${res.status})`;
+    if (res.status === 401) throw new SignInRejectedError(message);
+    throw new Error(message);
   }
   const json = await res.json();
   return json.data as T;

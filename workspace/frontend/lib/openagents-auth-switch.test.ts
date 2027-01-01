@@ -114,3 +114,29 @@ it('uses the handoff name claim when the Firebase user has no profile name', asy
   }));
   expect(auth.user).toEqual({ email: 'test2011@bzumail.com', displayName: 'Cuji', photoURL: null });
 });
+
+it('ends a stored session the server rejected, so the person is asked to sign in again', async () => {
+  expect(auth.idToken).toBe('old-session');
+  await act(async () => auth.endRejectedSession('old-session'));
+  expect(mocks.clear).toHaveBeenCalledOnce();
+  expect(auth.user).toBeNull();
+  expect(auth.idToken).toBeNull();
+});
+
+it('leaves the sign-in alone when the rejected credential is no longer the current one', async () => {
+  await act(async () => auth.endRejectedSession('an-earlier-session'));
+  expect(mocks.clear).not.toHaveBeenCalled();
+  expect(auth.idToken).toBe('old-session');
+});
+
+it('signs the desktop app out when the server rejects the session it planted', async () => {
+  const signOut = vi.fn();
+  (window as unknown as { __oaHost__?: unknown }).__oaHost__ = { signOut, signIn: vi.fn() };
+  try {
+    await act(async () => auth.endRejectedSession('old-session'));
+    expect(signOut).toHaveBeenCalledOnce();
+    expect(auth.idToken).toBeNull();
+  } finally {
+    delete (window as unknown as { __oaHost__?: unknown }).__oaHost__;
+  }
+});
