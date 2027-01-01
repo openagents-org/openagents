@@ -203,6 +203,12 @@ def list_account_workspaces(
 # adds ~33%. Anything bigger means the client skipped its downscaling step.
 MAX_AVATAR_URL_LENGTH = 200_000
 
+# "skipped" is an answer too: the question is not asked again.
+OCCUPATIONS = {
+    "student", "developer", "product_design", "marketing_sales",
+    "education_research", "founder_freelance", "other", "skipped",
+}
+
 
 class ProfileUpdateRequest(BaseModel):
     # Accept both the wire name ("welcomeSeen") and the field name.
@@ -213,6 +219,10 @@ class ProfileUpdateRequest(BaseModel):
     avatar_url: Optional[str] = None
     # First-run welcome dismissed on this account; None leaves it untouched.
     welcome_seen: Optional[bool] = Field(default=None, alias="welcomeSeen")
+    # One of OCCUPATIONS; None leaves it untouched.
+    occupation: Optional[str] = None
+    # Kept only with occupation "other".
+    occupation_other: Optional[str] = Field(default=None, max_length=120, alias="occupationOther")
 
 
 def _profile_row(user) -> dict:
@@ -221,6 +231,8 @@ def _profile_row(user) -> dict:
         "displayName": user.display_name,
         "avatarUrl": user.avatar_url,
         "welcomeSeen": bool(user.welcome_seen),
+        "occupation": user.occupation,
+        "occupationOther": user.occupation_other,
     }
 
 
@@ -272,6 +284,13 @@ def update_profile(
     if body.welcome_seen is not None:
         user.welcome_seen = body.welcome_seen
 
+    if body.occupation is not None:
+        if body.occupation not in OCCUPATIONS:
+            return json_response(ResponseCode.BAD_REQUEST, "Unknown occupation")
+        user.occupation = body.occupation
+        other = (body.occupation_other or "").strip()
+        user.occupation_other = (other or None) if body.occupation == "other" else None
+
     db.commit()
     return success_response(_profile_row(user))
 
@@ -308,6 +327,10 @@ def delete_account(
     devices_deleted = db.query(DeviceToken).filter(
         DeviceToken.user_email == email_lower
     ).delete(synchronize_session=False)
+
+    db.query(User).filter(User.email == email_lower).update(
+        {User.occupation: None, User.occupation_other: None}, synchronize_session=False
+    )
 
     db.commit()
 
