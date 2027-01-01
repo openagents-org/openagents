@@ -398,6 +398,34 @@ class TestJudgeRequest:
             "thinking": {"type": "disabled"},
         }
 
+    def test_gate_sees_the_end_of_a_long_output(self, client, workspace, db, judge_client):
+        """A review states its verdict last; the gate must loop back on it."""
+        wf = _make_workflow(client, workspace, [_agent_step("Draft"), _agent_step("Review"), _agent_step("Publish")])
+        steps = wf["steps"]
+        steps[1]["gate"] = {"condition": "the review asks for a revision", "target": steps[0]["id"]}
+        resp = client.patch(
+            f"/v1/workflows/{wf['id']}",
+            json={"network": workspace["id"], "steps": steps},
+            headers=_headers(workspace),
+        )
+        assert resp.status_code == 200, resp.text
+        _, channel = _run_task_with_workflow(client, workspace, resp.json()["data"])
+
+        def respond(**kwargs):
+            prompt = kwargs["messages"][0]["content"]
+            if prompt.startswith("Evaluate whether"):
+                return self.response("yes" if "Verdict: revise" in prompt else "no")
+            return self.response("done")
+
+        judge_client.chat.completions.create.side_effect = respond
+        assert run_advance(db, workspace["id"], _agent_msg(channel, "the draft")) is True
+        review = "\n".join(f"{n}. Section {n} reads well." for n in range(1, 101)) + "\n\nVerdict: revise"
+        assert run_advance(db, workspace["id"], _agent_msg(channel, review)) is True
+
+        run = db.execute(select(WorkflowRun).where(WorkflowRun.channel_name == channel)).scalar_one()
+        assert run.current_step == steps[0]["id"]
+        assert run.iterations == 1
+
     @pytest.mark.parametrize("provider", ["openai", "anthropic"])
     def test_missing_response_blocks(self, monkeypatch, judge_client, caplog, provider):
         monkeypatch.setattr("app.mods.workspace_mod._get_llm_client", lambda: (judge_client, provider))

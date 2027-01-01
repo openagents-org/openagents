@@ -381,7 +381,7 @@ def _gate_met(step: dict, output: str) -> bool:
     if not gate:
         return False
     verdict = _judge(_GATE_PROMPT.format(
-        condition=gate.get("condition", ""), output=(output or "")[:1500],
+        condition=gate.get("condition", ""), output=output or "",
     ))
     if verdict is None:
         return False  # can't judge the loop condition → fall through, don't loop
