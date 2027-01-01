@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BrowserPersistentContext, BrowserTab } from '@/lib/types';
-import { buildTabEntries, closeRisk, displayUrl, hostOf, idleMinutesLeft, normalizeUrl } from './tab-model';
+import { buildTabEntries, closeRisk, displayUrl, hostOf, idleMinutesLeft, normalizeUrl, ownTabs } from './tab-model';
 import { knownAction, tabHasFreshAgentActivity } from './agent-activity';
 
 const tab = (over: Partial<BrowserTab>): BrowserTab => ({
@@ -12,6 +12,20 @@ const tab = (over: Partial<BrowserTab>): BrowserTab => ({
 const ctx = (over: Partial<BrowserPersistentContext>): BrowserPersistentContext => ({
   id: 'c1', name: 'LinkedIn', domain: 'linkedin.com', status: 'active', createdBy: 'human:user',
   sharedWith: [], createdAt: null, lastUsedAt: null, ...over,
+});
+
+describe('ownTabs', () => {
+  it('keeps the viewer\'s tabs and drops ones that only reach them through a thread', () => {
+    const mine = tab({ id: 'mine', mine: true });
+    const older = tab({ id: 'older-server' }); // a server that does not say: shown, as before
+    const theirs = tab({ id: 'theirs', mine: false, owner: 'mia@acme.test' });
+    expect(ownTabs([mine, older, theirs]).map((t) => t.id)).toEqual(['mine', 'older-server']);
+  });
+
+  it('keeps a thread tab while the viewer has it open', () => {
+    const theirs = tab({ id: 'theirs', mine: false });
+    expect(ownTabs([theirs], 'theirs')).toEqual([theirs]);
+  });
 });
 
 describe('buildTabEntries', () => {

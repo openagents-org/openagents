@@ -1484,6 +1484,9 @@ class WorkspaceApi {
       createdAt: (t.created_at as string) || null,
       lastActiveAt: (t.last_active_at as string) || null,
       asleep: Boolean(t.asleep),
+      owner: (t.owner as string) || null,
+      mine: t.mine === undefined ? undefined : Boolean(t.mine),
+      access: t.access as BrowserTab['access'],
       connectionStatus: t.connection_status as BrowserTab['connectionStatus'],
     };
   }

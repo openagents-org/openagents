@@ -2776,6 +2776,7 @@ export const messages = {
     sessionAsleepTitle: 'This tab is asleep',
     sessionAsleepBody: 'Its login state is saved. Wake it to open a live session in the cloud browser.',
     openedBy: 'Opened by {who}',
+    ownedBy: '{who}’s tab, shown in a thread you are in',
     you: 'you',
     idleClosesIn: 'closes in {minutes} min if idle',
     agentBrowsing: '{agent} is browsing',

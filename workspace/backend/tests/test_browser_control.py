@@ -16,6 +16,10 @@ def controlled(client, db, workspace, monkeypatch):
     verify = browser._verify_workspace_access
     monkeypatch.setattr(browser, '_verify_workspace_access', lambda ws, token, auth: verify(ws, token, None))
     monkeypatch.setattr(browser, 'resolve_current_user', lambda db, auth: SimpleNamespace(id=auth[7:]) if auth and auth.startswith('Bearer human') else None)
+    # These tests are about the control lease; the invented people here are not workspace members,
+    # so ownership (tests/test_browser_owners.py) is taken out of the picture.
+    from app.services.access_model import Principal
+    monkeypatch.setattr(browser.browser_access, 'principal_for', lambda *a, **k: Principal('machine'))
     manager = MagicMock()
     manager.human_input = AsyncMock(return_value={'url': 'https://example.com/next', 'title': 'Next'})
     manager.navigate = AsyncMock(return_value={'url': 'https://example.com', 'title': 'Example'})

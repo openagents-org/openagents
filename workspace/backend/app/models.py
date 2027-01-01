@@ -799,6 +799,7 @@ class BrowserTab(Base):
     title = Column(Text, nullable=True)
     status = Column(Text, nullable=False, default="active")       # active | closed
     created_by = Column(Text, nullable=False)                      # "human:user" or "openagents:agent-name"
+    owner_email = Column(Text, nullable=True)                      # the person it belongs to (app/services/browser_access.py)
     shared_with = Column(JSONB, default=[])                        # list of agent names with access
     artifact_channels = Column(JSONB, nullable=False, default=list, server_default=text("'[]'"))  # threads with a live preview card
     context_id = Column(Text, ForeignKey("browser_contexts.id", ondelete="SET NULL"), nullable=True)  # persistent context
@@ -845,6 +846,7 @@ class BrowserContext(Base):
     domain = Column(Text, nullable=True)                         # auto-captured from tab URL, e.g. "linkedin.com"
     status = Column(Text, nullable=False, default="active")      # active | expired
     created_by = Column(Text, nullable=False)                    # "human:user" or "openagents:agent-name"
+    owner_email = Column(Text, nullable=True)                    # the person it belongs to (app/services/browser_access.py)
     shared_with = Column(JSONB, default=[])                      # list of agent names that can use this context
     created_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))
     last_used_at = Column(DateTime(timezone=True), default=_now, server_default=text("NOW()"))

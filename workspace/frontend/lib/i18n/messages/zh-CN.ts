@@ -2742,6 +2742,7 @@ export const messages: Messages = {
     sessionAsleepTitle: '这个标签页正在休眠',
     sessionAsleepBody: '它的登录状态已保存。唤醒后即可在云端浏览器中打开实时会话。',
     openedBy: '由 {who} 打开',
+    ownedBy: '{who} 的标签页，显示在你所在的会话中',
     you: '你',
     idleClosesIn: '闲置 {minutes} 分钟后关闭',
     agentBrowsing: '{agent} 正在浏览',

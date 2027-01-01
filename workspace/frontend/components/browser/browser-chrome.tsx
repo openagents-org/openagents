@@ -143,7 +143,9 @@ export function BrowserStatusBar({ tab, liveState, controlling, quality, onQuali
       )}
       <span className="ml-auto hidden min-w-0 items-center gap-1.5 md:inline-flex">
         <span className="truncate">
-          {t('browser.openedBy', { who: tab.createdBy?.startsWith('human:') ? t('browser.you') : whoLabel(tab.createdBy) })}
+          {tab.mine === false && tab.owner
+            ? t('browser.ownedBy', { who: tab.owner })
+            : t('browser.openedBy', { who: tab.createdBy?.startsWith('human:') ? t('browser.you') : whoLabel(tab.createdBy) })}
         </span>
         {tab.lastActiveAt && <span>· {timeAgo(tab.lastActiveAt)}</span>}
       </span>
