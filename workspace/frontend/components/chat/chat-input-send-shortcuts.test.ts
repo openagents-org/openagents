@@ -46,6 +46,27 @@ async function type(text: string) {
 }
 const press = (key: string) => act(async () => { textarea().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); });
 
+it.each([
+  { draft: '检查 OpenAgents', sends: 1 },
+  { draft: 'ask @cod', sends: 0 },
+  { draft: 'ask @codex', sends: 1 },
+])('leaves IME confirmation to the browser for "$draft"', async ({ draft, sends }) => {
+  await render(); await type(draft);
+  const confirm = new KeyboardEvent('keydown', {
+    key: 'Enter', keyCode: 229, isComposing: false, bubbles: true, cancelable: true,
+  });
+  await act(async () => { textarea().dispatchEvent(confirm); });
+
+  expect(confirm.defaultPrevented).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+  expect(textarea().value).toBe(draft);
+
+  // A separate Enter immediately afterwards sends or completes a partial mention as usual.
+  await press('Enter');
+  expect(send).toHaveBeenCalledTimes(sends);
+  expect(textarea().value).not.toBe(draft);
+});
+
 it('sends at once when a whole agent name ends the sentence', async () => {
   await render(); await type('please review this @codex');
   // The picker is open on the typed name; Enter must not ask for it again.
