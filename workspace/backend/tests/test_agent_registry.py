@@ -169,3 +169,13 @@ def test_llmtr_provider_in_catalog():
     assert llmtr.key_url and llmtr.key_url.startswith("https://llmtr.com/")
     assert llmtr.models and all(m.category == "chat" for m in llmtr.models)
     assert any(m.id == "qwen/qwen3.8-flash" for m in llmtr.models)
+
+
+def test_voight_provider_in_catalog():
+    """Voight is an OpenAI-compatible provider with chat models and a key link."""
+    from app.services.cloud_providers import PROVIDERS
+    voight = PROVIDERS["voight"]
+    assert voight.base_url == "https://gateway.voight.xyz/v1"
+    assert voight.key_url and voight.key_url.startswith("https://dashboard.voight.xyz/")
+    assert voight.models and all(m.category == "chat" for m in voight.models)
+    assert any(m.id == "qwen/qwen3.8-27b" for m in voight.models)
