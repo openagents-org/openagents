@@ -1365,11 +1365,16 @@ class CodexAdapter extends BaseAdapter {
             const cmdText = (item.command || '').slice(0, 200);
             const exitCode = item.exit_code;
             const output = (item.output || '').slice(0, 500);
-            let status = `**Running:** \`${cmdText}\``;
-            if (exitCode !== undefined && exitCode !== null) {
-              status += ` (exit ${exitCode})`;
-            }
-            try { await this.sendStatus(msgChannel, status); } catch {}
+            try {
+              await this.sendToolActivity(msgChannel, 'shell', cmdText, {
+                shell: true,
+                render: (_n, p) => {
+                  let s = `**Running:** \`${p}\``;
+                  if (exitCode !== undefined && exitCode !== null) s += ` (exit ${exitCode})`;
+                  return s;
+                },
+              });
+            } catch {}
             this._log(`Command: ${cmdText} → exit ${exitCode}`);
           } else if (item.type === 'file_change') {
             hasToolUseSinceLastText = true;
@@ -1379,7 +1384,11 @@ class CodexAdapter extends BaseAdapter {
             const filename = Array.isArray(item.changes) && item.changes.length
               ? item.changes.map((c) => c && c.path).filter(Boolean).join(', ')
               : (item.filename || '');
-            try { await this.sendStatus(msgChannel, `**Editing:** \`${filename}\``); } catch {}
+            try {
+              await this.sendToolActivity(msgChannel, 'Editing', filename, {
+                render: (n, p) => `**${n}:** \`${p}\``,
+              });
+            } catch {}
             this._log(`File change: ${filename}`);
           }
         } else if (eventType === 'turn.failed') {

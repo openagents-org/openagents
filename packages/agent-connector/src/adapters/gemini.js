@@ -427,15 +427,19 @@ class GeminiAdapter extends BaseAdapter {
               lastResponseText.length = 0;
               const toolName = event.tool_name || '';
               let inputPreview = '';
+              let shellPreview = false;
               if (event.parameters && typeof event.parameters === 'object') {
                 const inp = event.parameters;
-                if (inp.command) inputPreview = inp.command;
+                if (inp.command) { inputPreview = inp.command; shellPreview = true; }
                 else if (inp.file_path || inp.path) inputPreview = inp.file_path || inp.path;
                 else if (inp.pattern) inputPreview = inp.pattern;
                 else if (inp.query) inputPreview = inp.query;
                 else inputPreview = this._redact(JSON.stringify(inp)).slice(0, 150);
               }
-              await this.sendStatus(msgChannel, this._redact(`${toolName} › ${inputPreview}`));
+              await this.sendToolActivity(msgChannel, toolName, inputPreview, {
+                shell: shellPreview,
+                render: (n, p) => this._redact(p ? `${n} › ${p}` : n),
+              });
             } else if (eventType === 'error') {
               // A warning (loop detected) does not fail the run; an error does.
               if (event.severity === 'error' && event.message) {

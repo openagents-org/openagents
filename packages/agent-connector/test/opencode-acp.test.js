@@ -176,6 +176,7 @@ function makeAdapter(extra = {}) {
     },
     workingDir: workDir,
     seedSession: extra.seedSession,
+    toolActivity: extra.toolActivity,
   });
   a._captured = { thinking: [], status: [], response: [], errors: [], todos: [], logs: [] };
   a.sendThinking = async (_c, t) => { a._captured.thinking.push(t); };
@@ -236,18 +237,18 @@ describe('opencode-acp-runtime', () => {
 
   it('labels Code Mode MCP calls by the tools they call', () => {
     assert.deepEqual(rt.toolLabel({ name: 'execute', title: 'execute', rawInput: { code: 'await tools.openagents.workspace_get_history({})\nawait tools.probe.echo({text:"x"})' } }),
-      { label: 'openagents › workspace_get_history, probe › echo', detailed: true });
-    assert.deepEqual(rt.toolLabel({ name: 'execute', title: 'execute', rawInput: {} }), { label: 'execute', detailed: false });
+      { label: 'openagents › workspace_get_history, probe › echo', detailed: true, shell: true });
+    assert.deepEqual(rt.toolLabel({ name: 'execute', title: 'execute', rawInput: {} }), { label: 'execute', detailed: false, shell: true });
   });
 
   it('labels a shell call by its command once the update brings it', () => {
-    assert.deepEqual(rt.toolLabel({ name: 'shell', title: 'shell', kind: 'execute', rawInput: { cwd: '/p' } }), { label: 'shell', detailed: false });
+    assert.deepEqual(rt.toolLabel({ name: 'shell', title: 'shell', kind: 'execute', rawInput: { cwd: '/p' } }), { label: 'shell', detailed: false, shell: true });
     // The update as 2.4.4 sends it: no name, the command as its title.
     const update = { title: 'echo shellok', kind: 'execute', rawInput: { command: 'echo shellok', cwd: '/p' } };
-    assert.deepEqual(rt.toolLabel(update), { label: 'shell › echo shellok', detailed: true });
-    assert.deepEqual(rt.toolLabel(update, 'bash'), { label: 'bash › echo shellok', detailed: true });
+    assert.deepEqual(rt.toolLabel(update), { label: 'shell › echo shellok', detailed: true, shell: true });
+    assert.deepEqual(rt.toolLabel(update, 'bash'), { label: 'bash › echo shellok', detailed: true, shell: true });
     assert.deepEqual(rt.toolLabel({ name: 'shell', title: 'echo shellok', kind: 'execute', rawInput: { command: 'echo shellok' } }),
-      { label: 'shell › echo shellok', detailed: true });
+      { label: 'shell › echo shellok', detailed: true, shell: true });
   });
 
   it('reads the provider failure OpenCode reports while retrying or compacting', () => {
@@ -364,7 +365,7 @@ describe('OpenCodeAdapter on OpenCode 2.x', () => {
   });
 
   it('runs a turn over ACP: workspace tools, the agent\'s model, the reply after the last tool', async () => {
-    const a = makeAdapter({ agentEnv: { OPENCODE_MODEL: 'openai/gpt-6.1-terra' } });
+    const a = makeAdapter({ agentEnv: { OPENCODE_MODEL: 'openai/gpt-6.1-terra' }, toolActivity: 'full' });
     await send(a);
 
     const [init] = requests('initialize');

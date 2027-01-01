@@ -1117,7 +1117,9 @@ class PiAdapter extends BaseAdapter {
       case 'tool_start':
         pp.awaitingToolResult = true;
         pp.everPosted = true;
-        await this._status(pp, ev.preview ? `${ev.toolName} › ${ev.preview}` : `${ev.toolName} running`);
+        await this.sendToolActivity(pp.msgChannel, ev.toolName, ev.preview, {
+          render: (n, p) => (p ? `${n} › ${p}` : `${n} running`),
+        });
         return;
 
       case 'tool_update':

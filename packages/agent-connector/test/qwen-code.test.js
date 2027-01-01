@@ -344,7 +344,9 @@ describe('QwenCodeAdapter — replies', () => {
     await send(a);
     assert.deepEqual(a._captured.response, ['Done - read src/app.js.']);
     assert.deepEqual(a._captured.thinking, ['Reading the file.', 'Done - read src/app.js.']);
-    assert.ok(a._captured.status.some((s) => s === 'run_shell_command › cat src/app.js'));
+    // The shell command's arguments are held back by default (issue #1349);
+    // the tool's name still announces the run.
+    assert.ok(a._captured.status.some((s) => s === 'run_shell_command'), a._captured.status.join(' | '));
     assert.deepEqual(a._captured.error, []);
   });
 

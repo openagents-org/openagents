@@ -50,7 +50,7 @@ beforeEach(() => {
   script = [];
 });
 
-function makeAdapter({ sessions = {} } = {}) {
+function makeAdapter({ sessions = {}, toolActivity } = {}) {
   const a = createAdapter('gemini', {
     workspaceId: `ws-gemini-test-${process.pid}`,
     channelName: 'general',
@@ -60,6 +60,7 @@ function makeAdapter({ sessions = {} } = {}) {
     agentType: 'gemini',
     agentEnv: {},
     workingDir: os.tmpdir(),
+    toolActivity,
   });
   a._findGeminiBinary = () => '/nonexistent/gemini';
   a._saveSessions = () => {};
@@ -120,7 +121,7 @@ describe('GeminiAdapter — what a run posts', () => {
   });
 
   it('masks the workspace token in a posted tool command', async () => {
-    const a = makeAdapter();
+    const a = makeAdapter({ toolActivity: 'full' });
     a.token = 'wsTokenValue1234567890';
     script = [{ events: [
       { type: 'tool_use', tool_name: 'run_shell_command', parameters: { command: `curl -H "X-Workspace-Token: ${a.token}" https://x` } },

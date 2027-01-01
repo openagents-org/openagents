@@ -586,9 +586,13 @@ class CommandCodeAdapter extends BaseAdapter {
           // Only announce a CHANGE of activity: a run touching thirty files
           // would otherwise post thirty near-identical status lines.
           if (ev.state === 'running' && ev.label && ev.label !== lastToolLabel) {
-            lastToolLabel = ev.label;
-            const detail = ev.description ? `${ev.label} — ${ev.description}` : `${ev.label}...`;
-            void this.sendStatus(channel, detail).catch(() => {});
+            const text = this.formatToolActivity(ev.toolName, ev.description, {
+              render: (_n, p) => (p ? `${ev.label} — ${p}` : `${ev.label}...`),
+            });
+            if (text) {
+              lastToolLabel = ev.label;
+              void this.sendStatus(channel, text).catch(() => {});
+            }
           }
           return;
         }

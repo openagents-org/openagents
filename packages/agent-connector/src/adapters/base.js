@@ -23,6 +23,13 @@ const GUEST_DOMAIN = '@guest.invalid';
 const GUEST_DECLINED_TEXT = 'I can\'t take requests from guests on this computer yet. '
   + 'The person who shared this thread can still answer here.';
 
+// Tool-activity privacy modes (issue #1349) — what an agent's tool calls may
+// show in the thread. 'full' posts the preview as before, 'names-only' keeps
+// just the tool name, 'hidden' posts nothing. An agent with no mode set gets
+// the built-in default: shell tools keep their name, everything else shows
+// the full preview.
+const TOOL_ACTIVITY_MODES = ['full', 'names-only', 'hidden'];
+
 function isGuestMessage(msg) {
   if (!msg || msg.senderType !== 'human') return false;
   const email = String(msg.senderEmail || '').toLowerCase();
@@ -212,7 +219,7 @@ class BaseAdapter {
    * @param {string} opts.agentName
    * @param {string} [opts.endpoint]
    */
-  constructor({ workspaceId, channelName, token, agentName, endpoint, agentEnv, agentType, workingDir, onStatus, logSink, onRelocate }) {
+  constructor({ workspaceId, channelName, token, agentName, endpoint, agentEnv, agentType, workingDir, toolActivity, onStatus, logSink, onRelocate }) {
     this.workspaceId = workspaceId;
     this.channelName = channelName;
     this.token = token;
@@ -256,6 +263,10 @@ class BaseAdapter {
     this._processedIds = new Set();
     this._titledSessions = new Set();
     this._mode = 'execute';
+    // Tool-activity privacy mode (issue #1349): 'full' | 'names-only' | 'hidden'.
+    // Anything else (including nothing) means the built-in default: shell tool
+    // arguments are held back, other tools post their preview as before.
+    this._toolActivity = TOOL_ACTIVITY_MODES.includes(toolActivity) ? toolActivity : '';
     // Channels whose current turn was asked for by a guest of a shared
     // thread (OpenAgents Share). Each channel runs one turn at a time, so a
     // per-channel flag is exact. Adapters read it through _effectiveMode().
@@ -2307,6 +2318,49 @@ class BaseAdapter {
   }
 
   /**
+   * Whether a tool name refers to a shell. Shell calls carry whole command
+   * lines, so they are the ones whose arguments are held back by default
+   * (issue #1349). `exec` also covers execute/run-command style names.
+   */
+  _isShellToolName(name) {
+    return /bash|powershell|shell|(^|[^a-z])cmd([^a-z]|$)|command|terminal|exec/i.test(String(name || ''));
+  }
+
+  /**
+   * Format a tool-activity line under the agent's privacy mode (issue #1349).
+   *
+   * 'full' keeps today's line, 'names-only' keeps just the tool name, 'hidden'
+   * drops the line entirely. With no mode set, shell tools post their name
+   * only — a command line is the detail most people don't want to publish to
+   * a shared thread — and every other tool keeps the preview. Returns null
+   * when nothing should be posted. `render` lets an adapter keep its own
+   * full-mode shape (a code fence, an exit-code suffix); it never runs for
+   * names-only. `renderName` is the same for the held-back form: for adapters
+   * whose friendly label is argument-free anyway (openworker's "running a
+   * command"), it reads better than the raw tool name.
+   */
+  formatToolActivity(name, preview, { shell, render, renderName } = {}) {
+    if (this._toolActivity === 'hidden') return null;
+    const isShell = shell === undefined ? this._isShellToolName(name) : !!shell;
+    if (this._toolActivity === 'names-only' || (!this._toolActivity && isShell)) {
+      return renderName ? renderName(name) : (name || '');
+    }
+    if (render) return render(name, preview);
+    return preview ? `${name} › ${preview}` : (name || '');
+  }
+
+  /**
+   * Post a tool-activity status line through the agent's privacy mode. Nothing
+   * is posted when the mode (or the default, for shell tools) holds the line
+   * back.
+   */
+  async sendToolActivity(channel, name, preview, opts = {}) {
+    const text = this.formatToolActivity(name, preview, opts);
+    if (!text) return;
+    await this.sendStatus(channel, text);
+  }
+
+  /**
    * Post the agent's answer for a turn — the last thing said before control
    * returns to the user.
    *
@@ -2515,6 +2569,7 @@ module.exports.CURSOR_RESUME_MAX_AGE_MS = CURSOR_RESUME_MAX_AGE_MS;
 module.exports.POLL_GAP_REPLAY_MS = POLL_GAP_REPLAY_MS;
 module.exports.PRESENCE_HEARTBEAT_DEBOUNCE_MS = PRESENCE_HEARTBEAT_DEBOUNCE_MS;
 module.exports.SHARED_CONTEXT_TTL_MS = SHARED_CONTEXT_TTL_MS;
+module.exports.TOOL_ACTIVITY_MODES = TOOL_ACTIVITY_MODES;
 module.exports.buildPresenceFields = buildPresenceFields;
 module.exports.buildSharedContextBlock = buildSharedContextBlock;
 module.exports.isGuestMessage = isGuestMessage;

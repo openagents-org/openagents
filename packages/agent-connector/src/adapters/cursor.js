@@ -673,8 +673,7 @@ class CursorAdapter extends BaseAdapter {
               const tc = event.tool_call || {};
               const toolName = _extractToolName(tc);
               const toolDetail = _extractToolDetail(tc);
-              const label = toolDetail ? `${toolName} › ${toolDetail}` : toolName;
-              await this.sendStatus(msgChannel, label);
+              await this.sendToolActivity(msgChannel, toolName, toolDetail);
               everPostedAnything = true;
             }
           } else if (eventType === 'result') {

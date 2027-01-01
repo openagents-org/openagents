@@ -458,7 +458,13 @@ class AmpAdapter extends BaseAdapter {
               lastTurnText = [];
               const toolName = block.name || '';
               const toolInput = String(JSON.stringify(block.input || {})).slice(0, 200);
-              try { await this.sendStatus(msgChannel, `**Using tool:** \`${toolName}\`\n\`\`\`\n${toolInput}\n\`\`\``); } catch {}
+              try {
+                await this.sendToolActivity(msgChannel, toolName, toolInput, {
+                  render: (n, p) => (p
+                    ? `**Using tool:** \`${n}\`\n\`\`\`\n${p}\n\`\`\``
+                    : `**Using tool:** \`${n}\``),
+                });
+              } catch {}
             }
           }
         } else if (eventType === 'result') {

@@ -638,18 +638,27 @@ class CopilotAdapter extends BaseAdapter {
             break;
           case 'tool_start':
             sawToolSinceText = true;
-            try { await this.sendStatus(channel, this._describeTool(ev)); } catch {}
+            try { await this.sendToolActivity(channel, ev.tool, this._toolPreviewText(ev), {
+              render: (n, p) => `${n} › ${redactSensitive(String(p))}`,
+            }); } catch {}
             break;
           case 'shell':
             sawToolSinceText = true;
             try {
               const ec = (ev.exitCode != null) ? ` (exit ${ev.exitCode})` : '';
-              await this.sendStatus(channel, `**Running:** \`${redactSensitive(String(ev.command)).slice(0, 200)}\`${ec}`);
+              await this.sendToolActivity(channel, 'shell', redactSensitive(String(ev.command)).slice(0, 200), {
+                shell: true,
+                render: (n, p) => `**Running:** \`${p}\`${ec}`,
+              });
             } catch {}
             break;
           case 'file_change':
             sawToolSinceText = true;
-            try { await this.sendStatus(channel, `**${ev.action === 'read' ? 'Reading' : 'Editing'}:** \`${ev.path}\``); } catch {}
+            try {
+              await this.sendToolActivity(channel, ev.action === 'read' ? 'Reading' : 'Editing', ev.path, {
+                render: (n, p) => `**${n}:** \`${p}\``,
+              });
+            } catch {}
             break;
           case 'tool_result':
             // Tool output is operational detail, not an assistant reply — keep it
@@ -727,17 +736,15 @@ class CopilotAdapter extends BaseAdapter {
     });
   }
 
-  _describeTool(ev) {
-    let preview = '';
+  /** The argument preview a tool_start event carries, in one short string. */
+  _toolPreviewText(ev) {
     const inp = ev.input;
     if (inp && typeof inp === 'object') {
-      preview = inp.command || inp.path || inp.file || inp.file_path || inp.pattern
+      return inp.command || inp.path || inp.file || inp.file_path || inp.pattern
         || inp.query || inp.url || (typeof inp.content === 'string' ? inp.content.slice(0, 80) : '')
         || JSON.stringify(inp).slice(0, 120);
-    } else if (inp != null) {
-      preview = String(inp).slice(0, 120);
     }
-    return `${ev.tool} › ${redactSensitive(String(preview))}`;
+    return inp != null ? String(inp).slice(0, 120) : '';
   }
 
   // ------------------------------------------------------------------

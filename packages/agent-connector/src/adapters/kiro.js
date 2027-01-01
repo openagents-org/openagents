@@ -502,8 +502,14 @@ class KiroAdapter extends BaseAdapter {
           announced.add(ev.id);
         }
         if (ev.label && ev.label !== lastLabel) {
-          lastLabel = ev.label;
-          post(() => this.sendStatus(channel, ev.label));
+          const text = this.formatToolActivity(ev.name, null, {
+            shell: ev.shell,
+            render: () => ev.label,
+          });
+          if (text) {
+            lastLabel = ev.label;
+            post(() => this.sendStatus(channel, text));
+          }
         }
       } else if (ev.kind === 'tool_end') {
         if (ev.id) toolsInFlight.delete(ev.id);

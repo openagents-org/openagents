@@ -738,8 +738,16 @@ class OpenWorkerAdapter extends BaseAdapter {
           }
           case 'tool': {
             if (ev.phase === 'started' && ev.name && ev.name !== lastToolName) {
-              lastToolName = ev.name;
-              void this.sendStatus(channel, toolLabel(ev.name)).catch(() => {});
+              // toolLabel's phrase ("running a command") never quotes the
+              // arguments, so it reads the same under every non-hidden mode.
+              const text = this.formatToolActivity(ev.name, null, {
+                render: (n) => toolLabel(n),
+                renderName: (n) => toolLabel(n),
+              });
+              if (text) {
+                lastToolName = ev.name;
+                void this.sendStatus(channel, text).catch(() => {});
+              }
             }
             return;
           }

@@ -720,7 +720,9 @@ class ClineAdapter extends BaseAdapter {
               state.anyOutput = true;
               state.hadToolSinceText = true;
               try {
-                await this.sendStatus(channel, e.preview ? `${e.label}: ${e.preview}` : e.label);
+                await this.sendToolActivity(channel, e.label, e.preview, {
+                  render: (n, p) => (p ? `${n} › ${p}` : n),
+                });
               } catch {}
               break;
             case 'tool_end':
