@@ -566,12 +566,13 @@ def _request_revision(db, workspace, run: WorkflowRun, step: dict, feedback: str
     which keeps the old wait-quietly behavior for human-first workflows.
     """
     steps = _steps(run)
-    idx = _step_index(run, step["id"])
-    tgt_idx = idx - 1
-    if tgt_idx < 0:
-        return False
-    assignee = steps[tgt_idx].get("assignee") or {}
-    if assignee.get("kind") != "agent" or not assignee.get("agent"):
+    target = None
+    for earlier in reversed(steps[:_step_index(run, step["id"])]):
+        assignee = earlier.get("assignee") or {}
+        if assignee.get("kind") == "agent" and assignee.get("agent"):
+            target = earlier
+            break
+    if target is None:
         return False
 
     # Loop budget: a backward jump counts as an iteration, same as gates.
@@ -580,9 +581,9 @@ def _request_revision(db, workspace, run: WorkflowRun, step: dict, feedback: str
         _stall(db, workspace, run)
         return True
 
-    run.current_step = steps[tgt_idx]["id"]
+    run.current_step = target["id"]
     db.flush()
-    _deliver_step(db, workspace, run, steps[tgt_idx], feedback, context_label=_REVISION_LABEL)
+    _deliver_step(db, workspace, run, target, feedback, context_label=_REVISION_LABEL)
     return True
 
 

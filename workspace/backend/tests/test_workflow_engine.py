@@ -501,6 +501,39 @@ class TestHumanRevisionLoop:
         assert run_advance(db, workspace["id"], _agent_msg(channel, "revised summary")) is True
         assert self._run_at(db, channel).current_step == wf["steps"][2]["id"]
 
+    def test_second_reviewer_feedback_returns_to_agent_step(self, client, workspace, db, completion_judge):
+        """With two reviewers in a row, the second one's changes reach the agent too."""
+        from app.models import EventRecord
+
+        wf = self._review_workflow(client, workspace, [
+            _agent_step("Draft"), _human_step("Editor", human=None), _human_step("Legal", human=None),
+        ])
+        _, channel = _run_task_with_workflow(client, workspace, wf)
+        draft, editor, legal = (s["id"] for s in wf["steps"])
+
+        assert run_advance(db, workspace["id"], _agent_msg(channel)) is True
+        assert run_advance(db, workspace["id"], _human_msg(channel, "approve")) is True
+        assert self._run_at(db, channel).current_step == legal
+
+        completion_judge.return_value = "changes"
+        assert run_advance(db, workspace["id"], _human_msg(channel, "remove the guarantee")) is True
+        run = self._run_at(db, channel)
+        assert run.current_step == draft
+        assert run.iterations == 1
+        delivered = db.execute(
+            select(EventRecord).where(EventRecord.target == f"channel/{channel}")
+        ).scalars().all()
+        assert any(
+            "Workflow step — Draft" in (e.payload or {}).get("content", "")
+            and "remove the guarantee" in e.payload["content"]
+            for e in delivered
+        )
+
+        # The revised draft goes through both reviewers again.
+        completion_judge.return_value = "done"
+        assert run_advance(db, workspace["id"], _agent_msg(channel, "revised")) is True
+        assert self._run_at(db, channel).current_step == editor
+
     def test_revision_loop_stalls_at_max_iterations(self, client, workspace, db, completion_judge):
         wf = self._review_workflow(
             client, workspace,
